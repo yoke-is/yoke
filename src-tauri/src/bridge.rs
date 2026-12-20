@@ -717,6 +717,20 @@ impl KitchenBridge {
         Ok(enabled)
     }
 
+    pub fn set_lead_audit(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The lead audit wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.lead_audit = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -6197,6 +6211,17 @@ esac
         assert!(bridge.store().load_config().unwrap().move_paused);
         assert!(!bridge.set_move_paused(false).unwrap());
         assert!(!bridge.store().load_config().unwrap().move_paused);
+    }
+
+    #[test]
+    fn the_lead_audit_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().lead_audit);
+        assert!(bridge.set_lead_audit(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().lead_audit);
+        assert!(!bridge.set_lead_audit(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().lead_audit);
     }
 
     #[test]

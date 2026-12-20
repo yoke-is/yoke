@@ -1,0 +1,678 @@
+//! Lead audit: once an hour, for each project this Mac hosts, Yoke tickets one of the project's
+//! agents (never its Concierge) with the hour's messages from the host to the Concierge and the
+//! Concierge's answers to them, and asks it to score how much admin the host had to do that the
+//! Concierge should have done, and to file a retro task in the tracker for each lesson. Its
+//! answer comes back as a reply and shows in the project's chat as Yoke's: the score and the
+//! tasks it filed.
+//!
+//! Off unless the host turns it on in Settings → Autonomy. Nothing is read or sent while
+//! everything is stopped, while AI is off, or for a project this Mac doesn't host. An hour in
+//! which the host wrote nothing to the Concierge sends nothing. Each project's last audited hour
+//! and the audit waiting for an answer are kept in `lead-audits.json`, written before a ticket
+//! goes, so a crash mid-send never sends one twice.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bridge::{AgentState, BridgeError, Result};
+use crate::chat::{Event, Role};
+use crate::store::{read_json, write_json, Project};
+
+/// How often projects are looked at; an audit itself runs at most once an hour.
+pub const EVERY: Duration = Duration::from_secs(60);
+const HOUR: u64 = 60 * 60 * 1000;
+/// How long an audit's answer is waited for before the chat says none came.
+const ANSWER_FOR: u64 = 2 * HOUR;
+const FILE: &str = "lead-audits.json";
+/// The longest line of the hour an audit carries, and all of them together; the newest are kept.
+const MAX_LINE: usize = 1_500;
+const MAX_WINDOW: usize = 40_000;
+
+/// Project id → its audits.
+type Ledger = BTreeMap<String, Audit>;
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+struct Audit {
+    /// The end of the last hour looked at, in ms.
+    since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<Pending>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+struct Pending {
+    /// The reply id the audit's ticket carries.
+    id: String,
+    agent: String,
+    at: u64,
+}
+
+/// Who said one line of the hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speaker {
+    Host,
+    Concierge,
+}
+
+/// The hour from `since` (excluded) to `until`: the host's messages to the Concierge and the
+/// Concierge's final answers to the host's messages, oldest first. A message to another agent,
+/// an invited person's, Yoke's own notices and setup messages, and progress notes are left out.
+pub(crate) fn window(events: &[Event], since: u64, until: u64) -> Vec<(Speaker, String)> {
+    let mut asked = HashSet::new();
+    let mut lines = Vec::new();
+    for e in events {
+        match e {
+            Event::Sent {
+                id,
+                at,
+                text,
+                cook: None,
+                author,
+                unwatched: false,
+                ..
+            } if author.role == Role::Host => {
+                asked.insert(id.as_str());
+                if *at > since && *at <= until {
+                    lines.push((*at, Speaker::Host, text.as_str()));
+                }
+            }
+            Event::Reply {
+                id,
+                at,
+                is_final: true,
+                text,
+                from: None,
+                ..
+            } if *at > since && *at <= until && asked.contains(id.as_str()) => {
+                lines.push((*at, Speaker::Concierge, text.as_str()));
+            }
+            _ => {}
+        }
+    }
+    lines.sort_by_key(|(at, _, _)| *at);
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for (_, who, text) in lines.into_iter().rev() {
+        let text = clip(text.trim());
+        size += text.len();
+        if size > MAX_WINDOW {
+            break;
+        }
+        kept.push((who, text));
+    }
+    kept.reverse();
+    kept
+}
+
+fn clip(text: &str) -> String {
+    if text.len() <= MAX_LINE {
+        return text.to_string();
+    }
+    let mut end = MAX_LINE;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// The agent who audits: one of the project's agents other than its Concierge, an idle one first,
+/// then by name.
+pub(crate) fn auditor(agents: &[AgentState]) -> Option<&str> {
+    let mut can: Vec<&AgentState> = (agents.iter())
+        .filter(|a| a.role != "sous" && crate::agents::check_cook(&a.name).is_ok())
+        .collect();
+    can.sort_by(|a, b| (a.state != "idle", &a.name).cmp(&(b.state != "idle", &b.name)));
+    can.first().map(|a| a.name.as_str())
+}
+
+const INSTRUCTIONS: &str = "Yoke, not a person, asks for this lead audit. Below are the last \
+hour's messages from the host to this project's Concierge and the Concierge's answers, oldest \
+first. Score how much admin the host had to do that the Concierge or its agents should have done, \
+from 0 (none) to 10 (the host did the Concierge's job): chasing idle or stuck agents, approving \
+things the Autonomy settings let agents do, restating a request, answering what the Concierge \
+could have looked up, or reading an answer longer than it needed. For each actionable lesson, \
+search the tracker first (bd search), then file a task labelled retro, or comment on the open \
+task it matches. Don't message the host or the Concierge, and change nothing else. Answer in your \
+reply file: a first line `Score: N/10`, a second line `Tasks: ` with the ids you filed or \
+commented on (or `Tasks: none`), then at most three sentences on why.";
+
+fn prompt(lines: &[(Speaker, String)]) -> String {
+    let mut out = String::from(INSTRUCTIONS);
+    out.push_str("\n\n");
+    for (who, text) in lines {
+        let who = match who {
+            Speaker::Host => "Host",
+            Speaker::Concierge => "Concierge",
+        };
+        out.push_str(&format!("{who}: {text}\n\n"));
+    }
+    out.trim_end().to_string()
+}
+
+/// What an audit's answer said: its score out of 10 and the tasks it named, as the chat shows
+/// them (`task-xxxx`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub score: Option<u8>,
+    pub tasks: Vec<String>,
+}
+
+pub(crate) fn verdict(answer: &str) -> Verdict {
+    let field = |name: &str| {
+        answer.lines().find_map(|l| {
+            let l = l.trim().trim_start_matches(['*', '`', '-', ' ']);
+            let (key, rest) = l.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| rest.trim_start_matches(['*', '`', ' ']).trim())
+        })
+    };
+    let score = field("Score").and_then(|s| {
+        let n: String = s.chars().take_while(char::is_ascii_digit).collect();
+        n.parse::<u8>().ok().filter(|n| *n <= 10)
+    });
+    let mut tasks = Vec::new();
+    for word in field("Tasks").unwrap_or_default().split([',', ' ', ';']) {
+        let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let shown = if let Some(rest) = word.strip_prefix("task-") {
+            Some(format!("task-{rest}"))
+        } else if crate::beads::check_bead_id(word).is_ok() && word.contains('-') {
+            word.rsplit('-').next().map(|id| format!("task-{id}"))
+        } else {
+            None
+        };
+        if let Some(shown) = shown.filter(|s| s.len() > "task-".len() && !tasks.contains(s)) {
+            tasks.push(shown);
+        }
+    }
+    Verdict { score, tasks }
+}
+
+/// The chat's line for an answer from `agent`.
+fn verdict_text(agent: &str, answer: &str) -> String {
+    let v = verdict(answer);
+    let Some(score) = v.score else {
+        return format!("Lead audit by {agent} answered without a score.");
+    };
+    let tasks = if v.tasks.is_empty() {
+        "No tasks filed.".to_string()
+    } else {
+        format!("Tasks filed: {}.", v.tasks.join(", "))
+    };
+    format!("Lead audit of the last hour, by {agent}: admin score {score}/10 (0 means you did no admin the Concierge should have). {tasks}")
+}
+
+/// What an audit needs from Yoke, so the hourly step can be tested without a swarm.
+pub(crate) trait Port {
+    fn events(&self, project: &Project) -> Result<Vec<Event>>;
+    fn agents(&self, project: &Project) -> Result<Vec<AgentState>>;
+    /// Ticket `agent` with `text`, answered in the reply file named by `id`.
+    fn send(&self, project: &Project, agent: &str, id: &str, text: &str) -> Result<()>;
+    /// The audit's final answer, once there is one.
+    fn answer(&self, project: &Project, id: &str) -> Result<Option<String>>;
+    /// A line in the project's chat as Yoke's, naming `agent` when it went to one.
+    fn notice(&self, project: &Project, agent: Option<&str>, text: &str) -> Result<()>;
+}
+
+/// One look at `projects`: collect answers that came, and send each project whose hour is up
+/// its audit. `enabled` is the host's switch; `running` is false under Stop or with AI off, and
+/// then nothing is read or sent.
+pub(crate) fn tick(
+    port: &dyn Port,
+    path: &Path,
+    projects: &[Project],
+    enabled: bool,
+    running: &dyn Fn() -> bool,
+    now: u64,
+) -> Result<()> {
+    let mut ledger: Ledger = read_json(path)?.unwrap_or_default();
+    for project in projects {
+        if !running() {
+            break;
+        }
+        if let Err(error) = step(port, path, &mut ledger, project, enabled, running, now) {
+            crate::applog::write(&format!("Lead audit in {}: {error}", project.name));
+        }
+    }
+    Ok(())
+}
+
+fn step(
+    port: &dyn Port,
+    path: &Path,
+    ledger: &mut Ledger,
+    project: &Project,
+    enabled: bool,
+    running: &dyn Fn() -> bool,
+    now: u64,
+) -> Result<()> {
+    let save = |ledger: &Ledger| -> Result<()> { Ok(write_json(path, ledger)?) };
+    if let Some(p) = ledger.get(&project.id).and_then(|a| a.pending.clone()) {
+        let line = match port.answer(project, &p.id)? {
+            Some(answer) => verdict_text(&p.agent, &answer),
+            None if now >= p.at + ANSWER_FOR => {
+                format!("Lead audit by {} sent no answer within two hours.", p.agent)
+            }
+            None => return Ok(()),
+        };
+        if let Some(audit) = ledger.get_mut(&project.id) {
+            audit.pending = None;
+        }
+        save(ledger)?;
+        return port.notice(project, None, &line);
+    }
+    if !enabled {
+        return Ok(());
+    }
+    let audit = ledger.entry(project.id.clone()).or_insert(Audit {
+        since: now.saturating_sub(HOUR),
+        pending: None,
+    });
+    if now < audit.since + HOUR {
+        return Ok(());
+    }
+    // An audit looks back one hour at most, however long the switch was off.
+    let start = audit.since.max(now.saturating_sub(HOUR));
+    let lines = window(&port.events(project)?, start, now);
+    let hosts = lines.iter().filter(|(w, _)| *w == Speaker::Host).count();
+    let agents = if hosts == 0 {
+        Vec::new()
+    } else {
+        port.agents(project)?
+    };
+    let Some(agent) = auditor(&agents).map(str::to_owned) else {
+        // Nothing to look at, or no one to look: the next hour starts now.
+        audit.since = now;
+        save(ledger)?;
+        return Ok(());
+    };
+    if !running() {
+        return Ok(());
+    }
+    let id = crate::store::new_id();
+    audit.since = now;
+    audit.pending = Some(Pending {
+        id: id.clone(),
+        agent: agent.clone(),
+        at: now,
+    });
+    save(ledger)?;
+    let replies = lines.len() - hosts;
+    match port.send(project, &agent, &id, &prompt(&lines)) {
+        Ok(()) => port.notice(
+            project,
+            Some(&agent),
+            &format!(
+                "Lead audit of the last hour: {hosts} of your messages to the Concierge and {replies} of its answers. Yoke shows the score here when it comes."
+            ),
+        ),
+        // Refused before it was queued: nothing went, so nothing waits.
+        Err(
+            error @ (BridgeError::NotDelivered(_)
+            | BridgeError::Invalid(_)
+            | BridgeError::MissingTool(_)),
+        ) => {
+            if let Some(audit) = ledger.get_mut(&project.id) {
+                audit.pending = None;
+            }
+            save(ledger)?;
+            port.notice(
+                project,
+                None,
+                &format!("Yoke couldn't send the lead audit to {agent}. It tries again next hour."),
+            )?;
+            Err(error)
+        }
+        // It may have gone: its answer is still waited for, and it is never sent again.
+        Err(error) => {
+            port.notice(
+                project,
+                None,
+                &format!("Yoke may not have sent the lead audit to {agent}."),
+            )?;
+            Err(error)
+        }
+    }
+}
+
+/// The app's own port: the project's thread, its swarm's roster, and the review reply path.
+pub(crate) struct Live<'a> {
+    pub bridge: &'a crate::bridge::KitchenBridge,
+    pub threads: &'a crate::chat::Threads,
+}
+
+impl Port for Live<'_> {
+    fn events(&self, project: &Project) -> Result<Vec<Event>> {
+        Ok(self.threads.load(&project.id)?)
+    }
+    fn agents(&self, project: &Project) -> Result<Vec<AgentState>> {
+        Ok(self.bridge.status(project)?.agents)
+    }
+    fn send(&self, project: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
+        self.bridge
+            .send_review_to(project, agent, id, text, self.threads)
+    }
+    fn answer(&self, project: &Project, id: &str) -> Result<Option<String>> {
+        let replies = self.bridge.poll_replies(project, id)?;
+        let answer = replies.iter().find(|r| r.is_final).map(|r| r.text.clone());
+        let files: Vec<String> = replies.iter().map(|r| r.file.clone()).collect();
+        self.bridge.ack_replies(project, id, &files)?;
+        Ok(answer)
+    }
+    fn notice(&self, project: &Project, agent: Option<&str>, text: &str) -> Result<()> {
+        Ok(self.threads.record_notice(project, agent, None, text)?)
+    }
+}
+
+/// The ledger's path in Yoke's folder.
+pub(crate) fn path(app_dir: &Path) -> std::path::PathBuf {
+    app_dir.join(FILE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Author;
+    use std::cell::RefCell;
+
+    fn project() -> Project {
+        serde_json::from_value(serde_json::json!({"id":"p","name":"Project","folder":"/project","kitchen":{"host":"local","name":"project"}})).unwrap()
+    }
+
+    fn sent(id: &str, at: u64, text: &str) -> Event {
+        Event::Sent {
+            id: id.into(),
+            at,
+            text: text.into(),
+            to: "p".into(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        }
+    }
+
+    fn reply(id: &str, at: u64, text: &str, is_final: bool) -> Event {
+        Event::Reply {
+            id: id.into(),
+            at,
+            file: format!("{id}.md"),
+            seq: None,
+            is_final,
+            text: text.into(),
+            from: None,
+        }
+    }
+
+    fn with(e: Event, f: impl FnOnce(&mut Event)) -> Event {
+        let mut e = e;
+        f(&mut e);
+        e
+    }
+
+    fn agent(name: &str, role: &str, state: &str) -> AgentState {
+        AgentState {
+            name: name.into(),
+            role: role.into(),
+            state: state.into(),
+            ..AgentState::default()
+        }
+    }
+
+    #[test]
+    fn the_hour_holds_the_hosts_messages_to_the_concierge_and_its_answers() {
+        let events = [
+            sent("m0", 10, "before the hour"),
+            sent("m1", 100, "Why is atlas idle?"),
+            reply("m0", 150, "Answer to the earlier one.", true),
+            reply("m1", 160, "Working on it…", false),
+            reply("m1", 170, "atlas has the next task now.", true),
+            with(sent("m2", 180, "to a cook"), |e| {
+                if let Event::Sent { cook, .. } = e {
+                    *cook = Some("atlas".into());
+                }
+            }),
+            reply("m2", 190, "the cook's answer", true),
+            with(sent("m3", 200, "a guest's"), |e| {
+                if let Event::Sent { author, .. } = e {
+                    author.role = Role::Guest;
+                }
+            }),
+            with(sent("m4", 210, "Yoke's setup"), |e| {
+                if let Event::Sent { unwatched, .. } = e {
+                    *unwatched = true;
+                }
+            }),
+            sent("m5", 400, "after the hour"),
+        ];
+        assert_eq!(
+            window(&events, 50, 300),
+            [
+                (Speaker::Host, "Why is atlas idle?".to_string()),
+                (Speaker::Concierge, "Answer to the earlier one.".to_string()),
+                (
+                    Speaker::Concierge,
+                    "atlas has the next task now.".to_string()
+                ),
+            ]
+        );
+        // The bound at the end is in the hour, the one at the start isn't.
+        assert_eq!(window(&events, 100, 170).len(), 2);
+    }
+
+    #[test]
+    fn a_long_hour_keeps_its_newest_lines_and_clips_each_one() {
+        let long = "x".repeat(5_000);
+        let events: Vec<Event> = (0..100)
+            .map(|n| sent(&format!("m{n}"), 100 + n, &long))
+            .collect();
+        let lines = window(&events, 0, 1_000);
+        assert_eq!(lines.len(), 26);
+        assert_eq!(lines[0].1.chars().count(), 1_501);
+        assert!(lines[0].1.ends_with('…'));
+    }
+
+    #[test]
+    fn the_auditor_is_an_idle_agent_other_than_the_concierge() {
+        let agents = [
+            agent("sous", "sous", "idle"),
+            agent("birch", "eng", "working"),
+            agent("cedar", "eng", "idle"),
+            agent("aspen", "eng", "working"),
+        ];
+        assert_eq!(auditor(&agents), Some("cedar"));
+        assert_eq!(auditor(&agents[..2]), Some("birch"));
+        assert_eq!(auditor(&agents[..1]), None);
+    }
+
+    #[test]
+    fn an_answer_gives_its_score_and_the_tasks_it_filed() {
+        assert_eq!(
+            verdict("Score: 3/10\nTasks: yoke-ab12, task-cd34.1 yoke-ab12\nThe host chased atlas."),
+            Verdict {
+                score: Some(3),
+                tasks: vec!["task-ab12".into(), "task-cd34.1".into()]
+            }
+        );
+        assert_eq!(
+            verdict("**Score:** 0/10\nTasks: none"),
+            Verdict {
+                score: Some(0),
+                tasks: vec![]
+            }
+        );
+        assert_eq!(verdict("Score: 11/10").score, None);
+        assert_eq!(verdict("I looked and it was fine.").score, None);
+        assert_eq!(
+            verdict_text("cedar", "Score: 3/10\nTasks: yoke-ab12"),
+            "Lead audit of the last hour, by cedar: admin score 3/10 (0 means you did no admin the Concierge should have). Tasks filed: task-ab12."
+        );
+        assert_eq!(
+            verdict_text("cedar", "Score: 0/10\nTasks: none"),
+            "Lead audit of the last hour, by cedar: admin score 0/10 (0 means you did no admin the Concierge should have). No tasks filed."
+        );
+        assert_eq!(
+            verdict_text("cedar", "looks fine"),
+            "Lead audit by cedar answered without a score."
+        );
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        events: Vec<Event>,
+        agents: Vec<AgentState>,
+        sent: RefCell<Vec<(String, String, String)>>,
+        answers: RefCell<BTreeMap<String, String>>,
+        notices: RefCell<Vec<(Option<String>, String)>>,
+        refuse: bool,
+    }
+
+    impl Port for Fake {
+        fn events(&self, _: &Project) -> Result<Vec<Event>> {
+            Ok(self.events.clone())
+        }
+        fn agents(&self, _: &Project) -> Result<Vec<AgentState>> {
+            Ok(self.agents.clone())
+        }
+        fn send(&self, _: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
+            if self.refuse {
+                return Err(BridgeError::NotDelivered("ERR_KITCHEN unknown cook".into()));
+            }
+            self.sent
+                .borrow_mut()
+                .push((agent.into(), id.into(), text.into()));
+            Ok(())
+        }
+        fn answer(&self, _: &Project, id: &str) -> Result<Option<String>> {
+            Ok(self.answers.borrow().get(id).cloned())
+        }
+        fn notice(&self, _: &Project, agent: Option<&str>, text: &str) -> Result<()> {
+            self.notices
+                .borrow_mut()
+                .push((agent.map(str::to_owned), text.into()));
+            Ok(())
+        }
+    }
+
+    const NOW: u64 = 10 * HOUR;
+
+    fn swarm() -> Fake {
+        Fake {
+            events: vec![
+                sent("m1", NOW - 30 * 60 * 1000, "Why is atlas idle?"),
+                reply("m1", NOW - 29 * 60 * 1000, "atlas has a task now.", true),
+            ],
+            agents: vec![agent("sous", "sous", "idle"), agent("cedar", "eng", "idle")],
+            ..Fake::default()
+        }
+    }
+
+    #[test]
+    fn stop_and_the_switch_off_send_nothing_and_on_sends_one_audit_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path(dir.path());
+        let fake = swarm();
+        let projects = [project()];
+        tick(&fake, &path, &projects, true, &|| false, NOW).unwrap();
+        tick(&fake, &path, &projects, false, &|| true, NOW).unwrap();
+        assert!(fake.sent.borrow().is_empty(), "Stop and Off send nothing");
+        assert!(!path.exists(), "nor remember anything");
+
+        tick(&fake, &path, &projects, true, &|| true, NOW).unwrap();
+        tick(&fake, &path, &projects, true, &|| true, NOW + 60_000).unwrap();
+        let sent = fake.sent.borrow().clone();
+        assert_eq!(sent.len(), 1, "once an hour");
+        let (to, id, text) = &sent[0];
+        assert_eq!(to, "cedar");
+        assert!(text.starts_with("Yoke, not a person, asks for this lead audit."));
+        assert!(text.ends_with("Host: Why is atlas idle?\n\nConcierge: atlas has a task now."));
+        assert_eq!(
+            fake.notices.borrow().as_slice(),
+            [(
+                Some("cedar".to_string()),
+                "Lead audit of the last hour: 1 of your messages to the Concierge and 1 of its answers. Yoke shows the score here when it comes.".to_string()
+            )]
+        );
+
+        // Its answer shows as Yoke's once it comes, and a stop meanwhile holds it.
+        fake.answers
+            .borrow_mut()
+            .insert(id.clone(), "Score: 2/10\nTasks: yoke-ab12".into());
+        tick(&fake, &path, &projects, true, &|| false, NOW + 120_000).unwrap();
+        assert_eq!(fake.notices.borrow().len(), 1);
+        tick(&fake, &path, &projects, true, &|| true, NOW + 180_000).unwrap();
+        assert_eq!(
+            fake.notices.borrow().last().unwrap(),
+            &(None, "Lead audit of the last hour, by cedar: admin score 2/10 (0 means you did no admin the Concierge should have). Tasks filed: task-ab12.".to_string())
+        );
+        tick(&fake, &path, &projects, true, &|| true, NOW + 240_000).unwrap();
+        assert_eq!(fake.notices.borrow().len(), 2, "said once");
+
+        // The next hour has no word from the host: nothing goes.
+        tick(&fake, &path, &projects, true, &|| true, NOW + HOUR + 1).unwrap();
+        assert_eq!(fake.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_audit_with_no_answer_is_given_up_after_two_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path(dir.path());
+        let fake = swarm();
+        let projects = [project()];
+        tick(&fake, &path, &projects, true, &|| true, NOW).unwrap();
+        tick(&fake, &path, &projects, true, &|| true, NOW + 2 * HOUR - 1).unwrap();
+        assert_eq!(fake.notices.borrow().len(), 1);
+        tick(&fake, &path, &projects, true, &|| true, NOW + 2 * HOUR).unwrap();
+        assert_eq!(
+            fake.notices.borrow().last().unwrap().1,
+            "Lead audit by cedar sent no answer within two hours."
+        );
+        assert_eq!(
+            fake.sent.borrow().len(),
+            1,
+            "a pending audit sends no other"
+        );
+    }
+
+    #[test]
+    fn a_refused_audit_says_so_and_waits_for_the_next_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path(dir.path());
+        let fake = Fake {
+            refuse: true,
+            ..swarm()
+        };
+        let projects = [project()];
+        tick(&fake, &path, &projects, true, &|| true, NOW).unwrap();
+        tick(&fake, &path, &projects, true, &|| true, NOW + 60_000).unwrap();
+        assert_eq!(
+            fake.notices.borrow().as_slice(),
+            [(
+                None,
+                "Yoke couldn't send the lead audit to cedar. It tries again next hour.".to_string()
+            )]
+        );
+        let ledger: Ledger = read_json(&path).unwrap().unwrap();
+        assert_eq!(ledger["p"].pending, None);
+        assert_eq!(ledger["p"].since, NOW);
+    }
+
+    #[test]
+    fn a_project_with_only_its_concierge_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path(dir.path());
+        let fake = Fake {
+            agents: vec![agent("sous", "sous", "idle")],
+            ..swarm()
+        };
+        tick(&fake, &path, &[project()], true, &|| true, NOW).unwrap();
+        assert!(fake.sent.borrow().is_empty());
+        assert!(fake.notices.borrow().is_empty());
+    }
+}

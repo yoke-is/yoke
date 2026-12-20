@@ -416,6 +416,46 @@ describe("Settings switch threshold", () => {
   });
 });
 
+describe("Settings lead audit", () => {
+  it("is off until saved on, in Autonomy, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: false, lead_audit: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_lead_audit") {
+        if (args?.on === false) throw new Error("Everything is stopped");
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="lead_audit"]')!;
+    try {
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Autonomy");
+      expect(box().closest("label")?.textContent).toBe("Audit the Concierge's answers to me every hour");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
 describe("Settings backlog sweep", () => {
   it("saves the opt-in and restores the saved choice if a change is refused", async () => {
     let saved = false;

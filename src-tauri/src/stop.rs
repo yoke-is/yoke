@@ -1422,6 +1422,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "set_guidelines",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_move_paused",
     "set_plow_home",
     "set_replacements",
