@@ -198,9 +198,9 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       /* unreadable: no sign-in started here */
     }
     const p = url.searchParams;
-    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Sign in again.");
+    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Log in again.");
     const code = p.get("code");
-    if (!code) throw fail("auth", "Sign-in didn't finish. Sign in again.");
+    if (!code) throw fail("auth", "Sign-in didn't finish. Log in again.");
     forget();
     adopt(await oauth("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: cfg.redirect, client_id: cfg.clientId, code_verifier: pending.verifier }));
     const who = await whoIs();

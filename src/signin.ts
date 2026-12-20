@@ -290,7 +290,7 @@ export function signInOverlay(): HTMLElement | null {
     h(
       "div",
       { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
+      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
     );
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
@@ -330,7 +330,7 @@ export function clearWelcome() {
 
 /** The Sign in step on its own, from the account row. */
 export function startSignIn() {
-  signedIn("sign in", () => {});
+  signedIn("sign up or log in", () => {});
 }
 
 /** For tests: forget the session and any step on screen. */
