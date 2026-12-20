@@ -1,150 +1,196 @@
 {
-  "version": "0.1.28",
-  "source": "e2e59e3f824e97994e777c462c2c3e1569c67ba9",
+  "version": "0.1.29",
+  "source": "32b74e2fbadd00b46d0483614bff2f3fcf207c53",
   "images": [
     {
-      "id": "guest-channels",
-      "file": "guest-channels.png",
-      "alt": "An invited person’s Channels panel, open on a private channel they are in",
+      "id": "person-panel",
+      "file": "person-panel.png",
+      "alt": "A person’s side panel beside the chat: what waits on them, their messages and Library items",
       "steps": [
         {
-          "text": "Only the channels this person can read are listed.",
-          "x": 26.3,
-          "y": 25.7
+          "text": "Press a person’s name in the chat to open their panel.",
+          "x": 82.4,
+          "y": 53.9
         },
         {
-          "text": "The open channel shows only its own messages.",
-          "x": 53.7,
-          "y": 58.2
+          "text": "What waits on their answer comes first.",
+          "x": 73,
+          "y": 27.2
+        },
+        {
+          "text": "Write to them with Message.",
+          "x": 71.6,
+          "y": 77.7
         }
       ]
     },
     {
-      "id": "private-channels",
-      "file": "private-channels.png",
-      "alt": "Adding a private channel for two people, with one marked as needing the newest Yoke",
+      "id": "new-messages",
+      "file": "new-messages.png",
+      "alt": "The chat scrolled up, with a New messages pill above the message box",
       "steps": [
         {
-          "text": "Only you and the people chosen can read what’s said here.",
-          "x": 26.2,
-          "y": 62.1
+          "text": "Scrolled up, the chat stays where you put it.",
+          "x": 47.1,
+          "y": 50
         },
         {
-          "text": "Choose who can read it.",
-          "x": 21.2,
-          "y": 48.1
-        },
-        {
-          "text": "Someone whose Yoke can’t read it yet is marked.",
-          "x": 29,
-          "y": 52.3
+          "text": "New messages wait below. Press the pill to go to the end.",
+          "x": 50,
+          "y": 68.8
         }
       ]
     },
     {
-      "id": "channel-agents",
-      "file": "channel-agents.png",
-      "alt": "Changing which agents a channel holds, beside the list of that channel’s agents",
+      "id": "settled-ask",
+      "file": "settled-ask.png",
+      "alt": "An agent’s question in the chat marked Settled in, with a pill to the message that settled it",
       "steps": [
         {
-          "text": "Tick the agents this channel holds, then Save.",
-          "x": 21.2,
-          "y": 40
+          "text": "A question its agent settled says so under it.",
+          "x": 35.3,
+          "y": 50
         },
         {
-          "text": "The panel lists only this channel’s agents.",
-          "x": 83.7,
-          "y": 24.6
+          "text": "Press the pill to read the message that settled it.",
+          "x": 39.1,
+          "y": 49.9
         }
       ]
     },
     {
-      "id": "mention-menu",
-      "file": "mention-menu.png",
-      "alt": "The message box’s @ menu, with people, agents, chats and tasks in groups",
+      "id": "arci-rows",
+      "file": "arci-rows.png",
+      "alt": "A task’s panel with Accountable, Responsible, Consult and Inform rows above Details",
       "steps": [
         {
-          "text": "Type @, and what you can name is grouped by what it is.",
-          "x": 30.4,
-          "y": 7.1
+          "text": "Who is Accountable, Responsible, Consulted and Informed: four rows above Details.",
+          "x": 59.5,
+          "y": 33.9
         },
         {
-          "text": "Each row says what it is. Pick one, or keep typing to narrow the list.",
-          "x": 35.9,
-          "y": 12.3
+          "text": "Add more people to Consult and Inform.",
+          "x": 59.5,
+          "y": 52.4
         }
       ]
     },
     {
-      "id": "board-facets",
-      "file": "board-facets.png",
-      "alt": "The Board filtered to high-risk tasks, with the choice shown as a purple pill",
+      "id": "reply-mentions",
+      "file": "reply-mentions.png",
+      "alt": "An agent’s reply that @mentions two people and an agent, each drawn as a pill",
       "steps": [
         {
-          "text": "Filter by size, priority or risk.",
+          "text": "People an agent @mentions show as pills with their faces.",
+          "x": 40.1,
+          "y": 78
+        },
+        {
+          "text": "So do the agents it names.",
+          "x": 50.7,
+          "y": 81.4
+        }
+      ]
+    },
+    {
+      "id": "command-k",
+      "file": "command-k.png",
+      "alt": "Command-K with results drawn like the @ menu, including people and chats",
+      "steps": [
+        {
+          "text": "Each result has its icon, its name and a detail line.",
+          "x": 50,
+          "y": 18.6
+        },
+        {
+          "text": "The open project’s people and chats are among the results.",
           "x": 27.7,
-          "y": 27.6
-        },
-        {
-          "text": "Each choice is a pill. Press × to drop it.",
-          "x": 58,
-          "y": 27.6
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "connect-linear",
-      "file": "connect-linear.png",
-      "alt": "Connecting a project’s Board to Linear, with the project or team to show",
+      "id": "node-agents",
+      "file": "node-agents.png",
+      "alt": "The Agents panel with a Claude agent running on this Mac’s Yoke node",
       "steps": [
         {
-          "text": "Paste a Linear personal API key. It’s kept in this Mac’s Keychain.",
+          "text": "Agents started on this Mac’s node are listed here, with their state.",
+          "x": 75.3,
+          "y": 93.5
+        },
+        {
+          "text": "Each running one has its own Stop.",
+          "x": 91.6,
+          "y": 93.4
+        }
+      ]
+    },
+    {
+      "id": "agent-counts",
+      "file": "agent-counts.png",
+      "alt": "The Agents panel, with each Mac’s and each person’s agents counted as working and idle",
+      "steps": [
+        {
+          "text": "Each Mac’s row counts its agents: working in green, idle in gray.",
+          "x": 96.9,
+          "y": 16.5
+        },
+        {
+          "text": "A person’s row adds up all their Macs.",
+          "x": 95.8,
+          "y": 12.4
+        }
+      ]
+    },
+    {
+      "id": "move-paused",
+      "file": "move-paused.png",
+      "alt": "Settings → Usage limits, with Also move agents already paused on a limit unticked",
+      "steps": [
+        {
+          "text": "After you upgrade this is off: agents paused on a limit stay where they are.",
+          "x": 4.6,
+          "y": 55.1
+        },
+        {
+          "text": "Tick it to move them to another account again.",
+          "x": 23.1,
+          "y": 55
+        }
+      ]
+    },
+    {
+      "id": "one-year-token",
+      "file": "one-year-token.png",
+      "alt": "A Claude account’s card in Settings → Accounts, with Use a one-year token",
+      "steps": [
+        {
+          "text": "Press Use a one-year token to run this account’s agents on a token.",
+          "x": 15.3,
+          "y": 93.1
+        },
+        {
+          "text": "Sign in as the account’s own email: another one is refused.",
           "x": 50,
-          "y": 45.4
-        },
-        {
-          "text": "Choose one project, or a whole team.",
-          "x": 50,
-          "y": 75.1
-        },
-        {
-          "text": "Your Beads tasks stay, and you can switch back.",
-          "x": 49.8,
-          "y": 27.4
+          "y": 76.6
         }
       ]
     },
     {
-      "id": "autonomy-from-settings",
-      "file": "autonomy-from-settings.png",
-      "alt": "An agent’s row, open, saying its autonomy is YOLO, from Settings",
+      "id": "keep-improving",
+      "file": "keep-improving.png",
+      "alt": "Settings opening on Keep improving, above Autonomy",
       "steps": [
         {
-          "text": "An agent with no level of its own follows Settings → Autonomy.",
-          "x": 72.9,
-          "y": 53.3
+          "text": "Keep improving is now the first section of Settings.",
+          "x": 10.8,
+          "y": 25.5
         },
         {
-          "text": "To give one agent its own level, use its ⋯ menu.",
-          "x": 92.9,
-          "y": 34
-        }
-      ]
-    },
-    {
-      "id": "local-web",
-      "file": "local-web.png",
-      "alt": "The Project registry, with Local web’s Open Yoke and Open Plow",
-      "steps": [
-        {
-          "text": "Open this Mac’s projects in your browser.",
-          "x": 42.1,
-          "y": 89.7
-        },
-        {
-          "text": "Label the project Local, Staging or Prod.",
-          "x": 36.3,
-          "y": 75.1
+          "text": "A project you add with Beads tasks starts with it on.",
+          "x": 16.6,
+          "y": 38.8
         }
       ]
     }

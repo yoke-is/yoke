@@ -15,14 +15,17 @@ import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
-import { memberAvatars } from "../room";
+import { memberAvatars, type Member } from "../room";
+import { personPanelOpen, togglePersonPanel } from "./personPanel";
+import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
-/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
- *  Shipped tabs, and the host's Add agent. Every other page has a breadcrumb bar; People's also has
- *  Invite people, which the sidebar offers too, beside People.
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark (then "Project › Section" on
+ *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Add agent. Every other
+ *  page has a breadcrumb bar; People's also has Invite people, which the sidebar offers too,
+ *  beside People.
  *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -68,9 +71,13 @@ export function toolbar(): HTMLElement {
       ? crumbNav([projectCrumb(p), state.view === "deploy"
         ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
         : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
-      : h("h1", {}, p.name),
+      // The sidebar already names the project, so on Build the name is the page's heading for screen readers only.
+      : h("h1", { class: "visually-hidden" }, p.name),
     toggle,
-    guest ? null : memberAvatars(p),
+    guest ? null : memberAvatars(p, {
+      open: (m) => togglePersonPanel(p, memberAuthor(m)),
+      pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
+    }),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
@@ -222,3 +229,6 @@ function conciergeMark(p: Project): HTMLElement {
   mark.setAttribute("aria-label", label);
   return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }
+
+/** A room member as the person panel knows them: an invited person, by their room id. */
+const memberAuthor = (m: Member): Author => ({ id: m.id, name: m.name, role: "guest" });

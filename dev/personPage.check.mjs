@@ -35,18 +35,19 @@ try {
   await page.locator('main.directory:not(.person-page)').waitFor();
   assert.deepEqual(await names.allTextContents(), listed);
 
-  // The chat's mention of a person opens their page.
+  // The chat's mention of a person opens their side panel beside the chat.
   await crumb.getByRole('button', { name: 'Yoke', exact: true }).click();
   const mention = page.locator('.msg button.person-mention').first();
   await mention.waitFor();
   const mentioned = await mention.getAttribute('title');
   await page.screenshot({ path: `${out}/3-chat-mention.png` });
   await mention.click();
-  await page.locator('main.person-page').waitFor();
-  // The mock's chat mentions the viewer, whose page is their own: first in People, marked (you).
-  assert.equal(await crumb.locator('[aria-current="page"]').textContent(), listed[0]);
-  assert.match(await page.locator('main.person-page h2').textContent(), /\(you\)/);
-  await page.screenshot({ path: `${out}/4-mention-opens-page.png` });
+  const panel = page.locator('aside.person-panel');
+  await panel.waitFor();
+  assert.equal(await page.locator('main.person-page').count(), 0, 'the chat stays in place');
+  // The mock's chat mentions the viewer: their own panel, so it says what needs them.
+  assert.match(await panel.locator('details.person-needs summary').innerText(), /^Needs you/);
+  await page.screenshot({ path: `${out}/4-mention-opens-panel.png` });
 
   assert.deepEqual(errors, []);
   console.log(`People: ${listed.join(', ')}; opened ${who}, then ${mentioned} from a mention`);

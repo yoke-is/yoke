@@ -42,7 +42,7 @@ export interface Part {
 export interface Incoming extends Part {
   from: string;
   /** The sender's role in the room: what a Collaborator deletes is put back. */
-  role?: "owner" | "collaborator" | "viewer";
+  role?: "owner" | "lead" | "collaborator" | "viewer";
 }
 
 /** The most one change or catch-up carries, in messages of at most MAX_BYTES:

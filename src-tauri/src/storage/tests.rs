@@ -378,3 +378,30 @@ fn forgetting_a_project_never_reopens_the_default_memory_store() {
         .with_memory::<()>(&p.id, Memories::Beads, || panic!("project was removed"))
         .is_err());
 }
+
+#[test]
+fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().join("app"));
+    let folder = tmp.path().join("work");
+    std::fs::create_dir_all(folder.join(".beads")).unwrap();
+    let p = store
+        .add_project(
+            "Moved",
+            folder.to_str().unwrap(),
+            KitchenRef {
+                host: "local".into(),
+                name: "moved".into(),
+            },
+        )
+        .unwrap();
+    assert!(!brief(&store, &p).unwrap().server_memory);
+    std::fs::write(
+        folder.join(".beads/config.yaml"),
+        format!("{}\n", crate::project_tasks::LOCK),
+    )
+    .unwrap();
+    let moved = brief(&store, &p).unwrap();
+    assert!(moved.server_memory);
+    assert_eq!(moved.memories, None);
+}

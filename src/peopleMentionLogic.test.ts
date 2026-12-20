@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionsAny, personMentions } from "./peopleMentionLogic";
+import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -91,6 +91,28 @@ describe("personMentions with names outside the Latin alphabet", () => {
   });
 });
 
+describe("spacedNameRuns", () => {
+  const mark = { person: { name: "Mark Ku" } }, smith = { person: { name: "Mark Smith" } }, mary = { person: { name: "Mary Anne Lee" } };
+  const runs = (text: string) => spacedNameRuns(text, [mark, smith, mary, { person: { name: "DROdio" } }]).map((r) => (typeof r === "string" ? r : [r.text, r.mention.person.name]));
+  it("finds people's whole names written with spaces, whoever shares a first name", () => {
+    expect(runs("@Mark Ku, and @mark   smith: look")).toEqual([["@Mark Ku", "Mark Ku"], ", and ", ["@mark   smith", "Mark Smith"], ": look"]);
+    expect(runs("(@Mary Anne Lee.)")).toEqual(["(", ["@Mary Anne Lee", "Mary Anne Lee"], ".)"]);
+  });
+  it("leaves first names, other words, addresses and one-word names alone", () => {
+    expect(runs("@Mark Kurt and @Mark")).toEqual(["@Mark Kurt and @Mark"]);
+    expect(runs("mail me@Mark Ku")).toEqual(["mail me@Mark Ku"]);
+    expect(runs("@Mark\nKu")).toEqual(["@Mark\nKu"]);
+    expect(runs("@DROdio hi")).toEqual(["@DROdio hi"]);
+    // Punctuation that can be part of an address or path comes before no mention.
+    expect(runs("done.@Mark Ku")).toEqual(["done.@Mark Ku"]);
+  });
+  it("leaves a whole name two people share to their handles", () => {
+    const twin = { person: { name: "mark ku" } };
+    expect(spacedNameRuns("@Mark Ku hi", [mark, twin]).map((r) => (typeof r === "string" ? r : r.text))).toEqual(["@Mark Ku hi"]);
+    expect(spacedNameRuns("@Mark Ku hi", [mark, mark])).toEqual([{ text: "@Mark Ku", mention: mark }, " hi"]);
+  });
+});
+
 describe("mentionsAny", () => {
   it("finds a handle in any script", () => {
     expect(mentionsAny("Can @李雷 look?", ["李雷"])).toBe(true);
@@ -118,5 +140,17 @@ describe("mentionsAny", () => {
     expect(mentionsAny("`@Mark` is a handle", ["Mark"])).toBe(false);
     expect(mentionsAny("mail mark@example.com", ["Mark"])).toBe(false);
     expect(mentionsAny("@Mark", [])).toBe(false);
+  });
+});
+
+describe("whose side panel a person's mention opens", () => {
+  it("on the host's Mac: the host for the person at this Mac, a room member by id", () => {
+    expect(mentionAuthor({ name: "Ana Lee", self: true }, false)).toEqual({ name: "Ana Lee", role: "host" });
+    expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, false)).toEqual({ id: "m1", name: "Mark Smith", role: "guest" });
+  });
+  it("none for someone without an id who isn't the viewer, and none in a guest's window", () => {
+    expect(mentionAuthor({ name: "Sam" }, false)).toBeNull();
+    expect(mentionAuthor({ name: "Ana Lee", self: true }, true)).toBeNull();
+    expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, true)).toBeNull();
   });
 });
