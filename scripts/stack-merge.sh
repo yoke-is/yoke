@@ -25,6 +25,8 @@ cd "$(git rev-parse --show-toplevel)"
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
 compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
+# Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
+build="before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
@@ -39,7 +41,7 @@ merge() {
 
 # Review fixes pushed to the base PR after you branched come in first, as an ordinary merge.
 if ! git merge-base --is-ancestor "$base" HEAD; then
-  merge "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve it, git add and commit, then run this again"; exit 1; }
+  merge "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve it, git add and commit, then run this again"; echo "$build"; exit 1; }
 fi
 mine=$(git rev-parse HEAD)
 
@@ -69,6 +71,7 @@ else
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
     echo "  $(compare "$mine")"
+    echo "$build"
     exit 1
   fi
   git commit -q --no-edit
@@ -77,8 +80,11 @@ fi
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
 if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
+  echo "$build"
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
   echo "  $(compare "$mine")"
+  echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
+  echo "$build"
   exit 1
 fi

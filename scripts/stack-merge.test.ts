@@ -61,6 +61,7 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: join(dir, "src"), encoding: "utf8", env });
     expect(run.stdout).toContain("resolved against the base PR's head: board.ts");
     expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.stdout).toContain("before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected)");
     expect(run.status).toBe(0);
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toBe(
       lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom, other PR"),
@@ -85,6 +86,7 @@ it("leaves a line both the stack and another PR changed for a person, and says s
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("still conflicted");
     expect(run.stdout).toContain("  board.ts");
+    expect(run.stdout).toContain("before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected)");
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toContain("<<<<<<< mine");
     expect(git("diff", "--name-only", "--diff-filter=U")).toBe("board.ts");
     // Finish by hand, keeping the stack's line, then run the compare it printed.
@@ -94,6 +96,11 @@ it("leaves a line both the stack and another PR changed for a person, and says s
     const compare = run.stdout.split("\n").find((l) => l.startsWith("  diff <("))!.trim();
     const shown = spawnSync("bash", ["-c", compare], { cwd: dir, encoding: "utf8", env }).stdout;
     expect(shown.split("\n").filter((l) => /^[<>]/.test(l))).toEqual(["< -  b, theirs", "> -  b"]);
+    // Run again on the resolved merge: the check names the hand-resolved line and says what it may be.
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.status).toBe(1);
+    expect(again.stdout).toContain("a line that differs can be one the merge needed, such as a field main's code now requires: read each one");
+    expect(again.stdout).toContain("before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected)");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -105,6 +112,7 @@ it("stops when the base PR's later review fix clashes with the stack, before tou
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("merging the base PR's last head");
+    expect(run.stdout).toContain("before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected)");
     expect(git("rev-parse", "MERGE_HEAD")).toBe(baseHead);
   } finally {
     rmSync(dir, { recursive: true, force: true });
