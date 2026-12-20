@@ -468,11 +468,11 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
-  // A Concierge is always among hostRecipients, so only a bot is left here.
-  else if (t.kind === "kitchen") return false;
-  else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
-  else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
-  else return sendBot(p, t.alias, t.body, text);
+  else if (t.kind === "bot") {
+    if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+    else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
+    else return sendBot(p, t.alias, t.body, text);
+  }
   render();
   return false;
 }
