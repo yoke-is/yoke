@@ -114,6 +114,7 @@ describe("guest banner", () => {
     for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
       app.state.joined = view(out);
       expect([out, leave()]).toEqual([out, ["Leave project"]]);
+      expect([...guestBanner()!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     }
     app.state.joined = view({ admitted: true, host_online: false });
     expect(leave()).toEqual([]);

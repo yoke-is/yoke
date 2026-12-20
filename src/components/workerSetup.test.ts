@@ -52,6 +52,7 @@ it('offers disconnect after a partial start and never invents disk facts on disc
  app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Check worker',project:'owned-project'});
  click(view,'Start worker agents');await flush();expect(view.textContent).toContain('Disconnect worker');
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Disconnect worker')!.classList.contains('danger')).toBe(true);
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Disconnected'});click(view,'Disconnect worker');await flush();
  expect(view.textContent).toContain('Disconnected');expect(view.textContent).not.toContain('0.0 GB');
 });

@@ -189,7 +189,7 @@ export function workerSetup(): HTMLElement {
         step.stage === "waiting" || step.stage === "paste" ? reopen : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
-      c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
+      c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn danger") : null,
       !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.

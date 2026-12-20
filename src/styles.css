@@ -1239,6 +1239,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-request-status { color: #55534b; font-size: 12px; }
 .agent-request-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .agent-request-controls button { padding: 4px 8px; border-radius: 4px; background: var(--ink); color: var(--white); }
+.agent-request-controls button[data-agent-control="cancel"] { background: var(--danger); }
 .agent-request-controls button:disabled { opacity: 0.55; }
 .agent-request-confirm { margin-top: 8px; padding: 10px; border: 1px solid #ffb200; border-radius: 4px; background: #fff9e8; }
 .agent-request-confirm p, .agent-request-error { margin: 0 0 8px; }

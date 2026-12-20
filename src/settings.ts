@@ -419,7 +419,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           replacements!.splice(i, 1);
           drawReplacements();
           saveReplacements();
-        });
+        }, "danger");
         remove.setAttribute("aria-label", `Remove row ${i + 1}`);
         return h("tr", {}, cell("heard", "Heard"), cell("write", "Write"), h("td", {}, remove));
       }),
@@ -620,7 +620,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ? btn("Turn off and forget", () => {
           builderKey.value = "";
           void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac.", builderReload);
-        }, "builder-index-forget")
+        }, "builder-index-forget danger")
       : null;
     const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
 
@@ -640,7 +640,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
           h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
-          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;
 
