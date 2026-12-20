@@ -21,6 +21,7 @@ pub mod beads;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
+pub mod builder_index;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -38,6 +39,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod first_contact;
 pub mod fleet;
 pub mod guest;
 pub mod hands;
@@ -228,9 +230,12 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_contact",
+    "worker_contact_undo",
     "worker_default_folder",
     "worker_folders",
     "worker_setup",
+    "worker_trust",
     // The host's own project kitchens.
     "stop_retry_reopen",
     "stop_suspended_kitchens",
@@ -405,7 +410,9 @@ const HOST_ONLY: &[&str] = &[
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
     "builder_index_status",
+    "forget_builder_index",
     "set_builder_index",
+    "set_builder_index_account",
     // Sending chat or Library content to Sparkle is the host's choice.
     "ai_status",
     "allow_memory_agents",
@@ -2501,6 +2508,62 @@ async fn worker_folders(
     })?
 }
 
+/// Runs one first-contact step for a worker Mac off the window's thread.
+async fn contact<F>(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    step: F,
+) -> R<first_contact::Contact>
+where
+    F: FnOnce(&first_contact::live::Live) -> bridge::Result<first_contact::Contact>
+        + Send
+        + 'static,
+{
+    let link = first_contact::live::Live {
+        bridge: Arc::clone(b.inner()),
+        stop: Arc::clone(s.inner()),
+    };
+    // one-shot: one bounded first-contact step; its ssh child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || step(&link).map_err(UiError::from))
+        .await
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Yoke couldn't finish that step.".into(),
+        })?
+}
+
+/// Whether Yoke can reach a worker Mac yet, and the key it offers when it waits to be trusted.
+#[tauri::command]
+async fn worker_contact(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::look(l, &host)).await
+}
+
+/// Save a worker Mac's host key, at the person's press, if it is still the one they were shown.
+#[tauri::command]
+async fn worker_trust(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    fingerprint: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Take back the last first-contact step Yoke did for a worker Mac.
+#[tauri::command]
+async fn worker_contact_undo(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    what: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::undo(l, &host, &what)).await
+}
+
 /// `~/Projects` on a worker Mac, made first when it is missing, for setup with no folder chosen.
 #[tauri::command]
 async fn worker_default_folder(
@@ -4087,6 +4150,12 @@ struct SettingsView {
     agent_sessions: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
     builder_index: bool,
+    /// The Builder Index username; the key itself never comes to the page.
+    builder_index_username: Option<String>,
+    /// Whether a Builder Index key is saved in the Keychain.
+    builder_index_has_key: bool,
+    /// While the switch is on, what still keeps reporting from starting.
+    builder_index_waiting: Option<&'static str>,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -4188,6 +4257,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
         let switch_at = c.switch_at().unwrap_or(0);
+        let (builder_index_username, builder_index_has_key, builder_index_waiting) =
+            builder_index::view(&c, &builder_index::Keychain);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         let (autonomy_instructions, autonomy_instructions_error) =
@@ -4204,6 +4275,9 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
             builder_index: c.builder_index,
+            builder_index_username,
+            builder_index_has_key,
+            builder_index_waiting,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -4481,13 +4555,40 @@ async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
 #[tauri::command]
 async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| {
-        let on = b.set_builder_index(on)?;
+        let on = b.set_builder_index(on, &builder_index::Keychain)?;
         applog::write(if on {
             "Builder Index report turned on in Settings"
         } else {
             "Builder Index report turned off in Settings"
         });
         Ok(on)
+    })
+    .await
+}
+
+/// Save the Builder Index username, and the API key into the Keychain when one is typed.
+#[tauri::command]
+async fn set_builder_index_account(b: State<'_, Bridge>, username: String, key: String) -> R<()> {
+    blocking(&b, move |b| {
+        let with_key = !key.trim().is_empty();
+        b.set_builder_index_account(&username, &key, &builder_index::Keychain)?;
+        applog::write(if with_key {
+            "Builder Index username and API key saved in Settings"
+        } else {
+            "Builder Index username saved in Settings"
+        });
+        Ok(())
+    })
+    .await
+}
+
+/// Turn the Builder Index report off, delete its key from the Keychain and forget the username.
+#[tauri::command]
+async fn forget_builder_index(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| {
+        b.forget_builder_index(&builder_index::Keychain)?;
+        applog::write("Builder Index turned off and its account forgotten in Settings");
+        Ok(())
     })
     .await
 }
@@ -8507,6 +8608,9 @@ pub fn run() {
             machine_unpair,
             machine_update,
             worker_setup,
+            worker_contact,
+            worker_trust,
+            worker_contact_undo,
             nearby_macs,
             worker_folders,
             worker_default_folder,
@@ -8591,7 +8695,9 @@ pub fn run() {
             ai_status,
             set_ai_enabled,
             builder_index_status,
+            forget_builder_index,
             set_builder_index,
+            set_builder_index_account,
             voices_get,
             voices_set,
             set_guidelines,
