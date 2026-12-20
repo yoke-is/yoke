@@ -46,7 +46,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - A bead says what its builder would otherwise learn late.
   A failing-test bug says the test still fails on freshly fetched `origin/main` at a named SHA: rerun it there before filing one, and again before starting one, since a PR may have fixed it meanwhile.
   A bead that adds a check to CI says whether that check passes on main now (its exit code at a named SHA); if it doesn't, the bead names the PR that makes it pass and depends on that PR's bead, since a red check in CI fails every merge group without the fix.
-  A bead that adds a gate or check says whether it is an optional precheck, which goes ahead when the check can't tell (a timeout, a failed spawn, output it doesn't recognize), or one that guards access or safety, which stops (REVIEW.md rule 5).
+  A bead that adds a gate or check says whether it is an optional precheck, which goes ahead when the check can't tell (a timeout, a failed spawn, output it doesn't recognize), or one that guards access or safety, which stops (REVIEW.md rule 5); a bead that can't say which stops.
   The review is held to the bead's answer, so author and reviewer work to one rule.
 - Screenshots in a PR: for the standard scenes, link the `App screenshots` run's `app-images-<sha>` artifact. For any other shot, `scripts/pr-screenshots.sh PR IMAGE...` adds it under `PR/` on the one `pr-screenshots` branch and prints the Markdown to paste. Never push a branch per PR. Folders of PRs closed more than 90 days ago get pruned.
 - Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).

@@ -134,11 +134,11 @@ gets declined.
 12. **A new ssh line copies `ssh_args`' safety options.** Every ssh command Yoke runs or hands
    out sets `StrictHostKeyChecking=yes`, as `ssh_args` in `src-tauri/src/bridge.rs` does, whatever
    other helper it was modelled on: without it, a Mac reached by its own address falls back to the
-   person's `~/.ssh/config`, which may accept a new or changed host key. One that runs with nobody
-   at a prompt (Yoke's own calls, a connected session's helper) also sets `BatchMode=yes`,
-   `ConnectTimeout` and `ServerAliveInterval`; a line a person runs in their own terminal leaves
-   out `BatchMode`, which would refuse their key's passphrase. Its test asserts each option for a
-   route with no `HostKeyAlias`.
+   person's `~/.ssh/config`, which may accept a new or changed host key. A line that runs with
+   nobody at a prompt (Yoke's own calls, and the helper a connected session's client starts) also
+   sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
+   own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
+   their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
 
 ## Checks
 
