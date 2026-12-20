@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({call:vi.fn()}));
-vi.mock("../app",()=>app);
-beforeEach(()=>{vi.resetModules(); app.call.mockReset();document.body.replaceChildren();});
+const app = vi.hoisted(() => ({call:vi.fn(), contact:vi.fn()}));
+const ready = {step:'ready',address:'fake-worker.local',fingerprint:null,key_type:null,undo:[]};
+// First contact answers apart from the setup steps, so each test's queue of setup answers holds.
+vi.mock("../app",()=>({call:(cmd:string,args:unknown)=>/^worker_(contact|trust|authorize)/.test(cmd)?app.contact(cmd,args):app.call(cmd,args)}));
+beforeEach(()=>{vi.resetModules(); app.call.mockReset(); app.contact.mockReset(); app.contact.mockResolvedValue(ready); document.body.replaceChildren();});
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(r=>setTimeout(r,0));};
 async function form(){const {workerSetup}=await import('./workerSetup');const view=workerSetup();document.body.append(view);const inputs=view.querySelectorAll('input');['fake-worker.local','/Users/fake/project','Worker'].forEach((v,i)=>inputs[i].value=v);return view;}
 const click=(view:HTMLElement,text:string)=>[...view.querySelectorAll('button')].find(b=>b.textContent===text)!.click();
@@ -43,7 +45,7 @@ it('does not contact local or option-like SSH targets',async()=>{
  const view=await form();view.querySelector('input')!.value='-oProxyCommand=bad';click(view,'Check this Mac');await flush();expect(app.call).not.toHaveBeenCalled();expect(view.textContent).toContain("other Mac's SSH address");
 });
 it('keeps cancellation visible when an earlier request finishes late',async()=>{
- const view=await form();let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check this Mac');
+ const view=await form();let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check this Mac');await flush();
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
  finish({phase:'ready',free_gb:40,tools:[],detail:'Ready'});await flush();expect(view.textContent).toContain('Cancelled');expect(view.textContent).not.toContain('Start worker agents');
 });
@@ -413,6 +415,103 @@ describe('plain-words sign-in',()=>{
   expect(input.value).toBe('');
  });
 });
+
+describe('a Mac Yoke has never reached', () => {
+ const fp='SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc';
+ it('shows the key it offers, trusts it only at the press, then goes on to the check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(view.querySelector('.worker-fingerprint')!.textContent).toBe(fp);
+  expect(view.querySelector('.worker-key-command code')!.textContent).toBe('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
+  expect(app.call).not.toHaveBeenCalled();
+  // After the trust the Mac still wants a key login; setup's own check explains that.
+  app.contact.mockResolvedValue({...ready,step:'login',undo:['trust']});
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
+  click(view,'Trust this Mac');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_trust')).toEqual([['worker_trust',{host:'fake-worker.local',fingerprint:fp}]]);
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(view.textContent).toContain('42.0 GB');
+  expect(view.querySelector('.worker-contact h4')).toBeNull();
+  expect(buttons(view)).toContain("Forget this Mac's key");
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});
+  click(view,'Check again');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a Mac at login is not asked again').toBe(1);
+ });
+ it('asks to trust the key before making ~/Projects when the folder is left empty', async () => {
+  const view=await form();
+  const folderInput=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  folderInput.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(app.call).not.toHaveBeenCalled();
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  app.contact.mockResolvedValue({...ready,step:'login',undo:['trust']});
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Trust this Mac');await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
+ it("refuses a Mac whose key changed before making ~/Projects there", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'changed'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain("won't connect until you check why");
+  expect(app.call).not.toHaveBeenCalled();
+ });
+ it('asks an unreachable Mac again on the next check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'unreachable'});
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'no route'});
+  click(view,'Check this Mac');await flush();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+ });
+ it('refuses to go on with a Mac whose key changed, and offers no way to trust it', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'changed'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain("won't connect until you check why");
+  expect(buttons(view)).not.toContain('Trust this Mac');
+  expect(app.call).not.toHaveBeenCalled();
+ });
+ it('gives a Mac behind a proxy one copyable command and Check again, never Trust', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'proxied'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-first-ssh code')!.textContent).toBe('ssh -- fake-worker.local true');
+  expect(buttons(view)).not.toContain('Trust this Mac');
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check again');await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+ });
+ it("doesn't offer to forget the key while that Mac's workers run", async () => {
+  const view=await form();
+  app.contact.mockResolvedValue({...ready,undo:['trust']});
+  app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});
+  click(view,'Check this Mac');await flush();
+  expect(buttons(view)).not.toContain("Forget this Mac's key");
+ });
+ it('clears a check made before an undo', async () => {
+  const view=await form();
+  app.contact.mockResolvedValue({...ready,undo:['trust']});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain('Ready');
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,"Forget this Mac's key");await flush();
+  expect(app.contact.mock.calls.at(-1)).toEqual(['worker_contact_undo',{host:'fake-worker.local',what:'trust'}]);
+  expect(view.textContent).not.toContain('Ready');
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+ });
+});
+
 describe('a check with no folder chosen',()=>{
  const empty=async()=>{const view=await form();view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';return view;};
  it('makes ~/Projects on that Mac and checks it there',async()=>{
