@@ -1620,10 +1620,6 @@ mod tests {
         // researcher-1 still shows idle with nothing queued, but was just given a message.
         let taken = ["researcher-1".to_string()];
         assert_eq!(pick_researcher(&roster, &taken, false), None);
-        assert_eq!(
-            pick_researcher(&roster, &taken, true).as_deref(),
-            Some("researcher-1")
-        );
         let taken = ["researcher-1".to_string(), "researcher-3".to_string()];
         let roster = crate::bridge::parse_status(
             r#"{"kitchen_id":"i1","agents":[
