@@ -88,6 +88,23 @@ export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
  *  reusable links, if one is ever redeployed, treats it as a live invite and schedules no impossible alarm. */
 export const REUSABLE_EXPIRES_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+/** How long the host can make a reusable link last, from now; null keeps it until revoked. */
+export const LINK_LASTS_MS: readonly number[] = [60_000, 3_600_000, 86_400_000, 7 * 86_400_000, 30 * 86_400_000, 365 * 86_400_000];
+/** A reusable link's stored expiry, `lasts` from `now`, or its far-off one for a link kept until revoked. */
+function linkExpires(now: number, lasts: number | null): number {
+  return now + (lasts ?? REUSABLE_EXPIRES_MS);
+}
+/** What the host is told of a reusable link's expiry: null for one kept until revoked. Every chosen
+ *  length is under a year, so anything past half the far-off length is such a link. */
+function linkExpiry(expires: number, now: number): number | null {
+  return expires - now > REUSABLE_EXPIRES_MS / 2 ? null : expires;
+}
+/** A `lasts` from a request body: undefined when absent, else one of LINK_LASTS_MS or null. */
+function readLasts(v: unknown): number | null | undefined | false {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  return typeof v === "number" && LINK_LASTS_MS.includes(v) ? v : false;
+}
 /** How long an expired invite is kept, so redeeming it still answers "expired" rather than "unknown". */
 export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
@@ -809,17 +826,20 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown }>(request);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown; lasts?: unknown }>(request);
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
       if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const reusable = body?.reusable === undefined ? false : body.reusable;
       if (typeof reusable !== "boolean") return error("bad_reusable", 400);
+      // Only a reusable link's length is chosen; a single-use invite lasts a week.
+      const lasts = readLasts(body?.lasts);
+      if (lasts === false || (!reusable && lasts !== undefined)) return error("bad_lasts", 400);
       const id = randomHex(8);
       const secret = randomToken();
       const created = Date.now();
-      const expires = created + (reusable ? REUSABLE_EXPIRES_MS : INVITE_MS);
+      const expires = reusable ? linkExpires(created, lasts ?? null) : created + INVITE_MS;
       this.sql.exec(
         "INSERT INTO invites (id, hash, expires, role, reusable, created) VALUES (?, ?, ?, ?, ?, ?)",
         id, await sha256(secret), expires, role, reusable ? 1 : 0, created,
@@ -827,9 +847,10 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
       // So the app knows whether to ask for an email before it has handed over anyone's address.
       const email = !reusable && !!this.env.RESEND_API_KEY;
-      return json({ id, secret, expires: reusable ? null : expires, role, reusable, created, email }, 201);
+      return json({ id, secret, expires: reusable ? linkExpiry(expires, created) : expires, role, reusable, created, email }, 201);
     }
     if (pathname === "/invites" && method === "GET") {
+      const now = Date.now();
       const invites = this.sql
         .exec<{ id: string; role: RoomRole; created: number; reusable: number; expires: number; used: number; joined: number }>(
           `SELECT i.id, i.role, i.created, i.reusable, i.expires, i.used, (SELECT count(*) FROM members m WHERE m.invite = i.id) joined
@@ -841,7 +862,7 @@ export class Room extends DurableObject<RoomEnv> {
           role: r.role,
           created: r.created || null,
           reusable: r.reusable === 1,
-          expires: r.reusable ? null : r.expires,
+          expires: r.reusable ? linkExpiry(r.expires, now) : r.expires,
           used: r.used === 1,
           joined: r.joined,
         }));
@@ -858,6 +879,20 @@ export class Room extends DurableObject<RoomEnv> {
       return this.inviteEmail(request, caller.user, caller.person);
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
+    if (m && method === "PATCH") {
+      // How long a reusable link lasts from now: shorter, longer, until revoked, or again after it ran out.
+      const readBody = await jsonWithin<{ lasts?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const lasts = readLasts(readBody.body?.lasts);
+      if (lasts === false || lasts === undefined) return error("bad_lasts", 400);
+      const link = this.sql.exec<{ reusable: number }>("SELECT reusable FROM invites WHERE id = ?", m[1]).toArray()[0];
+      if (!link) return error("no_invite", 404);
+      if (link.reusable !== 1) return error("not_reusable", 409);
+      const now = Date.now();
+      const expires = linkExpires(now, lasts);
+      this.sql.exec("UPDATE invites SET expires = ? WHERE id = ?", expires, m[1]);
+      return json({ id: m[1], expires: linkExpiry(expires, now) });
+    }
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM invites WHERE id = ?", m[1]).rowsWritten;
       return n ? new Response(null, { status: 204 }) : error("no_invite", 404);
@@ -1487,7 +1522,7 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite || invite.used) return error("invite_used_or_unknown", 403);
     const reusable = invite.reusable === 1;
-    if (!reusable && invite.expires <= Date.now()) return error("invite_expired", 410);
+    if (invite.expires <= Date.now()) return error("invite_expired", 410);
     let caller: { user: string; person: Person } | Response;
     if (this.meta("guest_scope") === "project") {
       const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
@@ -1505,9 +1540,9 @@ export class Room extends DurableObject<RoomEnv> {
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
-    // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
+    // A reusable link stays valid until it runs out or the host revokes it; a single-use invite is spent here.
     const won = reusable
-      ? this.sql.exec("SELECT 1 FROM invites WHERE id = ?", invite.id).toArray().length
+      ? this.sql.exec("SELECT 1 FROM invites WHERE id = ? AND expires > ?", invite.id, Date.now()).toArray().length
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
     if (!reusable) {

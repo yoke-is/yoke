@@ -48,6 +48,8 @@ export const REQUEST_DAYS = 7;
 export const PAGE_EVENTS = 500;
 export const PAGE_CHARS = 1024 * 1024;
 export const IMPORT_MAX = 200;
+/** Where an import's read-back cursor moves from its tasks' rows on to its memories': past any task's row. */
+const MEMORY_PAGES = 2 ** 40;
 export const TEXT_MAX = 64 * 1024;
 export const CHANNELS_MAX = 50;
 export const MESSAGES_PAGE = 100;
@@ -548,18 +550,29 @@ export class ProjectLog {
     this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_memories; DELETE FROM import_run");
   }
 
-  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. The
-   *  memories come with the last page. */
+  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. Pages
+   *  hold about PAGE_CHARS each, the tasks first and then the memories: `next` names a task's row, or
+   *  past MEMORY_PAGES a memory's, so it only grows. */
   readImport(after: number): { tasks: Fields[]; memories?: Fields[]; next: number | null } {
     const tasks: Fields[] = [];
     let chars = 0, next = after;
-    for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
-      if (chars >= PAGE_CHARS) return { tasks, next };
-      chars += row.task.length;
-      next = row.n;
-      tasks.push(JSON.parse(row.task));
+    if (after < MEMORY_PAGES) {
+      for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
+        if (chars >= PAGE_CHARS) return { tasks, next };
+        chars += row.task.length;
+        next = row.n;
+        tasks.push(JSON.parse(row.task));
+      }
     }
-    return { tasks, memories: this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray(), next: null };
+    const memories: Fields[] = [];
+    const from = Math.max(after - MEMORY_PAGES, 0);
+    for (const { n, key, text } of this.sql.exec<{ n: number; key: string; text: string }>("SELECT rowid AS n, key, text FROM import_memories WHERE rowid > ? ORDER BY rowid", from)) {
+      if (chars >= PAGE_CHARS) return { tasks, memories, next };
+      chars += key.length + text.length;
+      next = MEMORY_PAGES + n;
+      memories.push({ key, text });
+    }
+    return { tasks, memories, next: null };
   }
 
   /** Makes a compared import the project's tasks and memories. It names the import its batches started,
