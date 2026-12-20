@@ -9518,6 +9518,35 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 }
             }
         }
+        // A link made through the ask keeps its maker and their role then; a Team lead's own
+        // is theirs to revoke.
+        for actor in [Owner, Lead] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, people) = host_and(d.path(), actor, Viewer);
+            let relay = LinkingRelay {
+                people,
+                links: Default::default(),
+            };
+            let made = OwnerAsk::Link { role: Viewer };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
+            assert!(matches!(g.answer(&id), Some(Ok(_))), "{actor:?}");
+            let l = &h.room.links[0];
+            assert_eq!(l.by, Some(Maker::Owner("m1".into())), "{actor:?}");
+            assert_eq!(l.by_role, Some(actor), "{actor:?}");
+            let ask = OwnerAsk::RevokeLink { link: "l0".into() };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 1);
+            assert!(
+                matches!(g.answer(&id), Some(Ok(Answer::Links(_)))),
+                "{actor:?}"
+            );
+            assert!(h.room.links.is_empty(), "{actor:?}");
+        }
+        // A link saved before roles were kept reads as one whose maker's role isn't known.
+        let old: crate::room::SecretLink = serde_json::from_str(
+            r#"{"id":"l0","role":"viewer","secret":"s","created":0,"by":{"owner":"m2"}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.by_role, None);
     }
 
     #[test]
