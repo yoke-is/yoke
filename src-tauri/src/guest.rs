@@ -983,7 +983,14 @@ impl GuestRoom {
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::RevokeLink { .. } => "Only an Owner can revoke a link.",
-                _ => "Only an Owner or Team lead can invite, admit or remove people.",
+                OwnerAsk::Invite { .. }
+                | OwnerAsk::Admit { .. }
+                | OwnerAsk::Remove { .. }
+                | OwnerAsk::Members
+                | OwnerAsk::Link { .. }
+                | OwnerAsk::Links => {
+                    "Only an Owner or Team lead can invite, admit or remove people."
+                }
             }
             .into());
         }
@@ -9334,7 +9341,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
     }
 
-    /// A host that admitted Sam as an Owner, and Sam's window, admitted.
     const ROLES: [RoomRole; 4] = [
         RoomRole::Owner,
         RoomRole::Lead,
@@ -9536,6 +9542,59 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         }
     }
 
+    #[test]
+    fn a_team_lead_lets_people_in_but_not_someone_invited_as_an_owner() {
+        use crate::room::RoomRole::{Lead, Owner};
+        for target in ROLES {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g) = pair(d.path());
+            let relay = people(Lead, target);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
+            g.hello(true, None, Some(Owner));
+            let ask = OwnerAsk::Admit {
+                member: "m2".into(),
+            };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 0);
+            let answer = g.answer(&id);
+            let kim = h.room.members.iter().find(|m| m.id == "m2").unwrap();
+            if target == Owner {
+                let why = format!("{}.", crate::room::LEAD_ADMITS);
+                assert_eq!(answer, Some(Err(why)));
+                assert!(!kim.admitted, "an Owner waits for an Owner or the host");
+            } else {
+                assert!(matches!(answer, Some(Ok(Answer::Members(_)))), "{target:?}");
+                assert!(kim.admitted, "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_team_lead_is_never_shown_an_owner_link() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, people) = host_and(d.path(), Lead, Collaborator);
+        let relay = LinkingRelay {
+            people,
+            links: Default::default(),
+        };
+        // The host's own Owner and Collaborator links.
+        for role in [Owner, Collaborator] {
+            h.link(role, &relay.links).unwrap();
+        }
+        let mut seq = 0;
+        for ask in [OwnerAsk::Links, OwnerAsk::Link { role: Collaborator }] {
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut seq);
+            let Some(Ok(Answer::Links(shown))) = g.answer(&id) else {
+                panic!("{ask:?}: no links");
+            };
+            let roles: Vec<_> = shown.iter().map(|l| l.role).collect();
+            assert_eq!(roles, [Collaborator], "{ask:?}");
+        }
+        assert_eq!(h.room.links.len(), 2, "the Owner link is still the host's");
+    }
+
+    /// A host that admitted Sam as an Owner, and Sam's window, admitted.
     fn owner_pair(d: &Path) -> (HostRoom, GuestRoom) {
         use crate::room::RoomRole::{Collaborator, Owner};
         let (mut h, mut g) = pair(d);

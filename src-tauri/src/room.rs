@@ -1166,6 +1166,10 @@ pub const OWNERS_REVOKE: &str = "Only an Owner who has been let in can revoke a 
 pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
 /// Why the host turns down a Team lead's removal of an Owner.
 pub const LEAD_REMOVES: &str = "A Team lead can't remove an Owner";
+/// Why the host turns down a Team lead's Admit of someone invited as an Owner.
+pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Owner";
+/// Why the host turns down any other ask from anyone but an admitted Owner.
+pub const OWNERS_ASK: &str = "Only an Owner who has been let in can do that";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
@@ -2179,8 +2183,10 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if people {
                 OWNERS_ONLY
-            } else {
+            } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
+            } else {
+                OWNERS_ASK
             };
             (Vec::new(), Err(why.to_string()))
         } else {
@@ -2220,6 +2226,12 @@ impl HostRoom {
                 OwnerAsk::Admit { member: who } if self.room.returned.iter().any(|r| r == who) => {
                     (Vec::new(), Err(HOST_READMITS.into()))
                 }
+                // Letting in someone invited as an Owner is an Owner's to do.
+                OwnerAsk::Admit { member: who }
+                    if lead && self.member(who).is_some_and(|m| m.role == RoomRole::Owner) =>
+                {
+                    (Vec::new(), Err(LEAD_ADMITS.into()))
+                }
                 OwnerAsk::Admit { member: who } => {
                     let (frames, done) = self.admit(who, sous, members);
                     let done = done.map(|()| Answer::Members(self.room.members.clone()));
@@ -2253,14 +2265,15 @@ impl HostRoom {
                             if made {
                                 self.log_link(member, "create", &view.id, *role, "revoke the link");
                             }
-                            Answer::Links(self.link_views())
+                            Answer::Links(shown_to(lead, self.link_views()))
                         },
                     );
                     (Vec::new(), done)
                 }
                 OwnerAsk::Links => {
                     let links = members.links().expect("checked above");
-                    (Vec::new(), self.links(links).map(Answer::Links))
+                    let done = self.links(links);
+                    (Vec::new(), done.map(|l| Answer::Links(shown_to(lead, l))))
                 }
                 // A steer is a message to an agent: while those wait for the host's approval, it
                 // is refused rather than let skip the line, unless the agent it names would take
@@ -2565,6 +2578,7 @@ impl HostRoom {
 
     /// The host's secret links as it holds them, without asking the relay how many joined.
     fn link_views(&self) -> Vec<LinkView> {
+        // Each view carries its link's secret: see `shown_to` before answering a Team lead.
         self.room
             .links
             .iter()
@@ -2741,7 +2755,8 @@ impl HostRoom {
                 |r| matches!(r, RoomRole::Owner | RoomRole::Lead),
                 crate::library_room::OWNERS_EDIT,
             )?;
-            // A Team lead changes only what someone who isn't an Owner added over the room.
+            // A Team lead changes only what someone who isn't an Owner added over the room: not
+            // one then, and not one now. An adder who has left counts as what they were then.
             if self
                 .member(member)
                 .is_some_and(|m| m.role == RoomRole::Lead)
@@ -5735,6 +5750,15 @@ pub fn invite_link_on(
 }
 
 /// A display hint for the join page. Admission still uses the relay's stored role.
+/// The secret links a guest is answered with: a Team lead's `lead` answer leaves out Owner links,
+/// whose secret would make anyone who opens one an Owner.
+fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
+    if lead {
+        links.retain(|l| l.role != RoomRole::Owner);
+    }
+    links
+}
+
 pub fn invite_link_role(link: String, role: RoomRole) -> String {
     format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
