@@ -12,6 +12,10 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 3 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Yoke starts in the back, so reading the mentions on screen doesn't clear their marks mid-check.
+  await page.addInitScript(() => {
+    Document.prototype.hasFocus = () => false;
+  });
   await page.goto(`${process.env.YOKE_MOCK_URL}?people&mentioned&asks&prompts=30&relay=up&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.msg', { hasText: 'the launch date moved' }).first().waitFor();
