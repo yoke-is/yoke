@@ -49,6 +49,9 @@ class PublishTest(unittest.TestCase):
             publisher.git(repo, "config", "--local", "core.hooksPath", str(hooks))
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
+        # Throwaway commits must not depend on the person's own signing setup (a gpg waiting on a passphrase).
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "tag.gpgsign", "false")
         self.git("remote", "add", "origin", str(self.remote))
         self.first = self.commit("first")
         self.write_images(self.first)
