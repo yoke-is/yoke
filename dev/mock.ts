@@ -683,11 +683,12 @@ const seed: Project[] = [
 ];
 // `?tasknews`: the host is Accountable for yoke-7k2.7, which waits on them (needs-you, with an
 // Unblock comment) and so is blocked, and the Inbox has that news. The task really is blocked, so
-// a read of the tasks keeps the news (`pruneTaskNews`). Seeded once, so marking it seen holds.
+// a read of the tasks keeps the news (`pruneTaskNews`). Seeded once, so marking it seen holds. The
+// news is the Yoke project's (01SEEDLOCAL), which holds the sample tasks; with `hooli` it has none.
 if (params.has("tasknews")) {
   accountable.set("yoke-7k2.7", "Me");
   if (localStorage.getItem("yoke.inbox.tasks") === null) {
-    localStorage.setItem("yoke.inbox.tasks", JSON.stringify([{ project: seed[0].id, id: "yoke-7k2.7", title: "Mock data for the board", to: "blocked", why: "accountable", at: Date.now() - 5 * 60_000 }]));
+    localStorage.setItem("yoke.inbox.tasks", JSON.stringify([{ project: "01SEEDLOCAL", id: "yoke-7k2.7", title: "Mock data for the board", to: "blocked", why: "accountable", at: Date.now() - 5 * 60_000 }]));
   }
 }
 // `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its

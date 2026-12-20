@@ -11,7 +11,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const row = page.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ hasText: 'Mock data for the board' });
+  // The news row: without the news the same task still shows, as a plain needs-you row.
+  const row = page.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ hasText: "Mock data for the board. You're Accountable for it." });
   for (const pass of ['first load', 'reload']) {
     if (pass === 'first load') await page.goto(`${process.env.YOKE_MOCK_URL}?tasknews&signedin=1&silent=1&update=none`);
     else await page.reload();
