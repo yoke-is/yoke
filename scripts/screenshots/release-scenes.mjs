@@ -49,7 +49,7 @@ const unread = (page) => page.evaluate(async () => {
   render();
 });
 
-/** Gives the host a name. The mock calls them "Me". */
+/** Gives the host a name. Signed out, the mock calls them "Me". */
 const hostNamed = (page, name) => page.evaluate((n) => {
   const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
   ipc.invoke = async (cmd, ...rest) => (cmd === 'host_name' ? n : mock(cmd, ...rest));

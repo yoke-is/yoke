@@ -111,7 +111,8 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
-//   people              the People page as a host sees it, with two guests in the first room
+//   people              the People page as a host sees it, with two guests in the first room; the first
+//                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
@@ -145,7 +146,7 @@
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
-//   signedin            starts signed in
+//   signedin            starts signed in; host_name is then the signed-in name (Ana Lee), not "Me"
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
@@ -2182,7 +2183,8 @@ mockIPC(async (cmd, args) => {
     case "bead_blocked_comments":
       return Object.fromEntries(((args as { beads?: string[] }).beads ?? []).map((id) => [id, comments.get(id) ?? []]));
     case "host_name":
-      return "Me";
+      // As the app's host_author(): the signed-in name, else the Mac account's ("Me" here).
+      return person?.name || "Me";
     case "session_launch": {
       // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
       const { project, name } = args as { project: string; name: string };
