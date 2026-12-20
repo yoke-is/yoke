@@ -205,7 +205,8 @@ const LIBRARY: &str =
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
-  work faster, safer or clearer. The cook searches first (bd search), then files
+  work faster, safer or clearer. The cook searches first, by title (bd search TEXT)
+  and by description (bd list --desc-contains TEXT), then files
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
@@ -1296,6 +1297,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_settles_every_message_that_asked_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // Two needs-answer messages carried one choice; resolving only the first left the other
+        // still waiting, and the person answered the same choice again.
+        assert!(t.contains(
+            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
+        ));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
@@ -1789,7 +1800,11 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     #[test]
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
-        assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        // bd search reads titles only: a match in a description needs bd list --desc-contains.
+        assert!(t.contains(
+            "Search first, by title (bd search TEXT) and by description (bd list --desc-contains TEXT), and comment on a matching open bead"
+        ));
     }
 
     #[test]
@@ -1927,6 +1942,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         assert!(on.contains("- Keep improving is on for this project."));
         assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("by title (bd search TEXT) and by description (bd list --desc-contains TEXT), then files"),
+            "bd search reads titles only"
+        );
         assert!(
             on.contains("(except the improver's)"),
             "its own work can't feed itself"
@@ -2107,6 +2129,12 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         pull_busy_for(ready, taken, broken, ticket_fails, if busy { 3 } else { 0 })
     }
 
+    /// How long the stand-in's hung sync sleeps: a duration of this test process's own, so a
+    /// check for its sleep can't find one that another checkout's run of the test left.
+    fn hang() -> String {
+        format!("37.{}", std::process::id())
+    }
+
     /// `pull`, on a Mac whose CPU reads 95% busy for its first `busy_checks` room checks and
     /// 10% after. The checks are `YOKE_ROOM_WAIT_S=0` apart.
     fn pull_busy_for(
@@ -2123,13 +2151,14 @@ for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 'where ') return 1;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
-            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
+            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
+            hang = hang()
         );
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
@@ -2210,6 +2239,21 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
 
     #[test]
     fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+        // Another checkout running this test at the same moment has its own stand-in sleep. It is
+        // ended when the test ends, passed or not.
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _theirs = Ended(
+            std::process::Command::new("sleep")
+                .arg("37")
+                .spawn()
+                .unwrap(),
+        );
         let start = std::time::Instant::now();
         let (code, out) = pull(READY, "", "slow", false, false);
         assert_eq!(code, 0, "{out}");
@@ -2224,7 +2268,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
         std::thread::sleep(std::time::Duration::from_secs(3));
         let left = std::process::Command::new("pgrep")
-            .args(["-f", "^sleep 37$"])
+            .args(["-f", &format!("^sleep {}$", hang().replace('.', "\\."))])
             .output()
             .unwrap();
         assert!(
@@ -2782,6 +2826,57 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    /// Every ticket carries the preamble and the model reads all of it, so its size is a
+    /// budget: a long command or list belongs in a file Yoke writes, named in one short line.
+    /// A first draft of #1889 put a 50 KB command here. Raise a budget only after measuring
+    /// what the new text adds (`wc -c`) and finding it can't be a file. The person's own
+    /// guidelines and Library items are their data, sized as they choose, so the loaded case
+    /// carries one of each: enough to put every section's own text in.
+    #[test]
+    fn the_preamble_stays_within_its_size_budget() {
+        const PLAIN: usize = 32 * 1024;
+        const LOADED: usize = 38 * 1024;
+        let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
+        let mut s = scope("P");
+        let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        s.improving = true;
+        s.peers = vec![
+            Peer {
+                name: "Site".into(),
+                kitchen: "site".into(),
+                folder: "/p/site".into(),
+            },
+            Peer {
+                name: "Docs".into(),
+                kitchen: "docs".into(),
+                folder: "/p/docs".into(),
+            },
+        ];
+        s.plow = Some(PlowAgents {
+            command: "plow".into(),
+            agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
+        });
+        s.share = Some(Share {
+            percent: 40,
+            total: 10,
+            lent: 10,
+        });
+        s.jobs = jobs_brief(&marketing(true), "ash");
+        assert!(s.jobs.is_some(), "the lead's jobs section is on");
+        s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
+        s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        let fix = "Put long text in a file Yoke writes and name the file instead.";
+        assert!(
+            plain <= PLAIN,
+            "the host preamble is {plain} bytes, over {PLAIN}. {fix}"
+        );
+        assert!(
+            loaded <= LOADED,
+            "with every section on the preamble is {loaded} bytes, over {LOADED}. {fix}"
+        );
     }
 
     fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {
