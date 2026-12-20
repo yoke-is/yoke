@@ -1267,7 +1267,7 @@ pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick anothe
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
 pub const OFFERS_WAITING_FULL: &str =
-    "20 of your agents already wait for the host's Approve; offer more once the host answers";
+    "Your agents already waiting for the host's Approve are as many as can wait; offer more once the host answers";
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
@@ -2834,9 +2834,9 @@ impl HostRoom {
     }
 
     /// Whether everything is running: not while the host pressed Stop. A room with no folder
-    /// above it (none is saved that way) has no stop file to read, so it counts as running.
+    /// above it has no stop file to read, so it counts as stopped.
     fn running(&self) -> bool {
-        self.rooms_parent().is_none_or(|dir| {
+        self.rooms_parent().is_some_and(|dir| {
             matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         })
     }

@@ -9,7 +9,7 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&heldoffer&relay=up&silent=1&update=none`);
-  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
   await page.locator('button.bar-act[aria-label="Invite people"]').click();
   const held = page.locator('.room-held', { hasText: 'scout' });
