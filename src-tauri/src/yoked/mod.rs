@@ -330,7 +330,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     match quarantine::approve(adapter.name(), &shared.path) {
         Ok(quarantine::Approved::Cleared(file)) => {
             let _ = shared.lock().record(
-                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file}),
+                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
             );
         }
         Ok(quarantine::Approved::Clean) => {}

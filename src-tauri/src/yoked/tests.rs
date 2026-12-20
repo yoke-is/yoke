@@ -1135,8 +1135,8 @@ fn a_quarantined_runtime_gatekeeper_wouldnt_vouch_for_isnt_started_and_keeps_its
     assert_eq!(
         r["error"],
         format!(
-            "macOS has quarantined {}, and it isn't a notarized Developer ID program, so it \
-             can't start until someone approves it at this Mac.",
+            "macOS has quarantined {}, and it isn't OpenAI's notarized program, so it can't \
+             start until someone approves it at this Mac.",
             real.display()
         )
     );

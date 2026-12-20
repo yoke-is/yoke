@@ -1,9 +1,10 @@
 //! macOS marks a program that Homebrew's cask upgrade (or a browser) downloaded with
 //! `com.apple.quarantine`, and its first launch then waits on a Gatekeeper prompt. On a worker
-//! Mac nobody is there to answer it, so an agent's start hangs. Before the node first runs a
-//! runtime's program, it clears that mark, but only from a program Gatekeeper would let run
-//! anyway: one signed with a Developer ID certificate and notarized by Apple. Any other
-//! quarantined program is refused with a reason, and keeps its mark.
+//! Mac nobody is there to answer it, so an agent's start hangs. Each time before the node runs a
+//! runtime's program, it clears that mark, but only from the runtime's own publisher's program:
+//! signed with that publisher's Developer ID certificate and notarized by Apple. Any other
+//! quarantined program is refused with a reason, and keeps its mark. A mark the node can't read
+//! is left to Gatekeeper, as before.
 
 use crate::exec::{self, Spec};
 use std::fs;
@@ -12,9 +13,22 @@ use std::time::Duration;
 
 const ATTR: &str = "com.apple.quarantine";
 
-/// A Developer ID Application certificate (Apple's OID for it) and Apple's notarization. The
-/// leading `=` makes `codesign -R` read it as the requirement itself, not a file holding one.
-const REQUIREMENT: &str = "=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized";
+/// Each runtime's publisher: its name, and the Team ID of its Developer ID certificate (read from
+/// the signed programs with `codesign -dv`).
+const PUBLISHERS: &[(&str, &str, &str)] = &[
+    ("claude", "Anthropic", "Q6L2SF6YDW"),
+    ("codex", "OpenAI", "2DC432GLL2"),
+];
+
+/// A Developer ID Application certificate (Apple's OID for it) of `team`, and Apple's
+/// notarization. The leading `=` makes `codesign -R` read it as the requirement itself, not a
+/// file holding one.
+fn requirement(team: &str) -> String {
+    format!(
+        "=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+         and certificate leaf[subject.OU] = \"{team}\" and notarized"
+    )
+}
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -26,11 +40,11 @@ pub enum Approved {
     Cleared(PathBuf),
 }
 
-/// Clears the quarantine mark from `program`, found on `path`, when it is a notarized Developer
-/// ID program; refuses a quarantined one that isn't.
-pub fn approve(program: &str, path: &str) -> Result<Approved, String> {
+/// Clears the quarantine mark from `runtime`'s program, found on `path`, when its own publisher
+/// signed and Apple notarized it; refuses a quarantined one that isn't.
+pub fn approve(runtime: &str, path: &str) -> Result<Approved, String> {
     approve_with(
-        program,
+        runtime,
         path,
         Path::new("/usr/bin/xattr"),
         Path::new("/usr/bin/codesign"),
@@ -38,7 +52,7 @@ pub fn approve(program: &str, path: &str) -> Result<Approved, String> {
 }
 
 fn approve_with(
-    program: &str,
+    runtime: &str,
     path: &str,
     xattr: &Path,
     codesign: &Path,
@@ -46,7 +60,7 @@ fn approve_with(
     let Some(found) = path
         .split(':')
         .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(program))
+        .map(|d| Path::new(d).join(runtime))
         .find(|p| p.is_file())
     else {
         // The runtime's own check says it isn't installed.
@@ -70,16 +84,35 @@ fn approve_with(
     if !marked {
         return Ok(Approved::Clean);
     }
-    let vouched = run(
-        codesign,
-        &["--verify", "--strict", "-R", REQUIREMENT, &file],
-    )
-    .is_ok_and(|o| o.success());
-    if !vouched {
+    let waits = "so it can't start until someone approves it at this Mac";
+    let Some(&(_, publisher, team)) = PUBLISHERS.iter().find(|(r, _, _)| *r == runtime) else {
         return Err(format!(
-            "macOS has quarantined {file}, and it isn't a notarized Developer ID program, so it \
-             can't start until someone approves it at this Mac."
+            "macOS has quarantined {file}, and Yoke doesn't know who publishes {runtime}, {waits}."
         ));
+    };
+    let req = requirement(team);
+    match run(codesign, &["--verify", "--strict", "-R", &req, &file]) {
+        Ok(o) if o.success() => {}
+        // codesign's answers for code that isn't validly signed (1) or doesn't meet the
+        // requirement (3); 2 is a usage error, so the check itself didn't run.
+        Ok(o) if matches!(o.code, Some(1) | Some(3)) => {
+            return Err(format!(
+                "macOS has quarantined {file}, and it isn't {publisher}'s notarized program, \
+                 {waits}."
+            ))
+        }
+        Ok(o) => {
+            return Err(format!(
+            "macOS has quarantined {file}, and its signature couldn't be checked ({}), {waits}.",
+            o.stderr.trim()
+        ))
+        }
+        Err(e) => {
+            return Err(format!(
+                "macOS has quarantined {file}, and its signature couldn't be checked ({e}), \
+                 {waits}."
+            ))
+        }
     }
     match run(xattr, &["-d", ATTR, &file]) {
         Ok(o) if o.success() => Ok(Approved::Cleared(real)),
@@ -117,14 +150,14 @@ mod tests {
         fs::read_to_string(dir.join(format!("{name}.log"))).unwrap_or_default()
     }
 
-    /// A bin folder holding `codex` as a link to the real file elsewhere, as a cask installs it.
-    fn installed(dir: &Path) -> (String, PathBuf) {
-        let real = dir.join("Caskroom/codex");
+    /// A bin folder holding `name` as a link to the real file elsewhere, as a cask installs it.
+    fn installed(dir: &Path, name: &str) -> (String, PathBuf) {
+        let real = dir.join("Caskroom").join(name);
         fs::create_dir_all(real.parent().unwrap()).unwrap();
         fs::write(&real, "#!/bin/sh\n").unwrap();
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        std::os::unix::fs::symlink(&real, bin.join("codex")).unwrap();
+        std::os::unix::fs::symlink(&real, bin.join(name)).unwrap();
         (
             format!("/nowhere:{}", bin.display()),
             fs::canonicalize(real).unwrap(),
@@ -132,9 +165,9 @@ mod tests {
     }
 
     #[test]
-    fn a_quarantined_notarized_program_has_its_mark_cleared_on_the_real_file() {
+    fn a_quarantined_codex_openai_signed_has_its_mark_cleared_on_the_real_file() {
         let d = tempfile::tempdir().unwrap();
-        let (path, real) = installed(d.path());
+        let (path, real) = installed(d.path(), "codex");
         let xattr = tool(d.path(), "xattr", "exit 0");
         let codesign = tool(d.path(), "codesign", "exit 0");
         let got = approve_with("codex", &path, &xattr, &codesign).unwrap();
@@ -148,15 +181,30 @@ mod tests {
             asked(d.path(), "codesign"),
             format!(
                 "--verify --strict -R =anchor apple generic and certificate \
-                 leaf[field.1.2.840.113635.100.6.1.13] exists and notarized {r}\n"
+                 leaf[field.1.2.840.113635.100.6.1.13] exists and certificate \
+                 leaf[subject.OU] = \"2DC432GLL2\" and notarized {r}\n"
             )
+        );
+    }
+
+    #[test]
+    fn claude_is_held_to_anthropics_team() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, _) = installed(d.path(), "claude");
+        let xattr = tool(d.path(), "xattr", "exit 0");
+        let codesign = tool(d.path(), "codesign", "exit 0");
+        approve_with("claude", &path, &xattr, &codesign).unwrap();
+        assert!(
+            asked(d.path(), "codesign").contains("leaf[subject.OU] = \"Q6L2SF6YDW\""),
+            "{}",
+            asked(d.path(), "codesign")
         );
     }
 
     #[test]
     fn a_program_without_the_mark_is_left_alone() {
         let d = tempfile::tempdir().unwrap();
-        let (path, _) = installed(d.path());
+        let (path, _) = installed(d.path(), "codex");
         let xattr = tool(d.path(), "xattr", "exit 1");
         let codesign = tool(d.path(), "codesign", "exit 0");
         assert_eq!(
@@ -168,21 +216,81 @@ mod tests {
     }
 
     #[test]
-    fn a_quarantined_program_gatekeeper_wouldnt_vouch_for_keeps_its_mark_and_is_refused() {
+    fn a_quarantined_program_another_publisher_signed_keeps_its_mark_and_is_refused() {
         let d = tempfile::tempdir().unwrap();
-        let (path, real) = installed(d.path());
+        let (path, real) = installed(d.path(), "codex");
         let xattr = tool(d.path(), "xattr", "exit 0");
         let codesign = tool(d.path(), "codesign", "exit 3");
         let e = approve_with("codex", &path, &xattr, &codesign).unwrap_err();
         assert_eq!(
             e,
             format!(
-                "macOS has quarantined {}, and it isn't a notarized Developer ID program, so it \
-                 can't start until someone approves it at this Mac.",
+                "macOS has quarantined {}, and it isn't OpenAI's notarized program, so it can't \
+                 start until someone approves it at this Mac.",
                 real.display()
             )
         );
         assert!(!asked(d.path(), "xattr").contains("-d"));
+    }
+
+    #[test]
+    fn a_signature_that_couldnt_be_checked_says_so_and_keeps_the_mark() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, real) = installed(d.path(), "codex");
+        let xattr = tool(d.path(), "xattr", "exit 0");
+        let codesign = tool(
+            d.path(),
+            "codesign",
+            "echo 'network unreachable' >&2; exit 2",
+        );
+        let e = approve_with("codex", &path, &xattr, &codesign).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "macOS has quarantined {}, and its signature couldn't be checked (network \
+                 unreachable), so it can't start until someone approves it at this Mac.",
+                real.display()
+            )
+        );
+        assert!(!asked(d.path(), "xattr").contains("-d"));
+    }
+
+    #[test]
+    fn a_runtime_without_a_known_publisher_is_refused_unchecked() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, real) = installed(d.path(), "gemini");
+        let xattr = tool(d.path(), "xattr", "exit 0");
+        let codesign = tool(d.path(), "codesign", "exit 0");
+        let e = approve_with("gemini", &path, &xattr, &codesign).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "macOS has quarantined {}, and Yoke doesn't know who publishes gemini, so it \
+                 can't start until someone approves it at this Mac.",
+                real.display()
+            )
+        );
+        assert_eq!(asked(d.path(), "codesign"), "");
+    }
+
+    #[test]
+    fn a_mark_that_wont_clear_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, real) = installed(d.path(), "codex");
+        let xattr = tool(
+            d.path(),
+            "xattr",
+            "[ \"$1\" = -d ] && { echo 'Operation not permitted' >&2; exit 1; }; exit 0",
+        );
+        let codesign = tool(d.path(), "codesign", "exit 0");
+        let e = approve_with("codex", &path, &xattr, &codesign).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "couldn't clear macOS's quarantine from {}: Operation not permitted",
+                real.display()
+            )
+        );
     }
 
     #[test]
@@ -202,7 +310,13 @@ mod tests {
     #[test]
     fn with_macos_codesign_the_requirement_parses_and_a_system_program_fails_it() {
         let out = std::process::Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "-R", REQUIREMENT, "/bin/ls"])
+            .args([
+                "--verify",
+                "--strict",
+                "-R",
+                &requirement("2DC432GLL2"),
+                "/bin/ls",
+            ])
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
@@ -211,7 +325,7 @@ mod tests {
     }
 
     /// macOS's own tools: an ad-hoc signed copy of a system program, marked as quarantined, is
-    /// not a notarized Developer ID program, so its mark stays.
+    /// not OpenAI's notarized program, so its mark stays.
     #[test]
     fn with_macos_tools_a_quarantined_ad_hoc_program_keeps_its_mark() {
         let d = tempfile::tempdir().unwrap();
@@ -231,7 +345,7 @@ mod tests {
             "/usr/bin/xattr"
         ));
         let e = approve("codex", d.path().to_str().unwrap()).unwrap_err();
-        assert!(e.starts_with("macOS has quarantined "), "{e}");
+        assert!(e.ends_with("it isn't OpenAI's notarized program, so it can't start until someone approves it at this Mac."), "{e}");
         assert!(sh(&["-p", ATTR, f], "/usr/bin/xattr"), "the mark stays");
     }
 }
