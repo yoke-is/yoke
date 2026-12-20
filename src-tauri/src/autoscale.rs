@@ -274,9 +274,10 @@ fn researcher_ready(a: &AgentState) -> bool {
         && a.paused.is_none()
 }
 
-/// The researcher number in a name such as `researcher2`, for retiring the newest first.
+/// The researcher number in a name such as `researcher-2`, for retiring the newest first.
 fn researcher_number(name: &str) -> usize {
     name.strip_prefix(RESEARCHER)
+        .and_then(|n| n.strip_prefix('-'))
         .and_then(|n| n.parse().ok())
         .unwrap_or(usize::MAX)
 }
@@ -337,7 +338,7 @@ fn researcher_change(state: &State, h: &Host, p: &Pool, now: i64) -> Option<Chan
         return None;
     }
     let name = (1..=1000)
-        .map(|n| format!("{RESEARCHER}{n}"))
+        .map(|n| format!("{RESEARCHER}-{n}"))
         .find(|n| !p.reserved.contains(n))?;
     Some(Change {
         researcher: true,
@@ -2738,14 +2739,14 @@ mod tests {
         assert!(first.hire && first.researcher && !first.reviewer && !first.work);
         assert_eq!(
             (first.name.as_str(), first.backend.as_str()),
-            ("researcher1", "codex")
+            ("researcher-1", "codex")
         );
         hired(
             &mut state,
             &mut h,
             &first,
             41,
-            researcher("researcher1", "codex"),
+            researcher("researcher-1", "codex"),
         );
         assert!(researchers(&mut state, &h, COOLDOWN).is_none());
 
@@ -2754,27 +2755,27 @@ mod tests {
         h.pools[0].agents[1].active = Some("question".into());
         let second = researchers(&mut state, &h, COOLDOWN).unwrap();
         assert!(second.hire && second.researcher);
-        assert_eq!(second.name, "researcher2");
-        let mut starting = researcher("researcher2", "codex");
+        assert_eq!(second.name, "researcher-2");
+        let mut starting = researcher("researcher-2", "codex");
         starting.state = "starting".into();
         hired(&mut state, &mut h, &second, 42, starting);
         assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
 
         // Both idle -> back to 1 once the quiet period passes: the newest goes.
-        h.pools[0].agents[1] = researcher("researcher1", "codex");
-        h.pools[0].agents[2] = researcher("researcher2", "codex");
+        h.pools[0].agents[1] = researcher("researcher-1", "codex");
+        h.pools[0].agents[2] = researcher("researcher-2", "codex");
         assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
         assert!(researchers(&mut state, &h, 2 * COOLDOWN + IDLE - 1).is_none());
         // A kept researcher stays, and the other idle one goes instead.
-        state.kept.insert("p:researcher2".into());
+        state.kept.insert("p:researcher-2".into());
         let other = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
-        assert_eq!((other.name.as_str(), other.hire), ("researcher1", false));
+        assert_eq!((other.name.as_str(), other.hire), ("researcher-1", false));
         state.kept.clear();
         let retire = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
         assert!(!retire.hire && !retire.work && retire.researcher && !retire.reviewer);
-        assert_eq!(retire.name, "researcher2");
+        assert_eq!(retire.name, "researcher-2");
         h.pools[0].agents.pop();
-        h.pools[0].reserved.remove("researcher2");
+        h.pools[0].reserved.remove("researcher-2");
         h.count -= 1;
         assert!(researchers(&mut state, &h, 3 * COOLDOWN + IDLE).is_none());
 
@@ -2788,7 +2789,7 @@ mod tests {
         h.idle = room.1;
         assert_eq!(
             researchers(&mut state, &h, 4 * COOLDOWN).unwrap().name,
-            "researcher2"
+            "researcher-2"
         );
     }
 
@@ -2823,10 +2824,10 @@ mod tests {
         let calls = w.0.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].hire && calls[0].researcher);
-        assert_eq!(calls[0].name, "researcher1");
+        assert_eq!(calls[0].name, "researcher-1");
         let s = r.state().unwrap();
         assert!(!s.enabled);
-        assert_eq!(s.note, "Added researcher1 (codex)");
+        assert_eq!(s.note, "Added researcher-1 (codex)");
     }
 
     #[test]
@@ -2843,7 +2844,7 @@ mod tests {
             &mut h,
             &first,
             41,
-            researcher("researcher1", "codex"),
+            researcher("researcher-1", "codex"),
         );
         // Three ready tasks and an idle researcher Yoke added: a build agent is added for them.
         let build = pick(&mut state, &[h.clone_for_test()], COOLDOWN).unwrap();
@@ -2868,7 +2869,7 @@ mod tests {
         h.pools[0].project = p.clone();
         let c = Change {
             researcher: true,
-            ..hire_change(&h.pools[0], &h, "researcher1".into(), false, 1000)
+            ..hire_change(&h.pools[0], &h, "researcher-1".into(), false, 1000)
         };
         let r = Runner::new(rig.bridge.store().dir());
         let live = Live {
@@ -2897,7 +2898,7 @@ mod tests {
         // A researcher role someone wrote on that Mac stays as they wrote it.
         std::fs::write(&role, "Mine.\n").unwrap();
         let again = Change {
-            name: "researcher2".into(),
+            name: "researcher-2".into(),
             at: 2000,
             ..c
         };

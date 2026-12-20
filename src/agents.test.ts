@@ -229,12 +229,12 @@ describe("staffing and idle-retirement integration", () => {
   });
   it("leaves warm researchers to staffing while staffing is off", async () => {
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "autoscale_state") return { enabled: false, managed: [{ change: { project: "p", name: "Atlas" } }, { change: { project: "p", name: "researcher1", researcher: true } }] };
+      if (cmd === "autoscale_state") return { enabled: false, managed: [{ change: { project: "p", name: "Atlas" } }, { change: { project: "p", name: "researcher-1", researcher: true } }] };
       if (cmd === "kitchen_status") return { kitchen_id: "k", agents: [] };
       return null;
     });
     const { autoRetire, sweepIdle } = await import("./agents");
     await sweepIdle(0);
-    expect([...(autoRetire.staffed ?? [])]).toEqual(["p:researcher1"]);
+    expect([...(autoRetire.staffed ?? [])]).toEqual(["p:researcher-1"]);
   });
 });
