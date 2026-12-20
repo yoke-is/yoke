@@ -72,6 +72,9 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   found = [...found, ...gone.filter((x) => !closed.includes(x))];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
+  // A miss counts only toward the next read of a prompt still shown, in any project.
+  const shown = new Set([...prompts.open.values()].flat().map((x) => x.id));
+  for (const id of [...prompts.missed]) if (!shown.has(id)) prompts.missed.delete(id);
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
@@ -80,7 +83,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   }
 }
 
-const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).join(" ");
+/** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */
+const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).sort().join(" ");
 
 /** The prompts that wait on the person: every one on the project's screens but optional offers. */
 export function realPrompts(id: string): AgentPrompt[] {

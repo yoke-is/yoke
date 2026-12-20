@@ -299,7 +299,8 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // Any "No" option makes it a refusable request, whatever else it offers.
     let optional = labels.iter().any(|l| DISMISSALS.contains(&l.as_str()))
         && !labels.iter().any(|l| {
-            l == "no" || l.starts_with("no,") || l.starts_with("no ") || l.starts_with("no(")
+            l.strip_prefix("no")
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphabetic()))
         });
     // An offer is only its own box; with no box on screen, only its question line.
     let from = match top {
@@ -564,10 +565,18 @@ Proceed with the deploy?
 
     #[test]
     fn a_request_with_a_no_is_never_optional_even_with_a_not_now() {
+        // "Not now" itself isn't a refusal, nor a word that only starts with "no".
+        let s = format!(
+            "{}\n Teach auto mode?\n ❯ 1. Yes\n   2. Nothing more\n   3. Not now",
+            "─".repeat(40)
+        );
+        assert!(prompt(&lines(&s)).unwrap().optional);
         for no in [
             "No",
             "No, and tell Claude what to do differently (esc)",
             "No (esc)",
+            "No.",
+            "No: skip it",
         ] {
             let s = format!(
                 "{}\n Run the deploy?\n ❯ 1. Yes\n   2. Not now\n   3. {no}",

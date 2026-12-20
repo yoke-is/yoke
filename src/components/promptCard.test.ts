@@ -143,6 +143,36 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.note.has("p")).toBe(false);
   });
 
+  it("keeps a closing note when the prompt left standing comes back in another place", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const other = { ...ask, id: "pother", agent: "ops" };
+    const third = { ...ask, id: "pthird", agent: "app" };
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask, other, third] : null));
+    await readPrompts(p as never, busySous as never);
+    // ask is missed once, then twice: it closes with its note.
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [other, third] : null));
+    await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.get("p")).toContain("question closed without an answer from here");
+    // other is missed once and kept: the set is unchanged, so the note stays.
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [third] : null));
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")?.map((x) => x.id).sort()).toEqual(["pother", "pthird"]);
+    expect(prompts.note.get("p")).toContain("question closed without an answer from here");
+  });
+
+  it("forgets a miss once the prompt is answered from here", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
+    await readPrompts(p as never, busySous as never);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : "pressed"));
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.missed.has(ask.id)).toBe(true);
+    await answerPrompt(p as never, ask, 1);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.missed.size).toBe(0);
+  });
+
   it("leaves no closing note for a prompt answered from here", async () => {
     const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
