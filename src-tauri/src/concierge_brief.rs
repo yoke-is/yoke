@@ -101,7 +101,12 @@ pub(crate) fn brief(
                 Some(old) => briefed.insert(project.id.clone(), old),
                 None => briefed.remove(&project.id),
             };
-            write_json(&path, &briefed)?;
+            if let Err(undo) = write_json(&path, &briefed) {
+                crate::applog::write(&format!(
+                    "Concierge brief for {} wasn't sent and stays marked sent: {undo}",
+                    project.name
+                ));
+            }
             Err(e)
         }
     }
