@@ -8,33 +8,40 @@
 set -uo pipefail
 command -v jq >/dev/null || { echo "no-piped-commit: jq not found, so commits are not checked" >&2; exit 0; }
 cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
-case $cmd in *pipefail* | *PIPESTATUS*) exit 0 ;; esac
 
-# Heredoc bodies out, then quoted text, then one list per line: `;` and newlines run the next
-# command whatever the last one's status.
+# Heredoc bodies out (not a <<< here-string), then quoted text across lines, then backslash
+# line continuations joined. What is left is the shell's own words.
 text=$(awk '
   end != "" { t = $0; sub(/^\t+/, "", t); if (t == end) end = ""; next }
-  { print; if (match($0, /<<-?[ \t]*["\047]?[A-Za-z_][A-Za-z0-9_]*/)) { end = substr($0, RSTART, RLENGTH); sub(/^<<-?[ \t]*["\047]?/, "", end) } }
-' <<<"$cmd" | sed -e "s/'[^']*'//g" -e 's/"[^"]*"//g' | tr ';' '\n')
+  { print; if (match($0, /(^|[^<])<<-?[ \t]*["\047]?[A-Za-z_][A-Za-z0-9_]*/)) { end = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[ \t]*["\047]?/, "", end) } }
+' <<<"$cmd" | perl -0pe "s/'[^']*'//g; s/\"[^\"]*\"//g; s/\\\\\n//g")
+status_kept='set[[:space:]]+-[a-z]*o[[:space:]]+pipefail|PIPESTATUS'
+[[ $text =~ $status_kept ]] && exit 0
 
 AND=$'\x02' OR=$'\x01'
-git_word='(^|[[:space:](])git[[:space:]]' verb='[[:space:]](commit|push)([[:space:]]|$)'
+# git's first word that isn't an option (-C DIR and -c K=V take one) is commit or push.
+verb='(^|[[:space:](])git([[:space:]]+-[Cc][[:space:]]+[^[:space:]]+|[[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)([[:space:]]|$)'
+armed= carry=
+# One list per line or `;`, each starting unarmed, unless the line before ended in && (the list
+# goes on) or | (the pipeline goes on, so this line's first command is piped).
 while IFS= read -r list; do
+  case $carry in '&&') ;; '|') armed= list="|$list" ;; *) armed= ;; esac
+  trimmed=${list%"${list##*[![:space:]]}"}
+  case $trimmed in *'&&') carry='&&' ;; *'||') carry= ;; *'|') carry='|' ;; *) carry= ;; esac
   list=${list//'||'/$OR}
   list=${list//'&&'/$AND}
-  armed=
   while [ -n "$list" ]; do
     seg=${list%%[$AND$OR]*}
     rest=${list:${#seg}}
     op=${rest:0:1}
     list=${rest:1}
-    if [ -n "$armed" ] && [[ $seg =~ $git_word ]] && [[ $seg =~ $verb ]]; then
-      printf '%s\n' "Refused: a git ${BASH_REMATCH[1]} chained with && onto a pipeline runs on the last command's status" \
+    if [ -n "$armed" ] && [[ $seg =~ $verb ]]; then
+      printf '%s\n' "Refused: a git ${BASH_REMATCH[3]} chained with && onto a pipeline runs on the last command's status" \
         "(tail, grep), not the check's, so it goes in after the check failed. Run the check unpiped, add" \
         "set -o pipefail, or commit in a separate step after reading the result." >&2
       exit 2
     fi
     if [ "$op" = "$AND" ] && [[ $seg == *'|'* ]]; then armed=1; fi
   done
-done <<<"$text"
+done <<<"$(tr ';' '\n' <<<"$text")"
 exit 0

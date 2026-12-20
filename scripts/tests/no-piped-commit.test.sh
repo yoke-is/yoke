@@ -48,5 +48,25 @@ git commit -qm x"
 expect block "npm test | tail -3; npm run build | tail -1 && git commit -qm x"
 expect allow "npm test | tail -2 && echo ok; git commit -qm x"
 
+# Lines a shell joins: a trailing && or |, or a backslash.
+expect block "npm test | tail -3 &&
+  git commit -qm x"
+expect block "npm test | tail -3 \\
+  && git commit -qm x"
+expect block "npm test |
+  tail -3 && git commit -qm x"
+expect allow "npm test &&
+  git commit -qm x"
+# A quoted message over several lines, and a here-string, hide nothing and add nothing.
+expect allow "git commit -qm \"first line
+a | b\" && git push"
+expect block "cat <<<\"x\"
+npm test | tail -3 && git commit -qm x"
+# Saying pipefail in a message doesn't set it; git's verb is its first word, not stash push.
+expect block "npm test | tail && git commit -m \"handle pipefail\""
+expect allow "set -eo pipefail; npm test | tail && git commit -qm x"
+expect allow "git diff | head && git stash push -m wip"
+expect block "npm test | tail -1 && git -C src-tauri -c user.name=x commit -qm y"
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"
