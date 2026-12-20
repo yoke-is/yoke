@@ -3091,7 +3091,7 @@ mockIPC(async (cmd, args) => {
     case "bd_mirror_now":
       return mockCopy && a.id === "01SEEDLOCAL" ? { ...mockCopy } : null;
     case "bd_mirror_seen":
-      if (mockCopy) mockCopy.put_back = [];
+      if (mockCopy) mockCopy.put_back = mockCopy.put_back.filter((id) => !(a.ids as unknown as string[]).includes(id));
       return { ...mockCopy };
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));

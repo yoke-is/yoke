@@ -649,6 +649,20 @@ pub struct Mirrored {
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
 pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, String> {
+    mirror_while(bd, server, since, &|| true)
+}
+
+/// Why a [`mirror_while`] ended early.
+pub const STOPPED: &str = "Everything was stopped before bd was brought up to date.";
+
+/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, and before
+/// bd's memories and import are written.
+pub fn mirror_while(
+    bd: &Bd,
+    server: &dyn Server,
+    since: u64,
+    go_on: &dyn Fn() -> bool,
+) -> Result<Mirrored, String> {
     bd.lock()?;
     let mut done = Mirrored {
         seq: since,
@@ -704,6 +718,9 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
     for row in sent {
+        if !go_on() {
+            return Err(STOPPED.into());
+        }
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
         if let Some(status) = task.fields.get("status").and_then(Value::as_str) {
@@ -757,6 +774,9 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     }
     done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
 
+    if !go_on() {
+        return Err(STOPPED.into());
+    }
     let sent = server.ask("GET", "/memories", None)?;
     let sent = sent["memories"]
         .as_array()

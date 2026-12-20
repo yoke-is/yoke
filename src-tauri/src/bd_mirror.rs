@@ -6,6 +6,7 @@
 //! dropped before the host has seen it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -54,16 +55,32 @@ pub fn read(dir: &Path, project: &str) -> Result<Copy> {
     Ok(read_json(&path(dir, project))?.unwrap_or_default())
 }
 
+/// One pass at a time on this Mac: the loop and a pass the Board asks for never write bd together.
+static ONE_PASS: Mutex<()> = Mutex::new(());
+/// The files in `bd-mirror/`, held only while one is read and written, never across a pass.
+static FILES: Mutex<()> = Mutex::new(());
+
+fn hold(m: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One pass over `project`: `run` brings bd up to date from the event after the one it had last
 /// time, and what it found is kept. A failed pass keeps the place, so the next one asks again.
+/// The file is read again after `run`, so what the host marked seen meanwhile stays seen.
 pub(crate) fn pass(
     dir: &Path,
     project: &str,
     now_ms: u64,
     run: impl FnOnce(u64) -> std::result::Result<Mirrored, String>,
 ) -> Result<Copy> {
+    let since = {
+        let _files = hold(&FILES);
+        read(dir, project)?.seq
+    };
+    let ran = run(since);
+    let _files = hold(&FILES);
     let mut copy = read(dir, project)?;
-    match run(copy.seq) {
+    match ran {
         Ok(m) => {
             copy.seq = m.seq;
             copy.matched = Some(now_ms);
@@ -84,30 +101,61 @@ pub(crate) fn pass(
     Ok(copy)
 }
 
-/// One pass at a time on this Mac: the loop and a pass the Board asks for never write bd together.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Finds the server of a moved project by its id.
 pub(crate) type ServerOf<'a> =
     &'a dyn Fn(&str) -> std::result::Result<Box<dyn project_tasks::Server>, String>;
 
-/// One pass over `project`, whose bd runs with `path`, against its server.
+/// One pass over `project`, whose bd runs with `path`, against its server, while `running`. With
+/// `wait` unset and a pass already under way, or once everything is stopped, none runs and the
+/// copy is as the last pass left it.
 pub(crate) fn mirror_project(
     dir: &Path,
     project: &Project,
     path: String,
     server: ServerOf,
+    running: &dyn Fn() -> bool,
+    wait: bool,
 ) -> Result<Copy> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = match ONE_PASS.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) if wait => hold(&ONE_PASS),
+        Err(std::sync::TryLockError::WouldBlock) => return read(dir, &project.id),
+    };
+    if !running() {
+        return read(dir, &project.id);
+    }
+    let before = read(dir, &project.id)?;
     let bd = Bd {
         folder: project.folder.clone().into(),
         path,
     };
     let copy = pass(dir, &project.id, crate::chat::now_ms(), |since| {
         let server = server(&project.id)?;
-        project_tasks::mirror(&bd, server.as_ref(), since)
+        project_tasks::mirror_while(&bd, server.as_ref(), since, running)
     })?;
-    if let Some(e) = &copy.error {
+    let put_back: Vec<&String> = copy
+        .put_back
+        .iter()
+        .filter(|id| !before.put_back.contains(id))
+        .collect();
+    if !put_back.is_empty() {
+        crate::applog::write(&format!(
+            "bd copy of {}: put back to what the project server says: {}",
+            project.name,
+            put_back
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    // Said once, not every 30 seconds while it lasts.
+    if let Some(e) = copy
+        .error
+        .as_ref()
+        .filter(|e| before.error.as_ref() != Some(e))
+    {
         crate::applog::write(&format!("bd copy of {}: {e}", project.name));
     }
     Ok(copy)
@@ -163,16 +211,19 @@ pub(crate) fn tick_with(
             Some(p) => p.clone(),
             None => path.insert(search()?).clone(),
         };
-        mirror_project(dir, project, path, server)?;
+        // One project's file that can't be kept doesn't hold up the others.
+        if let Err(e) = mirror_project(dir, project, path, server, running, true) {
+            crate::applog::write(&format!("bd copy of {}: {e}", project.name));
+        }
     }
     Ok(())
 }
 
-/// The host has seen what was put back: the list starts again empty.
-pub fn seen(dir: &Path, project: &str) -> Result<Copy> {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+/// The host has seen that `ids` were put back: they leave the list, and any put back since stay.
+pub fn seen(dir: &Path, project: &str, ids: &[String]) -> Result<Copy> {
+    let _files = hold(&FILES);
     let mut copy = read(dir, project)?;
-    copy.put_back.clear();
+    copy.put_back.retain(|id| !ids.contains(id));
     write_json(&path(dir, project), &copy)?;
     Ok(copy)
 }
@@ -254,6 +305,57 @@ mod tests {
         assert_eq!(bd.title("tt-3"), "Renamed on the server");
         let copy = read(dir.path(), "p-moved").unwrap();
         assert_eq!((copy.seq, copy.error), (5, None));
+    }
+
+    #[test]
+    fn got_it_clears_only_what_the_host_was_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        pass(dir.path(), "p1", 10, |_| Ok(found(7, &["t-1"], &[]))).unwrap();
+        // Put back after the Board last drew the note.
+        pass(dir.path(), "p1", 20, |_| Ok(found(8, &["t-2"], &[]))).unwrap();
+        let copy = seen(dir.path(), "p1", &["t-1".to_string()]).unwrap();
+        assert_eq!(copy.put_back, ["t-2"]);
+        assert_eq!(read(dir.path(), "p1").unwrap().put_back, ["t-2"]);
+    }
+
+    #[test]
+    fn the_board_doesnt_wait_behind_a_pass_or_run_one_once_stopped() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        pass(dir.path(), "p1", 10, |_| Ok(found(7, &["t-1"], &[]))).unwrap();
+        let project: Project = serde_json::from_value(json!({ "id": "p1", "name": "p1",
+            "folder": dir.path(), "kitchen": { "host": "local", "name": "k" } }))
+        .unwrap();
+        let asked = std::cell::Cell::new(0);
+        let server = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            asked.set(asked.get() + 1);
+            Err("not asked in this test".into())
+        };
+        let saved = read(dir.path(), "p1").unwrap();
+        // Everything is stopped: the copy is as the last pass left it.
+        let copy = mirror_project(
+            dir.path(),
+            &project,
+            String::new(),
+            &server,
+            &|| false,
+            true,
+        )
+        .unwrap();
+        assert_eq!((copy, asked.get()), (saved.clone(), 0));
+        // Another pass holds bd: the Board gets the saved copy at once instead of waiting.
+        let held = hold(&ONE_PASS);
+        let copy = mirror_project(
+            dir.path(),
+            &project,
+            String::new(),
+            &server,
+            &|| true,
+            false,
+        )
+        .unwrap();
+        drop(held);
+        assert_eq!((copy, asked.get()), (saved, 0));
     }
 
     #[test]

@@ -7294,9 +7294,19 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
 }
 
 /// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
-/// what that found. None for a project whose bd isn't a copy of a server.
+/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
+/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
 #[tauri::command]
-async fn bd_mirror_now(b: State<'_, Bridge>, id: String) -> R<Option<bd_mirror::Copy>> {
+async fn bd_mirror_now(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<bd_mirror::Copy>> {
+    if !g.hosts(&id) {
+        return Ok(None);
+    }
+    let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         if !bd_mirror::kept_here(&project) {
@@ -7304,20 +7314,26 @@ async fn bd_mirror_now(b: State<'_, Bridge>, id: String) -> R<Option<bd_mirror::
         }
         let dir = b.store().dir();
         let path = b.local_search_path()?;
+        let running = || !s.is_stopped();
         Ok(Some(bd_mirror::mirror_project(
             dir,
             &project,
             path,
             &bd_mirror::server_of(dir),
+            &running,
+            false,
         )?))
     })
     .await
 }
 
-/// The host has seen which tasks the bd copy put back.
+/// The host has seen that `ids` were put back to what the server says.
 #[tauri::command]
-async fn bd_mirror_seen(b: State<'_, Bridge>, id: String) -> R<bd_mirror::Copy> {
-    blocking(&b, move |b| Ok(bd_mirror::seen(b.store().dir(), &id)?)).await
+async fn bd_mirror_seen(b: State<'_, Bridge>, id: String, ids: Vec<String>) -> R<bd_mirror::Copy> {
+    blocking(&b, move |b| {
+        Ok(bd_mirror::seen(b.store().dir(), &id, &ids)?)
+    })
+    .await
 }
 
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The

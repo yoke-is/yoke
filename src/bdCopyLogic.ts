@@ -18,10 +18,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function copyLines(c: BdCopy | null): string[] {
   if (!c) return [];
   const lines: string[] = [];
-  if (c.error) lines.push("Yoke couldn't bring this Mac's copy of the tasks up to date with the project server. It tries again every 30 seconds.");
+  if (c.error) lines.push("Yoke couldn't bring this Mac's copy of the tasks up to date with the project server.");
   if (c.put_back.length) {
     const n = c.put_back.length;
-    lines.push(`Someone changed ${plural(n, "task or memory", "tasks or memories")} in bd on this Mac. bd only copies the project server here, so Yoke put ${n === 1 ? "it" : "them"} back to what the server says: ${c.put_back.join(", ")}.`);
+    lines.push(`${plural(n, "task or memory", "tasks or memories")} in bd on this Mac didn't match the project server. bd only copies the server here, so Yoke put ${n === 1 ? "it" : "them"} back to what the server says: ${c.put_back.join(", ")}.`);
   }
   if (c.only_in_bd.length) {
     const n = c.only_in_bd.length;

@@ -128,29 +128,33 @@ export function syncButton(p: Project) {
   return b;
 }
 
-/** This Mac's bd copy of each moved project, as its last pass left it, and when the Board last asked. */
+/** This Mac's bd copy of each moved project, as its last pass left it, when the Board last heard
+ *  back, and which asks are still out. */
 const copies = new Map<string, BdCopy | null>();
-const copyAsked = new Map<string, number>();
+const copyHeard = new Map<string, number>();
+const copyAsking = new Set<string>();
 
 /** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
- *  the copy up to date first, at most every 30 seconds. */
+ *  the copy up to date first, then again 30 seconds after each answer, one ask at a time. */
 function copyNote(p: Project): HTMLElement | null {
   if (isGuestIn(p.id)) return null;
-  if (Date.now() - (copyAsked.get(p.id) ?? 0) > 30_000) {
-    copyAsked.set(p.id, Date.now());
+  if (!copyAsking.has(p.id) && Date.now() - (copyHeard.get(p.id) ?? 0) > 30_000) {
+    copyAsking.add(p.id);
     call<BdCopy | null>("bd_mirror_now", { id: p.id })
       .then((c) => { copies.set(p.id, c); if (state.selected === p.id) render(); })
       // Refused while everything is stopped, or the project's server is out of reach: what the
       // last pass found still shows.
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { copyAsking.delete(p.id); copyHeard.set(p.id, Date.now()); });
   }
   const copy = copies.get(p.id) ?? null;
   const lines = copyLines(copy);
   if (!lines.length) return null;
-  const seen = copy?.put_back.length
+  const shown = copy?.put_back ?? [];
+  const seen = shown.length
     ? button("Got it", async () => {
         try {
-          copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id }));
+          copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown }));
         } catch (e) {
           showNotice((e as UiError).message);
         }

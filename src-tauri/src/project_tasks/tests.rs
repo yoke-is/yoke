@@ -1052,3 +1052,21 @@ fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
     ]);
     assert!(twice[0].is_some() && twice[0] != once[0]);
 }
+
+#[test]
+fn a_mirror_told_to_stop_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-3",
+        json!({ "title": "Renamed", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    let stopped = mirror_while(&bd, &server, moved.seq, &|| false).unwrap_err();
+    assert_eq!(stopped, STOPPED);
+    assert_eq!(bd.tasks().unwrap(), before);
+    // Going on, the change reaches bd.
+    mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
+    assert_eq!(bd.title("tt-3"), "Renamed");
+}

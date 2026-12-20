@@ -16,7 +16,7 @@ try {
   const note = page.locator('.board .bd-copy');
   await note.waitFor();
   assert.deepEqual(await note.locator('p').allTextContents(), [
-    'Someone changed 1 task or memory in bd on this Mac. bd only copies the project server here, so Yoke put it back to what the server says: yoke-a1.',
+    '1 task or memory in bd on this Mac didn\'t match the project server. bd only copies the server here, so Yoke put it back to what the server says: yoke-a1.',
     '2 tasks or memories are in bd on this Mac but not on the project server, so no one else sees them: yoke-b2, yoke-b3.',
   ]);
   await page.screenshot({ path: `${out}/bd-copy-board.png` });
