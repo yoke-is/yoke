@@ -11,7 +11,7 @@
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
 // to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, posix as path } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -202,14 +202,15 @@ function installAdvice(root, folder = "") {
       .filter((dir) => dir !== root).map((dir) => join(dir, folder))
       .find((dir) => hasPackages(dir) && lockOf(dir)?.equals(own));
   }
-  const link = twin ? ` Or link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(join(twin, "node_modules"))}' ${folder}node_modules` : "";
+  const link = (lead) => (twin ? ` ${lead} the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(join(twin, "node_modules"))}' ${folder}node_modules` : "");
   const where = folder ? `in ${folder}` : "here";
   const nm = join(root, folder, "node_modules");
   if (existsSync(nm)) {
-    return `\n${folder}node_modules leads to ${realpathSync(nm)}, a file, not a folder of packages, so the ${folder ? "relay" : "UI"} tests can't load. Remove it (rm ${folder}node_modules), then run \`npm ci\` ${where} and this again.${link.replace(" Or link", " Or, once it's removed, link")}`;
+    const to = lstatSync(nm).isSymbolicLink() ? ` (it leads to ${realpathSync(nm)})` : "";
+    return `\n${folder}node_modules is there but isn't a folder of packages${to}, so the ${folder ? "relay" : "UI"} tests can't load. Remove it (rm ${folder}node_modules), then run \`npm ci\` ${where} and this again.${link("Or, once it's removed, link")}`;
   }
   const missing = folder ? "The relay has packages of its own, which aren't installed" : "This checkout has no node_modules, so the UI tests can't load";
-  return `\n${missing}: run \`npm ci\` ${where}, then this again.${link}`;
+  return `\n${missing}: run \`npm ci\` ${where}, then this again.${link("Or link")}`;
 }
 
 function main() {

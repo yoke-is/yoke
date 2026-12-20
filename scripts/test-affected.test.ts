@@ -259,8 +259,8 @@ describe("on a real checkout", () => {
     const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
     expect(stdout).not.toContain("ui:");
     const helper = realpathSync(join(dir, "helper/node-modules"));
-    expect(stdout).toContain(`\nnode_modules leads to ${helper}, a file, not a folder of packages, so the UI tests can't load. Remove it (rm node_modules)`);
-    expect(stdout).toContain(`relay/node_modules leads to ${helper}, a file, not a folder of packages, so the relay tests can't load. Remove it (rm relay/node_modules)`);
+    expect(stdout).toContain(`\nnode_modules is there but isn't a folder of packages (it leads to ${helper}), so the UI tests can't load. Remove it (rm node_modules)`);
+    expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
     expect(stdout).toContain("Failed: UI tests, relay tests");
     expect(status).toBe(1);
   }, 60_000);
@@ -293,6 +293,11 @@ describe("on a real checkout", () => {
     expect(linked.stdout).toContain("\nFailed: relay tests\n");
     expect(linked.stdout.slice(linked.stdout.lastIndexOf("\nFailed:"))).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
     expect(linked.status).toBe(1);
+
+    // With a node_modules of its own that is a link to a file, the twin link comes after removing it.
+    symlinkSync(join(dir, "package.json"), join(dir, "relay/node_modules"));
+    const filedHere = run();
+    expect(filedHere.stdout).toContain(`Remove it (rm relay/node_modules), then run \`npm ci\` in relay/ and this again. Or, once it's removed, link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(shared)}' relay/node_modules`);
   }, 60_000);
 
   it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {
