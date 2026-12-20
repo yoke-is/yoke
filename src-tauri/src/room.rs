@@ -1995,10 +1995,12 @@ impl HostRoom {
             let waiting = !self.member(&h.member).is_some_and(|m| m.admitted);
             return vec![self.ack(
                 &id,
-                if waiting {
-                    &Ack::Waiting
+                &if waiting {
+                    Ack::Waiting
                 } else {
-                    &Ack::Held { error: None }
+                    Ack::Held {
+                        error: h.capped.clone(),
+                    }
                 },
             )];
         }
@@ -2115,12 +2117,17 @@ impl HostRoom {
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
         let passes = self.passes(&m.id, held.cook.as_deref(), sous);
-        let capped = passes.as_ref().and_then(|_| self.cap(&held, sous));
+        let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous)) {
+            Some(Err(why)) => (None, Some(why)),
+            Some(Ok(spent)) => (spent, None),
+            None => (None, None),
+        };
         let entry = match &passes {
             Some(approval) if capped.is_none() => approval,
             _ => &Approval::Pending,
         };
         if self.enter(&held, entry).is_err() {
+            self.refund(spent);
             let error = NOT_LOGGED.into();
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
@@ -2360,16 +2367,19 @@ impl HostRoom {
                         (Some(why), _) => Err(why),
                         (None, None) => Err(STEER_HELD.to_string()),
                         (None, Some(approval)) => match self.cap(&asked, sous) {
-                            Some(why) => Err(why),
-                            None => {
+                            Err(why) => Err(why),
+                            Ok(spent) => {
                                 let mut f = self.gate_fact(&asked, &approval);
                                 f.action.push_str(" (a steer)");
                                 // As the steer's own entry hashes it.
                                 f.input = Some(crate::audit::hash(text));
-                                self.log_gate(&[f])
+                                let placed = (self.log_gate(&[f]))
                                     .map_err(|()| NOT_LOGGED.to_string())
-                                    .and_then(|()| self.place(&asked))
-                                    .and_then(|m| sous.steer(cook, text, &author, m))
+                                    .and_then(|()| self.place(&asked));
+                                if placed.is_err() {
+                                    self.refund(spent);
+                                }
+                                placed.and_then(|m| sous.steer(cook, text, &author, m))
                             }
                         },
                     };
@@ -4142,7 +4152,8 @@ impl HostRoom {
         for mut h in std::mem::take(&mut self.room.held) {
             if h.member == member {
                 h.logged = h.logged || self.enter(&h, &Approval::Pending).is_ok();
-                frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+                let error = h.capped.clone();
+                frames.push(self.ack(&h.id, &Ack::Held { error }));
             }
             self.room.held.push(h);
         }
@@ -4197,24 +4208,42 @@ impl HostRoom {
     /// waits instead when that agent, on the host's own Claude or Codex sign-in, took the day's
     /// limit, or when the count can't be checked (`request_cap`). A Send to agents goes to the
     /// Concierge.
-    fn cap(&self, h: &Held, sous: &dyn Sous) -> Option<String> {
-        use crate::request_cap::{full_note, on_subscription, take, unread_note, Take};
+    fn cap(&self, h: &Held, sous: &dyn Sous) -> Result<Option<Spent>, String> {
+        use crate::request_cap::{full_note, limit, on_subscription, take, unread_note, Take};
         let cook = cap_cook(h, sous);
-        if !on_subscription(sous.backend_of(&cook).as_deref()) {
-            return None;
-        }
         let agent = if cook == "sous" {
-            "The Concierge"
+            "The Concierge".to_string()
         } else {
-            &cook
+            cook.clone()
         };
-        match take(&self.store_dir, &self.room.project, &cook, &sous.today()) {
-            Ok(Take::Go) => None,
-            Ok(Take::Full { limit }) => Some(full_note(agent, &sous.host_name(), limit)),
-            Err(e) => {
-                eprintln!("yoke: counting requests from other people to {cook}: {e}");
-                Some(unread_note(agent))
-            }
+        let unread = |e: std::io::Error| {
+            eprintln!("yoke: counting requests from other people to {cook}: {e}");
+            unread_note(&agent)
+        };
+        // Off: nothing to count, so what runs the agent needn't be read.
+        if limit(&self.store_dir).map_err(unread)?.per_day.is_none() {
+            return Ok(None);
+        }
+        if !on_subscription(sous.backend_of(&cook).as_deref()) {
+            return Ok(None);
+        }
+        let day = sous.today();
+        match take(&self.store_dir, &self.room.project, &cook, &day).map_err(unread)? {
+            Take::Go => Ok(Some(Spent { cook, day })),
+            Take::Full { limit } => Err(full_note(&agent, &sous.host_name(), limit)),
+        }
+    }
+
+    /// Give back a request `cap` counted that then didn't go: its entry or its place in a
+    /// channel couldn't be written, so it stays held or is refused, and may be tried again.
+    fn refund(&self, spent: Option<Spent>) {
+        let Some(s) = spent else { return };
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, &s.day) {
+            eprintln!(
+                "yoke: a request to {} that didn't go stays counted: {e}",
+                s.cook
+            );
         }
     }
 
@@ -4356,27 +4385,26 @@ impl HostRoom {
                 }
                 continue;
             }
-            if h.hire.is_none() {
-                if let Some(why) = self.cap(&h, sous) {
-                    if result.is_ok() {
-                        result = Err(why.clone());
-                    }
-                    // Its sender hears why once, not at each tick that finds it still full.
-                    if h.capped.as_deref() != Some(why.as_str()) {
-                        let error = Some(why.clone());
-                        frames.push(self.ack(&h.id, &Ack::Held { error }));
-                        let held = self.room.held.iter_mut();
-                        if let Some(x) = held
-                            .into_iter()
-                            .find(|x| x.member == h.member && x.id == h.id)
-                        {
-                            x.capped = Some(why);
+            let spent = match h.hire {
+                Some(_) => None,
+                None => match self.cap(&h, sous) {
+                    Ok(spent) => spent,
+                    Err(why) => {
+                        if result.is_ok() {
+                            result = Err(why.clone());
                         }
+                        // Its sender hears why once, not at each tick that finds it still full.
+                        if h.capped.as_deref() != Some(why.as_str()) {
+                            let error = Some(why.clone());
+                            frames.push(self.ack(&h.id, &Ack::Held { error }));
+                            self.set_capped(&h, Some(why));
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            }
+                },
+            };
             if self.enter(&h, &approval).is_err() {
+                self.refund(spent);
                 if result.is_ok() {
                     result = Err(APPROVAL_NOT_LOGGED.into());
                 }
@@ -4421,6 +4449,21 @@ impl HostRoom {
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
     /// host's Approve (`passes`).
     fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+        // Held for its agent's day, it now waits for the host's Approve instead (a new day, and
+        // the agent no longer lets it through): its reason goes, and its sender hears so.
+        let stale: Vec<Held> = (self.room.held.iter())
+            .filter(|h| h.capped.is_some() && !self.still_capped(h, sous))
+            .filter(|h| self.passes(&h.member, h.cook.as_deref(), sous).is_none())
+            .cloned()
+            .collect();
+        let mut frames = Vec::new();
+        for h in &stale {
+            self.set_capped(h, None);
+            frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+        }
+        if !stale.is_empty() {
+            self.persist();
+        }
         // A new agent goes only on the host's own Approve.
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
             .filter(|h| h.hire.is_none())
@@ -4435,10 +4478,23 @@ impl HostRoom {
             })
             .collect();
         if ahead.is_empty() {
-            return (Vec::new(), Ok(()));
+            return (frames, Ok(()));
         }
         let key = |h: &Held| (h.member.clone(), h.id.clone());
-        self.release(|h| ahead.get(&key(h)).cloned(), sous)
+        let (released, result) = self.release(|h| ahead.get(&key(h)).cloned(), sous);
+        frames.extend(released);
+        (frames, result)
+    }
+
+    /// Keep `why` with held `h` (or none), as its window and its sender are shown.
+    fn set_capped(&mut self, h: &Held, why: Option<String>) {
+        let held = self.room.held.iter_mut();
+        if let Some(x) = held
+            .into_iter()
+            .find(|x| x.member == h.member && x.id == h.id)
+        {
+            x.capped = why;
+        }
     }
 
     /// Send one held message now (the host approved it).
@@ -5810,7 +5866,6 @@ pub struct SharedHost {
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
 
-/// Whether `name` holds an email address, which goes to no one the host shares a project with.
 /// The agent a request from someone else is counted against: the one it names, else whoever
 /// `send` goes to (the Front desk agent, or the Concierge). A Send to agents goes to the
 /// Concierge.
@@ -5822,6 +5877,13 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
     }
 }
 
+/// A request counted against `cook`'s requests from other people on `day`.
+struct Spent {
+    cook: String,
+    day: String,
+}
+
+/// Whether `name` holds an email address, which goes to no one the host shares a project with.
 fn holds_address(name: &str) -> bool {
     name.split_whitespace().any(|w| {
         let parts: Vec<&str> = w.split('@').collect();
@@ -7266,6 +7328,119 @@ pub(crate) mod tests {
         ));
         let old: Ack = serde_json::from_value(serde_json::json!({"status": "held"})).unwrap();
         assert_eq!(old, Ack::Held { error: None });
+    }
+
+    /// `app`'s limit of 1 reached, as `m1` is told.
+    const APP_FULL_AT_ONE: &str = "app has taken 1 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.";
+
+    fn limit_of(dir: &Path, n: u32, expect: usize) {
+        let limit = crate::request_cap::Limit { per_day: Some(n) };
+        crate::request_cap::set(dir, limit, "Dan", expect).unwrap();
+    }
+
+    #[test]
+    fn a_request_whose_entry_cant_be_written_gives_back_its_place_in_the_day() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 2, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        // A file where the log's folder goes: no entry can be written.
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+        let refused = Ack::Refused {
+            error: NOT_LOGGED.into(),
+        };
+        assert_eq!(ask_app(&mut h, 2, "c2", &sous), [refused]);
+        std::fs::remove_file(&audit).unwrap();
+        std::fs::rename(&aside, &audit).unwrap();
+        assert!(matches!(
+            ask_app(&mut h, 3, "c3", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.".into());
+        assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
+    }
+
+    #[test]
+    fn an_approve_that_cant_be_entered_gives_back_its_place_each_time() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        limit_of(d.path(), 1, 0);
+        assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+        for _ in 0..3 {
+            let (_, done) = h.approve("m1", "c1", &sous);
+            assert_eq!(done.unwrap_err(), APPROVAL_NOT_LOGGED);
+        }
+        std::fs::remove_file(&audit).unwrap();
+        std::fs::rename(&aside, &audit).unwrap();
+        let (out, done) = h.approve("m1", "c1", &sous);
+        done.unwrap();
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_held_request_sent_again_or_its_sender_let_in_again_still_says_why_it_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        let why = Ack::Held {
+            error: Some(APP_FULL_AT_ONE.into()),
+        };
+        assert_eq!(ask_app(&mut h, 2, "c2", &sous), std::slice::from_ref(&why));
+        // Their Yoke sends it again, as after a reconnect.
+        assert_eq!(ask_app(&mut h, 3, "c2", &sous), std::slice::from_ref(&why));
+        // Let in again after asking for the key again.
+        let (out, done) = h.admit("m1", &sous, &sam());
+        done.unwrap();
+        assert_eq!(acks(&h, &out), [why]);
+    }
+
+    #[test]
+    fn a_held_request_that_now_waits_for_approve_drops_its_reason_the_next_day() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        limit_of(d.path(), 1, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        assert!(matches!(
+            ask_app(&mut h, 2, "c2", &sous)[..],
+            [Ack::Held { error: Some(_) }]
+        ));
+        // The host takes app off YOLO; the next day it waits for their Approve, not the limit.
+        let senior = crate::agent_autonomy::Setting {
+            level: Some(crate::risk::Autonomy::Senior),
+            approves: Vec::new(),
+        };
+        let defs = crate::risk::Definitions::default();
+        crate::agent_autonomy::set(d.path(), &defs, "P", "app", senior, "host", false, 1).unwrap();
+        assert!(h.release_passing(&sous).is_empty(), "still full today");
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        let out = h.release_passing(&sous);
+        assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
+        assert_eq!(h.room.held[0].capped, None);
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.held[0].capped, None);
+        assert!(h.release_passing(&sous).is_empty(), "once only");
     }
 
     #[test]

@@ -39,6 +39,18 @@ try {
   await limit.dispatchEvent('change');
   await field.getByText('Pick a number from 1 to 10000, or Off.').waitFor();
   await field.screenshot({ path: `${out}/4-refused.png` });
+  // Off since before Settings opened: unticking it offers 50, which saves.
+  await page.evaluate(() => localStorage.setItem('yoke-mock-request-cap', JSON.stringify([{ before: 50, after: null }])));
+  await page.reload();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(page);
+  await help.getByText('Off: agents on your own Claude or Codex sign-in').waitFor();
+  assert.equal(await limit.isDisabled(), true);
+  await field.locator('input.request-cap-off').uncheck();
+  await help.getByText('takes 50 requests a day').waitFor();
+  assert.equal(await limit.inputValue(), '50');
+  assert.equal(await limit.isDisabled(), false);
+  await field.screenshot({ path: `${out}/5-off-then-on.png` });
   assert.deepEqual(errors, []);
   console.log('request cap: OK');
 } finally {

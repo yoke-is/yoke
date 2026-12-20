@@ -9,7 +9,8 @@
 //!
 //! The limit is kept in `request-cap.json`, each change a line in `request-cap.jsonl` with the
 //! limit before and after, so it can be undone. The counts are kept in `request-counts.json`,
-//! for the host's local day only: a new day starts them at nothing.
+//! for the host's local day only: any other day (the next one, or an earlier one after the clock
+//! or time zone moved back) starts them all at nothing.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
@@ -186,6 +187,22 @@ pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take
     Ok(Take::Go)
 }
 
+/// Take back one request counted by `take` for `cook` on `day`, when it then didn't go. A
+/// failure leaves it counted: the safe side.
+pub fn give_back(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(COUNTS);
+    let Some(mut counts) = read_json::<Counts>(&path)? else {
+        return Ok(());
+    };
+    let same_day = counts.day == day;
+    match (counts.taken.get_mut(project)).and_then(|p| p.get_mut(cook)) {
+        Some(n) if same_day && *n > 0 => *n -= 1,
+        _ => return Ok(()),
+    }
+    write_json(&path, &counts)
+}
+
 /// Whether `cook` in `project` already took the limit on `day`, read without counting; false
 /// when that can't be read, so the caller's `take` says why.
 pub fn full(dir: &Path, project: &str, cook: &str, day: &str) -> bool {
@@ -270,6 +287,21 @@ mod tests {
             !full(d.path(), "p", "eng1", day),
             "the file now holds the next day"
         );
+    }
+
+    #[test]
+    fn a_request_given_back_frees_its_place_that_day_only() {
+        let d = tempfile::tempdir().unwrap();
+        set(d.path(), Limit { per_day: Some(1) }, "Dana", 0).unwrap();
+        let day = "2026-12-20";
+        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
+        give_back(d.path(), "p", "eng1", "2026-12-19").unwrap();
+        assert!(
+            full(d.path(), "p", "eng1", day),
+            "another day's give-back changes nothing"
+        );
+        give_back(d.path(), "p", "eng1", day).unwrap();
+        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
     }
 
     #[test]

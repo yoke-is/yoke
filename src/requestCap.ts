@@ -1,5 +1,5 @@
 import type { Call } from "./settings";
-import { capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
+import { REQUEST_CAP_DEFAULT, capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
 
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
@@ -49,7 +49,8 @@ export function requestCapField(call: Call): HTMLElement {
     off.disabled = false;
     off.checked = v.per_day === null;
     input.disabled = v.per_day === null;
-    if (v.per_day !== null) input.value = String(v.per_day);
+    // Off since before this window: unticking it offers the default rather than an empty box.
+    input.value = String(v.per_day ?? (input.value || REQUEST_CAP_DEFAULT));
     undo.hidden = !v.can_undo;
     line.textContent = capLine(v);
   };
@@ -68,6 +69,9 @@ export function requestCapField(call: Call): HTMLElement {
     const pick = limitToSave(input.value, off.checked);
     if ("error" in pick) {
       note.textContent = pick.error;
+      // The box keeps what was typed, so it can be fixed; Off goes back to what is saved.
+      off.checked = shown.per_day === null;
+      input.disabled = off.checked;
       return;
     }
     void run("request_cap_set", { perDay: pick.per_day, expect: shown.changes });
