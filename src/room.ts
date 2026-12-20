@@ -19,16 +19,16 @@ import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: it reads as
- *  its own role but has a Collaborator's powers for now, and isn't offered in the invite pickers
- *  yet. */
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => r === "lead" ? "Team lead" : ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+export const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
 export interface Member {
   id: string;

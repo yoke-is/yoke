@@ -726,6 +726,8 @@ describe("an invited person's facts", () => {
     const { guestFacts } = await import("./guest");
     app.state.joined = view({ access: "collaborator", admitted: true });
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
+    app.state.joined = view({ access: "lead", admitted: true });
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Team lead");
     app.state.joined = view({});
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
   });

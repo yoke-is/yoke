@@ -174,12 +174,6 @@ impl RoomRole {
         }
     }
 
-    /// Whether an invite or link may be made for this role yet: a Team lead isn't offered until
-    /// the relay that grants it is live.
-    pub fn offered(self) -> bool {
-        self != RoomRole::Lead
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
@@ -2195,11 +2189,6 @@ impl HostRoom {
                 .member(member)
                 .is_some_and(|m| m.role == RoomRole::Lead);
             match &a.ask {
-                // A Team lead isn't offered yet, here as in the host's own window.
-                OwnerAsk::Invite { role } | OwnerAsk::Link { role } if !role.offered() => (
-                    Vec::new(),
-                    Err("Pick Owner, Collaborator or Viewer.".into()),
-                ),
                 // A Team lead invites at their own role or below.
                 OwnerAsk::Invite { role } | OwnerAsk::Link { role }
                     if lead && *role == RoomRole::Owner =>
@@ -8883,9 +8872,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_team_lead_invite_isnt_made_until_the_role_is_offered() {
-        assert!(RoomRole::parse("lead").is_some());
-        assert!(crate::invite_role(Some("lead")).is_err());
+    fn a_team_lead_invite_can_be_asked_for() {
+        assert_eq!(crate::invite_role(Some("lead")).ok(), Some(RoomRole::Lead));
         assert_eq!(
             crate::invite_role(Some("collaborator")).ok(),
             Some(RoomRole::Collaborator)
