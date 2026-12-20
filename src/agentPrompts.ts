@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, promptCandidates, type AgentPrompt } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -59,30 +59,48 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   }
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
+  // Real asks that left the screen with no answer pressed here: answered in the terminal, or
+  // the agent went on. An answer sent from here takes its card off before this read.
+  const closed = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
+    if (closed.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(closed.map((x) => shownName(p, x.agent)))]));
     render();
   }
 }
 
 const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).join(" ");
 
+/** The prompts that wait on the person: every one on the project's screens but optional offers. */
+export function realPrompts(id: string): AgentPrompt[] {
+  return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
+}
+
 /** The kitchen names of the project's agents waiting at a prompt. */
 export function waitingAgents(p: Project): string[] {
-  return (prompts.open.get(p.id) ?? []).map((x) => x.agent);
+  return realPrompts(p.id).map((x) => x.agent);
+}
+
+const roleOf = (p: Project, name: string): string => {
+  const st = state.status.get(p.id);
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  return roster.find((a) => a.name === name)?.role ?? "";
+};
+
+/** An agent's name as the thread shows it. */
+export function shownName(p: Project, name: string): string {
+  return agentName(p, { name, role: roleOf(p, name) }, agents.aliases[p.id]);
 }
 
 /** The shown names of `waitingAgents`, the Concierge first. */
 export function waitingNames(p: Project): string[] {
-  const st = state.status.get(p.id);
-  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  const role = (name: string) => roster.find((a) => a.name === name)?.role ?? "";
+  const role = (name: string) => roleOf(p, name);
   return waitingAgents(p)
     .sort((a, b) => Number(role(b) === "sous") - Number(role(a) === "sous"))
-    .map((name) => agentName(p, { name, role: role(name) }, agents.aliases[p.id]));
+    .map((name) => shownName(p, name));
 }
 
 /** Press option `n` (1-based) of `ask`, if that same prompt is still on screen. */

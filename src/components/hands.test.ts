@@ -5,7 +5,7 @@ vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
-vi.mock("../agentPrompts", () => ({ prompts: live }));
+vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional) }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
 vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
@@ -79,6 +79,13 @@ it("lists agents' live on-screen choices in the same section and counts them", a
   expect(document.querySelector("h2")!.textContent).toBe("Only you can do 1");
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
+});
+it("leaves an agent's optional tip out: nothing waits on it", async () => {
+  live.open.set("p", [{ id: "offer", optional: true }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect([hands.handsCount(), hands.handsSection()]).toEqual([0, null]);
 });
 it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
   live.open.set("p", [{ id: "prompt" }]);

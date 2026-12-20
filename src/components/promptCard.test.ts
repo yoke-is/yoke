@@ -107,6 +107,63 @@ describe("an agent waiting at a prompt", () => {
     expect(app.call).not.toHaveBeenCalled();
     expect(prompts.open.has("p")).toBe(false);
   });
+
+  it("stays up through every read that still shows it, then leaves a note saying why it closed", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
+    for (let i = 0; i < 3; i++) await readPrompts(p as never, busySous as never);
+    expect(promptCards(p as never).map((c) => c.querySelector("h3")?.textContent)).toEqual(["Concierge is waiting on you"]);
+    app.call.mockImplementation(async () => []);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.has("p")).toBe(false);
+    const cards = promptCards(p as never);
+    expect(cards.map((c) => c.textContent)).toEqual(["Concierge's question closed without an answer from here: it was answered in its terminal, or is no longer needed."]);
+  });
+
+  it("leaves no closing note for a prompt answered from here", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
+    await readPrompts(p as never, busySous as never);
+    await answerPrompt(p as never, ask, 1);
+    app.call.mockImplementation(async () => []);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.has("p")).toBe(false);
+  });
+});
+
+describe("an optional offer on an agent's screen", () => {
+  const offer = {
+    id: "poffer",
+    project: "p",
+    agent: "sous",
+    question: "Auto mode works better when it knows your environment. Takes about a minute.",
+    subject: "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute.",
+    options: ["Yes", "Not now", "Don't show again"],
+    optional: true,
+  };
+
+  it("is a quiet note, not a waiting-on-you card, and nobody counts as waiting", async () => {
+    const { readPrompts, waitingAgents } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [offer] : null));
+    await readPrompts(p as never, busySous as never);
+    const [card] = promptCards(p as never);
+    expect(card.querySelector("h3")).toBeNull();
+    expect(card.querySelectorAll("button").length).toBe(0);
+    expect(card.textContent).toBe("Concierge's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d Nothing is waiting on you, and it closes by itself.");
+    expect(card.textContent).not.toContain("waiting on you\u201d");
+    expect(waitingAgents(p as never)).toEqual([]);
+  });
+
+  it("closes without a note", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [offer] : null));
+    await readPrompts(p as never, busySous as never);
+    app.call.mockImplementation(async () => []);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.has("p")).toBe(false);
+  });
 });
 
 describe("reads racing answers", () => {

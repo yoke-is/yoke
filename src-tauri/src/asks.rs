@@ -22,6 +22,10 @@ pub fn waits_on_person(labels: &[String]) -> bool {
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
+/// How Claude Code labels the way out of an optional offer or tip ("Teach auto mode about your
+/// environment?"). A permission prompt's way out reads "No, …", so an option that is exactly one
+/// of these marks an offer nobody has to answer.
+const DISMISSALS: [&str; 2] = ["not now", "don't show again"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +61,9 @@ pub struct Ask {
     /// A question that takes several answers (see [`Prompt::multi_select`]): it has no options.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
+    /// An offer the agent's tool makes that nothing waits on (see [`Prompt::optional`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -77,6 +84,10 @@ pub struct Prompt {
     /// Its options are boxes to tick: pressing a number only ticks one and nothing submits,
     /// so it is shown without options.
     pub multi_select: bool,
+    /// An optional offer or tip (one option is a [`DISMISSALS`] label): the agent isn't stopped
+    /// on the person, so it is never shown as waiting on them. Its subject is its own box only,
+    /// without the reply above it.
+    pub optional: bool,
 }
 
 impl Prompt {
@@ -282,7 +293,14 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let window = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
     // The lines above a short box (an edit's own tool line names its file), and all of a long
     // box however long: an answer must go only to the prompt the person saw.
-    let from = top.map_or(window, |t| window.min(t + 1));
+    let optional = opts.iter().any(|(_, l)| {
+        let l = l.replace('\u{2019}', "'").to_lowercase();
+        DISMISSALS.contains(&l.as_str())
+    });
+    let from = match top {
+        Some(t) if optional => t + 1,
+        _ => top.map_or(window, |t| window.min(t + 1)),
+    };
     let subject = screen[from..first]
         .iter()
         .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
@@ -321,6 +339,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         // the frame scrolled, the rule that passes for the top can sit below the arrow.
         topped: top.is_some() && !screen.iter().any(|l| scrolled(l)),
         multi_select,
+        optional,
         subject,
         question,
         options,
@@ -360,6 +379,7 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         excerpt: p.excerpt.clone(),
         options: p.options.clone(),
         multi_select: p.multi_select,
+        optional: p.optional,
     }
 }
 
@@ -380,6 +400,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         excerpt: String::new(),
         options: Vec::new(),
         multi_select: false,
+        optional: false,
     }
 }
 
@@ -493,6 +514,46 @@ Proceed with the deploy?
                 "{open}: an answer to one command must not go to the other"
             );
         }
+    }
+
+    /// Claude Code's optional "Teach auto mode" offer under the agent's last reply, as the
+    /// waiting-on-you card of 2026-12-20 showed it (reply, title, description, three options).
+    const TEACH_AUTO_MODE: &str = "\
+⏺ Lark was at 79% context, so I swapped in a fresh Lark for the task it had
+  just claimed.
+
+────────────────────────────────────────────────────────────────────────────────
+ Teach auto mode about your environment?
+
+ Auto mode works better when it knows your environment. Takes about a minute.
+
+ ❯ 1. Yes
+   2. Not now
+   3. Don't show again";
+
+    #[test]
+    fn an_optional_offer_is_marked_and_keeps_the_reply_out() {
+        let p = prompt(&lines(TEACH_AUTO_MODE)).unwrap();
+        assert!(p.optional);
+        assert_eq!(
+            p.subject,
+            "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute."
+        );
+        assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
+        assert!(prompt_ask("p", "sous", &p).optional);
+        // Typographic apostrophe too.
+        let curly = TEACH_AUTO_MODE.replace("Don't", "Don\u{2019}t");
+        assert!(prompt(&lines(&curly)).unwrap().optional);
+    }
+
+    #[test]
+    fn a_permission_prompt_is_not_optional() {
+        let p = prompt(&lines(EDIT)).unwrap();
+        assert!(!p.optional);
+        assert!(!prompt_ask("p", "cook", &p).optional);
+        // "don't ask again" inside a Yes is a permission, not a way out of an offer.
+        let bare = prompt(&lines("Proceed?\n❯ 1. Yes, and don't show again\n  2. No")).unwrap();
+        assert!(!bare.optional);
     }
 
     #[test]

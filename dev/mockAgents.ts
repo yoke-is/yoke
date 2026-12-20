@@ -153,9 +153,22 @@ function fakeScreen(cook: string, full: boolean) {
 
 /** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. `?prompt=cut`:
  *  the prompt's first lines are off its screen, so it has no options. `?prompt=multi`: a
- *  multi-select question, which has no options either. */
+ *  multi-select question, which has no options either. `?prompt=offer`: Claude Code's optional
+ *  "Teach auto mode" tip, as `agent_prompts` reads it off the screen (asks.rs TEACH_AUTO_MODE).
+ *  `window.__promptLeaves()` takes the prompt off the screen with nothing pressed from Yoke, as
+ *  an answer in the terminal does. */
 let promptAnswered = false;
 export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
+export const conciergeAtOffer = () => conciergeAtPrompt() && params.get("prompt") === "offer";
+(window as unknown as { __promptLeaves: () => void }).__promptLeaves = () => {
+  promptAnswered = true;
+};
+const OFFER = {
+  question: "Auto mode works better when it knows your environment. Takes about a minute.",
+  subject: "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute.",
+  options: ["Yes", "Not now", "Don't show again"],
+  optional: true,
+};
 const PROMPT = {
   agent: "sous",
   question: "Do you want to proceed?",
@@ -240,7 +253,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
-      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}) }] : [];
+      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : [];
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";
