@@ -150,6 +150,48 @@ describe("status lights", () => {
     expect(app.state.status.get("p")).toEqual(recovered);
   });
 
+  it("stops calling a held agent's prompt an optional tip once its screen can't be read, and keeps a real one", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    const held = (name: string) => ({ name, role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } });
+    const tip = { id: "tip", project: "p", agent: "a", question: "Teach auto mode?", options: ["Yes", "Not now"], optional: true };
+    const real = { id: "real", project: "p", agent: "b", question: "Proceed?", options: ["Yes", "No"] };
+    let agents = [held("a")];
+    let screens: unknown[] | null = [tip];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents };
+      // No board here: only the agents decide the light.
+      if (cmd !== "agent_prompts" || !screens) throw { kind: "failed", message: "no answer" };
+      return screens;
+    }) as never);
+    const shown = () => prompts.open.get("p")?.map((x) => x.id);
+    const atTip = { color: "amber", why: "No agent is working; 1 agent is at an optional tip" };
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // It may be at a real approval by now: one failed read is enough, and the window redraws.
+    screens = null;
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    screens = [tip];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // A real prompt beside the tip outlasts any number of failed reads.
+    agents = [held("a"), held("b")];
+    screens = [tip, real];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(shown()).toEqual(["tip", "real"]);
+    screens = null;
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 3);
+    expect(shown()).toEqual(["real"]);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked; b is waiting on you" });
+  });
+
   it("turns amber when the project's board has a task blocked on something else, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;

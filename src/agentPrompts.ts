@@ -45,7 +45,13 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
     try {
       found = await call<AgentPrompt[]>("agent_prompts", { id: p.id, cooks });
     } catch {
-      // Unreadable this time: keep what was shown; the next read tries again.
+      // Unreadable this time: keep the real asks; the next read tries again. A tip goes at
+      // once: its agent may be at a real approval by now, which must not pass for a tip.
+      const real = realPrompts(p.id);
+      if (real.length === (prompts.open.get(p.id) ?? []).length) return;
+      if (real.length) prompts.open.set(p.id, real);
+      else prompts.open.delete(p.id);
+      render();
       return;
     } finally {
       reading.delete(p.id);
