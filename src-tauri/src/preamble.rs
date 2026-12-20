@@ -1905,6 +1905,14 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     }
 
     #[test]
+    fn room_conversation_replies_ask_nothing_back() {
+        // A person talking out loud shouldn't be asked to resend each fragment the mic caught.
+        assert!(render("01J", "P", &host("Pat"), "x").contains(
+            "<!-- yoke:room-conversation -->\n  and leave it at that: don't ask them to repeat, resend or explain it."
+        ));
+    }
+
+    #[test]
     fn asks_for_the_needs_answer_marker() {
         // The app reads messages that begin with exactly this (src/thread.ts NEEDS_ANSWER_MARKER).
         assert!(render("01J", "P", &host("Pat"), "x").contains("<!-- yoke:needs-answer -->"));
