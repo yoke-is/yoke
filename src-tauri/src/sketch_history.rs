@@ -1,6 +1,7 @@
 //! Every sketch a person kept as a draft or attached, per project, so they can reopen one later.
 //! Each entry is a small picture, its editable scene and a line in the project's `index.json`,
-//! under `sketches/history/<project hash>/`. Nothing here is pruned: it stays until removed by hand.
+//! under `sketches/history/<project hash>/`. Nothing here is pruned: it stays until its project is
+//! forgotten.
 use crate::bridge::{BridgeError, Result};
 use crate::capture::MAX_DRAWING;
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// A thumbnail is drawn small by the window; this only bounds what the folder will hold.
-const MAX_THUMB: usize = 2 << 20;
+/// The window draws a thumbnail at most 240 px on a side, far under this; it bounds what each
+/// listing reads.
+const MAX_THUMB: usize = 512 << 10;
 const MAX_NAME: usize = 4000;
 
 /// Index writes read, change and write one file, so two at once would drop one of them.
@@ -132,7 +134,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     crate::sketch::validate(scene)?;
     if thumb.len() > MAX_THUMB || !thumb.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(BridgeError::Invalid(
-            "A sketch thumbnail must be a PNG under 2 MB.".into(),
+            "A sketch thumbnail must be a PNG under 512 KB.".into(),
         ));
     }
     if name.len() > MAX_NAME {
@@ -140,6 +142,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
             "Keep the sketch name under 4,000 bytes.".into(),
         ));
     }
+    let fresh = id.is_none();
     let id = match id {
         Some(id) => {
             entry_id(&id)?;
@@ -149,19 +152,51 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     };
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    write_private(&dir.join(format!("{id}.excalidraw")), scene.as_bytes())?;
-    write_private(&dir.join(format!("{id}.png")), thumb)?;
-    let entry = Entry {
-        id: id.clone(),
-        name: name.trim().to_string(),
+    let files = [
+        dir.join(format!("{id}.excalidraw")),
+        dir.join(format!("{id}.png")),
+    ];
+    let written = write_private(&files[0], scene.as_bytes())
+        .and_then(|_| write_private(&files[1], thumb))
+        .map_err(BridgeError::from)
+        .and_then(|_| {
+            let mut index = read_index(&dir)?;
+            index.retain(|e| e.id != id);
+            index.insert(0, entry(&id, name.trim(), kind, now));
+            Ok(crate::store::write_json(&dir.join("index.json"), &index)?)
+        });
+    if let Err(error) = written {
+        // A new entry the index doesn't list would never be shown: don't leave its files.
+        if fresh {
+            for file in &files {
+                let _ = fs::remove_file(file);
+            }
+        }
+        return Err(error);
+    }
+    Ok(entry(&id, name.trim(), kind, now))
+}
+
+fn entry(id: &str, name: &str, kind: Kind, at: u64) -> Entry {
+    Entry {
+        id: id.into(),
+        name: name.into(),
         kind,
-        at: now,
-    };
-    let mut index = read_index(&dir)?;
-    index.retain(|e| e.id != id);
-    index.insert(0, entry.clone());
-    crate::store::write_json(&dir.join("index.json"), &index)?;
-    Ok(entry)
+        at,
+    }
+}
+
+/// Delete a forgotten project's sketch history. A project with none is fine.
+pub fn forget_project(root: &Path, project: &str) -> Result<()> {
+    let dir = root
+        .join("sketches")
+        .join("history")
+        .join(crate::canvas::scene_sha(project));
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// `project`'s history, newest first. An entry whose thumbnail can't be read is listed without one.
@@ -357,6 +392,81 @@ mod tests {
             .to_string()
             .contains("isn't an editable sketch"));
         assert!(list(root.path(), "p").unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_project_deletes_only_its_history() {
+        let root = tempfile::tempdir().unwrap();
+        keep(root.path(), "a", None, "", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
+        keep(root.path(), "b", None, "", Kind::Draft, &drawn("b"), PNG, 1).unwrap();
+        forget_project(root.path(), "a").unwrap();
+        assert!(list(root.path(), "a").unwrap().is_empty());
+        assert_eq!(list(root.path(), "b").unwrap().len(), 1);
+        forget_project(root.path(), "never-had-one").unwrap();
+    }
+
+    #[test]
+    fn keeps_at_once_from_two_windows_each_land_in_the_index() {
+        let root = tempfile::tempdir().unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let root = root.path().to_path_buf();
+                std::thread::spawn(move || {
+                    keep(
+                        &root,
+                        "p",
+                        None,
+                        "",
+                        Kind::Draft,
+                        &drawn(&i.to_string()),
+                        PNG,
+                        i,
+                    )
+                    .unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(list(root.path(), "p").unwrap().len(), 8);
+    }
+
+    #[test]
+    fn refuses_a_long_name_and_keeps_an_id_it_has_not_seen_as_new() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "x".repeat(4001);
+        let refused = keep(
+            root.path(),
+            "p",
+            None,
+            &long,
+            Kind::Draft,
+            &drawn("a"),
+            PNG,
+            1,
+        );
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("under 4,000 bytes"));
+        let id = "01JF0000000000000000000000".to_string();
+        keep(
+            root.path(),
+            "p",
+            Some(id.clone()),
+            " Logo ",
+            Kind::Draft,
+            &drawn("a"),
+            PNG,
+            1,
+        )
+        .unwrap();
+        let listed = list(root.path(), "p").unwrap();
+        assert_eq!(
+            (listed[0].entry.id.as_str(), listed[0].entry.name.as_str()),
+            (id.as_str(), "Logo")
+        );
     }
 
     #[test]

@@ -87,6 +87,18 @@ it("shows past sketches by name under the panel, and clicking one opens it after
  expect(root.querySelector("input")!.value).toBe("Red button");expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a1"));
  // What was sent stays as it was: the reopened copy is a new draft.
  expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("kept-a1"),note:"Red button"});
+ // Switching away from sketches opened and left unchanged keeps no copies of them.
+ root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Untitled sketch"]')!.click();await flush();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("current"));
+});
+it("keeps edits made while the sketch to open is still being read",async()=>{
+ const r=rig();const history=withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:1,thumb:null}]);let read:(s:string)=>void=()=>{};
+ history.scene=vi.fn(()=>new Promise<string>(resolve=>{read=resolve;}));
+ const root=await r.open();r.edit("first");root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Logo"]')!.click();await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0].scene).toBe(scene("first"));
+ r.edit("second");read(scene("logo"));await flush();
+ expect(vi.mocked(history.keep).mock.calls[1][0]).toEqual({id:"new-1",name:"",kind:"draft",scene:scene("second")});
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("logo"));
 });
 it("records an attached sketch in the history as the draft entry it was kept as",async()=>{
  const r=rig({scene:scene("saved"),note:"Move the heading",entry:"old-1"});const history=withHistory(r,[{id:"old-1",name:"Move the heading",kind:"draft",at:1,thumb:null}]);

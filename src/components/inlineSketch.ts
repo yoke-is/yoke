@@ -50,6 +50,9 @@ class Sketch {
   /** The history entry this sketch is a draft of; null until it's kept, or once it's attached. */
   private entry: string | null = null;
   private keeping: Promise<unknown> = Promise.resolve();
+  /** What the editor held when it was last opened from or kept in the history: switching away
+   *  from it unchanged keeps nothing. */
+  private kept: SketchDraft | null = null;
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -81,6 +84,7 @@ class Sketch {
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
       this.entry = (!this.io.seeded && saved?.entry) || null;
+      this.kept = this.entry ? saved : null;
       this.mount(saved?.scene ?? null);
       this.empty = !hasDrawing(saved);
       this.note.disabled = false;
@@ -147,6 +151,7 @@ class Sketch {
         const kept = await history.keep({ id: entry, name: draft.note.trim(), kind, scene: draft.scene }, thumb);
         if (kind === "draft" && !this.disposed && this.entry === entry) {
           this.entry = kept.id;
+          this.kept = draft;
           this.persist(true);
         }
         void this.showHistory();
@@ -165,8 +170,12 @@ class Sketch {
     const history = this.io.history;
     if (!history || !this.editor || this.busy || this.starting) return;
     if (item.kind === "draft" && item.id === this.entry) return;
-    const current = this.draft();
-    if (draftInProgress(current) && !(await this.remember("draft", current))) return;
+    // Keep what's drawn now, and again if it changed while that was being kept or the sketch read.
+    const keepCurrent = async () => {
+      const current = this.draft();
+      return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
+    };
+    if (!(await keepCurrent())) return;
     let scene: string;
     try {
       scene = await history.scene(item.id);
@@ -174,13 +183,14 @@ class Sketch {
       this.status.textContent = `Couldn't open that sketch: ${(e as { message?: string }).message ?? String(e)}`;
       return;
     }
-    if (this.disposed || this.busy) return;
+    if (this.disposed || this.busy || !(await keepCurrent()) || this.disposed || this.busy) return;
     clearTimeout(this.timer);
     this.editor.destroy();
     this.host.replaceChildren();
     // An attached sketch stays as it was sent: editing it again makes a new draft.
     this.entry = item.kind === "draft" ? item.id : null;
     this.attached = null;
+    this.kept = { scene, note: item.name };
     this.note.value = item.name;
     this.mount(scene);
     this.empty = !hasDrawing({ scene, note: item.name });
@@ -261,6 +271,16 @@ class Sketch {
     this.editor?.destroy();
     this.root.remove();
   }
+}
+
+/** Whether `draft` holds the same drawing and note as `kept`. The editor writes a scene out again
+ *  when it opens one, so this compares the drawn elements' ids and versions, not the text. */
+function unchanged(draft: SketchDraft, kept: SketchDraft | null): boolean {
+  if (!kept || draft.note.trim() !== kept.note.trim()) return false;
+  const drawn = (scene: string) => JSON.stringify((JSON.parse(scene).elements ?? [])
+    .filter((e: { isDeleted?: boolean }) => !e.isDeleted)
+    .map((e: { id?: string; version?: number }) => [e.id, e.version ?? 0]));
+  try { return drawn(draft.scene) === drawn(kept.scene); } catch { return false; }
 }
 
 /** Whether `draft` has anything on its canvas. */

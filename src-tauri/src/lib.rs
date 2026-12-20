@@ -1674,6 +1674,9 @@ async fn remove_project(
                 };
                 format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
             });
+        if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
+        }
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = channels::forget(b.store().dir(), &id) {
