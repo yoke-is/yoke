@@ -44,6 +44,7 @@ jobs:
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
       capture: ${{ steps.classify.outputs.capture }}
       web_project: ${{ steps.classify.outputs.web_project }}
+      settings: ${{ steps.classify.outputs.settings }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
@@ -79,6 +80,7 @@ jobs:
             echo "capture=false" | tee -a "$GITHUB_OUTPUT"
             echo "The web project check waits for the merge queue"
             echo "web_project=false" | tee -a "$GITHUB_OUTPUT"
+            echo "settings=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
@@ -132,17 +134,25 @@ jobs:
             if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               web_project=true
             fi
+            # The Settings checks (dev/settings*.check.mjs), run in the capture job: Settings' code and
+            # styles, the checks and their helper, and what runs them.
+            settings=false
+            if printf '%s\n' "$files" | grep -E '^(src/settings|dev/settings|scripts/check-ui\.py$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              settings=true
+            fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
             app_bar_fit=true
             capture=true
             web_project=true
+            settings=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
           echo "capture=$capture" | tee -a "$GITHUB_OUTPUT"
           echo "web_project=$web_project" | tee -a "$GITHUB_OUTPUT"
+          echo "settings=$settings" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -238,6 +248,14 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+      # A new Settings section can push the section list out of view; nothing else runs these checks.
+      - name: Settings checks
+        if: needs.changes.outputs.settings == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/settings-checks"
+          for check in dev/settings*.check.mjs; do
+            python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks"
+          done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -245,6 +263,7 @@ jobs:
           path: |
             ${{ runner.temp }}/app-images
             ${{ runner.temp }}/release-scenes
+            ${{ runner.temp }}/settings-checks
           retention-days: 7
           if-no-files-found: ignore
 

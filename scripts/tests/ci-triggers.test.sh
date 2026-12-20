@@ -218,6 +218,48 @@ else
   fail=1
 fi
 
+# The Settings checks (dev/settings*.check.mjs) run in a merge group's capture job when it touches
+# Settings or the checks; a PR runs them in the App screenshots workflow instead.
+settings_case() { # event, changed paths, want settings
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "settings=$3" "$output"; then
+    echo "ok   $1 [$2] settings=$3"
+  else
+    echo "FAIL $1 [$2] must set settings=$3, set [$(grep settings= "$output")]"
+    fail=1
+  fi
+}
+settings_case pull_request src/settings.ts false
+for changed in src/settings.ts src/settings.css src/settingsNavLogic.ts dev/settingsNav.check.mjs dev/settings.mjs \
+  scripts/check-ui.py .github/workflows/ci.yml; do
+  settings_case merge_group "$changed" true
+  # The step lives in the capture job, which must run whenever it is wanted.
+  capture_case merge_group "$changed" true
+done
+for changed in src/main.ts dev/mock.ts docs/ci.md src-tauri/src/lib.rs .github/workflows/screenshots.yml; do
+  settings_case merge_group "$changed" false
+done
+settings_case workflow_dispatch "" true
+settings_case schedule "" true
+capture_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/ci.yml)
+shots_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/screenshots.yml)
+settings_run='python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks"'
+if grep -qF "if: needs.changes.outputs.settings == 'true'" <<<"$capture_job" &&
+    grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$capture_job" && grep -qF "$settings_run" <<<"$capture_job"; then
+  echo "ok   the merge queue's capture job runs every Settings check when they are wanted"
+else
+  echo "FAIL ci.yml's capture job must run every dev/settings*.check.mjs when settings is true"
+  fail=1
+fi
+if grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$shots_job" && grep -qF "$settings_run" <<<"$shots_job" &&
+    grep -qF "grep -E '^(src/settings|dev/settings|scripts/check-ui\.py\$|\.github/workflows/screenshots\.yml\$)'" <<<"$shots_job"; then
+  echo "ok   App screenshots runs every Settings check on a PR that touches the same files"
+else
+  echo "FAIL screenshots.yml must run every dev/settings*.check.mjs on a PR that touches Settings or the checks"
+  fail=1
+fi
+
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
