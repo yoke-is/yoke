@@ -343,7 +343,7 @@ fn install_artifact(
     };
     // Yoke's own kitchen that can't list is renamed over, so its path is never missing between.
     let replace = if kitchen {
-        "if [ -e \"$root/bin/kitchen\" ] && [ ! -L \"$root/bin/kitchen\" ]; then\n  ln \"$scratch/kitchen\" \"$root/bin/kitchen.new.$$\"\n  mv -f \"$root/bin/kitchen.new.$$\" \"$root/bin/kitchen\"\nfi\n"
+        "if [ -e \"$root/bin/kitchen\" ] && [ ! -L \"$root/bin/kitchen\" ]; then\n  rm -f \"$root/bin/kitchen.new.$$\"\n  ln \"$scratch/kitchen\" \"$root/bin/kitchen.new.$$\"\n  mv -f \"$root/bin/kitchen.new.$$\" \"$root/bin/kitchen\"\nfi\n"
     } else {
         ""
     };

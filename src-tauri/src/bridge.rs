@@ -2626,7 +2626,7 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=''
   # Yoke's own kitchen comes first where worker setup installed it, beside one too old to use.
   own="$HOME/.local/share/yoke-worker/shim/kitchen"
-  [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
+  [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -f "${own%/shim/kitchen}/bin/kitchen" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
   [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
