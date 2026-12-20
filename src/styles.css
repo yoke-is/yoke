@@ -72,6 +72,8 @@ input, select { font: inherit; color: inherit; }
 .compact-guest .side-panel-resize { display: none; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
 .compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }
+/* The sidebar, which names the project on a wide window, sits behind the pane toggle here, so the bar shows the name. */
+.compact-guest > .app-bar h1.visually-hidden { position: static; width: auto; height: auto; clip-path: none; }
 .compact-guest .app-bar .meta { text-overflow: ellipsis; }
 .window.compact-guest:has(> .joined-owner) { --bar-h: 92px; }
 .compact-guest > .app-bar.joined-owner { flex-wrap: wrap; align-content: center; row-gap: 0; }
