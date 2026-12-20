@@ -254,7 +254,7 @@ input, select { font: inherit; color: inherit; }
 /* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
 /* A project's bar starts where the General channel's highlight does, as Build's Chat | Board does. */
-.app-bar:has(> .view-toggle) { padding-left: var(--channel-inset, 20px); }
+.app-bar:has(> .view-toggle) { padding-left: var(--channel-inset); }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
@@ -429,10 +429,10 @@ input, select { font: inherit; color: inherit; }
 .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: calc(50% + var(--channels-w) / 2); }
 .chat-new-messages[hidden] { display: none; }
 /* Channels: General and the ones the host added, left of the thread. */
-.channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset, 8px) 12px; border-right: 1px solid var(--rule); }
+.channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset) 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
-.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule); }
+.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); }
 .compact-guest .channels-head { display: none; }
 .compact-guest .channels ul { display: flex; gap: 4px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
