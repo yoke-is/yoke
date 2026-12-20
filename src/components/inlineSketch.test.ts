@@ -96,3 +96,14 @@ it("leaving the title after Save as draft asked for a name lets Enter only end a
  name.focus();name.value="Wider header";name.dispatchEvent(new Event("input"));name.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));await flush();
  expect(inlineSketch("p1")).toBe(root);
 });
+it("hides an untouched sketch on Save as draft without asking for a name",async()=>{
+ const r=rig();const root=await r.open();
+ button(root,"Save as draft").click();
+ expect(inlineSketch("p1")).toBeNull();expect(root.classList.contains("naming")).toBe(false);
+ expect(root.querySelector('[role="status"]')!.textContent).not.toBe("Name this sketch to save it as a draft.");
+});
+it("asks for a name when the sketch has only a note",async()=>{
+ const r=rig();const root=await r.open();const note=field(root,"Sketch note");note.value="Move the heading";note.dispatchEvent(new Event("input"));
+ button(root,"Save as draft").click();
+ expect(inlineSketch("p1")).toBe(root);expect(root.classList.contains("naming")).toBe(true);
+});

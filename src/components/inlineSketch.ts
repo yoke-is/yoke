@@ -67,10 +67,11 @@ class Sketch {
     void this.start();
   }
 
-  /** Saving a draft takes a name: an unnamed sketch asks for one in its title first. A canvas still
-   *  opening, or one that couldn't open, has nothing to save yet, so it just hides. */
+  /** Saving a draft takes a name: an unnamed sketch with strokes or a note asks for one in its title
+   *  first. An untouched sketch, or a canvas still opening or that couldn't open, has nothing to keep,
+   *  so it just hides. */
   private saveAsDraft() {
-    if (this.editor && !this.name.value.trim()) {
+    if (this.editor && !this.name.value.trim() && (!this.empty || this.note.value.trim())) {
       this.naming = true;
       this.root.classList.add("naming");
       this.status.textContent = ASK_NAME;
