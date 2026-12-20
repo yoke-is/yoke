@@ -4,6 +4,11 @@ import { expect, vi } from "vitest";
 import { BASE, call, type Msg, type Someone } from "./projectFixture";
 import { connecting, pairing } from "../src/nodes";
 
+// To hold a mocked Durable Object method until the test says go, make the promise in the test and await
+// it in the mock. One made inside the mock and settled from the test resumes outside its object: its
+// next read fails with "Cannot perform I/O on behalf of a different Durable Object", or its caller
+// never hears back. Settle that kind inside `runInDurableObject` on the same object, not another.
+
 const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 /** A node's key pair, as a Mac's Keychain would hold it. */

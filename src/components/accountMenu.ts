@@ -27,11 +27,28 @@ function setOpen(on: boolean, byPointer = false) {
   outside?.abort();
   outside = null;
   if (on) {
-    // A press anywhere outside the menu and its row closes it.
-    outside = new AbortController();
+    // A press anywhere outside the menu and its row closes it, once its click is done: closing
+    // sooner draws the page again and the click misses the control it landed on.
+    const ctl = new AbortController();
+    outside = ctl;
+    const listen = { capture: true, signal: ctl.signal };
+    let pressedOutside = false;
+    const closeAfter = () => setTimeout(() => {
+      if (open && outside === ctl) setOpen(false, true);
+    });
     document.addEventListener("pointerdown", (e) => {
-      if (!(e.target instanceof Element && e.target.closest(".account"))) setOpen(false, true);
-    }, { capture: true, signal: outside.signal });
+      pressedOutside = !(e.target instanceof Element && e.target.closest(".account"));
+    }, listen);
+    document.addEventListener("pointercancel", () => (pressedOutside = false), listen);
+    // A press ends in a click (the main button), an auxclick (another) or a context menu
+    // (a right-click, or Ctrl-click on the Mac); each closes it once its own handlers have run.
+    const ended = (e: MouseEvent) => {
+      const pressed = pressedOutside;
+      pressedOutside = false;
+      // A click with detail 0 (Enter or Space, a script's or assistive technology's) isn't that press.
+      if (pressed && (e.type === "contextmenu" || e.detail !== 0)) closeAfter();
+    };
+    for (const type of ["click", "auxclick", "contextmenu"] as const) document.addEventListener(type, ended, listen);
   }
   render();
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.

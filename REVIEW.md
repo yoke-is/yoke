@@ -37,6 +37,14 @@ command per block; flag such a step where an in-app button would do.
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
 
+## Spec and design PRs
+
+A spec's chunks must be buildable in the order the work order hands out their tasks.
+When one chunk produces a file, frame or response that another consumes, the spec gives each as a literal JSON example with every field, or makes a small shared types module the first PR both build to.
+Otherwise a consumer built beside its producer waits on fields still being invented.
+A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
+The review checks that `bd dep list` on each chunk's task matches that line: the work order follows dependencies, not prose.
+
 ## What the bar is
 
 Yoke is pre-PMF. The bottleneck is iteration speed, and every maintained code path taxes
@@ -80,6 +88,9 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   A count that adds two sources first checks whether one is made from the other (a Hands
+   item from a needs-you task, say), with a test feeding the same item to both: mocking
+   each source apart hides that one thing is counted twice.
    It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
    paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
@@ -178,3 +189,6 @@ Before merging, rebase on the latest `origin/main` and rerun the affected checks
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
+
+A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.
