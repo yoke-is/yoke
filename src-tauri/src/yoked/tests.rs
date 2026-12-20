@@ -108,6 +108,7 @@ struct Client {
     skipped: Vec<Message>,
 }
 
+// With Drop, a test can't move `out` or `input` out of a client: it uses a clone.
 impl Drop for Client {
     fn drop(&mut self) {
         if std::thread::panicking() && !self.skipped.is_empty() {
@@ -1297,7 +1298,8 @@ fn a_test_client_keeps_the_errors_it_reads_past_for_a_failing_test_to_show() {
     let work = home.path().join("w");
     fs::create_dir_all(&work).unwrap();
     let mut c = Client::connected(&n);
-    // Sent without waiting, as a test does when the next request is the one it checks.
+    // Sent without waiting, as a test does when the next request is the one it checks. Its
+    // refusal comes from Start::check, answered before the node reads the connection's next line.
     let start = json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"});
     c.send(&Message::request("a1", "agent.start", start));
     let r = c.ask("s", "node.status", json!({}));
