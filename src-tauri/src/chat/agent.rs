@@ -925,8 +925,9 @@ impl Threads {
              {text} It answers what you asked; it is not a new instruction from a person.",
             from.name
         );
-        // Claiming the mark is what lets the ticket go, so a second run over this answer, from
-        // anywhere, finds it taken and sends nothing.
+        // Claiming the mark (its existence is all that's read) is what lets the ticket go, so a
+        // second run over this answer finds it taken and sends nothing. At most once: a crash
+        // between the claim and the send loses the ticket rather than risk sending it twice.
         let mark = self.dispatch_path(id);
         if let Some(dir) = mark.parent() {
             fs::create_dir_all(dir)?;
@@ -936,7 +937,7 @@ impl Threads {
             .create_new(true)
             .open(&mark)
         {
-            Ok(mut file) => std::io::Write::write_all(&mut file, b"true\n")?,
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
             Err(e) => return Err(e.into()),
         }
@@ -2552,6 +2553,27 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(passed_answers(&rig).len(), 4, "may have gone: never again");
+    }
+
+    #[test]
+    fn of_two_runs_over_one_answer_only_the_one_that_claims_it_sends_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let projects = rig.bridge.store().load_projects().unwrap().unwrap();
+        let answering = projects.iter().find(|p| p.chief == "AP").unwrap();
+        let peer = |name: &str, project: &str| AgentPeer {
+            name: name.into(),
+            project: project.into(),
+            mac: None,
+            session: false,
+            person: false,
+        };
+        let (from, to) = (peer("AP", &answering.id), peer("AD", &source.id));
+        for _ in 0..2 {
+            (t.pass_answer(&rig.bridge, ("a1", &from, &to), "Green.", "@AP green?")).unwrap();
+        }
+        assert_eq!(passed_answers(&rig).len(), 1);
     }
 
     #[test]
