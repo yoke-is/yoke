@@ -15,6 +15,7 @@
 set -euo pipefail
 base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
 main=${2:-origin/main}
+roborev=${STACK_MERGE_ROBOREV:-roborev}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
 base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}")
@@ -81,6 +82,12 @@ fi
 if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
   echo "$build"
+  # git merge runs no post-commit hook, so roborev never hears of a merge commit unless asked.
+  if "$roborev" review --quiet HEAD >/dev/null 2>&1; then
+    echo "stack-merge: asked roborev to review the merge commit $(git rev-parse --short HEAD)"
+  else
+    echo "stack-merge: couldn't ask roborev to review the merge commit; run roborev review --quiet HEAD before asking for a review"
+  fi
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
   echo "  $(compare "$mine")"

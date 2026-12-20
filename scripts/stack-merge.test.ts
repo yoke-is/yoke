@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,8 +11,18 @@ const env = gitFixtureEnv({
   GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "test@example.test",
   GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "test@example.test",
   LC_ALL: "C", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+  STACK_MERGE_ROBOREV: roborevStandIn(),
 });
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
+
+// Stands in for roborev, so no run files a real review: logs each call and the commit it ran on to
+// $ROBOREV_LOG, and fails when $ROBOREV_FAIL is set.
+function roborevStandIn() {
+  const path = join(mkdtempSync(join(tmpdir(), "stack-merge-roborev-")), "roborev");
+  writeFileSync(path, '#!/bin/sh\n[ -n "$ROBOREV_LOG" ] && echo "$* @ $(git rev-parse HEAD)" >>"$ROBOREV_LOG"\n[ -z "$ROBOREV_FAIL" ]\n');
+  chmodSync(path, 0o755);
+  return path;
+}
 
 // Runs the compare command a run printed, in `dir`, and returns the changed lines it shows.
 function flaggedLines(stdout: string, dir: string) {
@@ -126,6 +136,42 @@ it("stops when the base PR's later review fix clashes with the stack, before tou
     expect(git("rev-parse", "MERGE_HEAD")).toBe(baseHead);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("asks roborev to review the merge commit it made, since git merge runs no post-commit hook", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  const log = join(dir, "..", `${dir.split("/").pop()}-roborev.log`);
+  try {
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env: { ...env, ROBOREV_LOG: log } });
+    expect(run.status).toBe(0);
+    expect(readFileSync(log, "utf8")).toBe(`review --quiet HEAD @ ${git("rev-parse", "HEAD")}\n`);
+    expect(run.stdout).toContain(`asked roborev to review the merge commit ${git("rev-parse", "--short", "HEAD")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(log, { force: true });
+  }
+});
+
+it("says to ask roborev by hand when it can't, and asks nothing while conflicts are left", () => {
+  const clean = fixture({ "mock.ts": "mock, other PR\n" });
+  const clash = fixture({
+    "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b, theirs", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
+  });
+  const log = join(clash.dir, "..", `${clash.dir.split("/").pop()}-roborev.log`);
+  try {
+    const failed = spawnSync("bash", [script, clean.baseHead, "main"], { cwd: clean.dir, encoding: "utf8", env: { ...env, ROBOREV_FAIL: "1" } });
+    expect(failed.status).toBe(0);
+    expect(failed.stdout).toContain("couldn't ask roborev to review the merge commit; run roborev review --quiet HEAD");
+
+    const left = spawnSync("bash", [script, clash.baseHead, "main"], { cwd: clash.dir, encoding: "utf8", env: { ...env, ROBOREV_LOG: log } });
+    expect(left.status).toBe(1);
+    expect(existsSync(log)).toBe(false);
+    expect(left.stdout).not.toContain("roborev");
+  } finally {
+    rmSync(clean.dir, { recursive: true, force: true });
+    rmSync(clash.dir, { recursive: true, force: true });
+    rmSync(log, { force: true });
   }
 });
 
