@@ -29,6 +29,11 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   });
   await hands.refreshHands(true); draw(hands);
   expect(document.querySelector("section")!.getAttribute("aria-label")).toBe("Only you can do");
+  // It starts closed, its count still in the heading; the heading opens it.
+  const toggle = document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!;
+  expect([document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent]).toEqual([true, "false", "Only you can do 1"]);
+  toggle.click();
+  expect(document.querySelector("section")!.classList.contains("collapsed")).toBe(false);
   expect(document.body.textContent).toContain("Finish browser sign-in.");
   expect(hands.handsCount()).toBe(1);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
@@ -71,7 +76,7 @@ it("lists agents' live on-screen choices in the same section and counts them", a
   app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true); draw(hands);
   expect(hands.handsCount()).toBe(1);
-  expect(document.querySelector("h2")!.textContent).toBe("Only you can do1");
+  expect(document.querySelector("h2")!.textContent).toBe("Only you can do 1");
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
 });
@@ -180,4 +185,14 @@ it("gives each item its task's priority, lists P0 first and handled last, and ke
   // The count is what the filter shows; with nothing shown, the section is left out, as when empty.
   expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
   expect(hands.handsSection(() => false, priority)).toBeNull();
+});
+
+it("keeps a checklist error in sight while the section is closed, where no count stands for it", async () => {
+  (await import("./needsDisclosure")).resetNeedsDisclosures();
+  const hands = await import("./hands");
+  app.call.mockImplementation(async () => { throw new Error("offline"); });
+  await hands.refreshHands(true); draw(hands);
+  const section = document.querySelector("section")!;
+  expect(section.classList.contains("collapsed")).toBe(true);
+  expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
 });

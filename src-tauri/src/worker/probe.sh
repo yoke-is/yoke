@@ -2,7 +2,9 @@
 printf 'os=%s\narch=%s\n' "$(uname -s)" "$(uname -m)"
 printf 'free_kb=%s\n' "$(df -Pk "$HOME" | awk 'END {print $4}')"
 for t in codex rustc node kitchen tmux claude; do
-  case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; codex|rustc|claude) "$t" --version >/dev/null 2>&1 ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
+  # Ready means the tool runs here, not only that its name is on PATH: a leftover shim whose
+  # program is gone is found but fails.
+  case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; tmux) tmux -V >/dev/null 2>&1 ;; *) "$t" --version >/dev/null 2>&1 ;; esac
   if [ "$?" -eq 0 ]; then printf '%s=1\n' "$t"; else printf '%s=0\n' "$t"; fi
 done
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"

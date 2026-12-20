@@ -30,7 +30,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -40,7 +40,7 @@ user-content account the hosting plane uses ([hosting/README.md](../hosting/READ
 `wrangler login` can see more than one account, every wrangler command run without a prompt fails with
 "More than one account available but unable to select one in non-interactive mode". Set
 `CLOUDFLARE_ACCOUNT_ID` to the relay account's id for those commands, for example
-`CLOUDFLARE_ACCOUNT_ID=<relay account id> npx wrangler deploy --env production`. `npx wrangler whoami`
+`CLOUDFLARE_ACCOUNT_ID=<relay account id> npm run deploy:production`. `npx wrangler whoami`
 lists the accounts your login sees with their ids. The id isn't kept in this repo.
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
@@ -169,12 +169,12 @@ reads no body; the error itself goes only to the Worker's log.
 
 | Route | Who | Result |
 |---|---|---|
-| `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
+| `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once |
-| `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
+| `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
@@ -320,7 +320,7 @@ refuses it. Alerts for one room replace each other on the phone
    "unauthorized" (a removed member's token now names no member).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","access"?,"host","seq"}`
    (`role` is `host`, `remote` or `guest`; `access`, a guest's only, is `owner`,
-   `collaborator` or `viewer`, from the invite they redeemed; `host` is the room
+   `lead` (Team lead), `collaborator` or `viewer`, from the invite they redeemed; `host` is the room
    creator's user id: the `from` of the host's frames),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
@@ -445,7 +445,7 @@ says the person has left the org.
 
 ## Project server
 
-A project's log: the one copy of its tasks, chat and requests to agents, which only the server writes. It lives in the
+A project's log: the one copy of its tasks, memories, chat and requests to agents, which only the server writes. It lives in the
 project's room, so who is let in and what they may do are the room's, checked again after every wait
 on Clerk. Unlike room frames it is plain text the server can read, because people without a Mac read
 it and no Mac need be online to hand them a key. It holds no code. The Mac, iPhone and web apps don't
@@ -462,6 +462,8 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
+| `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
+| `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
 | `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
 | `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
 | `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
@@ -475,13 +477,13 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
-| `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. With `first`, drops what an earlier try left and starts a new import. `{tasks, comments, import}`: how many it holds now, and the import's random id, made at its first batch. A refusal names the `task` |
-| `GET /import?after=<n>` | The creator only. `{tasks, next}`: what it holds, as it will be kept. Ask again from `next` until it is null |
-| `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks` and `comments` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), and `import_differs` if it holds anything else. Makes them the project's tasks and answers the counts with `seq`, the last event of theirs |
+| `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. And `memories`, at most 200, each `{key, text}`. With `first`, drops what an earlier try left and starts a new import. `{tasks, comments, memories, import}`: how many it holds now, and the import's random id, made at its first batch. A refusal names the `task`, or the memory's key there |
+| `GET /import?after=<n>` | The creator only. `{tasks, next}`: what it holds, as it will be kept. Ask again from `next` until it is null; that last page also has `memories` |
+| `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks`, `comments` and `memories` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), and `import_differs` if it holds anything else. Makes them the project's tasks and memories and answers the counts with `seq`, the last event of theirs |
 
-**Moving a project here.** The tasks come from bd on the creator's Mac, not from the sealed `beads` frames the room
+**Moving a project here.** The tasks and memories come from bd on the creator's Mac, not from the sealed `beads` frames the room
 holds. The Mac sends them in batches, reads all of them back, compares each with bd, and only then
-finishes (`src-tauri/src/project_tasks.rs`). Until then task writes are 409 `tasks_not_here` and nothing is
+finishes (`src-tauri/src/project_tasks.rs`). Until then task and memory writes are 409 `tasks_not_here` and nothing is
 deleted, so a try that fails can be run again. Finishing deletes the sealed `beads` frames and the room
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.
@@ -492,7 +494,7 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
-and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`,
+and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
 or null when they are no longer let in. What the server does by itself has `by` `server`.
 

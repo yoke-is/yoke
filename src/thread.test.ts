@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -820,6 +820,34 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
+  });
+
+  it("names the message that settled a question on the question itself", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nWithdrawn: I sorted it myself.`;
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // Only a later word from the agent that asked settles it, and only a question.
+    expect(settledAsks([post("o0", 0, done("o1")), post("o1", 1, ask)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, `${ask}\n<!-- yoke:resolved msg-o1 -->`)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, "Merged."), post("o2", 2, done("o1"))]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, "`<!-- yoke:resolved msg-o1 -->`")]).size).toBe(0);
+    const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    expect(settledAsks([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, done("c"))]).size).toBe(0);
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))])).toEqual(new Map([["reply|m|m.md", "n"]]));
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1")), post("o3", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // A later question in the same turn isn't settled by a marker that named the earlier one.
+    const second: ChatEvent = { type: "reply", id: "m", at: 4, file: "m.2.md", seq: null, is_final: true, text: ask };
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), post("o2", 3, done("m")), second])).toEqual(new Map([["reply|m|m.md", "o2"]]));
+    // A later reply to the same message doesn't name its own message as what settled it.
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"))]).size).toBe(0);
+    // In agent chat, a later line from the same agent to the same recipient settles it; another
+    // recipient's, a progress line's or an activity's doesn't.
+    const line = (id: string, at: number, text: string, to = "you", extra: Partial<Extract<ChatEvent, { type: "agent_chat" }>> = {}): ChatEvent => ({ type: "agent_chat", id, at, from: { name: "AD", project: "p" }, to: { name: to, project: "p" }, text, ...extra });
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"))])).toEqual(new Map([["agent_chat|a1", "a2"]]));
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "AP")]).size).toBe(0);
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "you", { is_final: false })]).size).toBe(0);
+    // It stays settled after the person writes again, unlike the waiting count.
+    expect(settledAsks([post("o1", 1, ask), sent("x", 2), post("o2", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
   });
 
   it("drops a question only once the agent that asked it marks it resolved", () => {

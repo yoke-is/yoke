@@ -29,6 +29,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -125,7 +126,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   bindSettingsDetails(el);
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
-  let currentSection = "Autonomy";
+  // Empty: the first section shown is current.
+  let currentSection = "";
   let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
@@ -588,6 +590,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
+      keepImprovingSection(),
       autonomySection,
       ai.element,
       readAloud.element,

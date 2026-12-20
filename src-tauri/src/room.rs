@@ -3504,6 +3504,42 @@ impl HostRoom {
         Ok(Some(used))
     }
 
+    /// Close every invite the relay lists as still open: each secret link revoked, each unused
+    /// single-use invite withdrawn, and one this room has no record of dropped on the relay, so
+    /// no link it lists lets anyone in. Used and expired invites stay in the history. The ones
+    /// closed, and the first error, after trying the rest.
+    pub fn revoke_all_links(
+        &mut self,
+        links: &dyn Links,
+        members: &dyn Members,
+        now: u64,
+    ) -> Result<(Vec<InviteView>, Option<String>), String> {
+        let open = self.sharing(links, now)?.history;
+        let mut closed = Vec::new();
+        let mut failed = None;
+        for v in open
+            .into_iter()
+            .filter(|v| v.status == InviteStatus::Active)
+        {
+            let done = match self.revoke_link(&v.id, members) {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => match self.withdraw(&v.id, members) {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => members.drop_invite(&v.id).map(drop),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            match done {
+                Ok(()) => closed.push(v),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        Ok((closed, failed))
+    }
+
     /// Remember a revoked link for the invite history, keeping at most `REVOKED_KEPT`.
     fn keep_revoked(&mut self, l: &SecretLink, at: Option<u64>, by: Option<Maker>) {
         // The first record stands: a later one can only know less.
@@ -11080,6 +11116,44 @@ pub(crate) mod tests {
         let (fresh, made) = h.link(RoomRole::Owner, &relay).unwrap();
         assert!(made);
         assert_ne!(fresh.url, l.url);
+    }
+
+    #[test]
+    fn revoking_all_links_closes_every_open_one_and_leaves_the_past_in_the_history() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            h.link(role, &relay).unwrap();
+        }
+        // An emailed invite this room made, one only the relay knows, one used and one expired.
+        h.room.invites.push("mailed".into());
+        relay.held.borrow_mut().extend([
+            single_use("mailed", 1, 500, false),
+            single_use("unknown", 1, 500, false),
+            single_use("used", 1, 500, true),
+            single_use("expired", 1, 50, false),
+        ]);
+        let (closed, failed) = h.revoke_all_links(&relay, &relay, 100).unwrap();
+        assert_eq!(failed, None);
+        let mut ids: Vec<_> = closed.iter().map(|v| v.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["l0", "l1", "l2", "mailed", "unknown"]);
+        let mut left: Vec<_> = relay.held.borrow().iter().map(|i| i.id.clone()).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            ["expired", "used"],
+            "the relay lets no one in through the rest"
+        );
+        assert!(h.room.links.is_empty() && h.room.invites.is_empty());
+        let history = h.sharing(&relay, 100).unwrap().history;
+        assert!(history.iter().all(|v| v.status != InviteStatus::Active));
+        let revoked = history.iter().filter(|v| v.status == InviteStatus::Revoked);
+        assert_eq!(revoked.count(), 3, "each secret link shows as revoked");
+        // Nothing left open: a second press closes nothing.
+        let (again, _) = h.revoke_all_links(&relay, &relay, 100).unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]

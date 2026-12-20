@@ -7,6 +7,8 @@ export type PaletteTarget =
   | { kind: "project"; project: string }
   | { kind: "task"; project: string; task: string }
   | { kind: "agent"; project: string; agent: string }
+  | { kind: "person"; project: string; person: string }
+  | { kind: "chat"; project: string; channel: string }
   | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
   | { kind: "action"; action: string }
@@ -14,7 +16,7 @@ export type PaletteTarget =
   | { kind: "inbox"; query: string };
 export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
 
-const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "agent", "agent-log", "setting", "action"];
+const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "person", "agent", "chat", "agent-log", "setting", "action"];
 export const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 /** All query words must match; exact names precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {

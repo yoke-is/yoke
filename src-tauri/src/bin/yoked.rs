@@ -95,6 +95,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
         confirm: Arc::new(yoked::confirm::Owner),
+        new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);

@@ -41,6 +41,9 @@ try {
   await dragon.waitFor();
   await ap.waitFor();
   await remote[1].waitFor();
+  // Rows swap their name for their task's pill once the task list is read.
+  await local[0].locator('.who > .task-pill').waitFor();
+  await remote[0].locator('.who > .task-pill').waitFor();
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.fonts.ready);
 
@@ -93,8 +96,9 @@ try {
     assert.deepEqual(names.filter(([, weight]) => weight !== '400'), [], 'names with a non-regular weight');
     assert.equal(openWeight, '400', 'expanded name has regular weight too');
     assert.deepEqual(activity, {
-      localWorkingRole: 'working · eng',
-      remoteWorkingRole: 'working · eng',
+      // A closed row on a task shows its pill in place of its name, role and state word.
+      localWorkingRole: '',
+      remoteWorkingRole: '',
       // The lead's state word is followed by its role, concierge.
       remoteLeadState: 'working ·',
       localIdleWorking: false,
