@@ -187,6 +187,7 @@ Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - A made-up key in a test fixture is written so no raw text matches a provider's key pattern: escape a character (`sk\u005ftest_`) or build it in the test. GitHub push protection refuses a Stripe-shaped one at push time, after review, and history isn't rewritten here, so the reviewed tree goes again on a new branch. In Claude Code `scripts/no-push-protected-keys.sh` refuses such a commit.
+- To reproduce a Vitest flake that times out only under load, run its file on an idle Mac with a short timeout (`npx vitest run FILE --testTimeout=400`). That stands in for the slow Mac, so the fix gets a red-then-green check without waiting for load. To warm a test file's cold imports in `beforeAll`, import its one top module (`await import('./chatView')`), not several at once: `Promise.all` over a circular module graph can hang for the hook's full timeout.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
 
