@@ -48,6 +48,19 @@ the next change.
   finding recurs, name the one seam change that retires it, not the next leaf fix.
 - **Fix at the cause.** No stopgap that leaves the cause in place. When a bug comes from two
   copies of one fact, delete one copy rather than bridging them.
+- **Cheap enough to run every time beats a mark that says when to run.** A cache, version
+  mark or once-only gate that each round finds a new way to go stale ("what if someone
+  forgets to raise it") is the wrong shape: make the gated work cheap enough to run
+  unconditionally, as an upgrade that reads zero rows when there is nothing to do.
+- **A probe proves its precondition before its claim.** A test that shows something is
+  refused or can't happen first asserts that its setup ran (the process was alive, the
+  request was sent), then the claim. Re-check it red against the old code after each
+  related fix: a probe that runs after a step the fix changed can pass because the setup
+  no longer happens.
+- **Each piece of a split design works on its own.** When a design note splits work into
+  pieces, each piece's Done-when says what a person can do between it and the next. A
+  piece that adds a hold, a lock or a hidden state ships with the way to clear it, or it
+  holds things for good until a later piece lands.
 - **Boy Scout rule.** In files the PR touches, point out dead code, near-duplicates that want
   one helper, stale comments and one-off conditionals that can go. Cleanups that are
   net-neutral or net-negative on lines and concepts belong in the same PR.
@@ -66,6 +79,11 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
+   paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
+   Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
+   read: each turns an offline start, a server outage or a Keychain refusal into
+   "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
@@ -120,6 +138,20 @@ gets declined.
    with that answer and tests it. It also decides whether the method belongs in
    `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
    listed there, before it looks at whether it knows it.
+11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+   the ask does is half of it: also list what its answer carries (secret links, room keys,
+   member ids, addresses) and filter that by the asker's role, with a test from that role.
+   Letting a Team lead ask for the project's links without filtering them, for example, would
+   hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
+   the Owner role.
+12. **A new ssh line copies `ssh_args`' safety options.** Every ssh command Yoke runs or hands
+   out sets `StrictHostKeyChecking=yes`, as `ssh_args` in `src-tauri/src/bridge.rs` does, whatever
+   other helper it was modelled on: without it, a Mac reached by its own address falls back to the
+   person's `~/.ssh/config`, which may accept a new or changed host key. A line that runs with
+   nobody at a prompt (Yoke's own calls, and the helper a connected session's client starts) also
+   sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
+   own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
+   their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
 
 ## Checks
 
@@ -133,6 +165,13 @@ about its tests. When the diff touches `src-tauri/`, and above all when it adds
 (CI's own, through `scripts/cargo-slot.sh`) on the PR head locally and cite the result,
 adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust
 change doesn't pass review while they fail.
+
+A diff that adds or changes a command in docs, a comment or a help text passes only when
+the PR body shows that command run as written and the output line proving it did what the
+text says, or, for a command that changes state (merge, push, deploy, release, send), a dry
+run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing line is
+reported as a finding. A reviewer may run such a command only when it just reads or tests;
+never run one that changes state to check it.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
