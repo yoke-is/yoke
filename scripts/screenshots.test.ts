@@ -99,6 +99,8 @@ it("runs only the scenes --scenes names, as a check kept away from the bundled r
   }
   expect(run("--scenes", `${a},no-such-scene`, "--out", "x")).toMatch(/No scene in scripts\/screenshots\/release-scenes\.mjs for: no-such-scene$/m);
   expect(run("--scenes", " , ", "--out", "x")).toMatch(/No scene in scripts\/screenshots\/release-scenes\.mjs for: \(none named\)/);
+  const { chosenScenes } = await import("./screenshots/release-features.mjs");
+  expect(chosenScenes("x, y,x,,z", { x: {}, y: {}, z: {} })).toEqual(["x", "y", "z"]);
   // Known ids get past the choice of scenes, as far as the check of the mock page's address.
   expect(run("--scenes", `${a}, ${b},${a}`, "--out", "x")).toMatch(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);

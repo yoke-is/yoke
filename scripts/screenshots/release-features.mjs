@@ -126,6 +126,14 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
   }
 }
 
+/** The scenes `--scenes` names, each once and in the order given; throws for an id with no scene. */
+export function chosenScenes(list, scenes) {
+  const ids = [...new Set(list.split(',').map((id) => id.trim()).filter(Boolean))];
+  const unknown = ids.filter((id) => !Object.hasOwn(scenes, id));
+  if (!ids.length || unknown.length) throw Error(`No scene in scripts/screenshots/release-scenes.mjs for: ${unknown.join(', ') || '(none named)'}`);
+  return ids;
+}
+
 async function main() {
   const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' }, scenes: { type: 'string' } } });
   if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
@@ -134,11 +142,7 @@ async function main() {
   if (values.scenes !== undefined && (!values.out || resolve(values.out) === bundled || values.version || values.notes || values.all)) {
     throw Error('Pass only --out DIR with --scenes, and not the bundled release folder: those captures are a check, not a release');
   }
-  const chosen = values.scenes === undefined ? undefined : [...new Set(values.scenes.split(',').map((id) => id.trim()).filter(Boolean))];
-  if (chosen) {
-    const unknown = chosen.filter((id) => !Object.hasOwn(SCENES, id));
-    if (!chosen.length || unknown.length) throw Error(`No scene in scripts/screenshots/release-scenes.mjs for: ${unknown.join(', ') || '(none named)'}`);
-  }
+  const chosen = values.scenes === undefined ? undefined : chosenScenes(values.scenes, SCENES);
   const check = values.all || chosen;
   const version = check ? 'all' : values.version?.replace(/^v/, '');
   if (!version) throw Error('Pass --version X.Y.Z: the release these captures are for');
