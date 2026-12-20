@@ -151,8 +151,9 @@ const JITTER: u64 = 15 * 60;
 pub struct Entry {
     /// Unix seconds.
     pub at: i64,
-    /// Whether anything went to the Builder Index.
-    pub sent: bool,
+    /// Whether a send was tried. A tried send that failed may not have reached the Builder
+    /// Index; `error` says how it ended.
+    pub attempted: bool,
     /// Rows (day, model and CLI) in the report.
     pub rows: usize,
     /// Accounts whose folders had token use in the window.
@@ -166,8 +167,8 @@ pub struct Entry {
 /// What one report cycle reads the world through, so tests can stand in for each.
 pub struct World<'a> {
     pub keys: &'a dyn crate::builder_index::Keys,
-    /// Every Claude Code and Codex folder Yoke knows on this Mac.
-    pub homes: &'a [(Kind, std::path::PathBuf)],
+    /// Every Claude Code and Codex folder Yoke knows on this Mac, listed only once the gates pass.
+    pub homes: &'a dyn Fn() -> Vec<(Kind, std::path::PathBuf)>,
     pub stopped: &'a dyn Fn() -> bool,
     pub hardware_id: &'a dyn Fn() -> Result<String, String>,
     pub send: &'a dyn Fn(&str, &Value, usize) -> Result<u64, String>,
@@ -189,9 +190,9 @@ pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entr
         return None;
     }
     let username = config.builder_index_username.clone()?;
-    let entry = |sent, rows, accounts, stored, error: Option<String>| Entry {
+    let entry = |attempted, rows, accounts, stored, error: Option<String>| Entry {
         at: w.now,
-        sent,
+        attempted,
         rows,
         accounts,
         stored,
@@ -235,8 +236,8 @@ pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entr
     };
     let today = w.now.div_euclid(86_400);
     let since = today - i64::from(REPORT_DAYS) + 1;
-    let accounts: Vec<(Kind, Daily)> = w
-        .homes
+    let listed = (w.homes)();
+    let accounts: Vec<(Kind, Daily)> = listed
         .iter()
         .map(|(kind, home)| (*kind, crate::builder_index_usage::usage(*kind, home, since)))
         .filter(|(_, d)| !d.is_empty())
@@ -313,7 +314,7 @@ pub fn start(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             wait = next_wait(u64::from(now.subsec_nanos()));
-            let listed = homes(bridge.store());
+            let listed = || homes(bridge.store());
             let stopped = || stop.is_stopped();
             let w = World {
                 keys: &crate::builder_index::Keychain,
@@ -324,7 +325,7 @@ pub fn start(
                 now: now.as_secs() as i64,
             };
             if let Some(e) = run_once(&bridge, &w) {
-                crate::applog::write(&match (&e.error, e.sent) {
+                crate::applog::write(&match (&e.error, e.attempted) {
                     (None, true) => format!(
                         "Builder Index: reported {} rows, {} stored",
                         e.rows,
@@ -414,9 +415,10 @@ mod tests {
                 sent.0.borrow_mut().push((key.to_string(), body.clone()));
                 reply.clone()
             };
+            let listed = || homes.to_vec();
             let w = World {
                 keys,
-                homes,
+                homes: &listed,
                 stopped: &|| stopped,
                 hardware_id: &|| Ok("HW-1".into()),
                 send: &send,
@@ -440,7 +442,7 @@ mod tests {
                 e,
                 Entry {
                     at: NOW,
-                    sent: true,
+                    attempted: true,
                     rows: 2,
                     accounts: 2,
                     stored: Some(2),
@@ -476,7 +478,9 @@ mod tests {
             let log = log_text(&rig);
             assert_eq!(
                 log,
-                format!("{{\"at\":{NOW},\"sent\":true,\"rows\":2,\"accounts\":2,\"stored\":2}}\n")
+                format!(
+                    "{{\"at\":{NOW},\"attempted\":true,\"rows\":2,\"accounts\":2,\"stored\":2}}\n"
+                )
             );
         }
 
@@ -484,6 +488,7 @@ mod tests {
         fn nothing_is_read_sent_or_logged_unless_every_gate_holds() {
             let d = tempfile::tempdir().unwrap();
             let homes = homes(d.path());
+            let listed = || homes.clone();
             let none = |rig: &Rig, keys: &Fake, stopped: bool, why: &str| {
                 let sent = Sent(RefCell::new(vec![]));
                 assert_eq!(run(rig, keys, &homes, stopped, &sent, Ok(1)), None, "{why}");
@@ -511,7 +516,7 @@ mod tests {
             let sent = Sent(RefCell::new(vec![]));
             let w = World {
                 keys: &keys,
-                homes: &homes,
+                homes: &listed,
                 stopped: &|| false,
                 hardware_id: &|| Ok("HW-1".into()),
                 send: &|_: &str, _: &Value, _: usize| {
@@ -565,7 +570,7 @@ mod tests {
                 e.error.as_deref(),
                 Some("The Builder Index stored none of the report.")
             );
-            assert!(e.sent);
+            assert!(e.attempted);
             let empty = tempfile::tempdir().unwrap();
             let sent2 = Sent(RefCell::new(vec![]));
             let e = run(
@@ -581,7 +586,7 @@ mod tests {
                 e,
                 Entry {
                     at: NOW,
-                    sent: false,
+                    attempted: false,
                     rows: 0,
                     accounts: 0,
                     stored: None,
@@ -598,11 +603,18 @@ mod tests {
         }
 
         #[test]
-        fn a_hardware_id_that_cant_be_read_sends_nothing() {
+        fn a_stop_while_reading_sends_nothing() {
             let keys = Fake::default();
             let rig = ready_rig(&keys);
             let d = tempfile::tempdir().unwrap();
             let homes = homes(d.path());
+            let listed = || homes.clone();
+            // Not stopped when the cycle starts; stopped by the time it would send.
+            let asked = std::cell::Cell::new(0);
+            let stopped = || {
+                asked.set(asked.get() + 1);
+                asked.get() > 1
+            };
             let sent = Sent(RefCell::new(vec![]));
             let send = |_: &str, _: &Value, _: usize| {
                 sent.0.borrow_mut().push((String::new(), Value::Null));
@@ -610,7 +622,37 @@ mod tests {
             };
             let w = World {
                 keys: &keys,
-                homes: &homes,
+                homes: &listed,
+                stopped: &stopped,
+                hardware_id: &|| Ok("HW-1".into()),
+                send: &send,
+                now: NOW,
+            };
+            assert_eq!(run_once(&rig.bridge, &w), None);
+            assert_eq!(
+                asked.get(),
+                2,
+                "asked before reading and again before sending"
+            );
+            assert!(sent.0.borrow().is_empty());
+            assert_eq!(log_text(&rig), "");
+        }
+
+        #[test]
+        fn a_hardware_id_that_cant_be_read_sends_nothing() {
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            let d = tempfile::tempdir().unwrap();
+            let homes = homes(d.path());
+            let listed = || homes.clone();
+            let sent = Sent(RefCell::new(vec![]));
+            let send = |_: &str, _: &Value, _: usize| {
+                sent.0.borrow_mut().push((String::new(), Value::Null));
+                Ok(1)
+            };
+            let w = World {
+                keys: &keys,
+                homes: &listed,
                 stopped: &|| false,
                 hardware_id: &|| Err("no ioreg".into()),
                 send: &send,
@@ -621,7 +663,7 @@ mod tests {
                 e.error.as_deref(),
                 Some("This Mac's hardware id couldn't be read.")
             );
-            assert!(!e.sent);
+            assert!(!e.attempted);
             assert!(sent.0.borrow().is_empty());
             assert_eq!(rig.bridge.config().builder_index_client_id, None);
         }
