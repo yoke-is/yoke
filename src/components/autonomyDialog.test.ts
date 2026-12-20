@@ -1,0 +1,57 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const { call, refreshProject } = vi.hoisted(() => ({ call: vi.fn(), refreshProject: vi.fn(async () => {}) }));
+vi.mock("../app", () => ({ call, refreshProject, showNotice: vi.fn() }));
+import { autonomyForm } from "./autonomyDialog";
+
+const p = { id: "p", name: "Yoke" } as never;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const view = (chosen: string | null, version = 0) => ({ level: chosen ?? "teammate", chosen, follows: "teammate", approves: [], version });
+
+async function open(saved: ReturnType<typeof view>) {
+  call.mockImplementation(async (cmd: string, a: { setting?: { level?: string } }) =>
+    cmd === "agent_autonomy" ? saved : cmd === "agent_autonomy_set" ? view(a.setting?.level ?? null, saved.version + 1) : null);
+  const form = autonomyForm(p, "app", "Builder") as HTMLFormElement;
+  document.body.replaceChildren(form);
+  const level = form.querySelector<HTMLInputElement>('input[name="level"]')!;
+  expect(level.disabled).toBe(true);
+  await flush();
+  const follow = form.querySelector<HTMLInputElement>('input[name="follow"]')!;
+  return {
+    form, level, follow,
+    slide: (at: string) => { level.value = at; level.dispatchEvent(new Event("input")); },
+    save: async () => { form.dispatchEvent(new Event("submit", { cancelable: true })); await flush(); },
+  };
+}
+const saved = () => call.mock.calls.filter(([cmd]) => cmd === "agent_autonomy_set").map(([, a]) => a);
+
+beforeEach(() => { call.mockReset(); refreshProject.mockClear(); });
+
+it("starts at the level from Settings, and sliding gives only this agent a level of its own", async () => {
+  const { form, level, follow, slide, save } = await open(view(null));
+  expect([level.value, level.disabled, follow.checked, form.querySelector(".follow-settings")?.textContent]).toEqual(["2", false, true, "Follow Settings (Teammate)"]);
+  slide("3");
+  expect([follow.checked, level.getAttribute("aria-valuetext"), level.style.getPropertyValue("--at"), form.querySelector(".autonomy-level")?.textContent]).toEqual([false, "Senior", "0.75", "Senior"]);
+  await save();
+  expect(saved()).toEqual([{ id: "p", cook: "app", setting: { level: "senior" }, responsible: false, expect: 0 }]);
+  expect(refreshProject).toHaveBeenCalledWith("p");
+});
+
+it("asks for the owner's tick at YOLO", async () => {
+  const { form, slide } = await open(view(null));
+  const note = form.querySelector<HTMLElement>(".yolo-note")!;
+  expect(note.hidden).toBe(true);
+  slide("4");
+  expect(note.hidden).toBe(false);
+});
+
+it("ticking Follow Settings goes back to its level and saves none of the agent's own", async () => {
+  const { level, follow, save } = await open(view("intern", 1));
+  expect([level.value, follow.checked]).toEqual(["0", false]);
+  follow.checked = true;
+  follow.dispatchEvent(new Event("change"));
+  expect(level.value).toBe("2");
+  await save();
+  expect(saved()).toEqual([{ id: "p", cook: "app", setting: {}, responsible: false, expect: 1 }]);
+});

@@ -1347,7 +1347,7 @@ export const SCENES = {
     alt: 'An agent’s Autonomy, with its level and what happens to other people’s requests',
     steps: [
       { text: 'What happens now to other people’s requests to this agent.', at: '.dialog .autonomy-form .help' },
-      { text: 'Choose its level. YOLO needs your tick.', at: '.dialog .autonomy-form select[name="level"]' },
+      { text: 'Slide to its level. YOLO needs your tick.', at: '.dialog .autonomy-form input[name="level"]' },
       { text: 'You answer for what it runs, and can turn YOLO off at any time.', at: '.dialog .autonomy-form .yolo-note' },
     ],
     run: async ({ page }) => {
@@ -1356,9 +1356,7 @@ export const SCENES = {
       await page.locator('li.agent', { has: more }).first().hover();
       await more.click();
       await page.locator('[role="menu"]').getByText('Autonomy', { exact: true }).click();
-      const level = page.locator('.dialog .autonomy-form select[name="level"]');
-      await level.locator('option').first().waitFor({ state: 'attached' });
-      await level.selectOption('yolo');
+      await page.locator('.dialog .autonomy-form input[name="level"]:enabled').fill('4');
       return { selector: '.dialog:has(.autonomy-form)', pad: 24 };
     },
   },

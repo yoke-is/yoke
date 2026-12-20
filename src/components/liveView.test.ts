@@ -2,10 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
+const app = { call, render: vi.fn(), select: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
 vi.mock("../app", () => app);
 const attachInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
 vi.mock("./terminalDrawer", () => ({ attachInTerminal }));
+const openAutonomy = vi.fn();
+vi.mock("./dialogs", () => ({ openAutonomy }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -101,6 +103,26 @@ describe("live view", () => {
     const b = lv.liveOverlay()!.querySelector(".live-name b")!;
     expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "Agent name: app"]);
     (await import("../agents")).agents.aliases = {};
+    app.state.status.delete("p");
+    lv.closeLive();
+  });
+
+  it("shows the agent's autonomy in the header, and opens its level from there", async () => {
+    const agent = { name: "app", role: "eng", state: "idle", active: null, autonomy: { level: "yolo", inherited: true } };
+    app.state.status.set("p", { kitchen_id: "k", agents: [agent] });
+    const { lv, el } = await open();
+    const button = el.querySelector<HTMLButtonElement>(".live-autonomy")!;
+    expect([button.textContent, button.hidden, button.title]).toEqual(["Autonomy: YOLO", false, "From Settings. Give app a level of its own"]);
+    button.click();
+    expect(openAutonomy).toHaveBeenCalledWith("p", "app", "app");
+    expect(app.select).not.toHaveBeenCalled();
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, autonomy: { level: "senior", inherited: false } }] });
+    lv.liveOverlay();
+    expect([button.textContent, button.title]).toEqual(["Autonomy: Senior", "Set for app. Change its level"]);
+    // The Concierge has no level of its own.
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, role: "sous" }] });
+    lv.liveOverlay();
+    expect(button.hidden).toBe(true);
     app.state.status.delete("p");
     lv.closeLive();
   });

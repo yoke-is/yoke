@@ -401,10 +401,13 @@ input, select { font: inherit; color: inherit; }
 .autonomy-slider:disabled { opacity: .5; }
 .autonomy-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--ink) calc(9px + var(--at, 0) * (100% - 18px)), var(--side-sel) 0); }
 .autonomy-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border: 1px solid var(--ink); border-radius: 50%; background: var(--amber); }
+.autonomy-levels { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
 .dialog .autonomy-form { display: grid; gap: 10px; }
-.dialog .autonomy-form .yolo-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.dialog .autonomy-form .autonomy-level { display: block; font-size: 15px; }
+.dialog .autonomy-form .autonomy-slider { width: 100%; margin: 8px 0 4px; padding: 0; border: 0; }
+.dialog .autonomy-form :is(.follow-settings, .yolo-note) { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
 .dialog .autonomy-form .yolo-note[hidden] { display: none; }
-.dialog .autonomy-form .yolo-note input { flex: none; margin-top: 2px; }
+.dialog .autonomy-form :is(.follow-settings, .yolo-note) input { flex: none; margin-top: 2px; }
 .dialog .autonomy-form h3 { margin: 6px 0 0; font-size: 13px; }
 .dialog .autonomy-form .autonomy-people { margin: 0; padding-left: 18px; }
 .dialog .autonomy-form .row { display: flex; gap: 8px; align-items: center; }
