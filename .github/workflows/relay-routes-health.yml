@@ -1,0 +1,57 @@
+name: Relay routes health
+
+# Fails when the production relay's yoke.is routes differ from relay/wrangler.toml on main, or when
+# it can't tell (the live relay names no deploy commit). A route added to or removed from
+# wrangler.toml changes nothing on yoke.is until the production relay is deployed by hand, so a
+# merged route change can otherwise sit unapplied until someone notices a broken page. Runs when a
+# merge changes wrangler.toml and daily after. Makes no Cloudflare call and needs no secret.
+# A red run opens one issue here (or adds to the open one); the next green run closes it.
+on:
+  push:
+    branches: [main]
+    paths: [relay/wrangler.toml]
+  schedule:
+    - cron: "41 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TITLE: "Relay routes health: the production relay's routes don't match relay/wrangler.toml"
+
+jobs:
+  check:
+    name: The live relay's routes match relay/wrangler.toml
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check
+        run: node scripts/ci/relay-routes-live.mjs
+      - name: Tell someone it is red
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BODY: >-
+            The production relay on yoke.is was deployed from a commit whose relay/wrangler.toml lists
+            different yoke.is routes than main does, or it names no commit, so its routes can't be told.
+            The run lists the routes that differ. Deploy the production relay from main with
+            `npm run deploy:production` in relay/, which also stamps the commit; the next check then
+            passes and closes this issue.
+        run: bash scripts/ci/health-notice.sh red
+      - name: Close the issue once it passes
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci/health-notice.sh green
