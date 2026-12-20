@@ -123,6 +123,36 @@ server.serve_forever()
             self.assertEqual(self.run_check("pass"), 0)
         self.assertNotIn("Dev server output", error.getvalue())
 
+    def test_log_dir_keeps_the_checks_whole_output_and_still_shows_it(self):
+        logs = self.repo / "logs"
+        logs.mkdir()
+        out, error = io.StringIO(), io.StringIO()
+        code = 'import sys; print("first, on stdout"); print("then on stderr", file=sys.stderr); print("last"); raise SystemExit(7)'
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check(code, log_dir=logs, name="after"), 7)
+        # In the order the check wrote it, both streams in one file, and shown as it came.
+        self.assertEqual((logs / "after.log").read_text(), "first, on stdout\nthen on stderr\nlast\n")
+        self.assertIn("Dev mock ready: http://127.0.0.1:", out.getvalue())
+        self.assertIn("\nfirst, on stdout\nthen on stderr\nlast\n", out.getvalue())
+        # Kept, stderr shows on stdout with the rest, so the two keep their order there too.
+        self.assertNotIn("then on stderr", error.getvalue())
+        self.assertIn(f"Local: http://127.0.0.1:{self.port}/", (logs / "after-vite.log").read_text())
+        self.assertIn(f"Full output of this run: {logs / 'after.log'} (dev server: {logs / 'after-vite.log'})\n", out.getvalue())
+        self.assert_server_gone()
+
+    def test_log_dir_keeps_what_a_node_check_wrote_just_before_process_exit(self):
+        # Node writes to a pipe on macOS asynchronously, so process.exit() right after a big write
+        # can drop its end; written to a file, all of it stays.
+        logs = self.repo / "logs"
+        logs.mkdir()
+        code = 'process.stdout.write("x".repeat(300000) + "end\\n"); process.exit(3)'
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = ui.check(self.repo, ["node", "-e", code], port=self.port, server_command=self.command,
+                              startup_timeout=5, log_dir=logs, name="check")
+        self.assertEqual(result, 3)
+        self.assertEqual((logs / "check.log").read_text(), "x" * 300000 + "end\n")
+        self.assert_server_gone()
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()
@@ -266,7 +296,7 @@ server.serve_forever()
 
     def test_second_stop_signal_cannot_interrupt_cleanup_and_nohup_is_preserved(self):
         original = {item: signal.getsignal(item) for item in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-        def interrupted_check(*_args):
+        def interrupted_check(*_args, **_kwargs):
             with self.assertRaises(SystemExit) as caught:
                 os.kill(os.getpid(), signal.SIGTERM)
             self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
@@ -326,6 +356,27 @@ server.serve_forever()
         self.assertEqual((self.repo / "after").read_text(), "new")
         self.assertEqual((self.repo / "before").read_text(), "old")
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
+        self.assert_server_gone()
+
+    def test_base_keeps_each_sides_output_in_its_own_file(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        hooks = self.repo.parent / f"{self.repo.name}-hooks"
+        hooks.mkdir()
+        self.addCleanup(lambda: hooks.rmdir())
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        logs = self.repo / "logs"
+        logs.mkdir()
+        code = 'import os; print("ran as", os.environ["SHOT_TAG"]); raise SystemExit(3 if os.environ["SHOT_TAG"] == "before" else 0)'
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5, log_dir=logs)
+        self.assertEqual(result, 0)
+        self.assertEqual((logs / "after.log").read_text(), "ran as after\n")
+        self.assertEqual((logs / "before.log").read_text(), "ran as before\n")
+        self.assertEqual(sorted(p.name for p in logs.iterdir()), ["after-vite.log", "after.log", "before-vite.log", "before.log"])
         self.assert_server_gone()
 
     def test_an_unknown_base_runs_nothing(self):

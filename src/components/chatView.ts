@@ -1,4 +1,5 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
@@ -119,6 +120,8 @@ const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
 const AT_END_PX = 1;
+/** How long the thread is still before the reader's place is read again after a scroll. */
+const SETTLED_MS = 150;
 
 /** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
@@ -426,7 +429,7 @@ export function chatView(p: Project): HTMLElement {
  *  rail's gray dot marks where they were. */
 function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
   const pill = button([icon(ArrowDown, 14), "New messages"], () => {
-    const place = topVisible(s.el);
+    const place = topVisible(s.el, true);
     if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
     s.unseen = false;
     s.anchor = null;
@@ -679,15 +682,27 @@ function keepFromBottom(el: HTMLElement, fromBottom: number) {
   }
 }
 
-/** The first message whose bottom is below the view's top, while the thread is laid out. */
-function topVisible(el: HTMLElement): Anchor | null {
+/** What the reader is reading, while the thread is laid out: the first message that starts in the
+ *  upper half of the view, else the one the view starts inside. A message cut off at the top can
+ *  still change height (a picture there loads only once it shows), which would move the one being
+ *  read below it; one that fills most of the view is where the reader is reading, so it holds.
+ *  With `cutOnly`, the message the view starts inside, which the rail's gray dot marks. */
+function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   if (!el.isConnected || !el.clientHeight) return null;
-  const top = el.getBoundingClientRect().top;
+  const view = el.getBoundingClientRect();
+  let cut: Anchor | null = null;
   for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
     const r = m.getBoundingClientRect();
-    if (r.bottom > top) return { id: anchorId(m), key: m.dataset.msg!, offset: r.top - top };
+    if (r.bottom <= view.top) continue;
+    const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
+    if (!cutOnly && r.top >= view.top - 0.5) {
+      if (r.top >= view.bottom) return cut;
+      return r.top < view.top + view.height / 2 || !cut ? at : cut;
+    }
+    cut ??= at;
+    if (cutOnly) return cut;
   }
-  return null;
+  return cut;
 }
 
 /** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
@@ -778,11 +793,20 @@ function scroller(id: string): Scroller {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null, unseen: false };
+    let still: ReturnType<typeof setTimeout> | undefined;
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
       if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
+      // Once they stop, their new place is kept too, so what grows above it without a redraw (a
+      // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
+      // view right then would stop a glide.
+      clearTimeout(still);
+      still = setTimeout(() => {
+        if (made.restore || made.pinned !== null || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
+        made.anchor = steadyAnchor(made);
+      }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
@@ -831,7 +855,14 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
+  const f = turnNodes(p, t, known, after, group);
+  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  return f;
+}
+
+function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
     f.append(interruptedNote(p, t));
@@ -1295,6 +1326,9 @@ function sendProblem(p: Project): HTMLElement | null {
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-held-at]")) {
+    el.textContent = heldAgo(Number(el.dataset.heldAt));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());

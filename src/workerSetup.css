@@ -29,6 +29,9 @@
 .worker-setup .worker-folder:hover { background: var(--rule); }
 .worker-up { color: var(--muted); }
 .worker-browser-actions { margin-top: 8px; }
+
+.worker-made-folder:empty { display: none; }
+
 /* The code and the Mac's name each have a Copy button beside them, always shown. */
 .worker-code-row { display: flex; align-items: center; gap: 8px; }
 .worker-signin-head { display: flex; align-items: center; gap: 6px; }

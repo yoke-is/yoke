@@ -152,6 +152,10 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
  *  stay up for hours, so it doesn't count. */
 const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
 
+/** The Escape press that found a dialog or menu up when it began. Its own handler may close it and
+ *  redraw before the window hears the key, so by then shownPopup() alone says nothing was. */
+let escapeOverPopup: Event | null = null;
+
 /** Escape leaves a full-window panel (Settings, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
@@ -165,7 +169,7 @@ function closePanel(e: KeyboardEvent): boolean {
     return true;
   }
   if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
-  if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  if (e.defaultPrevented || editable(e.target) || shownPopup() || escapeOverPopup === e) return false;
   // Escape in the drawing surface cancels the current tool or selection.
   if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
   if (closeSidePanel()) return true;
@@ -181,6 +185,7 @@ export function installShortcuts(): () => void {
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     const s = shortcutFor(e);
+    if (s?.id === "close-panel") escapeOverPopup = shownPopup() ? e : null;
     if (!s || s.id === "close-panel") return;
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.

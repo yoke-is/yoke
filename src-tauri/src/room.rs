@@ -239,6 +239,10 @@ pub struct Held {
     /// An Owner's ask to add an agent, held for the host's Approve in place of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hire: Option<HeldHire>,
+    /// When the host's app took it in and held it, in ms since the epoch. None for a message
+    /// held by a version of Yoke that didn't record it, and for one that is never held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_at: Option<u64>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -1816,6 +1820,7 @@ impl HostRoom {
                 channel: None,
                 logged: false,
                 hire: None,
+                held_at: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2026,6 +2031,7 @@ impl HostRoom {
             channel: msg.channel,
             logged: false,
             hire: None,
+            held_at: Some(crate::chat::now_ms()),
         };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
@@ -2295,6 +2301,7 @@ impl HostRoom {
                         channel: channel.clone(),
                         logged: false,
                         hire: None,
+                        held_at: None,
                     };
                     let refused = self.channel_refusal(member, &asked);
                     let passes = self.passes(member, Some(cook), sous);
@@ -2507,6 +2514,7 @@ impl HostRoom {
                 backend: backend.into(),
                 reply: reply.encode(),
             }),
+            held_at: Some(crate::chat::now_ms()),
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -6835,6 +6843,29 @@ pub(crate) mod tests {
         let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(held, ["c2"]);
         assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_held_message_records_when_it_was_held_and_an_older_file_has_no_time() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let before = crate::chat::now_ms();
+        let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let at = h.room.held[0].held_at.expect("a time");
+        assert!(before <= at && at <= crate::chat::now_ms(), "{before} {at}");
+        // Kept with the room on the Mac, after a restart too.
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.held[0].held_at, Some(at));
+        // One held by an older Yoke reads without a time.
+        let old: Held =
+            serde_json::from_value(serde_json::json!({"member": "m1", "id": "c0", "text": "hi"}))
+                .unwrap();
+        assert_eq!(old.held_at, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("held_at"));
     }
 
     #[test]
