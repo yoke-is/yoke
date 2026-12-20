@@ -51,6 +51,14 @@ it("Start now turns on once someone is Responsible, and moves the task to In pro
   await vi.waitFor(() => expect(start()).toBeNull());
 });
 
+it("says why when moving the task fails, and offers Start now again", async () => {
+  const { start, el } = await setup({ assignee: "eng1" }, true);
+  start().click();
+  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toBe("Couldn't change task-1: Agent limit reached. Free a slot before starting."));
+  await vi.waitFor(() => expect(start().disabled).toBe(false));
+  expect(el.querySelector('[data-column="backlog"] [data-bead="demo-1"]')).not.toBeNull();
+});
+
 it("greys Start now, then turns it on, as a Responsible is picked on the board", async () => {
   const { start, call, el } = await setup();
   expect(start().disabled).toBe(true);
@@ -86,7 +94,7 @@ it("says why a blocked task cannot start, without writing or sending a ticket", 
   expect(tell).not.toHaveBeenCalled();
 });
 
-it.each([{ assignee: "cook", status: "in_progress" }, { issue_type: "epic" }, { status: "closed" }])("does not offer to start a started, epic or closed bead: %j", async (over) => {
+it.each([{ assignee: "cook", status: "in_progress" }, { assignee: "cook", status: "blocked" }, { assignee: "cook", status: "deferred" }, { issue_type: "epic" }, { status: "closed" }])("does not offer to start a started, held, epic or closed bead: %j", async (over) => {
   const { start } = await setup(over);
   expect(start()).toBeNull();
 });

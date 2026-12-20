@@ -12,22 +12,22 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }];
 afterEach(() => { stopBoard(); resetTermHelp(); resetNeedsDisclosures(); document.body.replaceChildren(); });
 
-async function setup(labels: string[] = []) {
-  let bead = { ...task, labels };
+async function setup(labels: string[] = [], id = "demo-1") {
+  let bead = { ...task, id, labels };
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "beads_list") return [bead];
     if (cmd === "bead_show") return { bead, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, members, member_names: {}, held: [] };
-    if (cmd === "accountable_list") return { "demo-1": "Ana" };
-    if (cmd === "arci_lists") return { "demo-1": { consulted: ["fern"], informed: [] } };
+    if (cmd === "accountable_list") return { [id]: "Ana" };
+    if (cmd === "arci_lists") return { [id]: { consulted: ["fern"], informed: [] } };
     return null;
   });
   const tell = vi.fn(async () => true);
   const el = boardView(project as never, call as never, false, tell, undefined, undefined, undefined, undefined, undefined, () => ["fern"], () => ["fern"]);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
-  await openBead("demo-1");
+  await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer .arci-consulted .arci-chip")).not.toBeNull());
   const help = (label: string) => el.querySelector<HTMLButtonElement>(`.drawer button.term-help[aria-label="${label}"]`)!;
   const text = (b: HTMLButtonElement) => document.getElementById(b.getAttribute("aria-controls")!)!;
@@ -79,6 +79,15 @@ it("an opened explanation stays open when the board redraws", async () => {
   expect(help("What is Informed?").getAttribute("aria-expanded")).toBe("true");
   expect(text(help("What is Informed?")).hidden).toBe(false);
 }, 15_000);
+
+it("an explanation opened on one task stays closed on another", async () => {
+  const { help } = await setup();
+  help("What is Informed?").click();
+  stopBoard();
+  document.body.replaceChildren();
+  const other = await setup([], "demo-2");
+  expect(other.help("What is Informed?").getAttribute("aria-expanded")).toBe("false");
+});
 
 it("Needs you has a ? at its top, beside the heading, that explains the section and leaves it open or closed as it was", async () => {
   const { el, tell, help, text } = await setup(["needs-you"]);

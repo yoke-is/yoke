@@ -687,7 +687,7 @@ class Board {
   private peopleRows(b: Bead, byId: ReadonlyMap<string, Bead>, worker?: Worker): HTMLElement {
     const row = (letter: keyof typeof ARCI, field: string, label: string, key: string | null, ...value: (Node | string | null)[]) => {
       const l = letter.toLowerCase();
-      const help = termHelp(`arci ${letter}`, ARCI[letter], ARCI_HELP[letter]);
+      const help = termHelp(`arci ${letter} ${b.id}`, ARCI[letter], ARCI_HELP[letter]);
       return h("div", { class: `arci-row arci-row-${l} ${field}` },
         h("span", { class: `arci arci-${l}`, title: ARCI[letter], "aria-hidden": "true" }, letter),
         // A label names the box only while there is one; otherwise it labels the row's people.
@@ -697,7 +697,7 @@ class Board {
         h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value),
         help.button, help.text);
     };
-    const about = termHelp("arci", "RACI", RACI_HELP);
+    const about = termHelp(`arci ${b.id}`, "RACI", RACI_HELP);
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
     return h("div", { class: "task-assignee arci-rows" },
@@ -2414,7 +2414,7 @@ class Board {
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
       const pick = this.assigneePicker(b, worker);
-      if (b.issue_type === "epic" || this.onCards.get(b.id)?.length || (b.assignee?.trim() && b.status === "in_progress")) return pick;
+      if (b.issue_type === "epic" || this.onCards.get(b.id)?.length || (b.assignee?.trim() && b.status !== "open")) return pick;
       const start = this.startRow(b);
       return h("div", { class: "assignee-row" }, pick, start);
     }
@@ -2667,7 +2667,7 @@ class Board {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
       const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
-      const help = termHelp("needs-you", NEEDS_YOU_TITLE, NEEDS_YOU_HELP);
+      const help = termHelp(`needs-you ${b.id}`, NEEDS_YOU_TITLE, NEEDS_YOU_HELP);
       help.text.classList.add(KEEP_SHOWN);
       // Out of the heading, whose words are the section's toggle, and shown while it is closed.
       help.button.classList.add(KEEP_SHOWN);
