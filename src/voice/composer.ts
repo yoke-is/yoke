@@ -109,6 +109,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const stateDot = stateEl.appendChild(el("span", "vc-dot"));
   const stateText = stateEl.appendChild(el("span"));
   const hintEl = el("span", "vc-hint");
+  /** `key` as a key pill, then `rest`: "[Fn] to talk". */
+  const keyed = (key: string, rest: string) => {
+    const k = el("kbd", "talk-key");
+    k.textContent = key;
+    return [k, rest];
+  };
   const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
   returnKey.textContent = "↩";
   void stateDot;
@@ -141,7 +147,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const modes = el("div", "vc-modes", { role: "group", "aria-label": "Input mode" });
   const modeBtns = MODES.map((m) => {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
-    b.textContent = MODE_LABEL[m];
+    if (m !== "ptt") b.textContent = MODE_LABEL[m];
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
     b.addEventListener("click", () => {
       if (m === "speak" && b.dataset.mic === "error") controller.retry();
@@ -150,6 +156,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     });
     return b;
   });
+  // Its label names the talk key ("[Fn] to talk"), so render() draws it and redraws it when the key changes.
+  const pttBtn = modeBtns[MODES.indexOf("ptt")];
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
   toggle.append(el("span", "vc-sw"), "Auto-send");
   const spacer = el("span", "vc-spacer");
@@ -268,7 +276,16 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
-    stateText.textContent = bar.caption;
+    if (stateText.textContent !== bar.caption) {
+      const key = bar.captionKey;
+      stateText.replaceChildren(...(key && bar.caption.startsWith(key) ? keyed(key, bar.caption.slice(key.length)) : [bar.caption]));
+    }
+    const talk = talkKeyShort();
+    if (pttBtn.textContent !== `${talk} to talk`) pttBtn.replaceChildren(...keyed(talk, " to talk"));
+    // The visible label names the key; the mode keeps its name for screen readers, and outside
+    // Push to talk it says the key works only once the mode is chosen.
+    const pttName = v.mode === "ptt" ? `Push to talk: hold ${talk} to talk` : `Push to talk: choose it, then hold ${talk} to talk`;
+    if (pttBtn.getAttribute("aria-label") !== pttName) pttBtn.setAttribute("aria-label", pttName);
     const live = v.interim && text.value && !/\s$/.test(text.value) ? ` ${v.interim}` : v.interim;
     if (ghostDraft.textContent !== text.value || liveEl.textContent !== live) {
       drawDraft();
@@ -315,7 +332,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : `Hold to talk, or hold ${talkKeyShort()}`) : m === "speak" ? SPEAK_TIP : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -354,7 +371,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   dismissBtn.addEventListener("click", () => controller.dismissHeld());
   // Once Push to talk is the mode, hold its button to talk, for when a hand isn't on the keyboard.
   // A click (shorter than a hold) talks to no one, so it never sends the draft.
-  const pttBtn = modeBtns[MODES.indexOf("ptt")];
   // Holding it is the whole interaction: its recording state must show while it is held.
   pttBtn.dataset.noPressHold = "";
   let pressedAt = 0;

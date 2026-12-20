@@ -125,6 +125,7 @@
 //   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
@@ -139,6 +140,7 @@
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -1143,6 +1145,17 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
+// `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
+if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
+  const now = Date.now();
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
+  // The same in the agents' own thread: AP asks AD, then settles it itself.
+  const ap = { name: "AP", project: seed[0].id }, ad = { name: "AD", project: seed[0].id };
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3C", at: now - 90_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nShould I rebase the relay branch before review?" });
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3D", at: now - 30_000, from: ap, to: ad, text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3C -->\nNo need: it merged cleanly." });
+}
+
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
 // under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
 const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
@@ -1185,6 +1198,13 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01PRS", at, text: "Review PR #326, yoke-site#58 and yoke-is/yoke#327.", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
+}
+
+// `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
+if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
 }
 
 // `?replymentions` (with `members=N`): an agent writes people's names as it reads them.
@@ -2500,6 +2520,11 @@ mockIPC(async (cmd, args) => {
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
       return false;
+    case "room_links_revoke_all": {
+      const n = (mockLinks.get(a.id) ?? []).length;
+      mockLinks.delete(a.id);
+      return { links: n, invites: 0 };
+    }
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

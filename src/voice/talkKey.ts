@@ -12,7 +12,7 @@ export type TalkKey = "Fn" | "MetaLeft" | "MetaRight" | "AltRight";
 
 export const DEFAULT_TALK_KEY: TalkKey = "Fn";
 
-/** Each choice: its name in Settings and the short name the composer says ("Hold Fn to talk"). */
+/** Each choice: its name in Settings and the short name the composer draws as a key pill ("[Fn] to talk"). */
 export const TALK_KEYS: readonly { key: TalkKey; label: string; short: string }[] = [
   { key: "Fn", label: "Fn (Globe), bottom left", short: "Fn" },
   { key: "MetaLeft", label: "Left ⌘ Command", short: "left ⌘" },
