@@ -5749,7 +5749,6 @@ pub fn invite_link_on(
     }
 }
 
-/// A display hint for the join page. Admission still uses the relay's stored role.
 /// The secret links a guest is answered with: a Team lead's `lead` answer leaves out Owner links,
 /// whose secret would make anyone who opens one an Owner.
 fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
@@ -5759,6 +5758,7 @@ fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
     links
 }
 
+/// A display hint for the join page. Admission still uses the relay's stored role.
 pub fn invite_link_role(link: String, role: RoomRole) -> String {
     format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
