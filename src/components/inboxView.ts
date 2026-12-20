@@ -23,6 +23,7 @@ import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
+import { approveTip, denyTip, heldTo } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -355,13 +356,14 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
     h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
     h("ul", { class: "inbox-items" }, ...items.map((x) => {
       const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
-      const to = x.held.cook ? `@${x.held.cook}` : "the Concierge";
+      // The who column is cut short, so a new agent's name goes with the request's words.
+      const to = x.held.hire ? "a new agent" : heldTo(x.held);
       const busy = answering.has(key);
       const approve = button("Approve", () => answerRequest(x, true), "btn primary");
-      approve.title = `Send it to ${to} in ${x.project.name} now`;
+      approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
       const deny = button("Deny", () => answerRequest(x, false), "btn");
-      deny.title = `Don't send it; ${x.who} is told you declined it`;
+      deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
       return h(
@@ -371,7 +373,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
-        h("span", { class: "inbox-request-text" }, x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
         h("span", { class: "inbox-request-actions" }, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
         why ? h("p", { class: "room-note", role: "alert" }, why) : null,
       );

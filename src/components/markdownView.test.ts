@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "../chatMarkdownShape";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 vi.mock("../app", () => ({ call }));
@@ -110,5 +111,27 @@ describe("ARCI letters in chat messages", () => {
     const { markdown } = await import("./markdownView");
     const [p] = markdown("[A] @ana in release notes");
     expect(p.querySelector(".arci")).toBeNull();
+  });
+});
+
+describe("the chat Markdown cases the shared item page draws too", () => {
+  it("are each well formed, and say why wherever the page draws one differently", () => {
+    for (const c of chatMarkdownCases as unknown as Record<string, unknown>[]) {
+      expect(Object.keys(c).filter((k) => !["name", "text", "shape", "sharedPage"].includes(k)), String(c.name)).toEqual([]);
+      const strings = (xs: unknown) => Array.isArray(xs) && xs.length > 0 && xs.every((x) => typeof x === "string");
+      expect([typeof c.name, typeof c.text, strings(c.shape)], String(c.name)).toEqual(["string", "string", true]);
+      const page = c.sharedPage as { shape?: unknown; why?: unknown } | undefined;
+      if (page) {
+        expect([strings(page.shape), typeof page.why === "string" && page.why.trim() !== ""], String(c.name)).toEqual([true, true]);
+        expect(page.shape, `${String(c.name)}: a sharedPage that draws the same as the app`).not.toEqual(c.shape);
+      }
+    }
+    const names = chatMarkdownCases.map((c) => c.name);
+    expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+  });
+
+  it.each(chatMarkdownCases)("draws '$name' as test-fixtures/chat-markdown.json says the app does", async (c) => {
+    const { markdown } = await import("./markdownView");
+    expect(chatMarkdownShape(markdown(c.text))).toEqual(c.shape);
   });
 });

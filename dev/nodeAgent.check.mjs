@@ -1,5 +1,6 @@
 // Headless check of Add agents → "Run it on this Mac's Yoke node": offered for a Claude agent in a
-// project on this Mac, off by default, and when ticked Add starts the agent through the node.
+// project on this Mac, off by default, and when ticked Add starts the agent through the node,
+// which then shows under Agents with its state and its own Stop.
 //   python3 scripts/check-ui.py -- node dev/nodeAgent.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -30,8 +31,18 @@ try {
   await dialog.getByRole('button', { name: 'Add', exact: true }).click();
   await dialog.locator('.hire-status', { hasText: "on this Mac's node" }).waitFor();
   await dialog.locator('form.hire').screenshot({ path: `${out}/2-started.png` });
-  await dialog.locator('.node-agent-stop').click();
-  await dialog.locator('.hire-status', { hasText: 'Stopped' }).waitFor();
+  await page.keyboard.press('Escape');
+
+  // The agent shows under Agents, with its state and its own Stop.
+  const row = page.locator('.node-agents .node-agent');
+  await row.filter({ hasText: 'Running' }).waitFor();
+  assert.equal(await row.count(), 1);
+  await page.locator('.node-agents').screenshot({ path: `${out}/3-listed.png` });
+  await page.locator('aside.panel').screenshot({ path: `${out}/4-panel.png` });
+  await row.locator('.node-agent-row-stop').click();
+  await row.filter({ hasText: 'Stopped' }).waitFor();
+  assert.equal(await row.locator('.node-agent-row-stop').count(), 0, 'a stopped agent offers no Stop');
+  await page.locator('.node-agents').screenshot({ path: `${out}/5-stopped.png` });
 
   assert.deepEqual(errors, []);
   console.log('node agent check: ok');

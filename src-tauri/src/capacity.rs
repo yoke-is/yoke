@@ -73,7 +73,7 @@ fn estimate(text: &str) -> Option<u32> {
 /// right now; this counts every core, busy or not, so it budgets more per agent.)
 ///
 /// Only the first two numbers are read, so a missing load sample doesn't hide the capacity.
-fn capacity(text: &str) -> Option<u32> {
+pub fn capacity(text: &str) -> Option<u32> {
     let mut values = text.split_whitespace().map(str::parse::<f64>);
     let (cores, bytes) = (values.next()?.ok()?, values.next()?.ok()?);
     if !(1.0..=4096.0).contains(&cores) || !bytes.is_finite() || bytes < 1.0 {

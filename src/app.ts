@@ -60,6 +60,9 @@ export interface GuestView {
   /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
   not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -72,6 +75,8 @@ export interface GuestView {
   /** The channels this person can read, where each message is, and the names of the people the
    *  channels are for; none until the host shares them, as an older Yoke never does. */
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {

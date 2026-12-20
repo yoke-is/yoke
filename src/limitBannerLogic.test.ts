@@ -98,11 +98,34 @@ describe("limitBanner", () => {
     const out = acct("a", "DROdio AmForge", [["7d", 3]], { logged_in: false, sign_in: "out" });
     const lab = acct("b", "Lab", null, { logged_in: false, sign_in: "out" });
     const odd = acct("c", "Odd", null, { logged_in: false, sign_in: "unchecked" });
-    expect(signedOutBanner([main, odd])).toBeNull();
-    expect(signedOutBanner([main, out, odd])).toEqual({ level: "danger", text: "Claude account “DROdio AmForge” is signed out and needs to sign in again.", key: JSON.stringify(["a"]) });
-    expect(signedOutBanner([lab, out])!.text).toBe("Claude account “Lab” and Claude account “DROdio AmForge” are signed out and need to sign in again.");
-    expect(signedOutBanner([{ ...out, pending: true }, odd])).toBeNull();
-    expect(signedOutBanner([lab, out])!.key).toBe(JSON.stringify(["a", "b"]));
+    expect(signedOutBanner([main, odd], NOW)).toBeNull();
+    expect(signedOutBanner([main, out, odd], NOW)).toEqual({ level: "danger", text: "Claude account “DROdio AmForge” is signed out and needs to sign in again.", key: JSON.stringify(["a"]) });
+    expect(signedOutBanner([lab, out], NOW)!.text).toBe("Claude account “Lab” and Claude account “DROdio AmForge” are signed out and need to sign in again.");
+    expect(signedOutBanner([{ ...out, pending: true }, odd], NOW)).toBeNull();
+    expect(signedOutBanner([lab, out], NOW)!.key).toBe(JSON.stringify(["a", "b"]));
+  });
+
+  it("warns 14 days before a one-year token ends, and counts an ended one as signed out", () => {
+    const day = 86400;
+    const token = (id: string, label: string, ends: number | null, extra: Partial<AccountView> = {}) => acct(id, label, null, { keychain: true, token_ends: ends, ...extra });
+    const far = token("a", "Agents", NOW + 30 * day);
+    const unknown = token("u", "Unknown", null);
+    expect(signedOutBanner([far, unknown], NOW)).toBeNull();
+    const soon = token("b", "Night shift", NOW + 9 * day - 60);
+    expect(signedOutBanner([far, soon], NOW)).toEqual({ level: "warn", text: "The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.", key: JSON.stringify(["token:b:14"]) });
+    // Closing the 14-day warning doesn't close the last day's.
+    expect(signedOutBanner([token("b", "Night shift", NOW + 3600)], NOW)!.key).toBe(JSON.stringify(["token:b:1"]));
+    expect(signedOutBanner([token("b", "Night shift", NOW + 14 * day)], NOW)!.level).toBe("warn");
+    expect(signedOutBanner([token("b", "Night shift", NOW + 14 * day + 1)], NOW)).toBeNull();
+    const sooner = token("c", "Lab", NOW + 3600);
+    expect(signedOutBanner([soon, sooner], NOW)!.text).toBe("The one-year tokens of Claude account “Night shift” and Claude account “Lab” end within 14 days, the first within a day. Renew them in Settings.");
+    // The backend reports an ended token as signed out; it's named once, as signed out.
+    const ended = token("d", "Old", NOW - day, { logged_in: false, sign_in: "out" });
+    expect(signedOutBanner([ended, soon], NOW)).toEqual({
+      level: "danger",
+      text: "Claude account “Old” is signed out and needs to sign in again. The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.",
+      key: JSON.stringify(["d", "token:b:14"]),
+    });
   });
 
   it("honors a custom or disabled switch threshold and the global stop", () => {
@@ -380,6 +403,24 @@ describe("pauseBanner with agents Yoke holds", () => {
   });
   const accounts = [acct("claude-default", "Main", 100), acct("w", "Work", 5)];
   const cook = (name: string) => ({ paused: "rate_limit: monthly spend limit", project: "p1", name });
+
+  it("never offers to move an agent the person keeps paused, and says so", () => {
+    const both = [cook("eng"), cook("qa")];
+    const one = pauseBanner(accounts, both, NOW, [], 90, false, [{ project: "p1", cook: "eng" }])!;
+    expect(one.text).toContain("You keep 1 of them paused.");
+    expect(one.text).toContain("Yoke is moving its agents to “Work”");
+    expect(one.moveTo).toBe("Work");
+    const all = pauseBanner(accounts, both, NOW, [], 90, false, [{ project: "p1", cook: "eng" }, { project: "p1", cook: "qa" }])!;
+    expect(all.text).toBe("Agents paused: “Main” hit its limit. 2 agents on it are paused until someone resumes them. You keep 2 of them paused. Yoke won't move them.");
+    expect(all.moveTo).toBeUndefined();
+  });
+
+  it("with moving paused agents off, promises no move of its own and offers the button", () => {
+    const b = pauseBanner(accounts, [cook("eng")], NOW, [], 90, false, [], false)!;
+    expect(b.text).not.toContain("Yoke is moving");
+    expect(b.text).toContain("Press Move paused agents to move them to “Work”. Yoke moves paused agents on its own only if you turn that on in Settings → Usage limits.");
+    expect(b.moveTo).toBe("Work");
+  });
 
   it("says Yoke is moving them only while one of them isn't held, and else to press the button", () => {
     const both = [cook("eng"), cook("qa")];

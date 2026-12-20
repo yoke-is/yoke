@@ -9,7 +9,7 @@
 
 //! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
 
-use super::{status, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use super::{status, Adapter, Event, Launch, Outcome, Protocol, Ran, Step, Want};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +26,16 @@ const INTERRUPT: u64 = 5;
 /// the temp folders, which hold other agents' files.
 const PROFILE: &str = "yoke-folder";
 
+/// What Codex sets for the commands it runs. A node started from one of them would hand its
+/// session, and its sandbox's limits, to every Codex agent it starts.
+const OUTER_SESSION: &[&str] = &[
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+];
+
 pub struct Codex;
 
 impl Adapter for Codex {
@@ -38,12 +48,10 @@ impl Adapter for Codex {
         let mut command = Command::new("codex");
         command.env("PATH", path).args(["login", "status"]);
         match status(command, Duration::from_secs(30)) {
-            Ok((false, said)) if said.contains("Not logged in") => {
+            Ok(Ran::Done(false, said)) if said.contains("Not logged in") => {
                 Err("Codex isn't signed in on this Mac.".into())
             }
-            Err(e) if e.starts_with("can't run it") => {
-                Err("Codex isn't installed on this Mac's PATH.".into())
-            }
+            Ok(Ran::Missing) => Err("Codex isn't installed on this Mac's PATH.".into()),
             _ => Ok(()),
         }
     }
@@ -52,6 +60,7 @@ impl Adapter for Codex {
         Ok(Launch {
             program: "codex".into(),
             args: vec!["app-server".into()],
+            env_remove: OUTER_SESSION.iter().map(|v| v.to_string()).collect(),
             ..Launch::default()
         })
     }

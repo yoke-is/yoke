@@ -2,6 +2,7 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
+import { approveTip, denyTip, heldTo } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -43,7 +44,10 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
+  hire?: { name: string; backend: string };
 }
+
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
   member: string;
@@ -795,18 +799,18 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
-      const recipient = x.cook ? `@${x.cook}` : null;
+      const recipient = x.cook || x.hire ? heldTo(x) : null;
       return h(
         "div",
         { class: "room-held" },
-        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
-        x.text,
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire ? "" : ": "}` : `${nameOf(x.member)}: `),
+        x.hire ? null : x.text,
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), `Send it to ${recipient ?? "the Concierge"} now`) : "waiting for Admit",
+        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
-        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), `Don't send it; ${nameOf(x.member)} is told you declined it`),
+        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,

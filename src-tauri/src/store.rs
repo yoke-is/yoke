@@ -144,6 +144,10 @@ pub struct Config {
     /// another of the person's accounts; 0 is off, and unset is the default (90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_at: Option<u8>,
+    /// Whether the watcher moves agents paused on a limit to another of the person's accounts.
+    /// Off by default: a move can start their queued tickets again, which may be stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub move_paused: bool,
 }
 
 impl Config {

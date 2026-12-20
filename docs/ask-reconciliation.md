@@ -22,7 +22,7 @@ side by side, and gets one agreed reading recorded before agents build.
   host's app checks who sent it (`HostRoom::on_send` in `src-tauri/src/room.rs`, Viewers refused,
   unadmitted people and everyone under Hold go to `room.held`) and tickets it as
   `Author::guest(id, name)` (`HostRoom::deliver`). Only the host's app talks to the swarm
-  (multiplayer D3).
+  (multiplayer D3, for a project not moved to the project server).
 - **What the Concierge is told.** Every ticket opens with the preamble (`src-tauri/preamble/v2.md`,
   rendered by `render_with_risks` in `src-tauri/src/preamble.rs`). It already names who sent the
   message, adds the `GUEST` lines for an invited person, and says "Search first (bd search) and
@@ -173,7 +173,7 @@ so it stops with everything else.
 ## What leaves the Mac
 
 Nothing new. The card is drawn from the thread and task list that room members already receive,
-sealed, over the existing relay (D7); both asks were already in that thread. An invited person's
+sealed, over the existing relay (D7, for a project not moved to the project server); both asks were already in that thread. An invited person's
 answer goes as a sealed frame to the host's app, as an Owner's ask does today. If the answer frame
 needs a new field, the "What leaves the Mac" section of AGENTS.md gets a line in the same change.
 Memory (Sparkle) sees the `Reading:` comment only as it sees other chat lines today, for projects

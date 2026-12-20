@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
+import { SOON_BATCH } from "./renderSoon";
 import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
@@ -140,6 +141,14 @@ async function launch() {
 }
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+// The app's polls and batched redraws run on Node's timers, which outlive this file's window: a
+// redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
+const timeouts = vi.spyOn(globalThis, "setTimeout");
+const intervals = vi.spyOn(globalThis, "setInterval");
+function stopAppTimers() {
+  for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
+  for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
 beforeAll(async () => {
   // Without an observer, each picture loads as soon as it is drawn.
   vi.stubGlobal("IntersectionObserver", undefined);
@@ -149,7 +158,28 @@ beforeAll(async () => {
   });
   await launch();
 }, 60_000);
-afterAll(() => (quiet.forEach((q) => q.mockRestore()), vi.unstubAllGlobals()));
+afterAll(async () => {
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
+  // still waiting when the file ends, and once its time is up nothing may ask for a frame.
+  const frame = vi.fn();
+  let waiting = 0;
+  try {
+    const { render } = await import("./app");
+    const { SOON } = await import("./renderSoon");
+    render();
+    const armed = timeouts.mock.calls.length;
+    render(SOON);
+    waiting = timeouts.mock.calls.length - armed;
+  } finally {
+    stopAppTimers();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
+    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    vi.unstubAllGlobals();
+  }
+  expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
+  expect(frame).not.toHaveBeenCalled();
+});
 
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");

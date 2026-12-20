@@ -781,31 +781,7 @@ impl Library {
             }
             _ => (name, ext.to_string()),
         };
-        for n in 1..1000 {
-            let to = dir.join(if n == 1 {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem} {n}.{ext}")
-            });
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&to)
-            {
-                Ok(mut f) => {
-                    // A copy that's partly written or can't be quarantined isn't left behind.
-                    let done = io::copy(&mut source, &mut f).and_then(|_| quarantine(&to));
-                    if let Err(e) = done {
-                        let _ = fs::remove_file(&to);
-                        return Err(e);
-                    }
-                    return Ok(to);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(invalid("Too many copies of this file in Downloads."))
+        save_copy(&mut source, dir, &stem, &ext)
     }
 
     /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
@@ -1345,6 +1321,41 @@ fn opens_file(file: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Save `source` in `dir` as "stem.ext", or "stem 2.ext" and so on when that is taken, marked as
+/// downloaded. Returns where it went.
+fn save_copy(source: &mut impl io::Read, dir: &Path, stem: &str, ext: &str) -> io::Result<PathBuf> {
+    for n in 1..1000 {
+        let to = dir.join(if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} {n}.{ext}")
+        });
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)
+        {
+            Ok(mut f) => {
+                // A copy that's partly written or can't be quarantined isn't left behind.
+                let done = io::copy(source, &mut f).and_then(|_| quarantine(&to));
+                if let Err(e) = done {
+                    let _ = fs::remove_file(&to);
+                    return Err(e);
+                }
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid("Too many copies of this file in Downloads."))
+}
+
+/// Save `text` in `dir` as a JSON file named after `title`.
+pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
 }
 
 /// Mark a file as downloaded, with the attribute and value format browsers write.

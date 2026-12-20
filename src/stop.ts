@@ -4,7 +4,7 @@ import { call, loadProjects, render } from "./app";
 import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
-import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
@@ -142,6 +142,8 @@ export function stopBar(): HTMLElement | null {
   );
   const unchecked = kitchensUnchecked(s);
   if (unchecked) kitchens.unshift(h("li", {}, h("span", {}, unchecked), button("Retry", () => void stopAll("button"), "stop-retry")));
+  const node = nodeUnconfirmed(s);
+  if (node) kitchens.unshift(h("li", { class: "stop-node" }, h("span", {}, node)));
   const picks = s.by === "unreadable" ? suspendedPicks() : null;
   return h(
     "div",

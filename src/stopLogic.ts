@@ -37,6 +37,8 @@ export interface StopState {
   saved: boolean;
   /** Whether ⌃⌥⌘. works system-wide; false when macOS refused it. */
   global_key: boolean;
+  /** While stopped: this Mac's node hasn't confirmed Stop, so its agents may still run. */
+  node_unconfirmed?: boolean;
 }
 
 /** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
@@ -90,7 +92,12 @@ export function failedWhen(at: number, now: number): string {
  *  every project kitchen has been checked and is suspended. */
 export function stopTitle(s: StopState): string {
   const kitchens = s.settled !== false && s.checked !== false && !s.kitchens_problem && (s.kitchens ?? []).every((k) => k.result === "suspended");
-  return kitchens && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+  return kitchens && !s.node_unconfirmed && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+}
+
+/** The bar's line for this Mac's node while it hasn't taken Stop. Yoke asks again by itself. */
+export function nodeUnconfirmed(s: StopState): string | null {
+  return s.stopped && s.node_unconfirmed ? "Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking." : null;
 }
 
 /** One kitchen's line on the bar. */
