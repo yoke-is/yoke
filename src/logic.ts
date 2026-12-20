@@ -22,6 +22,8 @@ export interface Project {
   remote_agent?: boolean;
   /** Keep improving: tickets end with a retro, and an improver works its lessons. */
   improving?: boolean;
+  /** In the web app: listed from the server but still kept on its creator's Mac, so it can't open here yet. */
+  on_mac?: true;
 }
 
 export interface AgentState {
