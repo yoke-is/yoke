@@ -60,8 +60,6 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(ids(el).sort()).toEqual(["e-1.1", "t-1"]);
     expect(lane(el).querySelector("h3 span")!.textContent).toContain("2");
     expect(lane(el).textContent).toContain("1 epic hidden");
-    // The epic list beside the lanes stays: it's how the Board is narrowed to one epic.
-    expect(el.querySelector('.epics [data-epic="e-1"]')).not.toBeNull();
     // Tasks is the one left, so it can't be unticked.
     expect(box(el, "tasks").disabled).toBe(true);
 
@@ -114,13 +112,15 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(box(el, "tasks").checked).toBe(false);
   });
 
-  it("an epic in a lane is a dark card; a task's stays white", async () => {
+  it("an epic in a lane is a white stack of cards with its mini board; a task's is one plain card", async () => {
     const el = await draw();
-    expect(lane(el).querySelector('[data-bead-id="e-1"]')!.className).toBe("card epic-card");
+    const epic = lane(el).querySelector<HTMLElement>('[data-bead-id="e-1"]')!;
+    expect(epic.className).toBe("card epic-card");
+    expect(epic.querySelector(".epic-board")).not.toBeNull();
     expect(lane(el).querySelector('[data-bead-id="t-1"]')!.className).toBe("card");
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
-    expect(css).toMatch(/\.board-view \.card\.epic-card\s*\{[^}]*background:\s*var\(--ink/);
-    expect(css).toMatch(/\.board-view \.card\.epic-card \.t\s*\{[^}]*color:\s*#fff/);
+    expect(css).toMatch(/\.board-view \.card\.epic-card \{[^}]*box-shadow: 0 0 0 1px var\(--edge\), 3px 3px 0 0 #fff, 3px 3px 0 1px var\(--edge\);/);
+    expect(css).not.toMatch(/\.card\.epic-card[^{]*\{[^}]*background:\s*var\(--ink/);
   });
 });
 

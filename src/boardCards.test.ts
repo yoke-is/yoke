@@ -304,7 +304,7 @@ describe("an epic in a lane", () => {
     const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
     expect(el.querySelector('.lane .card[data-bead-id="e-1.2"]')!.hasAttribute("data-drag")).toBe(true);
-    expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked");
+    expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked · 0/2");
     // Held only by a task, the epic itself has no reason line; the line counts the held task.
     expect(card.querySelector(".why")).toBeNull();
     // The lane counts its tasks, as the project light does, and names its epics apart.
