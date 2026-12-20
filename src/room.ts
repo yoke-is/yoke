@@ -7,7 +7,7 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -19,16 +19,19 @@ import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: it reads as
- *  its own role but has a Collaborator's powers for now, and isn't offered in the invite pickers
- *  yet. */
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => r === "lead" ? "Team lead" : ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+/** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
+ *  relay names it, never as another role. */
+export const roleLabel = (r: RoomRole | undefined) =>
+  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
 
 export interface Member {
   id: string;
@@ -881,7 +884,7 @@ async function peek(id: string) {
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
-    if ((e as UiError)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;

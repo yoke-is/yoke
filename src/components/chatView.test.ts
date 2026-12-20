@@ -784,3 +784,66 @@ describe("deleting a message from its menu", () => {
     expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
   });
 });
+
+describe("a question asked about a selection", () => {
+  it("stays in its Ask window: the main chat shows neither it nor its answer", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "Plain question in General", to: "p", label: "Concierge" },
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    const view = chatView(p as never);
+    expect(view.textContent).toContain("Plain question in General");
+    expect(view.textContent).not.toContain("Tell me about this.");
+    expect(view.textContent).not.toContain("Autonomy sets how freely agents act.");
+    expect(view.querySelector('[data-msg="m2"]')).toBeNull();
+  });
+
+  it("shows one whose answer asks the person something, so it isn't missed once the Ask window closes", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
+  it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    const at = Date.now();
+    chat.threads.set("p", [
+      { type: "sent", id: "old", at: at - 3_600_000, text: "Is this still on?", to: "p", label: "Concierge", context: block },
+      { type: "sent", id: "new", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+    ]);
+    const text = chatView(p as never).textContent;
+    expect(text).toContain("Is this still on?");
+    expect(text).not.toContain("Tell me about this.");
+  });
+
+  it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    expect(chatView(p as never).querySelector(".chat-start h2")?.textContent).toBe("Ask the Concierge for something");
+  });
+});

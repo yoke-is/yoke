@@ -18,6 +18,15 @@ export interface AgentPrompt {
   options?: string[];
   /** A question that takes several answers (its options are boxes to tick): no options either. */
   multi_select?: boolean;
+  /** An optional offer or tip of the agent's tool ("Not now", "Don't show again"): nothing waits on it. */
+  optional?: boolean;
+}
+
+/** The line left where real prompts were when they closed on their own, by the shown names of their agents. */
+export function closedOnItsOwn(names: string[]): string {
+  if (names.length < 2) return `${names[0] ?? ""}'s question closed without an answer from here: it was answered in its terminal, or is no longer needed.`;
+  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${list}'s questions closed without an answer from here: they were answered in their terminals, or are no longer needed.`;
 }
 
 /**
