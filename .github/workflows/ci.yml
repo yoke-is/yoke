@@ -419,6 +419,7 @@ jobs:
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
+          bash scripts/tests/ios-check-signing.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh

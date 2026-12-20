@@ -39,6 +39,11 @@ describe("client", () => {
     await expect(api("GET", "/v1/betaTesters?filter[email]=a@example.com")).rejects.not.toThrow(/example\.com/);
   });
 
+  it("names the status when an error answer isn't JSON (a gateway's HTML page)", async () => {
+    const api = client("tok", async () => new Response("<html>502 Bad Gateway</html>", { status: 502 }));
+    await expect(api("GET", "/v1/betaGroups?filter[app]=1")).rejects.toThrow("GET /v1/betaGroups answered 502");
+  });
+
   it("sends the bearer token and JSON body to the API host", async () => {
     let seen;
     const fetchImpl = async (url, init) => {

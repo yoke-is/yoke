@@ -18,6 +18,7 @@ if [ "$want" = production ]; then
   # Uses only standard encryption (TLS, XChaCha20-Poly1305): exempt, so App Store Connect asks
   # nothing about export compliance at upload.
   got=$(read_key ITSAppUsesNonExemptEncryption "$plist")
+  [ -n "$got" ] || fail "Info.plist has no ITSAppUsesNonExemptEncryption, expected false"
   [ "$got" = false ] || fail "ITSAppUsesNonExemptEncryption is '$got', expected 'false'"
   # An unsigned app embeds no entitlements, so read what signing would use: the Release
   # configuration's entitlements file and the setting it names, as Xcode resolves them for a device.

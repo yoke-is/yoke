@@ -32,7 +32,12 @@ export function client(token, fetchImpl = fetch) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
-    const json = text ? JSON.parse(text) : null;
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      if (res.ok) throw new Error(`${method} ${path.split("?")[0]} answered ${res.status} with a body that isn't JSON`);
+    }
     if (!res.ok) {
       const why = (json?.errors ?? []).map((e) => `${e.code ?? ""} ${e.title ?? ""}: ${e.detail ?? ""}`.trim()).join("; ");
       throw new Error(`${method} ${path.split("?")[0]} answered ${res.status}${why ? `: ${why}` : ""}`);
