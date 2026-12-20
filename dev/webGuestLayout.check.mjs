@@ -29,10 +29,17 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await composer.waitFor();
       const sizes = await chat.evaluate((el) => ({
         text: el.querySelector('.thread > .col').getBoundingClientRect().width,
+        // What the thread leaves for its column: the column takes all of it but a margin (24px on a phone, 64px wider), up to 680px.
+        room: (() => { const t = el.querySelector('.thread'), s = getComputedStyle(t); return t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); })(),
+        channels: el.querySelector('.thread-box > .channels')?.getBoundingClientRect().width ?? 0,
         composer: el.querySelector('.vc-text[aria-label="Message"]').getBoundingClientRect().width,
         page: document.documentElement.scrollWidth,
       }));
-      assert.ok(sizes.text >= (phone ? 310 : 560), `${name} ${viewport.width}: chat text width was ${sizes.text}px`);
+      // At 1280 the host's shared channels list sits left of the thread, as in the host's own window, so
+      // the text column is narrower there than the chat. It must still fill the thread.
+      if (!phone) assert.ok(sizes.channels > 0, `${name} ${viewport.width}: no channels list beside the thread`);
+      assert.equal(sizes.text, Math.min(680, sizes.room - (phone ? 24 : 64)), `${name} ${viewport.width}: chat text column ${sizes.text}px doesn't fill the thread's ${sizes.room}px`);
+      assert.ok(sizes.text >= (phone ? 310 : 480), `${name} ${viewport.width}: chat text width was ${sizes.text}px`);
       assert.ok(sizes.composer >= (phone ? 315 : 550), `${name} ${viewport.width}: composer width was ${sizes.composer}px`);
       assert.equal(sizes.page, viewport.width);
       await shot('chat');
