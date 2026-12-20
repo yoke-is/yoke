@@ -7,6 +7,16 @@ import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
 
 describe("changesBetween", () => {
+  it("leaves out improvement notes (label retro): their changes are no one's news", () => {
+    const before = [bead({ id: "a" }), bead({ id: "r", labels: ["retro"] }), bead({ id: "s", labels: ["retro"] })];
+    const after = [
+      bead({ id: "a", status: "closed", closed_at: "c1" }),
+      bead({ id: "r", labels: ["retro"], status: "closed", closed_at: "c1" }),
+      bead({ id: "s", labels: ["retro", "blocked"] }),
+    ];
+    expect(changesBetween(before, after).map((c) => c.id)).toEqual(["a"]);
+  });
+
   it("finds tasks that became blocked or done, not ones already so, new ones or epics", () => {
     const before = [bead({ id: "a" }), bead({ id: "b" }), bead({ id: "c", status: "blocked" }), bead({ id: "e", issue_type: "epic" })];
     const after = [
@@ -113,14 +123,22 @@ describe("hostHears", () => {
   });
 });
 
-it("the notice names the change and why the host hears it, and several changes share one", () => {
-  const c = { id: "t", title: "Ship it", to: "done" as const, key: "k" };
+it("the notice names the change by its typed id and why the host hears it, and several share one, a line each, blocked first", () => {
+  const c = { id: "yoke-ab1", title: "Ship it", to: "done" as const, key: "k" };
   expect(noticeFor([])).toBeNull();
-  expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
-  expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
-  expect(noticeFor([{ change: c, why: "asked" }])).toEqual({ title: "Done: Ship it", body: "You asked for it." });
-  expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
-    .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
+  expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: task-ab1 Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "asked" }])).toEqual({ title: "Done: task-ab1 Ship it", body: "You asked for it." });
+  expect(noticeFor([
+    { change: c, why: "accountable" },
+    { change: { ...c, id: "yoke-cd2.1", title: "Test it", to: "blocked" }, why: "informed" },
+    { change: { ...c, id: "yoke-ef3", title: "Tag it" }, why: "accountable" },
+  ])).toEqual({ title: "3 tasks changed", body: "Blocked: task-cd2.1 Test it\nDone: task-ab1 Ship it\nDone: task-ef3 Tag it" });
+});
+
+it("a task changing doesn't tell its Accountable person again that they are", () => {
+  const c = { id: "yoke-ab1", title: "Ship it", to: "done" as const, key: "k" };
+  expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: task-ab1 Ship it", body: "" });
+  expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "accountable" }])).toEqual({ title: "Blocked: task-ab1 Ship it", body: "" });
 });
 
 describe("informedNote", () => {

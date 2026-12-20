@@ -27,14 +27,21 @@ it("tells the host once when a task they're Accountable for finishes, however of
   await tellArci("p", before, after);
   await tellArci("p", before, after);
   expect(tellAboutTask).toHaveBeenCalledTimes(1);
-  expect(tellAboutTask).toHaveBeenCalledWith("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  expect(tellAboutTask).toHaveBeenCalledWith("p", "Done: task-t Ship it · Proj", "");
+});
+
+it("an improvement note (label retro) finishing is told to no one, while the task beside it is", async () => {
+  const { tellArci } = await import("./arciTell");
+  const note = { id: "r9", title: "Retro: a lesson", labels: ["retro"] };
+  await tellArci("p", [bead(note), bead({ id: "s9" })], [bead({ ...note, status: "closed", closed_at: "c1" }), bead({ id: "s9", status: "closed", closed_at: "c1" })]);
+  expect(tellAboutTask.mock.calls).toEqual([["p", "Done: task-s9 Ship it · Proj", ""]]);
 });
 
 it("several changes in one read make one notice, so none replaces another", async () => {
   const { tellArci } = await import("./arciTell");
   await tellArci("p", [bead({ id: "m1" }), bead({ id: "m2", title: "Test it" })], [bead({ id: "m1", status: "closed", closed_at: "x" }), bead({ id: "m2", title: "Test it", status: "blocked", updated_at: "u5" })]);
   expect(tellAboutTask).toHaveBeenCalledTimes(1);
-  expect(tellAboutTask).toHaveBeenCalledWith("p", "2 tasks changed · Proj", "Done: Ship it; Blocked: Test it");
+  expect(tellAboutTask).toHaveBeenCalledWith("p", "2 tasks changed · Proj", "Blocked: task-m2 Test it\nDone: task-m1 Ship it");
 });
 
 it("a task that leaves the list and comes back is told of again; until then it isn't", async () => {
@@ -131,27 +138,27 @@ describe("a guest", () => {
     const { tellGuest } = await import("./arciTell");
     await tellGuest("room", "sam");
     await tellGuest("room", "sam");
-    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: Ship it · Proj", "You're Accountable for it."]]);
+    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: task-t Ship it · Proj", ""]]);
     vi.resetModules();
     const restarted = await import("./arciTell");
     await restarted.tellGuest("room", "sam");
     expect(tellAboutTask).toHaveBeenCalledTimes(1);
     hostSends(shipped, { at: 9, id: "u", title: "Test it", to: "blocked", tell: { sam: "informed" } });
     await restarted.tellGuest("room", "sam");
-    expect(tellAboutTask.mock.calls.slice(1)).toEqual([["room", "Blocked: Test it · Proj", "You're on its Informed list."]]);
+    expect(tellAboutTask.mock.calls.slice(1)).toEqual([["room", "Blocked: task-u Test it · Proj", "You're on its Informed list."]]);
   });
 
   it("gets one notice for several changes, and none for those that concern only others", async () => {
     hostSends(shipped, { ...shipped, at: 6, title: "Not theirs", tell: { kim: "accountable" } }, { ...shipped, at: 7, title: "Test it", to: "blocked" });
     const { tellGuest } = await import("./arciTell");
     await tellGuest("room", "sam");
-    expect(tellAboutTask.mock.calls).toEqual([["room", "2 tasks changed · Proj", "Done: Ship it; Blocked: Test it"]]);
+    expect(tellAboutTask.mock.calls).toEqual([["room", "2 tasks changed · Proj", "Blocked: task-t Test it\nDone: task-t Ship it"]]);
     await tellGuest("room", "sam");
     await tellGuest("room", "lee");
     expect(tellAboutTask).toHaveBeenCalledTimes(1);
     // Kim signs in to the same browser, and is told of hers.
     await tellGuest("room", "kim");
-    expect(tellAboutTask.mock.lastCall).toEqual(["room", "3 tasks changed · Proj", "Done: Ship it; Done: Not theirs; Blocked: Test it"]);
+    expect(tellAboutTask.mock.lastCall).toEqual(["room", "3 tasks changed · Proj", "Blocked: task-t Test it\nDone: task-t Ship it\nDone: task-t Not theirs"]);
   });
 
   it("isn't told on a new Mac of what changed before its first look at the host's tasks", async () => {
@@ -164,7 +171,7 @@ describe("a guest", () => {
     expect(tellAboutTask).not.toHaveBeenCalled();
     hostSends(shipped, { at: 9, id: "u", title: "Test it", to: "blocked", tell: { sam: "informed" } });
     await tellGuest("room", "sam");
-    expect(tellAboutTask.mock.calls).toEqual([["room", "Blocked: Test it · Proj", "You're on its Informed list."]]);
+    expect(tellAboutTask.mock.calls).toEqual([["room", "Blocked: task-u Test it · Proj", "You're on its Informed list."]]);
   });
 
   it("is told of the first change there ever is", async () => {
@@ -190,7 +197,7 @@ describe("a guest", () => {
     expect(tellAboutTask).not.toHaveBeenCalled();
     here = true;
     await tellGuest("room", "sam");
-    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: Ship it · Proj", "You're Accountable for it."]]);
+    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: task-t Ship it · Proj", ""]]);
   });
 
   it("hears nothing while the changes can't be read, and is told once they can", async () => {
