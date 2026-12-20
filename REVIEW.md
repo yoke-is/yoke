@@ -66,6 +66,11 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
+   paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
+   Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
+   read: each turns an offline start, a server outage or a Keychain refusal into
+   "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
@@ -120,6 +125,12 @@ gets declined.
    with that answer and tests it. It also decides whether the method belongs in
    `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
    listed there, before it looks at whether it knows it.
+11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+   the ask does is half of it: also list what its answer carries (secret links, room keys,
+   member ids, addresses) and filter that by the asker's role, with a test from that role.
+   Letting a Team lead ask for the project's links without filtering them, for example, would
+   hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
+   the Owner role.
 
 ## Checks
 

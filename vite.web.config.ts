@@ -6,6 +6,8 @@ import { webBundleOrigins } from "./scripts/web-bundle-origin";
 const browserBridge = fileURLToPath(new URL("./src/web/tauri.ts", import.meta.url));
 
 export default defineConfig({
+  // Its own pre-bundle cache, as vite.config.ts explains.
+  cacheDir: ".vite",
   define: { "import.meta.env.YOKE_BROWSER": "true" },
   resolve: {
     alias: [
