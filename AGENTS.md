@@ -181,6 +181,8 @@ YOKE_AGENT_JSON
 ## Design
 Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work. It is the shared product design contract for every Yoke user: attention and autonomy, status colours, reference pills, swarm language, concise copy, corner radii, no left-edge accent bars and app/site consistency.
 
+- A visual ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
+
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
