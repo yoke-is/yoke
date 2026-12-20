@@ -41,7 +41,7 @@ A message sent to an agent from the project's chat carries the ID: the instructi
 
 An agent without the ID should ask for it, never guess. Yoke reads only the outbox folders of the projects it lists, each on the Mac where that project's swarm runs. A file under any other ID stays where it is, with no error. Under another project's ID on the same Mac, it is taken as that project's.
 
-To give an agent the ID, send it a message from Yoke. Or open the project, choose **Project registry** in the sidebar and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project registry**. What its agents post with that ID shows in that Mac's chat.
+To give an agent the ID, send it a message from Yoke. Or open the project, choose **Project registry** in the sidebar and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project registry**. With that ID, a plain Markdown file (`.md`, no marker line) shows in that Mac's chat; a request or thread post shows in its **Agent-to-agent chat log**.
 
 ## When a message isn't picked up
 
