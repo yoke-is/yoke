@@ -2140,6 +2140,82 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
     up.join().unwrap();
 }
 
+#[test]
+fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread: (Duration::from_millis(300), Duration::from_secs(10)),
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+
+    // The server can't read `a`: each attach of it is answered `detached`, `unread`.
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    let mut tries: Vec<Instant> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while tries.len() < 4 {
+        assert!(
+            Instant::now() < until,
+            "`a` was attached {} times: a project the server couldn't read stays followed",
+            tries.len()
+        );
+        let f = frame(&mut ws);
+        if f["type"] == "ping" {
+            post(&mut ws, json!({"type": "pong"}));
+            continue;
+        }
+        assert_eq!(f["type"], "attach", "{f}");
+        let project = f["project"].as_str().unwrap().to_string();
+        if project == a {
+            tries.push(Instant::now());
+            post(
+                &mut ws,
+                json!({"type": "detached", "project": a, "reason": "unread"}),
+            );
+        } else {
+            post(
+                &mut ws,
+                json!({"type": "event", "project": b, "seq": 5, "kind": "stop"}),
+            );
+            post(&mut ws, json!({"type": "live", "project": b, "seq": 5}));
+        }
+    }
+    let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    for (i, g) in gaps.iter().enumerate() {
+        assert!(
+            *g >= Duration::from_millis(300 << i),
+            "wait {i} before attaching again was {g:?}: {gaps:?}"
+        );
+    }
+    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
+    // The other project caught up on the same connection, and `a` is still followed.
+    assert_eq!(n.shared.lock().follow.projects[&b], 5);
+    assert_eq!(n.shared.lock().follow.projects[&a], 0);
+    l.set_nonblocking(true).unwrap();
+    assert!(l.accept().is_err(), "the connection stayed up");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
@@ -2326,7 +2402,7 @@ fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
     let alive = super::tree::running(pid);
     unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -2341,12 +2417,38 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     assert_eq!(after.running().len(), 1);
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::Cancelled, true));
     assert!(!super::tree::running(pid));
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    let grace = Duration::from_millis(500);
+    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
+    for listed in [None, Some(Vec::new())] {
+        let refused = agents::stop_listing(after.get("a1"), grace, || listed).unwrap_err();
+        assert_eq!(
+            refused,
+            "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
+        );
+        assert!(
+            super::tree::running(pid),
+            "a Stop with no listing ended the agent"
+        );
+    }
+    // Once the processes can be listed, the same Stop ends it.
+    let (outcome, ended) = agents::stop(after.get("a1"), grace).unwrap();
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(!super::tree::running(pid));
 }
 
 #[test]
@@ -2378,7 +2480,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let guard = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().tag, None);
-    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = escaped.try_wait().unwrap().is_none();
     let _ = escaped.kill();
     let _ = escaped.wait();
@@ -2404,7 +2506,7 @@ fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     let alive = super::tree::running(pid);
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
@@ -2449,7 +2551,8 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
-    let (_, ended) = agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500));
+    let (_, ended) =
+        agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500)).unwrap();
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
     super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
@@ -2513,7 +2616,8 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let (_, ended) = agents::stop(
         after.get("t-earlier-boot-tagged"),
         Duration::from_millis(500),
-    );
+    )
+    .unwrap();
     let (other, started_for_it, bare_left) = (
         super::tree::running(pid),
         super::tree::running(theirs),

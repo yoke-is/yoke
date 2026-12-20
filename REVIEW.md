@@ -120,6 +120,12 @@ gets declined.
    with that answer and tests it. It also decides whether the method belongs in
    `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
    listed there, before it looks at whether it knows it.
+11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+   the ask does is half of it: also list what its answer carries (secret links, room keys,
+   member ids, addresses) and filter that by the asker's role, with a test from that role.
+   Letting a Team lead ask for the project's links without filtering them, for example, would
+   hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
+   the Owner role.
 
 ## Checks
 
