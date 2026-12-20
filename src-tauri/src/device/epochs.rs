@@ -142,8 +142,11 @@ impl KeyRow {
             },
             signer: if signer == host {
                 Signer::Host
-            } else {
+            } else if signer.len() == 22 {
                 Signer::Device(signer)
+            } else {
+                // Neither the pinned host key nor a device id: a host key this device didn't pin.
+                return None;
             },
             sig: text("signature")?,
         })

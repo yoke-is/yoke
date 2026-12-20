@@ -370,9 +370,11 @@ fn after_a_remove_nothing_is_accepted_under_the_old_key_past_the_announced_cutof
     assert!(h.on_frame(f.clone(), &sous, &relay).is_empty());
     assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
     assert_eq!(h.room.last_seq, 10);
+    // The socket stays up: the relay loop's minute retry finishes it, with no new hello.
     relay.no_epoch.set(false);
-    h.on_frame(hello(), &sous, &relay);
+    h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
+    assert!(!h.frozen());
     // Sent again by the relay after the switch, it is dropped, and Ann is told the new epoch.
     let out = h.on_frame(f, &sous, &relay);
     assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
@@ -495,4 +497,26 @@ fn a_member_with_a_trusted_device_is_not_listed_as_needing_one() {
         ..member("user_cy", "Cy")
     });
     assert_eq!(h.without_device(), vec!["Bo"]);
+}
+
+#[test]
+fn a_row_one_of_the_members_devices_signed_reads_back_as_that_devices() {
+    let (host, ann, ipad) = (
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let key = RoomKey::random().at(3);
+    let row = KeyRow::by_device(&ann, &key, "r1", ANN, &ipad.public()).unwrap();
+    let wire = row.wire(&host.public().sign);
+    assert_eq!(wire["signer"], ann.id());
+    assert_eq!(
+        KeyRow::from_wire(&wire, "r1", &host.public().sign),
+        Some(row)
+    );
+    // A signer that is neither the pinned host key nor a device id is no row at all.
+    let other = DeviceKey::random().public().sign;
+    let mut forged = wire.clone();
+    forged["signer"] = serde_json::Value::String(other);
+    assert_eq!(KeyRow::from_wire(&forged, "r1", &host.public().sign), None);
 }

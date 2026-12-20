@@ -165,6 +165,20 @@ impl HostRoom {
             .collect()
     }
 
+    /// What the relay loop calls every minute: go on with a key change only when one is due
+    /// (under way, at migration, after a Remove, or a replaced link not yet retired).
+    pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
+        let due = self.room.key_change.is_some()
+            || !self.room.migrated
+            || self.room.rekey
+            || !self.room.retire_links.is_empty();
+        if !due {
+            self.key_failed = None;
+            return Ok(());
+        }
+        self.drive_key_change(members, crate::chat::now_ms() / 1000)
+    }
+
     /// Start or resume the key change this room needs: the migration until it is recorded, or
     /// one after a Remove. Runs every step it can; what stopped it is in
     /// [`KeyState::failed`] and it goes on from there at the next try.
@@ -184,7 +198,10 @@ impl HostRoom {
                     (true, true) => {
                         Why::Remove(self.room.revoked.last().cloned().unwrap_or_default())
                     }
-                    (true, false) => return Ok(()),
+                    (true, false) => {
+                        self.key_failed = None;
+                        return Ok(());
+                    }
                 };
                 if let Err(e) = self.start_key_change(why, now) {
                     self.key_failed = Some(e.clone());

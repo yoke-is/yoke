@@ -38,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often a room's key change that stopped is tried again while its socket stays up.
+const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
 const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
@@ -1380,6 +1382,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1401,6 +1404,14 @@ fn session(
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
             polled = Instant::now();
             poll_requests(room, members, changed);
+        }
+        if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
+            rekeyed = Instant::now();
+            // A change that stopped (the relay refused or timed out) leaves the room frozen; it
+            // goes on here, not only at the next connect.
+            if let Err(e) = lock().retry_key_change(members) {
+                eprintln!("yoke: changing the room's key: {e}");
+            }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
