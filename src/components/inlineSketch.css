@@ -7,3 +7,6 @@
 .inline-sketch [role="status"] { margin: 0; font-size: 12px; color: #605d54; }
 .inline-sketch .btn { white-space: nowrap; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
+/* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps
+   them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */
+.inline-sketch-editor { isolation: isolate; }
