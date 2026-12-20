@@ -8373,6 +8373,21 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         ] {
             assert!(said.iter().any(|a| a.contains(want)), "{want}: {said:?}");
         }
+        // The same name as another kind isn't what the host approved: it asks again, and its
+        // Approve keeps the kind the host saw last.
+        let grok = OwnerAsk::OfferAgent {
+            name: "scout".into(),
+            runtime: "grok".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, grok, &mut seq, &sous);
+        assert!(g.is_held(&id));
+        let (out, done) = h.approve("m1", &id, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let kinds: Vec<_> = h.owner_agents().iter().map(|a| a.runtime.clone()).collect();
+        assert_eq!(kinds, ["grok"]);
         // The host's undo removes it; the next offer asks again.
         assert!(h.remove_owner_agent("m1", "Scout"));
         assert!(h.owner_agents().is_empty());
@@ -8398,6 +8413,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         for (ask, why) in [
             (offer("two words", "claude"), crate::room::AGENT_NAME),
             (offer("scout", "llama"), crate::room::NOT_AN_AGENT_KIND),
+            (
+                offer("Concierge", "claude"),
+                crate::room::AGENT_NAME_RESERVED,
+            ),
+            (offer("sous", "codex"), crate::room::AGENT_NAME_RESERVED),
         ] {
             let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
             assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));
@@ -8419,6 +8439,23 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         std::fs::remove_file(&stopped).unwrap();
         assert!(h.room.held.is_empty());
+        // At most 20 of one Owner's offers wait at once.
+        for i in 0..20 {
+            let ask = offer(&format!("a{i}"), "claude");
+            let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+            assert!(g.is_held(&id));
+        }
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            offer("a20", "claude"),
+            &mut seq,
+            &sous,
+        );
+        let full = crate::room::OFFERS_WAITING_FULL;
+        assert_eq!(g.answer(&id), Some(Err(format!("{full}."))));
+        h.room.held.clear();
         // A Collaborator, as the relay says now, can't, whatever their window thinks.
         let demoted = people(Collaborator, Collaborator);
         h.refresh(&demoted).unwrap();

@@ -1261,6 +1261,13 @@ pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Ap
 pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
 /// Why the host turns down taking back an agent the asker hasn't offered.
 pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
+/// Why the host turns down an offered agent named as the Concierge is.
+pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick another for your agent";
+/// How many of one Owner's offers may wait for the host's Approve at once.
+const OFFERS_WAITING_MAX: usize = 20;
+/// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
+pub const OFFERS_WAITING_FULL: &str =
+    "20 of your agents already wait for the host's Approve; offer more once the host answers";
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
@@ -2533,10 +2540,21 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(NOT_AN_AGENT_KIND.into()))
                 }
+                // The Concierge's handles name the host's own agent, never an Owner's.
+                OwnerAsk::OfferAgent { name, .. }
+                    if ["sous", "concierge"].contains(&name.to_ascii_lowercase().as_str()) =>
+                {
+                    (Vec::new(), Err(AGENT_NAME_RESERVED.into()))
+                }
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))
                 }
-                OwnerAsk::OfferAgent { name, .. } if self.owner_agent(member, name).is_some() => {
+                // The host approved this name and kind; the same name as another kind asks again.
+                OwnerAsk::OfferAgent { name, runtime }
+                    if self
+                        .owner_agent(member, name)
+                        .is_some_and(|a| &a.runtime == runtime) =>
+                {
                     let kept = self.owner_agent(member, name).map(|a| a.name.clone());
                     (
                         Vec::new(),
@@ -2545,6 +2563,14 @@ impl HostRoom {
                 }
                 OwnerAsk::OfferAgent { name, .. } if self.offer_waiting(member, name).is_some() => {
                     (Vec::new(), Err(OFFER_WAITING.into()))
+                }
+                OwnerAsk::OfferAgent { .. }
+                    if (self.room.held.iter())
+                        .filter(|h| h.member == member && h.offer.is_some())
+                        .count()
+                        >= OFFERS_WAITING_MAX =>
+                {
+                    (Vec::new(), Err(OFFERS_WAITING_FULL.into()))
                 }
                 OwnerAsk::OfferAgent { name, runtime } => {
                     match self.hold_offer(member, id, &reply, name, runtime) {
@@ -2717,14 +2743,15 @@ impl HostRoom {
         let done = if m.role != RoomRole::Owner {
             Err(OWNERS_OFFER.to_string())
         } else {
-            if self.owner_agent(&m.id, &x.name).is_none() {
-                self.room.owner_agents.push(OwnerAgent {
-                    member: m.id.clone(),
-                    name: x.name.clone(),
-                    runtime: x.runtime.clone(),
-                    approved_at: crate::chat::now_ms(),
-                });
-            }
+            // Approved again as another kind: the record takes the kind the host saw last.
+            (self.room.owner_agents)
+                .retain(|a| !(a.member == m.id && a.name.eq_ignore_ascii_case(&x.name)));
+            self.room.owner_agents.push(OwnerAgent {
+                member: m.id.clone(),
+                name: x.name.clone(),
+                runtime: x.runtime.clone(),
+                approved_at: crate::chat::now_ms(),
+            });
             Ok(Answer::AgentJoined(x.name.clone()))
         };
         self.log_ask(&m.id, &ask, &done);
@@ -2806,9 +2833,10 @@ impl HostRoom {
         });
     }
 
-    /// Whether everything is running: not while the host pressed Stop.
+    /// Whether everything is running: not while the host pressed Stop. A room with no folder
+    /// above it (none is saved that way) has no stop file to read, so it counts as running.
     fn running(&self) -> bool {
-        self.rooms_parent().is_some_and(|dir| {
+        self.rooms_parent().is_none_or(|dir| {
             matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         })
     }
