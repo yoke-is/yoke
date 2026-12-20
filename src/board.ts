@@ -95,7 +95,6 @@ import {
   unblockPlan,
   APPROVED,
   citedMessages,
-  refusalWords,
 } from "./boardLogic";
 import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
@@ -103,7 +102,7 @@ import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
-import { isUnreachable, type Project, type UiError } from "./logic";
+import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
@@ -111,7 +110,7 @@ import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, splitBeadIds, type BeadMention } from "./thread";
 import { ONE_READING, readingsIn } from "./readingLogic";
 import { chat } from "./chat";
-import { parseMarkdown, type Inline } from "./markdown";
+import { parseMarkdown, type Block, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
@@ -448,7 +447,8 @@ class Board {
       const same = sameBeads(this.beads, beads);
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
-      // An agent moving between cards redraws them too, not only a change in bd.
+      // An agent moving between cards redraws them too, not only a change in bd. Anything else a
+      // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
@@ -826,7 +826,7 @@ class Board {
       done = await this.call<Done | null>("accountable_set", { id: this.project.id, bead: b.id, name: arciName(to), expect: arciName(shown), ...ids, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${plainWords(this.call, e, { from: "Yoke", failed: "something went wrong." })}`);
     }
     this.accounting.delete(b.id);
     this.accountableGen++;
@@ -903,7 +903,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${refusalWords(asUiError(e))}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${plainWords(this.call, e)}`);
       return null;
     }
   }
@@ -1092,7 +1092,7 @@ class Board {
       .catch((e) => {
         if (this.opening !== opening) return;
         this.opening = null;
-        this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
+        this.toast(`Couldn't open the canvas: ${plainWords(this.call, e, { from: "Yoke", failed: "it didn't load." })}`);
       });
   }
 
@@ -2031,6 +2031,10 @@ class Board {
     }), this.project.id), this.call));
   }
 
+  /** One task's card. `refresh()` draws the lanes again only when its `changed` check sees a
+   *  difference, so a line here that reads anything but the task list (GitHub, the clock) goes
+   *  stale on a quiet project: re-read it in `tickAges`, as `.card-age` and `.card-ship` do, or
+   *  add its key to `changed`, as `deferredKey` does. */
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
     if (isEpic(b)) return this.laneEpicCard(b, byId);
     const column = columnOf(b, byId);
@@ -2366,7 +2370,7 @@ class Board {
     this.pending.delete(id);
     if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${refusalWords(asUiError(failed))}`;
+      this.flash = `Couldn't change ${id}'s priority: ${plainWords(this.call, failed)}`;
       this.render();
     }
     this.reread();
@@ -2539,7 +2543,7 @@ class Board {
       this.toast(`Added ${this.label(id)} to Backlog.`);
       return true;
     } catch (e) {
-      this.toast(`Couldn't add the task: ${refusalWords(asUiError(e))}`);
+      this.toast(`Couldn't add the task: ${plainWords(this.call, e)}`);
       return false;
     }
   }
@@ -2760,7 +2764,7 @@ class Board {
       await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${plainWords(this.call, e, { from: "Yoke", failed: "something went wrong." })}`);
     }
     this.listing.delete(b.id);
     this.listGen++;
@@ -2794,22 +2798,24 @@ class Board {
       if (x.kind === "code") return [codeChip(x.text)];
       if (x.kind === "link") {
         const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
-        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${plainWords(this.call, err, { from: "your browser", failed: "your browser didn't open it." })}`));
         link.addEventListener("click", open);
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
       }
       return [h(x.kind, {}, ...inline(x.children))];
     });
-    return blocks.flatMap((b): HTMLElement[] => {
+    const draw = (b: Block): HTMLElement[] => {
       if (b.kind === "image") return [];
+      if (b.kind === "quote") return [h("blockquote", { class: "md-quote" }, ...b.blocks.flatMap(draw))];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
       if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
       if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
-    });
+    };
+    return blocks.flatMap(draw);
   }
 
   private mediaFor(data: BeadDetail): TaskMedia[] {
@@ -2874,14 +2880,16 @@ class Board {
   /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills(true);
-    return parseMarkdown(text).map((block) => {
+    const draw = (block: Block): HTMLElement => {
+      if (block.kind === "quote") return h("blockquote", { class: "md-quote" }, ...block.blocks.map(draw));
       if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
       return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
-    });
+    };
+    return parseMarkdown(text).map(draw);
   }
 
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
