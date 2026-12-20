@@ -480,6 +480,121 @@ describe("DELETE /api/account", () => {
     });
   });
 
+  describe("projects the person joined", () => {
+    const mine = () => env.DIRECTORY.get(env.DIRECTORY.idFromName("user_me"));
+    beforeEach(() => runInDurableObject(mine(), (_, state) => {
+      state.storage.delete("account_deleted");
+      state.storage.sql.exec("DELETE FROM listed");
+    }));
+
+    /** A project someone else made, with its log written, that the person and one other joined. */
+    const joined = async ({ noted = true } = {}) => {
+      const room = crypto.randomUUID().replaceAll("-", "");
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+      await stub.init("org_host", "user_host", { role: "org:admin", name: "Hana Host", email: "hana@example.com", issuer: env.CLERK_ISSUER }, "project", room, true);
+      await runInDurableObject(stub, (_, state) => {
+        const sql = state.storage.sql;
+        sql.exec(LOG_SCHEMA);
+        for (const [id, name, email] of [["user_me", "Mona Member", "mona@example.com"], ["user_other", "Otto Other", "otto@example.com"]]) {
+          sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 1, 0, 'collaborator')", id);
+          sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES (?, 'collaborator', ?, ?, 0)", id, name, email);
+          sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (0, 'server', 'member', ?, ?)", id, JSON.stringify({ role: "collaborator", name }));
+        }
+        sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, 'user_me', 'message', 'general', ?)", JSON.stringify({ id: "m-1", text: "my words stay" }));
+        sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (2, 'user_host', 'member', 'user_host', ?)", JSON.stringify({ role: "owner", name: "Hana Host" }));
+      });
+      if (noted) await mine().noteProject(room);
+      const rows = <T,>(q: string, ...b: unknown[]) => runInDurableObject(stub, (_, state) => state.storage.sql.exec<T & Record<string, SqlStorageValue>>(q, ...b).toArray());
+      return { room, stub, rows };
+    };
+
+    it("take the person out of each room they joined, before their Clerk user goes", async () => {
+      const r = await joined();
+      expect((await call()).status).toBe(204);
+      expect(await r.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_other" }]);
+      expect(await r.rows("SELECT id, name FROM people ORDER BY id")).toEqual([
+        { id: "user_host", name: "Hana Host" }, { id: "user_other", name: "Otto Other" },
+      ]);
+    });
+
+    it("leave no name of theirs in the log's member events, and keep everyone else's", async () => {
+      const r = await joined();
+      expect((await call()).status).toBe(204);
+      const events = await r.rows<{ ref: string; data: string }>("SELECT ref, data FROM events WHERE kind = 'member' ORDER BY seq");
+      const named = events.map((e) => [e.ref, JSON.parse(e.data).name ?? null]);
+      expect(named.filter(([ref]) => ref === "user_me").map(([, name]) => name)).toEqual([null, null]);
+      expect(named.filter(([ref]) => ref !== "user_me")).toEqual([["user_other", "Otto Other"], ["user_host", "Hana Host"]]);
+      expect(JSON.stringify(events)).not.toContain("Mona");
+    });
+
+    it("drop what the room keeps of them even with no membership left, such as after a removal", async () => {
+      const r = await joined();
+      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec("DELETE FROM members WHERE id = 'user_me'"));
+      expect((await call()).status).toBe(204);
+      expect(await r.rows("SELECT id FROM people ORDER BY id")).toEqual([{ id: "user_host" }, { id: "user_other" }]);
+    });
+
+    it("tell the room the person left, by id alone, so the host's app drops them too", async () => {
+      const r = await joined();
+      expect((await call()).status).toBe(204);
+      const frames = await r.rows<{ frame: string }>("SELECT frame FROM frames ORDER BY seq");
+      expect(frames.map((f) => JSON.parse(f.frame))).toEqual([{ v: 1, from: "relay", type: "member", body: "", member: "user_me", left: true, seq: 1 }]);
+    });
+
+    it("drop their own request to join, and their invites waiting even with no membership left", async () => {
+      const r = await joined();
+      await runInDurableObject(r.stub, (_, state) => {
+        const sql = state.storage.sql;
+        sql.exec("DELETE FROM members WHERE id = 'user_me'");
+        sql.exec("UPDATE people SET addresses = '[\"mona@example.com\"]' WHERE id = 'user_me'");
+        sql.exec("INSERT INTO address_invites (address, id, role, created) VALUES ('mona@example.com', 'inv-1', 'viewer', 0), ('otto@example.com', 'inv-2', 'viewer', 0)");
+        sql.exec("INSERT INTO join_requests (id, name, email, share, created) VALUES ('user_me', 'Mona Member', 'mona@example.com', 's1', 0), ('user_other', 'Otto Other', 'otto@example.com', 's1', 0)");
+      });
+      expect((await call()).status).toBe(204);
+      expect(await r.rows("SELECT address FROM address_invites")).toEqual([{ address: "otto@example.com" }]);
+      expect(await r.rows("SELECT id, name FROM join_requests")).toEqual([{ id: "user_other", name: "Otto Other" }]);
+    });
+
+    it("keep the Clerk user and the list when a room fails, and finish on a retry", async () => {
+      const good = await joined(), bad = await joined();
+      // The room can't take anyone out until its table is back.
+      await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members RENAME TO members_away"));
+      const res = await call();
+      expect([res.status, await res.json()]).toEqual([502, { error: "joined_projects_failed" }]);
+      expect(seen.some((x) => x.url.startsWith("https://api.clerk.test")), "Clerk untouched").toBe(false);
+      expect((await mine().notedProjects()).map((n) => n.room), "the room done is off the list, the failed one stays").toEqual([bad.room]);
+      expect(await good.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_other" }]);
+      await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members_away RENAME TO members"));
+      expect((await call()).status).toBe(204);
+      expect(await bad.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_other" }]);
+    });
+
+    it("keep what they wrote, as the project's record", async () => {
+      const r = await joined();
+      expect((await call()).status).toBe(204);
+      expect(await r.rows("SELECT by, data FROM events WHERE kind = 'message'")).toEqual([
+        { by: "user_me", data: JSON.stringify({ id: "m-1", text: "my words stay" }) },
+      ]);
+    });
+
+    it("still delete the account when the person joined nothing", async () => {
+      const r = await joined({ noted: false });
+      expect((await call()).status).toBe(204);
+      expect(seen.some((x) => x.url.startsWith("https://api.clerk.test"))).toBe(true);
+      // Not in the index, so not reached: the known gap for people who joined before rooms listed them.
+      expect(await r.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_me" }, { id: "user_other" }]);
+    });
+
+    it("never take the creator out of their own room, even if it is in their index", async () => {
+      const r = await joined({ noted: false });
+      const host = env.DIRECTORY.get(env.DIRECTORY.idFromName("user_host"));
+      await host.noteProject(r.room);
+      await r.stub.forgetJoined("user_host");
+      expect(await r.rows("SELECT id FROM people ORDER BY id")).toEqual([{ id: "user_host" }, { id: "user_me" }, { id: "user_other" }]);
+      expect((await r.rows<{ data: string }>("SELECT data FROM events WHERE ref = 'user_host'")).map((e) => JSON.parse(e.data).name)).toEqual(["Hana Host"]);
+    });
+  });
+
   it("retries a failed purge before touching Clerk", async () => {
     sparkleStatus = 503;
     expect((await call()).status).toBe(502);
