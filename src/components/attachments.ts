@@ -16,7 +16,7 @@ import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { isGuestIn, roleIn } from "../role";
-import { fitRoomImages } from "../roomImage";
+import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
 const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -96,6 +96,7 @@ async function attachPngFilesNow(p: Project, picked: File[]) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
+  const added: RoomPicture[] = [];
   for (const file of picked) {
     if (!stillInProject()) return;
     try {
@@ -106,16 +107,8 @@ async function attachPngFilesNow(p: Project, picked: File[]) {
       if (!stillInProject()) return;
       const png = toBase64(bytes);
       const name = file.name || "Screenshot.png";
-      if (guest) {
-        // Every picture goes in the one room message, so each is fitted again to its share of it.
-        const pictures: RoomPicture[] = [...attached(p.id).filter((f): f is RoomPicture => f.path === undefined), { name, thumb: "", image: "", source: PNG_URL + png }];
-        const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
-        if (!stillInProject()) return;
-        const refit = new Map(pictures.map((f, i) => [f, { ...f, thumb: fitted[i], image: fitted[i] }]));
-        files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), refit.get(pictures[pictures.length - 1])!]);
-        notes.delete(p.id);
-        render();
-      } else {
+      if (guest) added.push({ name, thumb: "", image: "", source: PNG_URL + png });
+      else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;
         await attach(p, path, name);
@@ -124,7 +117,32 @@ async function attachPngFilesNow(p: Project, picked: File[]) {
       failed = { error: e };
     }
   }
+  if (added.length && stillInProject()) {
+    try {
+      await keepRoomPictures(p, added, stillInProject);
+    } catch (e) {
+      failed = { error: e };
+    }
+  }
   if (failed && stillInProject()) attachError(p, failed.error);
+}
+
+/** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
+ *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
+async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean) {
+  const kept = attached(p.id).filter((f): f is RoomPicture => f.path === undefined);
+  const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
+  const pictures = [...kept, ...taken];
+  if (taken.length) {
+    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
+    if (!stillInProject()) return;
+    const refit = new Map(pictures.map((f, i) => [f, { ...f, thumb: fitted[i], image: fitted[i] }]));
+    // One removed while fitting stays removed.
+    files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    notes.delete(p.id);
+    render();
+  }
+  if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
 }
 
 export async function attachFile(p: Project) {

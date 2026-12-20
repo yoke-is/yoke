@@ -89,8 +89,26 @@ try {
   await scratch.close();
   const dense = await send("busy", busy, "Here's what I see on all three.");
   assert.ok(dense.sizes.every((s) => s > 2_000_000), `busy screenshots are large PNGs: ${dense.sizes}`);
-  const app = await send("app", await appShots(), "These are the three windows.");
+  const windows = await appShots();
+  const app = await send("app", windows, "These are the three windows.");
   assert.ok(app.dims.every((w) => w >= 1000), `the app's windows stay readable: ${app.dims}`);
+
+  // Six at once: five are kept, and the note says to send the rest in another message.
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&mode=guest`);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  const box = page.getByRole("textbox", { name: "Message", exact: true });
+  await box.waitFor();
+  await box.evaluate((el, list) => {
+    const dt = new DataTransfer();
+    list.forEach((b64, n) => dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], `Screenshot ${n + 1}.png`, { type: "image/png" })));
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, [...windows, ...windows]);
+  await page.locator(".attach-note.error").waitFor({ timeout: 30_000 });
+  assert.equal(await page.locator(".composer-wrap img").count(), 5, "five pictures kept");
+  assert.match(await page.locator(".attach-note.error").textContent(), /A message can carry 5 pictures\. Send the rest in another message\./);
+  await page.screenshot({ path: `${out}/guest-images-six-${tag}.png` });
+  await page.close();
   console.log("guest images: OK");
 } finally {
   await browser.close();

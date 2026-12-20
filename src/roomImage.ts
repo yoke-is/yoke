@@ -27,8 +27,13 @@ export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): P
   throw new Error("Couldn't fit the image in the room message.");
 }
 
+/** The most pictures one room message carries: each still has 32 KiB, enough for a readable screenshot. */
+export const ROOM_PICTURES = 5;
+export const TOO_MANY_PICTURES = `A message can carry ${ROOM_PICTURES} pictures. Send the rest in another message.`;
+
 /** Several pictures for one room message: each fitted to an equal share of the message's room. */
-export function fitRoomImages(pictures: string[], fit = fitRoomImage): Promise<string[]> {
+export async function fitRoomImages(pictures: string[], fit = fitRoomImage): Promise<string[]> {
+  if (pictures.length > ROOM_PICTURES) throw new Error(TOO_MANY_PICTURES);
   const share = Math.floor(ROOM_IMAGE_LIMIT / Math.max(1, pictures.length));
   return Promise.all(pictures.map((picture) => fit(picture, share)));
 }
