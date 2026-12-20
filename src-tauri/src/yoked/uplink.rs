@@ -574,4 +574,20 @@ mod tests {
             "saved, and kept as it was on a refusal"
         );
     }
+
+    #[test]
+    fn a_project_unfollowed_stays_dropped_when_followed_again_before_the_connection_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let mut f = Follow::default();
+        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        assert!(f.dropped.is_empty());
+        f.set(dir.path(), std::slice::from_ref(&b)).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(f.dropped, BTreeSet::from([a.clone()]));
+        // Only the connection's own record: the saved file has the projects alone.
+        let saved = Follow::read(dir.path());
+        assert_eq!(saved.projects, f.projects);
+        assert!(saved.dropped.is_empty());
+    }
 }
