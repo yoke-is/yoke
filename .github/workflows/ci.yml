@@ -43,6 +43,7 @@ jobs:
       macos: ${{ steps.classify.outputs.macos }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
       capture: ${{ steps.classify.outputs.capture }}
+      web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
@@ -76,6 +77,8 @@ jobs:
             echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
             echo "Screenshot captures run in the App screenshots workflow"
             echo "capture=false" | tee -a "$GITHUB_OUTPUT"
+            echo "The web project check waits for the merge queue"
+            echo "web_project=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
@@ -124,15 +127,22 @@ jobs:
             if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/screenshots/|scripts/check-ui\.py$|src-tauri/tauri\.conf\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               capture=true
             fi
+            # What the web project check runs: the web app, the relay under wrangler dev and the check.
+            web_project=false
+            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|dev/webProject\.check\.mjs$|vite\.web\.config\.ts$|scripts/check-web-build\.mjs$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              web_project=true
+            fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
             app_bar_fit=true
             capture=true
+            web_project=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
           echo "capture=$capture" | tee -a "$GITHUB_OUTPUT"
+          echo "web_project=$web_project" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -235,6 +245,47 @@ jobs:
           path: |
             ${{ runner.temp }}/app-images
             ${{ runner.temp }}/release-scenes
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Someone invited by email, end to end in the built web app against the real relay under
+  # `wrangler dev`, in Chromium and WebKit. Nothing else runs this check, so a relay contract
+  # change that strands it can't land.
+  web-project:
+    needs: changes
+    if: needs.changes.outputs.web_project == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - name: Restore the relay's npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/package-lock.json') }}
+          restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+        working-directory: relay
+      # The browsers' libraries come from Ubuntu. An outage on the runner's Microsoft feed can fail apt's update.
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && npx playwright-core install --with-deps chromium webkit
+      - run: npm run build:web
+      - name: Web project check
+        run: node dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: queue-web-project-${{ github.sha }}
+          path: ${{ runner.temp }}/web-project
           retention-days: 7
           if-no-files-found: ignore
 
@@ -453,7 +504,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture]
+    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture, web-project]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -468,6 +519,8 @@ jobs:
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
           CAPTURE: ${{ needs.capture.result }}
           WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
+          WEB_PROJECT: ${{ needs.web-project.result }}
+          WANT_WEB_PROJECT: ${{ needs.changes.outputs.web_project }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT rust-clippy-linux=$RUST_CLIPPY_LINUX macos=$MACOS (wanted: $WANT_MACOS)"
@@ -490,4 +543,9 @@ jobs:
             [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
           else
             [ "$CAPTURE" = skipped ] || { echo "the screenshot captures should have been skipped"; exit 1; }
+          fi
+          if [ "$WANT_WEB_PROJECT" = true ]; then
+            [ "$WEB_PROJECT" = success ] || { echo "the web project check did not pass"; exit 1; }
+          else
+            [ "$WEB_PROJECT" = skipped ] || { echo "the web project check should have been skipped"; exit 1; }
           fi

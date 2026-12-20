@@ -186,6 +186,37 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+# The web project check (the web app against the relay under wrangler dev) runs in a merge group
+# that touches the web app, the relay or the check, and ci-gate requires it then.
+web_project_case() { # event, changed paths, want web_project
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "web_project=$3" "$output"; then
+    echo "ok   $1 [$2] web_project=$3"
+  else
+    echo "FAIL $1 [$2] must set web_project=$3, set [$(grep web_project= "$output")]"
+    fail=1
+  fi
+}
+web_project_case pull_request relay/src/projectLog.ts false
+for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
+  dev/webProject.check.mjs vite.web.config.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
+  web_project_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
+  web_project_case merge_group "$changed" false
+done
+web_project_case workflow_dispatch "" true
+web_project_case schedule "" true
+if grep -qE '^    needs: \[(.*[[:space:],])?web-project[],]' <<<"$gate" &&
+    grep -qF 'WEB_PROJECT: ${{ needs.web-project.result }}' <<<"$gate" && grep -qF '[ "$WEB_PROJECT" = success ]' <<<"$gate" &&
+    grep -qF '[ "$WEB_PROJECT" = skipped ]' <<<"$gate"; then
+  echo "ok   ci-gate requires the web project check when it is wanted, and its skip otherwise"
+else
+  echo "FAIL ci-gate must need web-project, require success when wanted and skipped otherwise"
+  fail=1
+fi
+
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
