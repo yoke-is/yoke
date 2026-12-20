@@ -11,7 +11,7 @@
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Exit: 0 merged and checked; 1 conflicts left, or the check failed;
-# 2 usage or setup.
+# 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
 set -euo pipefail
 base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
 main=${2:-origin/main}
@@ -38,6 +38,28 @@ merge() {
   if git rev-parse -q --verify MERGE_HEAD >/dev/null; then echo "a merge is still in progress: git merge --abort undoes it"; fi
   exit 2
 }
+
+# The branch may hold its own copies of the base PR's commits under other SHAs, and merging the real
+# head on top of those conflicts in every file they touch. A commit with the very same tree stands
+# in for the head, since everything below reads only the files in it. Copies without such a commit
+# stop here: taking one that also holds your own work as the base would drop that work.
+if ! git merge-base --is-ancestor "$base" HEAD; then
+  tree=$(git rev-parse "$base^{tree}")
+  copy=$(git log --format='%T %H' HEAD "^$base" "^$main_sha" | awk -v t="$tree" '$1 == t && !c { c = $2 } END { print c }')
+  if [ -n "$copy" ]; then
+    echo "stack-merge: your branch holds a copy of the base PR's last head $base: using $copy, whose files are all the same"
+    base=$copy
+  else
+    copies=$(git cherry "$base" HEAD "$main_sha" | sed -n 's/^- /  /p')
+    if [ -n "$copies" ]; then
+      echo "stack-merge: nothing merged. Your branch holds copies of the base PR's commits, oldest first, but no commit with the same files as its last head $base:"
+      echo "$copies"
+      echo "if the last one holds all of the base PR and none of your own work, run this again with it in place of $base"
+      echo "otherwise git merge $base, resolve and commit, then run this again as you did now"
+      exit 2
+    fi
+  fi
+fi
 
 # Review fixes pushed to the base PR after you branched come in first, as an ordinary merge.
 if ! git merge-base --is-ancestor "$base" HEAD; then

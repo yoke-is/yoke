@@ -158,3 +158,60 @@ it("refuses to start over uncommitted changes, leaving them and HEAD as they wer
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Puts the checkout on a branch off the old main that holds copies of the base PR's two commits.
+function copyBase({ dir, git, baseHead }: ReturnType<typeof fixture>, ownFirst = false) {
+  const own = (path: string, from: string, to: string) => {
+    writeFileSync(join(dir, path), readFileSync(join(dir, path), "utf8").replace(from, to));
+    git("commit", "-qam", "own work");
+  };
+  git("switch", "-qc", "copied", "main~2");
+  if (ownFirst) own("src/keep.ts", "keep", "keep, mine");
+  git("cherry-pick", "-x", `${baseHead}~1`, baseHead);
+  const copy = git("rev-parse", "HEAD");
+  expect(copy).not.toBe(baseHead);
+  return { copy, own };
+}
+
+it.each([1, 2])("uses the branch's own copy of the base PR's head, with %i commits holding its files", (matches) => {
+  const made = fixture({ "mock.ts": "mock, other PR\n" });
+  const { dir, git, baseHead } = made;
+  try {
+    let { copy, own } = copyBase(made);
+    if (matches === 2) {
+      git("commit", "-q", "--allow-empty", "-m", "same files again");
+      copy = git("rev-parse", "HEAD");
+    }
+    own("board.ts", "  b\n", "  b, mine\n");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain(`using ${copy}, whose files are all the same`);
+    expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "board.ts"), "utf8")).toBe(
+      lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
+    );
+    expect(readFileSync(join(dir, "mock.ts"), "utf8")).toBe("mock, other PR\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("stops before merging when the branch's copies also hold its own work", () => {
+  const made = fixture({ "mock.ts": "mock, other PR\n" });
+  const { dir, git, baseHead } = made;
+  try {
+    const { copy, own } = copyBase(made, true);
+    const firstCopy = git("rev-parse", "HEAD~1");
+    own("board.ts", "  b\n", "  b, mine\n");
+    const before = git("rev-parse", "HEAD");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(2);
+    expect(run.stdout).toContain("stack-merge: nothing merged");
+    expect(run.stdout).toContain(`  ${firstCopy}\n  ${copy}\n`);
+    expect(git("rev-parse", "HEAD")).toBe(before);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, env }).status).not.toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
