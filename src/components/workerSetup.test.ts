@@ -422,6 +422,27 @@ describe('a Mac Yoke has never reached', () => {
   click(view,'Check this Mac');await flush();
   expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
  });
+ it('clears the password as it is sent, and shows the undo when a failed connect still added the key', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  app.contact.mockRejectedValueOnce({kind:'refused',message:"This Mac's key is on that Mac now, but that Mac still asks for a password."});
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['authorize']});
+  click(view,'Connect');await flush();
+  expect(field.value).toBe('');
+  expect(view.textContent).toContain('still asks for a password');
+  expect(buttons(view)).toContain("Remove this Mac's key there");
+ });
+ it('lets a Mac that takes no password go on to setup\'s own check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
  it('refuses to go on with a Mac whose key changed, and offers no way to trust it', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'changed'});

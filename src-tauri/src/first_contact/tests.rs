@@ -16,6 +16,8 @@ struct Fake {
     made_key: Cell<bool>,
     /// ssh here logs in with a key other than the one Yoke adds there.
     uses_other_key: Cell<bool>,
+    /// The password login drops after its script ran.
+    breaks_off: Cell<bool>,
     proxied: Cell<bool>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
@@ -32,6 +34,7 @@ impl Fake {
             stopped: Cell::new(false),
             made_key: Cell::new(false),
             uses_other_key: Cell::new(false),
+            breaks_off: Cell::new(false),
             proxied: Cell::new(false),
             silent: Cell::new(false),
         }
@@ -99,13 +102,27 @@ impl Link for Fake {
         if !self.uses_other_key.get() {
             self.step.set(ReachStep::Ready);
         }
+        if self.breaks_off.get() {
+            return Err(refused("The connection to that Mac dropped."));
+        }
         Ok(format!("{ADDED}\n"))
     }
-    fn batch(&self, _host: &str, script: &str) -> Result<()> {
+    fn batch(&self, _host: &str, script: &str) -> Result<String> {
+        if self.step.get() != ReachStep::Ready {
+            return Err(refused("no key login"));
+        }
         let line = script.split('\'').nth(1).unwrap().to_string();
+        if script.starts_with("grep -qxF") {
+            let there = self.authorized.borrow().contains(&line);
+            return Ok(if there {
+                format!("{ADDED}\n")
+            } else {
+                String::new()
+            });
+        }
         self.authorized.borrow_mut().retain(|l| *l != line);
         self.step.set(ReachStep::Login);
-        Ok(())
+        Ok(String::new())
     }
     fn log(&self) -> PathBuf {
         self.dir.path().join("worker-first-contact.jsonl")
@@ -248,7 +265,7 @@ fn a_key_added_that_ssh_doesnt_use_says_so_instead_of_asking_again() {
     f.uses_other_key.set(true);
     let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
     assert!(
-        matches!(e, BridgeError::Refused(ref m) if m.contains("another key")),
+        matches!(e, BridgeError::Refused(ref m) if m.contains("still asks for a password")),
         "{e:?}"
     );
     assert!(
@@ -425,5 +442,67 @@ fn the_scripts_there_add_on_a_line_of_its_own_and_remove_only_that_line() {
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "ssh-rsa AAAAtheirs ana@old\n"
+    );
+}
+
+#[test]
+fn a_key_added_before_the_login_dropped_is_still_recorded_and_undoable() {
+    let f = Fake::new(ReachStep::Login);
+    f.breaks_off.set(true);
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!(
+        (c.step, c.undo.as_slice()),
+        ("ready", ["authorize"].as_slice())
+    );
+    undo(&f, "Mini.local", "authorize").unwrap();
+    assert!(f.authorized.borrow().is_empty());
+}
+
+#[test]
+fn nothing_changes_there_when_the_log_cant_be_written() {
+    let f = Fake::new(ReachStep::Login);
+    std::fs::create_dir_all(f.log()).unwrap();
+    assert!(authorize(&f, "Mini.local", "hunter2").is_err());
+    assert!(f.authorized.borrow().is_empty());
+}
+
+#[test]
+fn removing_the_key_there_keeps_a_symlinked_list_and_never_empties_one_it_cant_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let real = home.path().join("dotfiles-keys");
+    let line = "ssh-ed25519 AAAAmine yoke-worker-setup";
+    std::fs::write(&real, format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&real, ssh.join("authorized_keys")).unwrap();
+    run_there(home.path(), &unauthorize_script(line));
+    assert!(std::fs::symlink_metadata(ssh.join("authorized_keys"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "ssh-rsa AAAAtheirs ana@old\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    // Unreadable: the script fails and the list is untouched.
+    std::fs::write(&real, format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o200)).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(unauthorize_script(line))
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")
     );
 }

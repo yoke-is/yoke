@@ -44,7 +44,8 @@ pub trait Link {
     fn public_key(&self) -> Result<(String, bool)>;
     /// Runs `script` there after a password login; its standard output.
     fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String>;
-    fn batch(&self, host: &str, script: &str) -> Result<()>;
+    /// Runs `script` there over the key login; its standard output.
+    fn batch(&self, host: &str, script: &str) -> Result<String>;
     fn log(&self) -> PathBuf;
     fn stopped(&self) -> bool;
 }
@@ -292,19 +293,29 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
     if reach.step != ReachStep::Login {
         return look(link, host);
     }
+    // The add must be recordable before anything changes there, or it couldn't be undone.
+    writable(&link.log())?;
     let (public, made) = link.public_key()?;
     let line = tagged(&public)?;
     if made {
         record(link, host, "make key", &public, None)?;
     }
     let script = authorize_script(&line);
-    let out = link.with_password(&reach, password, &script)?;
-    if out.lines().any(|l| l.trim() == ADDED) {
-        record(link, host, "authorize", &line, None)?;
+    let added = match link.with_password(&reach, password, &script) {
+        Ok(out) => out.lines().any(|l| l.trim() == ADDED),
+        // The script may have run before the login broke off. If this Mac's key now logs in,
+        // the line wasn't working before, so this attempt is what added it.
+        Err(e) => match link.batch(host, &present_script(&line)) {
+            Ok(out) if out.lines().any(|l| l.trim() == ADDED) => true,
+            _ => return Err(e),
+        },
+    };
+    if added && record(link, host, "authorize", &line, None).is_err() {
+        return Err(refused("Yoke added this Mac's key on that Mac but couldn't record it, so it can't offer to take it back. On that Mac, remove the line ending in yoke-worker-setup from ~/.ssh/authorized_keys if you want it gone."));
     }
     let now = look(link, host)?;
     if now.step == "login" {
-        return Err(refused("This Mac's key is on that Mac now, but it still won't let this Mac in without a password. Either ssh here offers another key (IdentityFile in ~/.ssh/config on this Mac), or that Mac refuses keys: its home folder or ~/.ssh may be writable by others, or its sshd may ask for more than a key."));
+        return Err(refused("This Mac's key is on that Mac now, but that Mac still asks for a password. Either this Mac's ssh settings pick a different key, or that Mac won't accept keys (for example, when its home folder can be changed by other accounts)."));
     }
     Ok(now)
 }
@@ -342,11 +353,33 @@ fn authorize_script(line: &str) -> String {
     )
 }
 
-/// Removes exactly the lines equal to `line` from `~/.ssh/authorized_keys` there.
+/// Removes exactly the lines equal to `line` from `~/.ssh/authorized_keys` there, writing
+/// through the file (so a symlink, its owner and mode stay) and leaving it untouched when it
+/// can't be read in full.
 fn unauthorize_script(line: &str) -> String {
     format!(
-        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nt=$(mktemp \"$f.XXXXXX\")\ngrep -vxF '{line}' \"$f\" > \"$t\" || true\nchmod 600 \"$t\"\nmv \"$t\" \"$f\"\n"
+        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nt=$(mktemp \"${{TMPDIR:-/tmp}}/yoke-keys.XXXXXX\")\ns=0; grep -vxF '{line}' \"$f\" > \"$t\" || s=$?\nif [ \"$s\" -gt 1 ]; then rm -f \"$t\"; exit 1; fi\ncat \"$t\" > \"$f\"\nrm -f \"$t\"\n"
     )
+}
+
+/// Prints `ADDED` when `line` is in `~/.ssh/authorized_keys` there.
+fn present_script(line: &str) -> String {
+    format!("grep -qxF '{line}' \"$HOME/.ssh/authorized_keys\" && echo {ADDED} || true\n")
+}
+
+/// Fails when the log can't take a line, before a step that couldn't be undone without one.
+fn writable(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .map(drop)
+        .map_err(|_| refused("Yoke can't write its setup log, so it won't change that Mac."))
 }
 
 fn append_line(path: &std::path::Path, line: &str) -> Result<()> {

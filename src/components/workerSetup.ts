@@ -39,13 +39,13 @@ export function workerSetup(): HTMLElement {
   let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
     picked = m;
-    if (host.input.value !== m.host) reach = null;
+    if (host.input.value !== m.host) { reach = null; ownKey = false; }
     if (host.input.value !== m.host) closeBrowser();
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => { picked = null; reach = null; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  host.input.addEventListener("input", () => { picked = null; reach = null; ownKey = false; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -131,8 +131,10 @@ export function workerSetup(): HTMLElement {
   const error = h("p", { class: "worker-error", role: "alert" });
   /** The one-time step a Mac needs before setup can check it, while Yoke shows it. */
   let reach: WorkerContact | null = null;
+  /** The person chose to set up the key login themselves, so setup's own check explains it. */
+  let ownKey = false;
   const contactBox = h("div", { class: "worker-contact", "aria-live": "polite" });
-  // Never kept anywhere but this field; cleared once sent, and whenever the step isn't shown.
+  // Never kept anywhere but this field; cleared as it is sent, and whenever the step isn't shown.
   const password = h("input", { type: "password", class: "worker-password", "aria-label": "Password on that Mac", autocomplete: "off" }) as HTMLInputElement;
   async function contactAction(command: "worker_trust" | "worker_authorize" | "worker_contact_undo", args: Record<string, unknown>) {
     if (busy) return;
@@ -140,14 +142,18 @@ export function workerSetup(): HTMLElement {
     busy = true;
     error.textContent = "";
     paint();
+    if (command === "worker_authorize") password.value = "";
     try {
       const next = await call<WorkerContact>(command, { host: target.host, ...args });
       if (mine !== generation) return;
       reach = next;
-      if (command === "worker_authorize") password.value = "";
       // A check made before an undo no longer says how that Mac stands.
       if (command === "worker_contact_undo") { current = null; result.replaceChildren(); }
-    } catch (e) { if (mine === generation) error.textContent = refusal(e) ?? "That step didn't finish. Check the connection and try again."; }
+    } catch (e) {
+      if (mine === generation) error.textContent = refusal(e) ?? "That step didn't finish. Check the connection and try again.";
+      // A failed connect may still have added this Mac's key there; ask again so its undo shows.
+      if (mine === generation && command === "worker_authorize") reach = await call<WorkerContact>("worker_contact", { host: target.host }).catch(() => reach);
+    }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (mine === generation && reach && (reach.step === "ready" || reach.step === "unreachable") && command !== "worker_contact_undo") void run("worker_check");
   }
@@ -169,7 +175,8 @@ export function workerSetup(): HTMLElement {
         reach!.step === "login" ? button("Connect", () => {
           if (!password.value) { error.textContent = "Type the password of your account on that Mac."; password.focus(); return; }
           void contactAction("worker_authorize", { password: password.value });
-        }, "btn primary worker-authorize") : null) : null,
+        }, "btn primary worker-authorize") : null,
+        reach!.step === "login" ? button("I'll set up the key myself", () => { ownKey = true; reach = null; void run("worker_check"); }, "link worker-own-key") : null) : null,
       ...undo.map(what => button(CONTACT_UNDO[what], () => void contactAction("worker_contact_undo", { what }), "link worker-contact-undo")),
     ].filter((x) => x !== null));
     contactBox.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
@@ -220,7 +227,7 @@ export function workerSetup(): HTMLElement {
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
-      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; result.replaceChildren(); paint(); }, "link") : null,
+      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; ownKey = false; result.replaceChildren(); paint(); }, "link") : null,
     ));
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
     if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end); }
@@ -249,7 +256,7 @@ export function workerSetup(): HTMLElement {
       // A Mac Yoke has never reached needs its key trusted, or this Mac's key let in, first.
       // Once it answered ready it needs no step until something changes; any other answer is
       // asked again, since the Mac may have woken up or had its key changed.
-      if (command === "worker_check" && !current && reach?.step !== "ready") {
+      if (command === "worker_check" && !current && !ownKey && reach?.step !== "ready") {
         const got = await call<WorkerContact>("worker_contact", { host: target.host });
         if (mine !== generation) return;
         reach = got;

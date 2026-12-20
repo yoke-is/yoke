@@ -73,7 +73,7 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   };
   if (c.step === "login") return {
     title: `Let this Mac connect to ${mac}`,
-    say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would.`,
+    say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would; it stays after an undo. If that Mac doesn't take passwords over SSH, set up the key yourself instead.`,
   };
   return null;
 }

@@ -110,15 +110,22 @@ impl Link for Live {
 
     fn public_key(&self) -> Result<(String, bool)> {
         let dir = home().join(".ssh");
+        // A public half whose private key is gone can't log in, so it isn't this Mac's key.
         for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            if !dir.join(name).exists() {
+                continue;
+            }
             if let Ok(public) = std::fs::read_to_string(dir.join(format!("{name}.pub"))) {
                 return Ok((public.trim().to_string(), false));
             }
         }
         if dir.join("id_ed25519").exists() {
-            return Err(failed("This Mac has an SSH key without its public half. Use Type its address instead after setting up the key."));
+            return Err(failed("This Mac's SSH key is missing its public half (~/.ssh/id_ed25519.pub), so Yoke can't send it."));
         }
-        std::fs::create_dir_all(&dir)?;
+        if !dir.exists() {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        }
         let key = dir.join("id_ed25519");
         let out = run(
             KEYGEN,
@@ -197,14 +204,16 @@ impl Link for Live {
         }
     }
 
-    fn batch(&self, host: &str, script: &str) -> Result<()> {
+    fn batch(&self, host: &str, script: &str) -> Result<String> {
         let out = self
             .bridge
             .worker_script(host, script, STEP, &|| self.stop.is_stopped())?;
         if out.success() {
-            Ok(())
+            Ok(out.stdout)
         } else {
-            Err(failed("Yoke couldn't remove this Mac's key on that Mac."))
+            Err(failed(
+                "Yoke couldn't change that Mac's key list. Nothing there was changed.",
+            ))
         }
     }
 
