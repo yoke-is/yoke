@@ -2093,10 +2093,13 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
+            // Once a memory request waits, the ones after it wait too: sent later, an older write
+            // would land over a newer one for the same key.
+            let mut memory_waits = false;
             for post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
-                    if !deliver() {
+                    if !deliver() || memory_waits {
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2113,6 +2116,7 @@ impl Threads {
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
+                            memory_waits = true;
                             failed.get_or_insert(error);
                         }
                     }

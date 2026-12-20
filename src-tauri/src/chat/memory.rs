@@ -379,6 +379,34 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_request_that_waits_holds_back_the_ones_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The other Mac's roster can't be read, so checking "ghost" fails and the first request
+        // waits; the second, from the chief, needs no roster and would be refused at once if read.
+        let rig = crate::bridge::tests::Rig::with_status("not a roster");
+        let p = rig.project("box", "ad", dir.path().to_str().unwrap());
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&out).unwrap();
+        for (file, from) in [("memory.a1.md", "ghost"), ("memory.a2.md", "AD")] {
+            let body = serde_json::json!({"from": from, "key": "deploy-day", "text": "Fridays"});
+            fs::write(out.join(file), format!("{MARKER}\n{body}")).unwrap();
+        }
+        let polled = t.outbox(&rig.bridge, &p.id).unwrap();
+        assert!(!polled.errors.is_empty(), "the first request didn't wait");
+        let posted = t
+            .load(&p.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Posted { .. }))
+            .count();
+        assert_eq!(posted, 0, "a request after a waiting one was carried out");
+        assert!(out.join("claimed/memory.a1.md").exists());
+        assert!(out.join("claimed/memory.a2.md").exists());
+    }
+
+    #[test]
     fn the_outbox_says_why_an_unmoved_project_saved_nothing_and_takes_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let (notes, waiting) = from_the_outbox(dir.path());

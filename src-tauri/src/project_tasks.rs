@@ -11,6 +11,11 @@ use std::time::Duration;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A 4xx that says "ask again later" (a timeout, too many requests) rather than no.
+fn retried(status: u16) -> bool {
+    matches!(status, 408 | 429)
+}
 /// What the server takes in one batch is 200 tasks and 2 MB.
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
@@ -66,7 +71,8 @@ pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
 }
 
-/// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
+/// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
+/// status but named none), or none when it couldn't be asked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -119,12 +125,15 @@ impl Server for Project {
             };
             let failed = match answer {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
-                Err(ureq::Error::Status(code, r)) if code < 500 => {
+                // A timeout or a busy server is worth asking again, like a 5xx.
+                Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
                     let named = said["task"].as_str().map(|t| format!(" for {t}"));
                     let error = said["error"].as_str().unwrap_or("no reason given");
+                    // It answered, so it has a code even when its body names none.
+                    let named_code = said["error"].as_str().map(str::to_string);
                     return Err(Refusal {
-                        code: said["error"].as_str().map(str::to_string),
+                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
                         why: format!(
                             "The project server refused ({code} {error}){}.",
                             named.unwrap_or_default()
