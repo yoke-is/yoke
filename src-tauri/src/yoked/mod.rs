@@ -287,7 +287,13 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let (outcome, ended) = agents::stop(found.as_ref(), shared.grace);
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
-    if let Some(a) = found.filter(|_| outcome == Outcome::Cancelled) {
+    // One that may not have started is stopped too once nothing carrying its tag is left, so its
+    // Stop isn't offered again for nothing.
+    let stopped = |a: &Agent| {
+        outcome == Outcome::Cancelled
+            || (outcome == Outcome::Unconfirmed && a.life == Life::Unconfirmed && a.tag.is_some())
+    };
+    if let Some(a) = found.filter(stopped) {
         let mut s = shared.lock();
         let _ = s.agents.set(id, Life::Stopped, None, None);
         let _ = s.record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "ended": ended}));

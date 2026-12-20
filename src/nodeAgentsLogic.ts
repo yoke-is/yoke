@@ -6,6 +6,8 @@ export interface NodeAgent {
   name: string;
   life: string;
   runtime?: string;
+  /** The tag its spawn was started with; none for one saved before each spawn had its own. */
+  tag?: string;
   at: number;
 }
 
@@ -32,7 +34,8 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
 }
 
 /** Whether Stop has anything of the agent's to end: one still starting is ended once spawned, and
- *  one that may not have started may have left processes, which Stop finds by their tag. */
+ *  one that may not have started may have left processes, which Stop finds by their tag. Without
+ *  a tag of its own, Stop can't find them. */
 export function stoppable(a: NodeAgent): boolean {
-  return a.life === "running" || a.life === "starting" || a.life === "unconfirmed";
+  return a.life === "running" || a.life === "starting" || (a.life === "unconfirmed" && !!a.tag);
 }

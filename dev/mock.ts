@@ -91,7 +91,8 @@
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
 //   nocred              Plow has no agent credential on this Mac
-//   nodeagents=unconfirmed  Agents: this Mac's node lists an agent that may not have started
+//   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
+//                       saved before spawns had tags of their own (so it has no Stop)
 //   nokey               Memory has no saved global Sparkle key
 //   noname              the person never set a name
 //   noscreen            Screen Recording isn't granted until the person grants it
@@ -349,8 +350,14 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
       .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
 // Add agents → model choice per project and runtime, as agent-models.json keeps it.
 /** This Mac's node agents, as node_agents lists them: each one Add starts. */
-const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] =
-  params.get("nodeagents") === "unconfirmed" ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "unconfirmed", runtime: "claude", at: Date.now() }] : [];
+const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; tag?: string; at: number }[] =
+  params.get("nodeagents") === "unconfirmed"
+    ? [
+        { id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "unconfirmed", runtime: "claude", tag: "mock-Atlas.t1", at: Date.now() },
+        // Saved before each spawn had a tag of its own.
+        { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "unconfirmed", runtime: "claude", at: Date.now() - 1 },
+      ]
+    : [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agents → account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
@@ -3059,7 +3066,8 @@ mockIPC(async (cmd, args) => {
     }
     case "node_agent_stop": {
       const agent = mockNodeAgents.find((n) => n.id === a.agent);
-      // As the node: one that may not have started is ended by its tag, as if something carried it.
+      // As the node: one that may not have started is ended by its tag, here as if something carried it.
+      if (agent?.life === "unconfirmed" && !agent.tag) return "unconfirmed";
       if (agent?.life !== "running" && agent?.life !== "unconfirmed") return "already_finished";
       agent.life = "stopped";
       return "cancelled";

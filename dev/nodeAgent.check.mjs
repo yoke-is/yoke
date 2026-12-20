@@ -1,7 +1,7 @@
 // Headless check of Add agents → "Run it on this Mac's Yoke node": offered for a Claude agent in a
 // project on this Mac, off by default, and when ticked Add starts the agent through the node,
 // which then shows under Agents with its state and its own Stop; one that may not have started
-// offers Stop too.
+// offers Stop too, when it has a tag of its own to be found by.
 //   python3 scripts/check-ui.py -- node dev/nodeAgent.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -48,8 +48,11 @@ try {
   // One that may not have started offers Stop too: the node ends whatever carries its tag.
   await page.goto(`${process.env.YOKE_MOCK_URL}?nodeagents=unconfirmed`);
   await page.locator('html[data-mock-ready]').waitFor();
-  const maybe = page.locator('.node-agents .node-agent');
+  const maybe = page.locator('.node-agents .node-agent', { hasText: 'Atlas' });
+  const untagged = page.locator('.node-agents .node-agent', { hasText: 'Birch' });
   await maybe.filter({ hasText: 'May not have started' }).waitFor();
+  await untagged.filter({ hasText: 'May not have started' }).waitFor();
+  assert.equal(await untagged.locator('.node-agent-row-stop').count(), 0, 'Stop can\'t find what an agent with no tag of its own left');
   await page.locator('.node-agents').screenshot({ path: `${out}/6-may-not-have-started.png` });
   await maybe.locator('.node-agent-row-stop').click();
   await maybe.filter({ hasText: 'Stopped' }).waitFor();

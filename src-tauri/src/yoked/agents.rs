@@ -710,24 +710,25 @@ fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
     let Some(tag) = a.tag.as_deref() else {
         return (Outcome::Unconfirmed, true);
     };
-    let mut found = false;
     // One end takes every process carrying the tag; another pass catches one that started
-    // between the snapshot and the freeze.
-    for _ in 0..5 {
+    // between the snapshot and the freeze. One that outlives its end isn't tried again.
+    let mut tried = std::collections::BTreeSet::new();
+    loop {
         let procs = tree::snapshot();
         let Some(p) = procs
             .iter()
             .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
         else {
-            let outcome = if found {
-                Outcome::Cancelled
-            } else {
+            let outcome = if tried.is_empty() {
                 Outcome::Unconfirmed
+            } else {
+                Outcome::Cancelled
             };
             return (outcome, true);
         };
-        found = true;
+        if !tried.insert(p.pid) || tried.len() > 50 {
+            return (Outcome::Cancelled, false);
+        }
         tree::end(p.pid, Some(tag), grace);
     }
-    (Outcome::Cancelled, false)
 }

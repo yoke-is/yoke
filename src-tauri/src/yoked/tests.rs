@@ -2311,3 +2311,34 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
 }
+
+#[test]
+fn the_node_records_stopped_an_agent_that_may_not_have_started_once_nothing_of_it_is_left() {
+    let home = tempfile::tempdir().unwrap();
+    // Nothing carries either one's tag; only the first was saved with a tag of its own.
+    unconfirmed(home.path(), "t-gone", Some("t-gone.t1"));
+    let roster = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&roster).unwrap()).unwrap();
+    let mut untagged = saved["t-gone"].clone();
+    untagged["id"] = json!("t-untagged");
+    untagged.as_object_mut().unwrap().remove("tag");
+    saved["t-untagged"] = untagged;
+    fs::write(&roster, saved.to_string()).unwrap();
+    let n = agent_node(home.path());
+    let mut c = Client::connected(&n);
+    let life = |c: &mut Client, id: &str| {
+        let list = c.ask("l", "agent.list", json!({}));
+        let agents = body(&list)["agents"].as_array().unwrap().clone();
+        agents.into_iter().find(|a| a["id"] == id).unwrap()["life"].clone()
+    };
+
+    let r = c.ask("s1", "agent.stop", json!({"agent": "t-gone"}));
+    assert_eq!(body(&r)["result"], "unconfirmed", "{r:?}");
+    // Its Stop has nothing more to end, so it isn't offered again.
+    assert_eq!(life(&mut c, "t-gone"), "stopped");
+
+    // Its bare id could be another agent's, so Stop can't tell whether anything of it is left.
+    let r = c.ask("s2", "agent.stop", json!({"agent": "t-untagged"}));
+    assert_eq!(body(&r)["result"], "unconfirmed", "{r:?}");
+    assert_eq!(life(&mut c, "t-untagged"), "unconfirmed");
+}
