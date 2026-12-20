@@ -83,9 +83,13 @@ function scheduleRecheck() {
   const wait = RECHECK_WAITS[Math.min(recheckTries++, RECHECK_WAITS.length - 1)];
   recheckTimer = setTimeout(() => {
     recheckTimer = null;
-    // While everything is stopped nothing reaches Clerk; the timer keeps waiting for Resume.
     if (connectionsRunning()) void recheckSignIn();
-    else scheduleRecheck();
+    else {
+      // While everything is stopped nothing reaches Clerk: look again soon, so Resume is followed
+      // by a check within seconds rather than after the longest wait.
+      recheckTries = 0;
+      scheduleRecheck();
+    }
   }, wait * 1000);
 }
 
@@ -96,7 +100,7 @@ export async function recheckSignIn() {
   render();
 }
 
-if (typeof window !== "undefined") window.addEventListener("online", () => void recheckSignIn());
+if (typeof window !== "undefined") window.addEventListener("online", () => void (connectionsRunning() && recheckSignIn()));
 
 /** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
 function checkAvailable() {
@@ -111,7 +115,8 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
-  // Still signed in, as far as this Mac knows: a fresh sign-in would make a second session.
+  // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
+  // someone else) only if that still can't say.
   if (unchecked) return void recheckSignIn().then(() => person ? then() : signInStep(what, then, requireOrganization));
   signInStep(what, then, requireOrganization);
 }

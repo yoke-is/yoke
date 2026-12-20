@@ -732,6 +732,16 @@ describe("a saved sign-in that couldn't be checked", () => {
     expect(rowText()).toBe("AAna Lee");
   });
 
+  it("the network coming back asks nothing while everything is stopped", async () => {
+    await loadPerson();
+    observeStop(true);
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(asked()).toBe(1);
+    expect(signedInPerson()).toBeNull();
+  });
+
   it("asks again on a timer, but not while everything is stopped", async () => {
     vi.useFakeTimers();
     try {

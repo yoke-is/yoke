@@ -1047,16 +1047,20 @@ const SIGN_IN_UNCHECKED: &str = "Couldn't reach sign-in.";
 /// person signed out who still is.
 #[tauri::command]
 async fn auth_person() -> R<Option<auth::Person>> {
-    person_answer(on_auth(auth::person).await)
+    // one-shot: one sign-in read
+    match tauri::async_runtime::spawn_blocking(auth::person).await {
+        Ok(r) => person_answer(r),
+        Err(e) => person_answer(Err(auth::AuthError::Failed(e.to_string()))),
+    }
 }
 
-fn person_answer(r: R<Option<auth::Person>>) -> R<Option<auth::Person>> {
+fn person_answer(r: Result<Option<auth::Person>, auth::AuthError>) -> R<Option<auth::Person>> {
     match r {
         Ok(p) => Ok(p),
-        Err(e) if e.kind == "not_configured" || e.message == auth::SIGNED_OUT => Ok(None),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        // AuthError's words carry no token: Clerk's error code, an HTTP status or a Keychain code.
         Err(e) => {
-            // AuthError's words carry no token: Clerk's error code, an HTTP status or a Keychain code.
-            eprintln!("yoke: couldn't check the saved sign-in: {}", e.message);
+            eprintln!("yoke: couldn't check the saved sign-in: {e}");
             Err(UiError {
                 kind: "unchecked".into(),
                 message: SIGN_IN_UNCHECKED.into(),
@@ -9078,7 +9082,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_that_couldnt_be_checked_is_not_signed_out() {
-        let answer = |e: crate::auth::AuthError| super::person_answer(Err(UiError::from(e)));
+        let answer = |e: crate::auth::AuthError| super::person_answer(Err(e));
         assert!(matches!(
             answer(crate::auth::AuthError::SignedOut),
             Ok(None)
