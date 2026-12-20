@@ -245,3 +245,15 @@ it("after a pick the box stays open, so several people are added by typing one a
   await vi.waitFor(() => expect(list("consulted")!.querySelector("input")).toBeNull());
   expect(list("consulted")!.querySelector(".task-people-add")).not.toBeNull();
 });
+
+it("picking the last person left closes the box, with no + as nobody is left to add", async () => {
+  const { list, informedNames } = await setup(false, false, ["DROdio", "Ana", "Cy", "fern"]);
+  await vi.waitFor(() => expect(informedNames()).toHaveLength(4));
+  list("informed")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const option = [...list("informed")!.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(option.map((o) => o.querySelector(".task-people-name")!.textContent)).toEqual(["cl-106"]);
+  option[0].click();
+  await vi.waitFor(() => expect(informedNames()).toEqual(["DROdio", "Ana", "Cy", "fern", "cl-106"]));
+  expect(list("informed")!.querySelector("input")).toBeNull();
+  expect(list("informed")!.querySelector(".task-people-add")).toBeNull();
+});

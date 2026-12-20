@@ -26,10 +26,10 @@ try {
     const suggestions = row.getByRole('listbox', { name: `${title} suggestions` });
     const shown = () => row.locator('.arci-chip .arci-person').allTextContents();
     // Start from an empty list: remove whoever the mock put there.
-    while (await row.locator('.arci-chip .arci-remove').count()) {
+    for (let n = await row.locator('.arci-chip').count(); n > 0; n--) {
       await row.locator('.arci-chip').first().hover();
       await row.locator('.arci-chip .arci-remove').first().click();
-      await page.waitForTimeout(150);
+      await page.waitForFunction(([w, left]) => document.querySelectorAll(`.drawer .arci-${w} .arci-chip`).length === left, [which, n - 1]);
     }
     // The first one by picking from the list.
     await input.click();

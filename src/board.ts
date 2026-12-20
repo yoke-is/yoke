@@ -2739,7 +2739,8 @@ class Board {
       const left = everyone.filter((entry) => !selected.includes(entry));
       const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const key = `${which}-pick:${b.id}`;
-      const open = this.peopleOpen === key;
+      // An open box needs someone left to add: a member who left since the pick can empty it.
+      const open = this.peopleOpen === key && left.length > 0;
       const shut = () => {
         this.peopleOpen = null;
         this.render();
@@ -2759,8 +2760,11 @@ class Board {
         add: left.length ? () => {
           this.peopleOpen = key;
           this.peopleSuggest = key;
-          this.render();
-          this.peopleSuggest = null;
+          try {
+            this.render();
+          } finally {
+            this.peopleSuggest = null;
+          }
         } : undefined,
         close: open ? shut : undefined,
       });
