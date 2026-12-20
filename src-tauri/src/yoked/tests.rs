@@ -1488,8 +1488,11 @@ fn a_concierge_starts_no_agent_past_the_macs_room() {
 /// writes the two answers in the order they came.
 const SLOW_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then
-  trap 'echo "$$ got SIGTERM" >> "$(dirname "$0")/auth-signals"; exit 143' TERM
-  [ -f "$(dirname "$0")/slow-auth" ] && sleep 3
+  d=$(dirname "$0")
+  echo "$$ started" >> "$d/auth-signals"
+  trap 'echo "$$ got SIGTERM" >> "$d/auth-signals"; exit 143' TERM
+  # In the background, so a SIGTERM runs the trap at once rather than after the sleep.
+  [ -f "$d/slow-auth" ] && { sleep 3 & wait $!; }
   echo '{"loggedIn": true}'; exit 0
 fi
 mv concierge.txt asked.txt 2>/dev/null || exec sleep 1000
@@ -1540,7 +1543,8 @@ fn a_slow_sign_in_check_doesnt_hold_the_concierges_connection() {
         "whoami waited for the start: {answers:?}"
     );
     assert_eq!(answers[1]["response"], "g1", "{answers:?}");
-    // A Stop sends SIGTERM before SIGKILL, so a sign-in check something else ended says so here.
+    // A Stop sends SIGTERM before SIGKILL, so a sign-in check something else ended says so here;
+    // one that only says 'started' got a bare SIGKILL or died some other way.
     let signals = fs::read_to_string(bin.join("auth-signals")).unwrap_or_default();
     assert_eq!(
         answers[1]["ok"], true,
