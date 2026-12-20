@@ -6769,6 +6769,39 @@ esac
     }
 
     #[test]
+    fn a_read_after_a_write_doesnt_share_a_bead_list_started_before_it() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let lists = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count()
+        };
+        std::thread::scope(|s| {
+            let before = s.spawn(|| crate::beads::list(&rig.bridge, &p));
+            std::thread::sleep(Duration::from_millis(300));
+            fs::write(noms.join("manifest"), "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists(), 2, "the read after the write ran bd itself");
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(
+            lists(),
+            2,
+            "and the list it cached is under the store as it is now"
+        );
+    }
+
+    #[test]
     fn a_local_bead_list_reruns_bd_only_when_the_store_changes() {
         let rig = Rig::new();
         let folder = rig.dir.path().join("proj");

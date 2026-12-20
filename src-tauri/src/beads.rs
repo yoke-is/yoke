@@ -317,7 +317,7 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let out = shared_list(b, project, timeout)?;
+    let out = shared_list(b, project, key.as_deref(), timeout)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -333,11 +333,13 @@ fn list_since_within(
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
 #[derive(Default)]
 pub(crate) struct ListRun {
+    /// The project's store key when the run started: only a read with the same key shares it.
+    key: Option<Vec<u8>>,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
 
-/// Each project's latest `bd list` run, by project id; a finished one is replaced by the next read.
+/// Each project's `bd list` now running, by project id.
 pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
 
 impl ListRun {
@@ -369,43 +371,80 @@ impl ListRun {
     }
 }
 
-/// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves: one run per project
-/// at a time, whose answer every read that comes while it runs shares, instead of each read
-/// queueing its own run on the store's lock. On this Mac the run has a thread of its own with
-/// `READ_TIMEOUT`, so a read with a shorter timeout gives up without ending it for the others.
-/// For a project on another Mac the read that starts the run waits on it inline, at its own timeout.
-fn shared_list(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<String> {
+/// Gives its run an answer if it is dropped before the run has one, so a run whose thread
+/// panicked or never started doesn't leave the project's later reads waiting on it.
+struct Settles(std::sync::Arc<ListRun>);
+
+impl Drop for Settles {
+    fn drop(&mut self) {
+        if !self.0.finished() {
+            self.0.finish(Err(BridgeError::Failed(
+                "bd list: ended without an answer".into(),
+            )));
+        }
+    }
+}
+
+/// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves. For a project on
+/// this Mac, one run at a time per project and store `key`, and every read that comes while it
+/// runs shares its answer instead of queueing its own run on the store's lock. The run has a
+/// thread of its own with `READ_TIMEOUT`, so a read with a shorter timeout gives up without
+/// ending it for the others. A read whose key differs (a write landed since the run started)
+/// runs bd itself. A project on another Mac runs bd for each read, as before.
+fn shared_list(
+    b: &KitchenBridge,
+    project: &Project,
+    key: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<String> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
+    if project.kitchen.host != crate::store::LOCAL {
+        return bd_within(b, project, &ARGS, timeout);
+    }
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
         match runs.get(&project.id) {
-            Some(run) if !run.finished() => (run.clone(), false),
+            Some(run) if run.key.as_deref() == key && !run.finished() => (run.clone(), false),
             _ => {
-                let run = std::sync::Arc::new(ListRun::default());
+                let run = std::sync::Arc::new(ListRun {
+                    key: key.map(<[u8]>::to_vec),
+                    ..Default::default()
+                });
                 runs.insert(project.id.clone(), run.clone());
                 (run, true)
             }
         }
     };
     if starts {
-        let detached = bd_argv(project, &ARGS)
-            .and_then(|argv| b.detached(&project.kitchen.host, &project.folder, &argv));
-        match detached {
+        let settles = Settles(run.clone());
+        match bd_argv(project, &ARGS)
+            .and_then(|argv| b.detached(&project.kitchen.host, &project.folder, &argv))
+        {
             Ok(Some(command)) => {
-                let shared = run.clone();
+                // A thread that can't start drops `settles`, which answers the run with an error.
                 // one-shot: it ends with the bd run, by `READ_TIMEOUT` at the latest.
-                std::thread::Builder::new()
+                let _ = std::thread::Builder::new()
                     .name("yoke-bd-list".into())
                     .spawn(move || {
-                        shared.finish(command(READ_TIMEOUT).and_then(|o| answer(ARGS[0], o)))
-                    })
-                    .map_err(|e| BridgeError::Failed(format!("bd list: {e}")))?;
+                        let answer = command(READ_TIMEOUT).and_then(|o| answer(ARGS[0], o));
+                        settles.0.finish(answer);
+                    });
             }
             Ok(None) => run.finish(bd_within(b, project, &ARGS, timeout)),
             Err(e) => run.finish(Err(e)),
         }
     }
-    run.wait(timeout)
+    let answer = run.wait(timeout);
+    if run.finished() {
+        let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+        if runs
+            .get(&project.id)
+            .is_some_and(|r| std::sync::Arc::ptr_eq(r, &run))
+        {
+            runs.remove(&project.id);
+        }
+    }
+    answer
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -1731,6 +1770,23 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bead_list_run_dropped_without_an_answer_answers_with_an_error() {
+        let run = std::sync::Arc::new(ListRun::default());
+        drop(Settles(run.clone()));
+        assert_eq!(
+            run.wait(Duration::ZERO),
+            Err(BridgeError::Failed(
+                "bd list: ended without an answer".into()
+            ))
+        );
+        let answered = std::sync::Arc::new(ListRun::default());
+        let settles = Settles(answered.clone());
+        answered.finish(Ok("[]".into()));
+        drop(settles);
+        assert_eq!(answered.wait(Duration::ZERO), Ok("[]".into()));
+    }
 
     #[test]
     fn account_handover_updates_only_the_old_agents_unfinished_tasks() {
