@@ -624,6 +624,14 @@ describe("agents panel", () => {
     tickClocks();
     expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
+    // A held request's "held … ago" keeps counting the same way, in Share and the Inbox.
+    const since = document.createElement("span");
+    since.dataset.heldAt = String(Date.now() - 7 * 60_000);
+    since.textContent = "held just now";
+    document.body.append(since);
+    tickClocks();
+    expect(since.textContent).toBe("held 7 min ago");
+    since.remove();
     expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });

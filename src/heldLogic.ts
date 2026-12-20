@@ -15,7 +15,12 @@ export function approveTip(x: Held): string {
 
 /** How long ago it was held, or null for one an older Yoke held without a time. */
 export function heldSince(x: Held, now = Date.now()): string | null {
-  return x.held_at === undefined ? null : `held ${ago(now - x.held_at)}`;
+  return x.held_at === undefined ? null : heldAgo(x.held_at, now);
+}
+
+/** "held 12 min ago", for a request held at `at` (ms). The clock tick redraws it from `data-held-at`. */
+export function heldAgo(at: number, now = Date.now()): string {
+  return `held ${ago(now - at)}`;
 }
 
 /** What Deny on a held request does, in its tooltip, for `who` sent it. */

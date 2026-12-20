@@ -17,7 +17,7 @@ try {
   await held.first().waitFor();
   const share = await held.evaluateAll((rs) => rs.map((r) => r.querySelector('.room-held-since')?.textContent ?? null));
   console.log('share:', JSON.stringify(share));
-  assert.deepEqual([...share].sort(), ['held 12 min ago · ', 'held 2 h ago · ']);
+  assert.deepEqual([...share].sort(), ['held 12 min ago', 'held 2 h ago']);
   await held.first().scrollIntoViewIfNeeded();
   await held.first().locator('xpath=..').screenshot({ path: `${out}/held-since-share.png` });
   await page.keyboard.press('Escape');

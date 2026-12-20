@@ -276,7 +276,8 @@ it("says how long a held message has waited", async () => {
     held: [{ member: "user_sam", id: "m1", text: "hi", held_at: Date.now() - 3 * 3_600_000 }],
   } : cmd === "room_links" ? [] : null);
   mount(p);
-  await vi.waitFor(() => expect(document.querySelector(".room-held-since")?.textContent).toBe("held 3 h ago · "));
+  await vi.waitFor(() => expect(document.querySelector(".room-held-since")?.textContent).toBe("held 3 h ago"));
+  expect(document.querySelector(".room-held")?.textContent).toContain("held 3 h ago · Approve");
 });
 
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {

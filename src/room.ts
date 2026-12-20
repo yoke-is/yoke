@@ -834,7 +834,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        x.held_at === undefined ? null : h("span", { class: "room-held-since" }, `${heldSince(x)} · `),
+        ...heldSinceParts(x),
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
@@ -948,6 +948,12 @@ export interface HeldRequest {
   who: string;
   /** Approve can go: they're let in. Until then it also waits for Admit. */
   admitted: boolean;
+}
+
+/** How long a held message has waited, then a separator; nothing for one an older Yoke held. */
+function heldSinceParts(x: Held): (HTMLElement | string)[] {
+  const since = heldSince(x);
+  return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
