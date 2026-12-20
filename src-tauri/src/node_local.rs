@@ -368,7 +368,7 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
         .map_err(|e| fail("make LaunchAgents", e))?;
     std::fs::write(&plist, contract::launchd_plist(home))
         .map_err(|e| fail("write the node's launchd agent", e))?;
-    let domain = domain();
+    let session = domain();
     let launchctl = |args: &[&str]| {
         std::process::Command::new(launchctl)
             .args(args)
@@ -378,10 +378,10 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     };
     launchctl(&["bootout", &label()]);
     let plist = plist.to_string_lossy();
-    if !launchctl(&["bootstrap", &domain, &plist]) {
+    if !launchctl(&["bootstrap", &session, &plist]) {
         // A bootout finishes after it returns.
         std::thread::sleep(Duration::from_secs(1));
-        if !launchctl(&["bootstrap", &domain, &plist]) {
+        if !launchctl(&["bootstrap", &session, &plist]) {
             return Err("launchd didn't start this Mac's Yoke node.".into());
         }
     }
