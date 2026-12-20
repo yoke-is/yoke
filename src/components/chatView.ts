@@ -599,7 +599,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     const card = () => void import("./inboxCard").then(({ openInboxCard }) => {
       openInboxFor(p.id);
       openInboxCard({ kind: "ask", item: { project: p.id, projectName: p.name, key: e.id, at: e.at, who: e.from.name, asker: e.from.name, text: e.text, agent: true }, discuss: () => showInChat(p.id, e.id) });
-    });
+    }, () => showInChat(p.id, e.id));
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, "→"), h("span", { class: "chat-agent-pill" }, "you")), button("Open card", card, "agent-needs-card")),
       h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);

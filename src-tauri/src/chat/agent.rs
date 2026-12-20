@@ -915,7 +915,7 @@ impl Threads {
         tell: bool,
     ) -> Result<()> {
         let thread = source.id.as_str();
-        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
         let id = format!("not-delivered-{request}");
         if events
@@ -962,6 +962,8 @@ impl Threads {
             text: format!("{ask}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically."),
             file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
         }])?;
+        // The ticket can wait on a slow Mac: the thread takes other writes meanwhile.
+        drop(write);
         if let Some(cook) = sender.filter(|_| tell) {
             let line = format!("Your agent request msg-{request} to {} was not delivered, and Yoke did not resend it. {check} before you send it again.", recipient.name);
             if let Err(error) = bridge.send_yoke_ask(source, &cook, &line) {
@@ -1365,6 +1367,31 @@ mod tests {
             notices[0][5],
             format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.")
         );
+    }
+
+    #[test]
+    fn an_undelivered_request_from_an_agent_other_than_the_concierge_tickets_that_agent() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"cedar","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "cedar.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"cedar\",\"text\":\"@AP hello\"}}"),
+        };
+        threads
+            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+            .unwrap();
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
+        assert_eq!(told, ["cedar"]);
     }
 
     #[test]
