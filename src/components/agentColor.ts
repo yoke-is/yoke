@@ -1,7 +1,8 @@
 // An agent's mark colour in the agents panel and its live view's header, from its kitchen
-// state, its questions waiting in the thread, and its task bead (the one its ticket starts with, else the one claimed under its name).
+// state, its questions waiting in the thread, an optional tip it alone is held at, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { agents } from "../agents";
+import { tipAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
 import { askersWaiting, CONCIERGE } from "../thread";
@@ -25,6 +26,6 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
   const askers = askersWaiting(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
-  const task = { ...facts, asked: askers.has(a.role === "sous" ? CONCIERGE : a.name) };
+  const task = { ...facts, asked: askers.has(a.role === "sous" ? CONCIERGE : a.name), tip: tipAgents(p).includes(a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }
