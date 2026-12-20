@@ -50,6 +50,8 @@ Never add a decorative colored bar or shading along the left edge of a navigatio
 
 Show active or selected states with a plain background highlight, text weight, or a complete outline. Keep status in its dot, icon, or badge.
 
+Quotes are the one exception, at the host's request: words a message quotes (its `>` lines, and the words of a message it replies to) show with a 3px amber bar down their left side, in the chat and in the composer, so they read apart from the person's own words. Nothing else takes a bar.
+
 Neutral one-pixel structural boundaries between panes, segmented controls, and tree branches remain valid. A timeline spine and a functional progress meter convey structure or measured progress rather than selection decoration.
 
 `src/noLeftAccents.test.ts` checks app styles and inline sources for left accent borders and directional inset shadows. Its structural-divider allowlist permits only the existing neutral one-pixel boundaries.
