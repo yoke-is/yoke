@@ -91,6 +91,15 @@ describe("inboxOf", () => {
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
   });
 
+  it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
+    const thread: ChatEvent[] = [
+      { type: "posted", id: "t", at: 1, file: "t.md", text: "_Shown before review._\n\nDeploying now." },
+      { type: "posted", id: "e", at: 2, file: "e.md", text: ask("_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], { p: { k: eventKey(thread[0]), n: 0 } });
+    expect(inbox.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["t", ask("Prod or staging?"), true]]);
+  });
+
   it("an answered question leaves; your own messages never count as mentions", () => {
     const answered: ChatEvent[] = [...events, { type: "sent", id: "s4", at: 60, text: "Yes, deploy. @DROdio note to self", to: "p", label: "AD" }];
     const inbox = inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], after(0));

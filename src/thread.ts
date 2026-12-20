@@ -714,7 +714,9 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
  * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
- * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
+ * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
+ * back as a copy with the corrected words, that a mark naming either one settles.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
@@ -723,6 +725,13 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   const resolved = new Set<string>();
   const recipients = recipientsOf(events);
   const drawn = drawnReplies(events);
+  // Where each drawn reply first stands: a reviewer's edit and a second copy of a reply file are
+  // drawn there, so only that event can wait, and the ids of the others can settle it.
+  const drawnAt = new Map<string, number>();
+  drawn.forEach((d, i) => {
+    if (d && !drawnAt.has(d.key)) drawnAt.set(d.key, i);
+  });
+  const foldedIds = new Map<string, Set<string>>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -743,10 +752,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
-    const asked = "text" in e && needsAnswer(e.text);
-    // Settled as settledAsks reads it: by the reply as drawn, a reviewer's edit as what it corrects.
     const at = drawn[i];
-    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${at?.id ?? e.id}`))) asks.push(e);
+    const folded = at !== undefined && drawnAt.get(at.key) !== i;
+    if (folded) foldedIds.set(at.key, (foldedIds.get(at.key) ?? new Set()).add(e.id));
+    // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
+    const asked = !folded && "text" in e && needsAnswer(at?.text ?? e.text);
+    const ids = [at?.id ?? e.id, ...(at ? (foldedIds.get(at.key) ?? []) : [])];
+    if (open && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+      asks.push(at && "text" in e && at.text !== e.text ? { ...e, text: at.text } : e);
+    }
     if (asker !== undefined && "text" in e) {
       for (const line of markerLines(e.text)) {
         const id = RESOLVED.exec(line)?.[1];
@@ -840,6 +854,13 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   });
   drawnCache.set(events, drawn);
   return drawn;
+}
+
+/** For each event, the key of the reply the chat draws it as (a reviewer's edit as the reply it
+ *  corrects), else its own `eventKey`. */
+export function drawnKeys(events: ChatEvent[]): string[] {
+  const drawn = drawnReplies(events);
+  return events.map((e, i) => drawn[i]?.key ?? eventKey(e));
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
