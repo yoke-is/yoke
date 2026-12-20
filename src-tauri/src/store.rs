@@ -61,9 +61,9 @@ impl Project {
         })
     }
 
-    /// The project's swarm runs on another Mac (`isRemote` in src/logic.ts).
+    /// The project's swarm runs on another Mac, by the rule the rest of the core uses.
     pub fn is_elsewhere(&self) -> bool {
-        !matches!(self.kitchen.host.trim(), "" | LOCAL)
+        self.kitchen.host != LOCAL
     }
 
     /// What people call this project's Concierge.

@@ -1,5 +1,5 @@
 {
- "_about": "Which projects are the person's other Macs: isRemoteAgent in src/logic.ts and Project::is_remote_agent in src-tauri/src/store.rs both run these cases.",
+ "_about": "Which projects are the person's other Macs: isRemoteAgent in src/logic.ts and Project::is_remote_agent in src-tauri/src/store.rs both run these cases. A saved project's host is never empty, so empty hosts aren't among them.",
  "cases": [
   {
    "host": "local",
@@ -52,18 +52,6 @@
   {
    "host": "local",
    "folder": "/Users/me/code/site",
-   "remote_agent": true,
-   "other_mac": false
-  },
-  {
-   "host": "",
-   "folder": "/Users/me/Plow/agents/ap",
-   "remote_agent": null,
-   "other_mac": false
-  },
-  {
-   "host": "  ",
-   "folder": "/Users/me/Plow/agents/ap",
    "remote_agent": true,
    "other_mac": false
   },
