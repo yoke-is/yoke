@@ -45,3 +45,6 @@ src-tauri-ios/gen/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Screenshots a dev/*.check.mjs writes when run without an output folder (they default to '.')
+/*.png
