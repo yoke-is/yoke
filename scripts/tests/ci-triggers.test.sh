@@ -232,19 +232,19 @@ settings_case() { # event, changed paths, want settings
 }
 settings_case pull_request src/settings.ts false
 for changed in src/settings.ts src/settings.css src/settingsNavLogic.ts dev/settingsNav.check.mjs dev/settings.mjs \
-  scripts/check-ui.py .github/workflows/ci.yml; do
+  dev/mock.ts dev/mockAgents.ts scripts/check-ui.py .github/workflows/ci.yml .github/workflows/screenshots.yml; do
   settings_case merge_group "$changed" true
   # The step lives in the capture job, which must run whenever it is wanted.
   capture_case merge_group "$changed" true
 done
-for changed in src/main.ts dev/mock.ts docs/ci.md src-tauri/src/lib.rs .github/workflows/screenshots.yml; do
+for changed in src/main.ts dev/webProject.check.mjs docs/ci.md src-tauri/src/lib.rs .github/workflows/release.yml; do
   settings_case merge_group "$changed" false
 done
 settings_case workflow_dispatch "" true
 settings_case schedule "" true
 capture_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/ci.yml)
 shots_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/screenshots.yml)
-settings_run='python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks"'
+settings_run='python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks" || failed="$failed $check"'
 if grep -qF "if: needs.changes.outputs.settings == 'true'" <<<"$capture_job" &&
     grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$capture_job" && grep -qF "$settings_run" <<<"$capture_job"; then
   echo "ok   the merge queue's capture job runs every Settings check when they are wanted"
@@ -252,8 +252,17 @@ else
   echo "FAIL ci.yml's capture job must run every dev/settings*.check.mjs when settings is true"
   fail=1
 fi
-if grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$shots_job" && grep -qF "$settings_run" <<<"$shots_job" &&
-    grep -qF "grep -E '^(src/settings|dev/settings|scripts/check-ui\.py\$|\.github/workflows/screenshots\.yml\$)'" <<<"$shots_job"; then
+# Both workflows pick the PRs that run the checks with one pattern, written out in each.
+settings_paths() { grep -oE "grep -E '\^\(src/settings[^']*'" <<<"$1"; }
+ci_paths=$(settings_paths "$(awk '/      - id: classify/ { s = 1 } s' .github/workflows/ci.yml)")
+shots_paths=$(settings_paths "$shots_job")
+if [ -n "$ci_paths" ] && [ "$ci_paths" = "$shots_paths" ]; then
+  echo "ok   ci.yml and screenshots.yml pick the Settings checks' PRs with the same pattern"
+else
+  echo "FAIL the Settings path patterns differ: ci.yml [$ci_paths], screenshots.yml [$shots_paths]"
+  fail=1
+fi
+if grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$shots_job" && grep -qF "$settings_run" <<<"$shots_job"; then
   echo "ok   App screenshots runs every Settings check on a PR that touches the same files"
 else
   echo "FAIL screenshots.yml must run every dev/settings*.check.mjs on a PR that touches Settings or the checks"

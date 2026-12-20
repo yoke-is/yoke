@@ -126,7 +126,7 @@ jobs:
             fi
             # What the captures render or read: the app, the mock, their scripts and the app's CSP.
             capture=false
-            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/screenshots/|scripts/check-ui\.py$|src-tauri/tauri\.conf\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/screenshots/|scripts/check-ui\.py$|src-tauri/tauri\.conf\.json$|\.github/workflows/(ci|screenshots)\.yml$)' > /dev/null; then
               capture=true
             fi
             # What the web project check runs: the web app, the relay under wrangler dev and the check.
@@ -135,9 +135,10 @@ jobs:
               web_project=true
             fi
             # The Settings checks (dev/settings*.check.mjs), run in the capture job: Settings' code and
-            # styles, the checks and their helper, and what runs them.
+            # styles, the checks, their helper, the mock they load, and what runs them. screenshots.yml
+            # runs them on a PR with the same pattern.
             settings=false
-            if printf '%s\n' "$files" | grep -E '^(src/settings|dev/settings|scripts/check-ui\.py$|\.github/workflows/ci\.yml$)' > /dev/null; then
+            if printf '%s\n' "$files" | grep -E '^(src/settings|dev/(settings|mock)|scripts/check-ui\.py$|\.github/workflows/(ci|screenshots)\.yml$)' > /dev/null; then
               settings=true
             fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
@@ -253,9 +254,11 @@ jobs:
         if: needs.changes.outputs.settings == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/settings-checks"
+          failed=
           for check in dev/settings*.check.mjs; do
-            python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks"
+            python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks" || failed="$failed $check"
           done
+          [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
