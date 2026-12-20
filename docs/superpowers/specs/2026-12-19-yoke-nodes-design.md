@@ -56,17 +56,17 @@ What this unlocks:
 ## 7. Projects on the server
 
 - The server holds, per project: the task log (the single source of truth for tasks), chat and channels, the mailbox, leases, and membership.
-- The relay's current copy of tasks becomes this log. Once a project moves, keep exactly one copy of it and delete any duplicate. Projects not yet moved keep the old path, the relay's sealed task copy included, until Chunk 7 moves them, and the one fallback project keeps it until the old path is retired.
+- The relay's current copy of tasks becomes this log. Once a project moves, keep exactly one copy of it and delete any duplicate. Projects not yet moved keep the old path, the relay's sealed task copy included, until Chunk 7 moves them, and the one fallback project keeps it until Yoke's own project has run on the new path for 3 days (§12). Chunk 7 then moves the fallback too and deletes the old copy.
 - Code and working files stay on the Macs. The server never holds code.
 - Each person's home view shows which of their Macs are online and what each is working on.
-- **The server reads project content.** It is the only writer of chat, channels, tasks and mailbox, so it holds them readable. For a moved project this ends today's sealed relay (multiplayer decision D7, `src-tauri/src/seal.rs`) and the host-as-authority rule (D3), and changes D2, D14 and D16. Private channels are enforced by the server's access checks, not by per-channel keys. The operator, Yoke or a self-hoster, can read every channel. `docs/multiplayer-decisions.md` already splits each of those five into a moved project and one not moved. For a moved project:
-  - D2: "a Mac that only joins runs no tools" becomes "any member's Mac may run that person's own agents, and takes only requests addressed to them".
+- **The server reads project content.** It is the only writer of chat, channels, tasks and mailbox, so it holds them readable. For a moved project this ends today's sealed relay (multiplayer decision D7, `src-tauri/src/seal.rs`) and the host-as-authority rule (D3), and changes D2 and D14; D16 adds the node's key. Private channels are enforced by the server's access checks, not by per-channel keys. The operator, Yoke or a self-hoster, can read every channel. `docs/multiplayer-decisions.md` already says what holds in a moved project and in one not moved for D2, D3, D7 and D14; D16 holds in both. For a moved project:
+  - D2: "a Mac that only joins runs no tools" becomes "any member's Mac may run that person's own agents, and takes only requests addressed to that person's agents".
   - D3: "the host's app is the sole authority" becomes "the server is the one writer" of tasks, chat, channels and requests.
   - D7: sealed frames the relay can't read become plain text the server keeps and reads, with its table of what it keeps, who can read it and for how long.
   - D14: the relay stamping `from` on a frame becomes the server writing each event's `by` from the sign-in it checked.
   - D16: people still sign in with Clerk, and a Mac's node adds a key of its own, paired to its person.
 
-  The not-moved half of each stays until Chunk 7 retires the old path, and goes then.
+  The not-moved half of D2, D3, D7 and D14 stays while any project is on the old path, and Chunk 7 removes it once the fallback has moved.
 - Channel visibility rules stay as today: open by default, and private channels hidden from people outside them.
 - **bd:** each project's tasks are imported once from its host Mac's bd, not from the relay's sealed snapshots. After that, bd on a Mac becomes a read-only mirror the node writes from the server log. Agents claim and update tasks only through the node's task tools, which call the server. A direct `bd` write is refused or carried over to the server, never silently diverging.
 
@@ -106,7 +106,7 @@ What this unlocks:
 DROdio's answers are recorded, but the client/server design's author may refine:
 - **Q19, SSH:** dropping SSH between Macs in favour of server pairing.
 - **Q21, work in progress:** the push rule.
-- **Q10, iroh (kept here on purpose, since Chief answered it for the client/server design):** later direct Mac-to-Mac paths through iroh. Step 2 doesn't need it. Keep a small transport interface so iroh can be added later: pinned, publishing nothing, with an outside security review first.
+- **Q10, iroh (kept here on purpose, since the Chief meeting answered it for the client/server design):** later direct Mac-to-Mac paths through iroh. Step 2 doesn't need it. Keep a small transport interface so iroh can be added later: pinned, publishing nothing, with an outside security review first.
 
 ## 12. Rollout
 
@@ -121,7 +121,7 @@ Risk map: adversarial review applies to identity and pairing (§4, §5), Stop (�
 
 Multiplayer decisions D2, D3, D7, D14 and D16 change as §7 describes.
 
-House rules: rewrite AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" for nodes as part of Chunk 1. AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: DROdio agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that sends something new updates its entry in the same PR.
+House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" were to be rewritten for nodes as part of Chunk 1; its Hard boundaries now read "Yoke runs agents through its node". AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: DROdio agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that sends something new updates its entry in the same PR. Chunk 7, which removes the sealed rooms, updates the "Rooms" entry.
 
 ## Chunks
 
@@ -176,7 +176,7 @@ Review: plain, adversarial on membership.
 ### Chunk 7: Move Yoke's own project and retire the old path
 Implements: §12 (no freeze, way back)
 Interfaces: consumes Chunks 1–6
-Done when: Yoke's own project runs on the new path for 3 days; the old rooms and kitchen path are removed, except the one fallback project and the iPhone's control room (kept until Chunk 8); SSH pairing is removed (`machines.rs`, `machines/ssh.rs`, `yoked call`, `macsSection.ts`, `machinesLogic.ts`); the old relay task copy is gone; release notes go out. Net code budget: a net negative.
+Done when: Yoke's own project runs on the new path for 3 days, with the one fallback project still on the old path as the way back; after those 3 days the fallback moves too, and the old rooms and kitchen path are removed, except the iPhone's control room (kept until Chunk 8); SSH pairing is removed (`machines.rs`, `machines/ssh.rs`, `yoked call`, `macsSection.ts`, `machinesLogic.ts`); the old relay task copy is gone; `docs/multiplayer-decisions.md` drops its not-moved halves and AGENTS.md's "Rooms" entry says what is left of the sealed rooms; release notes go out. Net code budget: a net negative.
 Review: plain.
 
 ### Chunk 8: The iPhone app and CLI as clients
