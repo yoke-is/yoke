@@ -186,19 +186,51 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+# The web project check (the web app against the relay under wrangler dev) runs in a merge group
+# that touches the web app, the relay or the check, and ci-gate requires it then.
+web_project_case() { # event, changed paths, want web_project
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "web_project=$3" "$output"; then
+    echo "ok   $1 [$2] web_project=$3"
+  else
+    echo "FAIL $1 [$2] must set web_project=$3, set [$(grep web_project= "$output")]"
+    fail=1
+  fi
+}
+web_project_case pull_request relay/src/projectLog.ts false
+for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
+  dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
+  scripts/web-bundle-origin.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
+  web_project_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
+  web_project_case merge_group "$changed" false
+done
+web_project_case workflow_dispatch "" true
+web_project_case schedule "" true
+if grep -qE '^    needs: \[(.*[[:space:],])?web-project[],]' <<<"$gate" &&
+    grep -qF 'WEB_PROJECT: ${{ needs.web-project.result }}' <<<"$gate" && grep -qF '[ "$WEB_PROJECT" = success ]' <<<"$gate" &&
+    grep -qF '[ "$WEB_PROJECT" = skipped ]' <<<"$gate"; then
+  echo "ok   ci-gate requires the web project check when it is wanted, and its skip otherwise"
+else
+  echo "FAIL ci-gate must need web-project, require success when wanted and skipped otherwise"
+  fail=1
+fi
+
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
   export apt_fixture
-  export RUNNER_OS="$3" install_status="$4"
+  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}"
   touch "$apt_fixture/ubuntu.sources" "$apt_fixture/microsoft-prod.list"
   sudo() {
     [ "$*" = 'rm -f /etc/apt/sources.list.d/microsoft-prod.list' ] || return 2
     rm -f "$apt_fixture/microsoft-prod.list"
   }
   npx() {
-    [ "$*" = 'playwright-core install --with-deps chromium' ] || return 2
+    [ "$*" = "playwright-core install --with-deps chromium${browsers:+ $browsers}" ] || return 2
     if [ "$RUNNER_OS" = Linux ] && [ -f "$apt_fixture/microsoft-prod.list" ]; then
       echo 'packages.microsoft.com 403 Forbidden' >&2
       return 100
@@ -228,6 +260,13 @@ for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
     fail=1
   fi
 done
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit &&
+    chromium_install .github/workflows/ci.yml web-project Linux 42 webkit; then
+  echo "ok   web-project installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
+else
+  echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
+  fail=1
+fi
 if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
   echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
 else

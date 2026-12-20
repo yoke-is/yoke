@@ -45,8 +45,9 @@ try {
     await row.locator('strong').waitFor();
     if (words) await row.locator('.mac-pairing', { hasText: words }).waitFor();
     else assert.equal(await row.locator('.mac-pairing').count(), 0, state);
-    assert.equal(await row.locator('button').count(), control ? 1 : 0, state);
-    if (control) assert.equal(await row.locator('button').textContent(), control, state);
+    const pairing = row.locator('button:not(.mac-forget)');
+    assert.equal(await pairing.count(), control ? 1 : 0, state);
+    if (control) assert.equal(await pairing.textContent(), control, state);
     await row.scrollIntoViewIfNeeded();
     await page.locator('section.macs-section').screenshot({ path: `${out}/macs-pairing-${state}.png` });
     console.log(state, JSON.stringify(await row.textContent()));
@@ -58,6 +59,23 @@ try {
   await imac.locator('button.mac-pair').click();
   await imac.locator('.mac-pairing', { hasText: "Copying Yoke's node…" }).waitFor();
   await imac.locator('.mac-pairing', { hasText: 'Agents stay connected' }).waitFor({ timeout: 15_000 });
+  // Forget this Mac asks first, then takes imac's Mac (Pool House iMac) out of Yoke; Site, a
+  // project on imac, stays in Projects.
+  await page.screenshot({ path: `${out}/macs-forget-0-before.png` });
+  await imac.locator('button.mac-forget').click();
+  await imac.locator('.mac-forget-ask').waitFor();
+  await imac.scrollIntoViewIfNeeded();
+  await page.locator('section.macs-section').screenshot({ path: `${out}/macs-forget-1-ask.png` });
+  await imac.locator('button.mac-forget-yes').click();
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem('yoke-mock-projects') ?? '[]').some((p) => p.name === 'Pool House iMac'));
+  await page.waitForTimeout(500);
+  // Settings stays open, and imac's line stays for Site with nothing left to forget.
+  await imac.locator('button.mac-forget').waitFor({ state: 'detached' });
+  assert.equal(await imac.locator('.mac-forget-ask').count(), 0);
+  await page.screenshot({ path: `${out}/macs-forget-2-done.png` });
+  const names = await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-projects') ?? '[]').map((p) => p.name));
+  console.log('projects after forget:', JSON.stringify(names));
+  assert.ok(names.includes('Site') && !names.includes('Pool House iMac'), JSON.stringify(names));
   assert.deepEqual(errors, []);
   console.log('settings macs: OK');
 } finally {
