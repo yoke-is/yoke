@@ -50,15 +50,20 @@ impl Project {
     /// lists them (`isRemoteAgent` in src/logic.ts): a swarm on another Mac, in a Plow agent home
     /// unless the person said otherwise.
     pub fn is_remote_agent(&self) -> bool {
-        if self.kitchen.host == "local" {
+        if !self.is_elsewhere() {
             return false;
         }
         self.remote_agent.unwrap_or_else(|| {
-            let folder = self.folder.trim_end_matches('/');
+            let folder = self.folder.strip_suffix('/').unwrap_or(&self.folder);
             folder
                 .rsplit_once('/')
                 .is_some_and(|(parent, name)| !name.is_empty() && parent.ends_with("/Plow/agents"))
         })
+    }
+
+    /// The project's swarm runs on another Mac (`isRemote` in src/logic.ts).
+    pub fn is_elsewhere(&self) -> bool {
+        !matches!(self.kitchen.host.trim(), "" | LOCAL)
     }
 
     /// What people call this project's Concierge.

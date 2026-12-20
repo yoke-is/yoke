@@ -1,3 +1,4 @@
+import otherMacs from "../test-fixtures/other-macs.json";
 import { describe, expect, it } from "vitest";
 import {
   agentRow,
@@ -112,7 +113,6 @@ describe("errors", () => {
   });
 });
 
-import otherMacs from "../test-fixtures/other-macs.json";
 it("counts the same projects as the person's other Macs as the Rust core does", () => {
   for (const c of otherMacs.cases) {
     const project = { id: "p", name: "P", folder: c.folder, kitchen: { host: c.host, name: "k" }, ...(c.remote_agent === null ? {} : { remote_agent: c.remote_agent }) };

@@ -45,7 +45,7 @@ pub struct Scope {
 
 /// Where a project's swarm runs, as an agent should name that Mac.
 fn mac_of(p: &crate::store::Project) -> &str {
-    if p.kitchen.host == "local" {
+    if !p.is_elsewhere() {
         "the host's Mac"
     } else {
         &p.kitchen.host
@@ -71,10 +71,7 @@ pub fn lead_brief(
     };
     let mut lines = Vec::new();
     // Only a project whose swarm runs on this Mac heads a fleet: the window offers the choice there.
-    for host in projects
-        .iter()
-        .filter(|p| p.kitchen.host == "local" && !p.is_remote_agent())
-    {
+    for host in projects.iter().filter(|p| !p.is_elsewhere()) {
         let fleet: Vec<&crate::store::Project> =
             std::iter::once(host).chain(macs.iter().copied()).collect();
         if !fleet.iter().any(|p| p.id == reader) {

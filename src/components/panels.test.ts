@@ -749,6 +749,14 @@ describe("remote agents", () => {
     expect(badges(after)).toEqual(["Mac lead", "Lead"]);
   });
 
+  it("offers no lead concierge in a project whose swarm runs on another Mac", async () => {
+    app.state.status.set("site", { kitchen_id: "k3", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] });
+    const { agentsPanel } = await import("./agentsPanel");
+    const view = agentsPanel(repo as never);
+    expect(view.querySelector("select.lead-concierge-picker")).toBeNull();
+    expect(view.querySelector(".lead-badge")).toBeNull();
+  });
+
   it("shows an unreachable remote with a disconnected mark, confirmed last seen, and one manual action", async () => {
     const { rememberRemote } = await import("../remoteStatus");
     const at = Date.now() - 30 * 60_000;

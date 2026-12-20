@@ -54,6 +54,24 @@
    "folder": "/Users/me/code/site",
    "remote_agent": true,
    "other_mac": false
+  },
+  {
+   "host": "",
+   "folder": "/Users/me/Plow/agents/ap",
+   "remote_agent": null,
+   "other_mac": false
+  },
+  {
+   "host": "  ",
+   "folder": "/Users/me/Plow/agents/ap",
+   "remote_agent": true,
+   "other_mac": false
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/ap//",
+   "remote_agent": null,
+   "other_mac": false
   }
  ]
 }
