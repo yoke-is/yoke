@@ -1014,6 +1014,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
+.agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
+.agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
+.agent-offer .offer-dismiss { flex: none; font-weight: 500; }
 .prompt-note { max-width: 560px; margin: 0 0 20px; font-size: 12.5px; color: var(--muted); }
 
 /* The global stop: a red bar above the window, which takes the rest of the height. */
