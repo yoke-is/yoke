@@ -54,8 +54,9 @@ import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
-import { sentAttachments } from "../attachLogic";
+import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
@@ -929,6 +930,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
     const keepable = hostFiles && p.kitchen.host === "local";
+    const editFile = (f: SentFile) => {
+      const sketch = hostFiles ? sketchId(f.path) : undefined;
+      return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
+    };
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
     const copySent = () => withImages(p.id, t.text);
@@ -963,7 +968,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
-          (image, opener) => openChatScreenshot(p, t.id, image, opener),
+          (image, opener) => openChatScreenshot(p, t.id, image, opener), editFile,
         ) : null,
         ...(mine ? sentTools : []),
       ),

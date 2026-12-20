@@ -1462,6 +1462,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "sketch_draft",
+    "sketch_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",

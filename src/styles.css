@@ -1108,7 +1108,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
-.viewer-close { flex: none; }
+.viewer-edit, .viewer-close { flex: none; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
 .viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }

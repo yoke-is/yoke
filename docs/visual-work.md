@@ -26,6 +26,8 @@ The published address replaces matching cards in chat and task Media, including 
 
 Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. Once sent, the picture appears in the conversation and the related task’s Media.
 
+To change an attached sketch, click its picture in the composer, or in your sent message, and press **Edit sketch**. It opens in the editor with its drawing and note. Attaching the new version replaces the old one in the composer; a sent message keeps the version it carried. If another sketch is under way, Yoke asks you to attach or clear it first.
+
 **Keep draft** hides the editor without discarding it. Draft scene and note are kept per project as plain JSON under the app’s `sketches` folder and read again after restart. An attachment freezes one revision; edits made while its picture is exported remain a separate draft. Failed attachment or draft cleanup remains visible and retryable. The normal message log, cancellation and Stop rules apply to sending.
 
 Attached pictures and editable scenes remain together under the app’s `sketches` folder. Their generated file identity distinguishes revisions. Text-only snippets, agent tickets and Memory exports carry a page reference or image notice instead of encoded picture bytes.

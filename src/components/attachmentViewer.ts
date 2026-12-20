@@ -15,6 +15,8 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
+  edit?: () => void;
 }
 
 export interface ViewerActions {
@@ -57,7 +59,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
-  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
+  const edit = v.edit ? button("Edit sketch", () => { shut(); v.edit!(); }, "btn viewer-edit") : null;
+  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, edit, close);
   const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
@@ -130,7 +133,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
+      v.pdf ? [close, body] : [...(edit ? [edit] : []), close, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
       )];
     const at = stops.indexOf(document.activeElement as HTMLElement);

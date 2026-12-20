@@ -3238,9 +3238,18 @@ mockIPC(async (cmd, args) => {
       if (a.draft) { localStorage.setItem(key, JSON.stringify(a.draft)); return a.draft; }
       return JSON.parse(localStorage.getItem(key) ?? "null");
     }
-    case "drawing_save":
+    case "drawing_save": {
       drawn = String(a.png);
-      return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
+      if (!a.scene) return `/tmp/yoke-shots/Drawing-${++shots}.png`;
+      const id = `01JF${String(++shots).padStart(22, "0")}`;
+      localStorage.setItem(`yoke-mock-scene-${id}`, String(a.scene));
+      return `/tmp/yoke-shots/Sketch-${id}.png`;
+    }
+    case "sketch_scene": {
+      const scene = localStorage.getItem(`yoke-mock-scene-${a.sketch}`);
+      if (!scene) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
+      return scene;
+    }
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.

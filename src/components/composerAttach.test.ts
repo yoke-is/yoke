@@ -323,3 +323,42 @@ it("sends a sketch's id with the message, also when Help takes a message with no
   expect(sent[0].sketches).toEqual([id]);
  }finally{at.resetAttachments();chat.threads.delete("p");}
 });
+
+it("opens an attached sketch again with its drawing and note, and attaches the new version in its place",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});const initial:(string|null)[]=[];
+ const ids=["01JF0000000000000000000001","01JF0000000000000000000002"];let saves=0;let drawn=scene("first");let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,start,onChange)=>{initial.push(start);change=onChange;return{destroy:vi.fn(),toScene:()=>drawn,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene")return scene("first");
+  // Another Mac's copies: each file gets a name of its own, with the sketch's inside it.
+  if(cmd==="chat_attach"){const name=String(args?.path).split("/").pop()!;return{path:`/tmp/yoke-attach-01JF000000000000000000000${name.endsWith(".png")?"A":"B"}-${name}`,name,...(name.endsWith(".png")?{thumb:"data:image/png;base64,YQ==",image:"data:image/png;base64,YQ=="}:{})};}
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const paths=()=>at.messageFor("p","").sent.map(f=>f.path!.split("-").slice(3).join("-"));
+ try{
+  await at.draw(p as never);await flush();change({text:drawn,empty:false});
+  document.querySelector<HTMLInputElement>('.inline-sketch input')!.value="Make it blue";await attach();
+  expect(paths()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`]);
+  document.querySelector<HTMLButtonElement>(".attach-open")!.click();
+  document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();await flush();
+  expect(call).toHaveBeenCalledWith("sketch_scene",{id:"p",sketch:ids[0]});
+  expect(document.querySelector(".image-scrim")).toBeNull();
+  expect(initial).toEqual([null,scene("first")]);
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Make it blue");
+  drawn=scene("second");change({text:drawn,empty:false});await attach();
+  expect(paths()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
+ }finally{at.resetAttachments();document.querySelector(".image-scrim")?.remove();}
+});
+
+it("says why an attached sketch can't be opened",async()=>{
+ const at=await import("./attachments");
+ call.mockImplementation(async(cmd:string)=>{if(cmd==="sketch_scene")throw{kind:"invalid",message:"its drawing isn't on this Mac."};return null;});
+ try{
+  await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't open that sketch: its drawing isn't on this Mac.");
+ }finally{at.resetAttachments();}
+});

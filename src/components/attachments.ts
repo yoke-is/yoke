@@ -198,11 +198,27 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
+/** What a sketch attached without a note is called. */
+const UNNAMED = "Sketch feedback";
+
+/** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
+ *  Attaching the new version takes the place of the old one when that is still in the composer. */
+export async function editSketch(p: Project, sketch: string, name: string) {
+  try {
+    const scene = await call<string>("sketch_scene", { id: p.id, sketch });
+    await draw(p, scene, { sketch, note: name === UNNAMED ? "" : name });
+  } catch (e) {
+    notes.set(p.id, { kind: "error", text: `Couldn't open that sketch: ${(e as UiError).message ?? String(e)}` });
+    render();
+  }
+}
+
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking.
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
- *  sketch reports a later failure to load in its own status line). */
-export async function draw(p: Project, start?: string): Promise<boolean> {
+ *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
+ *  `start` is the drawing of, and its note. */
+export async function draw(p: Project, start?: string, from?: { sketch: string; note: string }): Promise<boolean> {
   if(roleIn(p.id) !== "host") {
     notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
   }
@@ -216,8 +232,8 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
-      else seed = { scene: start, note: "" };
+      if (kept) notes.set(p.id, { kind: "error", text: `Attach or clear the sketch you started first, then ${from ? "edit this one" : "annotate the image"}.` });
+      else seed = { scene: start, note: from?.note ?? "" };
     }
     openInlineSketch(p.id, {
       load: () => (seed ? Promise.resolve(seed) : load()),
@@ -234,9 +250,10 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
-        image.name = draft.note.trim() || "Sketch feedback";
+        image.name = draft.note.trim() || UNNAMED;
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        files.set(p.id, adding(adding(attached(p.id), image), editable));
+        const kept = attached(p.id).filter((f) => !from || !f.path?.includes(`Sketch-${from.sketch}.`));
+        files.set(p.id, adding(adding(kept, image), editable));
         notes.delete(p.id);
         render();
       },
@@ -376,7 +393,8 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    const sketch = f.path === undefined ? undefined : f.sketch;
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined });
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

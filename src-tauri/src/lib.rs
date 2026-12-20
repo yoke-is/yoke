@@ -251,6 +251,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "sketch_draft",
+    "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -7873,6 +7874,16 @@ async fn sketch_draft(
     .await
 }
 
+/// The drawing of the sketch attached as `sketch`, to edit it again.
+#[tauri::command]
+async fn sketch_scene(b: State<'_, Bridge>, id: String, sketch: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(sketch::scene(b.store().dir(), &sketch)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -8790,6 +8801,7 @@ pub fn run() {
             blog_undo,
             drawing_save,
             sketch_draft,
+            sketch_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);

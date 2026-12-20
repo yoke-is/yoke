@@ -132,6 +132,16 @@ pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
     pictures
 }
 
+/// The editable scene attached as sketch `id`, to open in the editor again.
+pub fn scene(root: &Path, id: &str) -> Result<String> {
+    let picture = sent_pictures(root, &[id.to_string()])
+        .pop()
+        .ok_or_else(|| BridgeError::Invalid("its drawing isn't on this Mac.".into()))?;
+    let scene = fs::read_to_string(picture.with_extension("excalidraw"))?;
+    validate(&scene)?;
+    Ok(scene)
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -308,6 +318,20 @@ mod tests {
                 fs::metadata(path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
+        }
+    }
+
+    #[test]
+    fn an_attached_sketch_opens_again_with_the_scene_it_was_saved_with() {
+        let root = tempfile::tempdir().unwrap();
+        let drawn = r#"{"type":"excalidraw","elements":[{"id":"stroke"}],"files":{}}"#;
+        let sketch = id(&save(root.path(), PNG, drawn).unwrap());
+        save(root.path(), PNG, SCENE).unwrap();
+        assert_eq!(scene(root.path(), &sketch).unwrap(), drawn);
+        fs::write(root.path().join("other.excalidraw"), SCENE).unwrap();
+        for id in ["../../other", "01JF0000000000000000000000"] {
+            let refused = scene(root.path(), id).unwrap_err().to_string();
+            assert!(refused.contains("isn't on this Mac"), "{refused}");
         }
     }
 
