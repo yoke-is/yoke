@@ -139,6 +139,7 @@ pub mod voice;
 pub mod voices;
 pub mod whatsnew;
 pub mod worker;
+pub mod worker_deploy;
 pub mod yoke_account;
 pub mod yoked;
 
@@ -1779,7 +1780,14 @@ async fn deploy_merged_count(
 struct SiteState {
     access: Option<String>,
     local: bool,
+    /// The folder a deploy publishes, relative to the project (empty for the project folder, or
+    /// for a Worker with no assets folder); None when there is nothing to deploy.
     site: Option<String>,
+    /// With a project that deploys as its own Worker: its wrangler config's file name.
+    worker: Option<String>,
+    /// Why there is nothing to deploy, when Yoke can say more than that no site was found (a
+    /// wrangler config it can't read).
+    refused: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
     /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`).
@@ -1815,16 +1823,9 @@ async fn site_deploy_state(
         let p = preview_project(b.store(), &id)?;
         let local = p.kitchen.host == "local";
         let product = site_deploy::product_of(b.store(), &id);
-        let site = local
+        let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
-            .flatten()
-            .and_then(|folder| site_deploy::site_of(&id, &folder))
-            .map(|d| {
-                d.strip_prefix(&p.folder)
-                    .unwrap_or(&d)
-                    .display()
-                    .to_string()
-            });
+            .flatten();
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
@@ -1844,6 +1845,25 @@ async fn site_deploy_state(
                 unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
             )
         });
+        // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
+        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
+        let relative =
+            |d: &std::path::Path| d.strip_prefix(&p.folder).unwrap_or(d).display().to_string();
+        let (site, worker, refused) = match folder.map(|f| site_deploy::plan(&id, &f, &|| hosts)) {
+            Some(site_deploy::Plan::Worker { config, assets, .. }) => (
+                Some(
+                    assets
+                        .map(|a| a.trim_start_matches("./").trim_end_matches('/').to_string())
+                        .unwrap_or_default(),
+                ),
+                config.file_name().map(|n| n.to_string_lossy().to_string()),
+                None,
+            ),
+            Some(site_deploy::Plan::Static(dir)) => (Some(relative(&dir)), None, None),
+            Some(site_deploy::Plan::WorkerRefused(why)) => (None, None, Some(why)),
+            _ => (None, None, None),
+        };
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1852,6 +1872,8 @@ async fn site_deploy_state(
                 .flatten(),
             local,
             site,
+            worker,
+            refused,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
             pack,

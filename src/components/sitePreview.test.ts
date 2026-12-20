@@ -86,6 +86,20 @@ it("deploys a site at the project folder itself", () => {
   expect(view.textContent).toContain("Publishes the project folder");
   expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
 });
+it("says a project deploys as its own Worker, with its assets folder or none", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: "public", worker: "wrangler.jsonc", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/. New previews are Permissioned.");
+  expect(view.textContent).not.toContain("Publishes");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+  const bare = previewSection({ ...idle, value: { local: true, site: "", worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
+  expect(bare.textContent).toContain("Builds the Worker in wrangler.toml with the project's own wrangler, then publishes it. New previews are Permissioned.");
+});
+it("says why a project with a wrangler config can't deploy, in place of no site found", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: null, refused: "wrangler.toml couldn't be read as a wrangler config.", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("wrangler.toml couldn't be read as a wrangler config.");
+  expect(view.textContent).not.toContain("No site found");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+});
 it("offers Take down only while a preview is live", () => {
   const deploy = vi.fn(), down = vi.fn();
   const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;
