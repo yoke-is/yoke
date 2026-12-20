@@ -2346,7 +2346,7 @@ fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
     let alive = super::tree::running(pid);
     unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -2361,12 +2361,38 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     assert_eq!(after.running().len(), 1);
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::Cancelled, true));
     assert!(!super::tree::running(pid));
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    let grace = Duration::from_millis(500);
+    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
+    for listed in [None, Some(Vec::new())] {
+        let refused = agents::stop_listing(after.get("a1"), grace, || listed).unwrap_err();
+        assert_eq!(
+            refused,
+            "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
+        );
+        assert!(
+            super::tree::running(pid),
+            "a Stop with no listing ended the agent"
+        );
+    }
+    // Once the processes can be listed, the same Stop ends it.
+    let (outcome, ended) = agents::stop(after.get("a1"), grace).unwrap();
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(!super::tree::running(pid));
 }
 
 #[test]
@@ -2398,7 +2424,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let guard = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().tag, None);
-    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = escaped.try_wait().unwrap().is_none();
     let _ = escaped.kill();
     let _ = escaped.wait();
@@ -2424,7 +2450,7 @@ fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     let alive = super::tree::running(pid);
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
@@ -2469,7 +2495,8 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
-    let (_, ended) = agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500));
+    let (_, ended) =
+        agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500)).unwrap();
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
     super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
@@ -2520,7 +2547,7 @@ fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     let guard = Kill(spawned.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().life, Life::Unconfirmed);
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = spawned.try_wait().unwrap().is_none();
     let _ = spawned.kill();
     let _ = spawned.wait();
@@ -2567,7 +2594,7 @@ fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
     let untagged = pid_in(&home.path().join("untagged.pid"));
     pid_in(&home.path().join("tagged.pid"));
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = super::tree::running(untagged);
     let _ = leader.wait();
     drop(guard);
@@ -2582,6 +2609,22 @@ fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
 }
 
 #[test]
+fn stop_of_an_agent_that_may_not_have_started_ends_nothing_when_processes_cant_be_listed() {
+    use super::agents::{self, Agents, UNLISTED};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-unlisted";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    // Nothing would seem to carry its tag, and the node would record it as stopped while it runs.
+    for listed in [None, Some(Vec::new())] {
+        let refused =
+            agents::stop_listing(after.get(id), Duration::from_millis(500), || listed).unwrap_err();
+        assert_eq!(refused, UNLISTED);
+    }
+}
+
+#[test]
 fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
     use super::agents::{self, Agents, Outcome};
     let home = tempfile::tempdir().unwrap();
@@ -2592,7 +2635,8 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
         Some("t-unconfirmed-none.t1"),
     );
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let outcome = agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500));
+    let outcome =
+        agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500)).unwrap();
     assert_eq!(outcome, (Outcome::Unconfirmed, true));
     // Saved before each spawn had a tag of its own: its bare id could be another agent's, here or
     // on another node, so a process carrying it is left alone.
@@ -2601,7 +2645,7 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
     let mut other = tagged_sleep(home.path(), id);
     let guard = Kill(other.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let outcome = agents::stop(after.get(id), Duration::from_millis(500));
+    let outcome = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let alive = other.try_wait().unwrap().is_none();
     drop(guard);
     let _ = other.wait();
@@ -2666,7 +2710,8 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let (_, ended) = agents::stop(
         after.get("t-earlier-boot-tagged"),
         Duration::from_millis(500),
-    );
+    )
+    .unwrap();
     let (other, started_for_it, bare_left) = (
         super::tree::running(pid),
         super::tree::running(theirs),

@@ -705,23 +705,40 @@ fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
         .write_all(l.as_bytes())
 }
 
+/// Why a Stop fails when this Mac's processes couldn't be listed.
+pub const UNLISTED: &str =
+    "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
-pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
+/// Errs, ending nothing, when this Mac's processes can't be listed.
+pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
+    stop_listing(a, grace, tree::listed)
+}
+
+/// [`stop`], with the processes read from `listed`.
+pub(super) fn stop_listing(
+    a: Option<&Agent>,
+    grace: Duration,
+    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
-        return (Outcome::NotFound, true);
+        return Ok((Outcome::NotFound, true));
     };
     match a.life {
-        Life::Starting => return (Outcome::Unconfirmed, true),
-        Life::Unconfirmed => return stop_unconfirmed(a, grace),
+        Life::Starting => return Ok((Outcome::Unconfirmed, true)),
+        Life::Unconfirmed => return stop_unconfirmed(a, grace, listed),
         _ => {}
     }
     let Some(pid) = a.pid else {
-        return (Outcome::AlreadyFinished, true);
+        return Ok((Outcome::AlreadyFinished, true));
     };
-    let procs = tree::snapshot();
+    // With no listing every check below reads "nothing runs", which would answer
+    // already_finished while the agent still runs. A real listing holds the node itself, so an
+    // empty one failed too.
+    let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
     if a.life == Life::Running && a.leads(&procs) {
-        return (Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace));
+        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
@@ -737,22 +754,28 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     } else {
         true
     };
-    (Outcome::AlreadyFinished, ended)
+    Ok((Outcome::AlreadyFinished, ended))
 }
 
 /// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
 /// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
 /// did; an agent saved before each spawn had a tag of its own is left alone, since its bare id
 /// could be another agent's.
-fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
+fn stop_unconfirmed(
+    a: &Agent,
+    grace: Duration,
+    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
     let Some(tag) = a.tag.as_deref() else {
-        return (Outcome::Unconfirmed, true);
+        return Ok((Outcome::Unconfirmed, true));
     };
+    // With no listing nothing would seem to carry the tag, and the agent would be recorded as
+    // stopped while it runs.
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
     // One end takes every process carrying the tag; another pass catches one that started
     // between the snapshot and the freeze. One that outlives its end isn't tried again.
     let mut tried = std::collections::BTreeSet::new();
     loop {
-        let procs = tree::snapshot();
         let Some(p) = procs
             .iter()
             .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
@@ -762,7 +785,7 @@ fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
             } else {
                 Outcome::Cancelled
             };
-            return (outcome, true);
+            return Ok((outcome, true));
         };
         // Ended from the leader of its session when that carries the tag too, as the agent's own
         // process does, so what is still in that session goes with it, as for a running agent.
@@ -771,8 +794,13 @@ fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
             .find(|l| l.pid == p.sid && l.tag() == Some(tag) && !tree::zombie(l.pid))
             .map_or(p.pid, |l| l.pid);
         if !tried.insert(root) || tried.len() > 50 {
-            return (Outcome::Cancelled, false);
+            return Ok((Outcome::Cancelled, false));
         }
         tree::end(root, Some(tag), grace);
+        // Something was ended, so a listing that fails now can't say nothing of it is left.
+        match tree::listed().filter(|p| !p.is_empty()) {
+            Some(next) => procs = next,
+            None => return Ok((Outcome::Cancelled, false)),
+        }
     }
 }
