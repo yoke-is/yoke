@@ -160,7 +160,7 @@ const RAW_KINDS = ["failed", "store", "parse", "missing_tool", "unconfirmed", "i
 const TOOL_TEXT = /^(command failed|timed out|tool not found|unexpected output|not confirmed|can't reach [^ ]+):|\b(bd|ssh|gh|dolt|database|os error|line \d+)\b|failed \(-?\d+\)/i;
 
 /** How Yoke's own file errors read when they end without a full stop: "Name the account". */
-const YOKE_VOICE = /^[A-Z]|\b(can't|couldn't|isn't|won't|already|first|again|instead)\b/;
+const YOKE_VOICE = /^[A-Z]|\b(can't|couldn't|isn't|won't|already|first|again|instead|must|needs|only|an alias is|is empty|uses this Mac's own)\b/;
 /** ssh couldn't use this Mac's own key or setup, which the other Mac can't fix. */
 export const SSH_KEY_PROBLEM = /load key\b|bad (?:owner|permissions)|unprotected private key file|are too open|sign_and_send_pubkey: signing failed|no such identity|identity file .+ not accessible/i;
 /** The other Mac answered ssh and refused the login. */
