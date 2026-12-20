@@ -3629,6 +3629,35 @@ pub(crate) mod tests {
         assert!(parse_usage("not json", &saved).is_empty());
     }
 
+    #[test]
+    fn the_rigs_call_log_keeps_each_call_whole_when_calls_run_at_once() {
+        let rig = Rig::new();
+        let kitchen = rig.dir.path().join("kitchen");
+        let runs: Vec<_> = (0..60)
+            .map(|i| {
+                std::process::Command::new(&kitchen)
+                    .args(["peek", "eng1", "--lines", "40", &format!("call-{i}")])
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut r in runs {
+            r.wait().unwrap();
+        }
+        let mut calls = rig.calls();
+        calls.sort();
+        let mut want: Vec<Vec<String>> = (0..60)
+            .map(|i| {
+                ["peek", "eng1", "--lines", "40", &format!("call-{i}")]
+                    .map(String::from)
+                    .to_vec()
+            })
+            .collect();
+        want.sort();
+        assert_eq!(calls, want);
+    }
+
     /// Every SSH invocation is handled by this private script, including failures.
     pub(crate) fn mdns_rig() -> Rig {
         use std::os::unix::fs::PermissionsExt;
@@ -4132,8 +4161,12 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 "kitchen",
                 format!(
                     r#"#!/bin/sh
-for a; do printf '%s\0' "$a"; done >> {log}
-printf '\036' >> {log}
+# Each call goes in with one write, so calls running at once can't interleave their records.
+rec=$(mktemp "${{TMPDIR:-/tmp}}/rig-call.XXXXXX")
+for a; do printf '%s\0' "$a"; done > "$rec"
+printf '\036' >> "$rec"
+cat "$rec" >> {log}
+rm -f "$rec"
 # An `old-kitchen` file makes it one that predates per-cook instructions.
 if [ -e {dir}/old-kitchen ]; then
   case " $* " in
