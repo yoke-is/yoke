@@ -227,4 +227,14 @@ describe("staffing and idle-retirement integration", () => {
     keepAgent("p", "Atlas", true);
     expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: expect.arrayContaining(["p:Atlas"]) });
   });
+  it("leaves warm researchers to staffing while staffing is off", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "autoscale_state") return { enabled: false, managed: [{ change: { project: "p", name: "Atlas" } }, { change: { project: "p", name: "researcher1", researcher: true } }] };
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents: [] };
+      return null;
+    });
+    const { autoRetire, sweepIdle } = await import("./agents");
+    await sweepIdle(0);
+    expect([...(autoRetire.staffed ?? [])]).toEqual(["p:researcher1"]);
+  });
 });

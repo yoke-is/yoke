@@ -16,6 +16,14 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
+/// The kitchen role of the agents a project's lead hands research questions to.
+pub(crate) const RESEARCHER: &str = "researcher";
+const MAX_RESEARCHERS: usize = 6;
+/// The researcher role file Yoke writes on a Mac whose roles folder has none.
+const RESEARCHER_ROLE: &str = "You are a researcher in this project. The project's lead hands you questions that need \
+more than a few seconds of looking into. Research each one, answer it, and report back to the lead with what \
+you found and how sure you are.\nNever claim tasks from the tracker, take reply checks or code reviews, or \
+change files unless a question asks you to. When nothing is asked, stay idle.\n";
 /// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
 const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
@@ -47,6 +55,8 @@ pub struct Change {
     pub work: bool,
     #[serde(default)]
     pub reviewer: bool,
+    #[serde(default)]
+    pub researcher: bool,
     #[serde(default)]
     pub owner_since: Option<u64>,
     pub at: i64,
@@ -247,9 +257,102 @@ impl Pool {
 fn idle_for(a: &AgentState, reviewer: bool) -> bool {
     if reviewer {
         reply_review::reviewer_ready(a)
+    } else if a.role == RESEARCHER {
+        researcher_ready(a)
     } else {
         free(a)
     }
+}
+
+/// A researcher with nothing to do: the one the lead can hand its next question to.
+fn researcher_ready(a: &AgentState) -> bool {
+    a.role == RESEARCHER
+        && a.state == "idle"
+        && a.active.is_none()
+        && a.queued == Some(0)
+        && a.blocked.is_none()
+        && a.paused.is_none()
+}
+
+/// The researcher number in a name such as `researcher2`, for retiring the newest first.
+fn researcher_number(name: &str) -> usize {
+    name.strip_prefix(RESEARCHER)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(usize::MAX)
+}
+
+/// Keeps one idle researcher warm in a project whose lead is running, whether or not automatic
+/// staffing is on: the next one is hired when none is idle or starting and the Mac has room by the
+/// rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
+fn researcher_change(state: &State, h: &Host, p: &Pool, now: i64) -> Option<Change> {
+    if !p
+        .agents
+        .iter()
+        .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
+    {
+        return None;
+    }
+    let live: Vec<_> = p
+        .agents
+        .iter()
+        .filter(|a| a.role == RESEARCHER && a.state != "exited")
+        .collect();
+    let idle = live.iter().filter(|a| researcher_ready(a)).count();
+    if idle > 1 {
+        let leaving = live
+            .iter()
+            .filter(|a| {
+                researcher_ready(a)
+                    && managed(state, p, a)
+                    && !state.kept.contains(&format!("{}:{}", p.project.id, a.name))
+                    && state
+                        .idle_since
+                        .get(&key(&p.project.id, &a.name))
+                        .is_some_and(|at| now.saturating_sub(*at) >= IDLE)
+            })
+            .max_by_key(|a| (researcher_number(&a.name), a.name.clone()))?;
+        return Some(Change {
+            project: p.project.id.clone(),
+            host: h.name.clone(),
+            name: leaving.name.clone(),
+            backend: leaving.backend.clone()?,
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: true,
+            owner_since: p.owned.get(&leaving.name).copied(),
+            at: now,
+        });
+    }
+    let starting = live
+        .iter()
+        .any(|a| a.state == "starting" && a.queued == Some(0));
+    if idle > 0
+        || starting
+        || live.len() >= MAX_RESEARCHERS
+        || p.available.is_empty()
+        || h.count >= h.capacity
+        || h.idle <= HIRE_IDLE_CPU
+    {
+        return None;
+    }
+    let name = (1..=1000)
+        .map(|n| format!("{RESEARCHER}{n}"))
+        .find(|n| !p.reserved.contains(n))?;
+    Some(Change {
+        researcher: true,
+        ..hire_change(p, h, name, false, now)
+    })
+}
+
+/// Whether `agents` is a running lead's swarm with no researcher free or on its way.
+fn needs_researcher(agents: &[AgentState]) -> bool {
+    agents
+        .iter()
+        .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
+        && !agents
+            .iter()
+            .any(|a| researcher_ready(a) || (a.role == RESEARCHER && a.state == "starting"))
 }
 
 fn keeps_backend_coverage(agents: &[AgentState], leaving: &AgentState) -> bool {
@@ -361,6 +464,7 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         hire: true,
         work: false,
         reviewer,
+        researcher: false,
         owner_since: None,
         at,
     }
@@ -399,11 +503,17 @@ fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
             && m.change.host == pool.project.kitchen.host
             && m.change.name == a.name
             && m.change.reviewer == (a.role == "reviewer")
+            && m.change.researcher == (a.role == RESEARCHER)
             && a.backend.as_deref() == Some(m.change.backend.as_str())
             && pool.owned.get(&a.name) == Some(&m.owner_since)
     })
 }
+#[cfg(test)]
 fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
+    pick_in(state, hosts, now, true)
+}
+/// The next staffing change: only the researchers' unless `all` (automatic staffing is on).
+fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Change> {
     for h in hosts {
         for p in &h.pools {
             state.managed.retain(|m| {
@@ -451,6 +561,16 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
         {
             continue;
         }
+        if let Some(c) = h
+            .pools
+            .iter()
+            .find_map(|p| researcher_change(state, h, p, now))
+        {
+            return Some(c);
+        }
+        if !all {
+            continue;
+        }
         for p in &h.pools {
             if p.ready > 0 && h.idle > HIRE_IDLE_CPU && h.count <= h.capacity {
                 if let Some(a) = p.agents.iter().find(|a| {
@@ -466,6 +586,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: true,
                         reviewer: false,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
@@ -486,7 +607,8 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 0
             };
             let reviews = p.review_load();
-            for a in &p.agents {
+            // Researchers come and go by `researcher_change` alone.
+            for a in p.agents.iter().filter(|a| a.role != RESEARCHER) {
                 let reviewer = a.role == "reviewer";
                 let excess = if reviewer {
                     reviews.as_ref().is_some_and(|load| {
@@ -518,6 +640,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: false,
                         reviewer,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
@@ -702,24 +825,23 @@ impl Runner {
         Ok(())
     }
     pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
+        // Researchers are kept warm with staffing off too; Stop and Autonomy still pause them.
         let s = self.state()?;
-        if !s.enabled || world.paused() {
-            return Ok(());
-        }
-        if s.pending.is_some() {
+        if world.paused() || s.pending.is_some() {
             return Ok(());
         }
         let hosts = world.snapshot(&s)?;
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut s = self.state()?;
-        if !s.enabled || s.pending.is_some() || world.paused() {
+        if s.pending.is_some() || world.paused() {
             return Ok(());
         }
         if now < s.observed || now.saturating_sub(s.observed) > 120 {
             s.idle_since.clear();
         }
         s.observed = now;
-        let change = pick(&mut s, &hosts, now);
+        let all = s.enabled;
+        let change = pick_in(&mut s, &hosts, now, all);
         self.save(&s)?;
         drop(_lock);
         if let Some(c) = change {
@@ -746,7 +868,7 @@ impl Runner {
                 return Err("A staffing change is in progress or needs checking.".into());
             }
             if automatic
-                && (!current.enabled
+                && ((!current.enabled && !c.researcher)
                     || current
                         .changed
                         .get(&c.host)
@@ -1070,7 +1192,9 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
     }
 }
 impl Live<'_> {
-    fn hosts(&self, only_host: Option<&str>) -> Result<Vec<Host>> {
+    /// What staffing reads of each Mac. Without `full` (staffing off: only researchers are
+    /// kept), no ready work or reply checks are read and no GitHub sign-in is checked.
+    fn hosts(&self, only_host: Option<&str>, full: bool) -> Result<Vec<Host>> {
         let projects = self
             .b
             .store()
@@ -1161,7 +1285,7 @@ impl Live<'_> {
                         continue;
                     }
                     let p = matches[0];
-                    let signed_in = self.work_ready(p, false)?;
+                    let signed_in = full && self.work_ready(p, false)?;
                     let work = if signed_in {
                         match crate::beads::ready_work(self.b, p) {
                             Ok(beads) => Some(ready(&beads)),
@@ -1178,7 +1302,7 @@ impl Live<'_> {
                     };
                     // Code reviews use the pool even when reply review is disabled.
                     let reviewer_staffing_enabled = !self.b.config().no_ai_enabled;
-                    let reviews = if !reviewer_staffing_enabled || only_host.is_some() {
+                    let reviews = if !full || !reviewer_staffing_enabled || only_host.is_some() {
                         None
                     } else {
                         match reply_review::queued(self.b, p) {
@@ -1194,7 +1318,8 @@ impl Live<'_> {
                     };
                     let needs_runtime = work.is_some_and(|n| n > 0)
                         || reviews
-                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer());
+                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer())
+                        || needs_researcher(&roster.agents);
                     let reserved =
                         reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
                     h.pools.push(Pool {
@@ -1242,8 +1367,8 @@ impl World for Live<'_> {
         (self.paused)() || autonomy_pause(self.b.store().dir()).is_some()
     }
 
-    fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
-        self.hosts(None)
+    fn snapshot(&self, state: &State) -> Result<Vec<Host>> {
+        self.hosts(None, state.enabled)
     }
 
     fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
@@ -1272,7 +1397,7 @@ impl World for Live<'_> {
         }
         if c.hire {
             // Work on a GitHub checkout needs that Mac's own GitHub sign-in; plain folders do not.
-            if !c.reviewer && !self.work_ready(&p, true)? {
+            if !c.reviewer && !c.researcher && !self.work_ready(&p, true)? {
                 return Err("This Mac needs its GitHub sign-in before taking work.".into());
             }
             if self.paused() {
@@ -1281,8 +1406,24 @@ impl World for Live<'_> {
             if c.reviewer && self.b.config().no_ai_enabled {
                 return Err("Reviewer staffing is paused while AI is disabled".into());
             }
+            if c.researcher {
+                crate::instructions::keep_role(
+                    self.b,
+                    &p.kitchen.host,
+                    RESEARCHER,
+                    "Answers the research questions a project's lead hands it.",
+                    RESEARCHER_ROLE,
+                )
+                .map_err(action_error)?;
+            }
             let profile = crate::agents::Profile {
-                role: c.reviewer.then(|| "reviewer".into()),
+                role: if c.reviewer {
+                    Some("reviewer".into())
+                } else if c.researcher {
+                    Some(RESEARCHER.into())
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
@@ -1310,7 +1451,7 @@ impl World for Live<'_> {
                     .map(|o| o.since)
             });
             follow_up |= since.is_none();
-            if !c.reviewer {
+            if !c.reviewer && !c.researcher {
                 follow_up |= self.paused() || self.ticket(&p, &c.name).is_err();
             }
             Ok(Applied {
@@ -1352,7 +1493,11 @@ impl Live<'_> {
         // Consult the host outside the dispatch lock. Recheck the donor's queue and
         // ownership under the lock, and discard an outdated capacity observation.
         let sampled_at = Instant::now();
-        if self.hosts(Some(&c.host))?.iter().any(can_make_build_room) {
+        if self
+            .hosts(Some(&c.host), true)?
+            .iter()
+            .any(can_make_build_room)
+        {
             if let Some(applied) = try_retire(Some(sampled_at))? {
                 return Ok(applied);
             }
@@ -1797,6 +1942,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -1849,6 +1995,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -2016,6 +2163,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2055,6 +2203,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2091,6 +2240,7 @@ mod tests {
             hire: false,
             work: true,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -2525,6 +2675,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2545,6 +2696,213 @@ mod tests {
             .iter()
             .any(|args| args.iter().any(|arg| arg == "ticket")));
         assert!(r.state().unwrap().managed[0].change.reviewer);
+    }
+
+    fn researcher(name: &str, backend: &str) -> AgentState {
+        AgentState {
+            role: "researcher".into(),
+            ..agent(name, backend)
+        }
+    }
+    fn lead() -> AgentState {
+        AgentState {
+            role: "sous".into(),
+            ..agent("sous", "claude")
+        }
+    }
+    /// Records a hire `pick` chose the way a confirmed apply does, and puts the agent on the roster.
+    fn hired(state: &mut State, h: &mut Host, c: &Change, since: u64, agent: AgentState) {
+        let p = &mut h.pools[0];
+        p.reserved.insert(c.name.clone());
+        p.owned.insert(c.name.clone(), since);
+        p.agents.push(agent);
+        h.count += 1;
+        state.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+    }
+
+    #[test]
+    fn a_running_lead_keeps_one_idle_researcher_warm_with_staffing_off() {
+        let mut state = State::default();
+        let mut h = host();
+        let researchers =
+            |state: &mut State, h: &Host, now| pick_in(state, &[h.clone_for_test()], now, false);
+        // No lead running: no researcher, and staffing off adds no build agent for the ready work.
+        assert!(researchers(&mut state, &h, 0).is_none());
+
+        // 0 -> 1 idle.
+        h.pools[0].agents.push(lead());
+        let first = researchers(&mut state, &h, 0).unwrap();
+        assert!(first.hire && first.researcher && !first.reviewer && !first.work);
+        assert_eq!(
+            (first.name.as_str(), first.backend.as_str()),
+            ("researcher1", "codex")
+        );
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher1", "codex"),
+        );
+        assert!(researchers(&mut state, &h, COOLDOWN).is_none());
+
+        // 1 busy -> 2 hired, and no third while the second is starting.
+        h.pools[0].agents[1].state = "busy".into();
+        h.pools[0].agents[1].active = Some("question".into());
+        let second = researchers(&mut state, &h, COOLDOWN).unwrap();
+        assert!(second.hire && second.researcher);
+        assert_eq!(second.name, "researcher2");
+        let mut starting = researcher("researcher2", "codex");
+        starting.state = "starting".into();
+        hired(&mut state, &mut h, &second, 42, starting);
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+
+        // Both idle -> back to 1 once the quiet period passes: the newest goes.
+        h.pools[0].agents[1] = researcher("researcher1", "codex");
+        h.pools[0].agents[2] = researcher("researcher2", "codex");
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN + IDLE - 1).is_none());
+        // A kept researcher stays, and the other idle one goes instead.
+        state.kept.insert("p:researcher2".into());
+        let other = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert_eq!((other.name.as_str(), other.hire), ("researcher1", false));
+        state.kept.clear();
+        let retire = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert!(!retire.hire && !retire.work && retire.researcher && !retire.reviewer);
+        assert_eq!(retire.name, "researcher2");
+        h.pools[0].agents.pop();
+        h.pools[0].reserved.remove("researcher2");
+        h.count -= 1;
+        assert!(researchers(&mut state, &h, 3 * COOLDOWN + IDLE).is_none());
+
+        // A full Mac hires none, nor one whose CPU is too busy.
+        h.pools[0].agents[1].state = "busy".into();
+        let room = (h.count, h.idle);
+        h.count = h.capacity;
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        (h.count, h.idle) = (room.0, HIRE_IDLE_CPU);
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        h.idle = room.1;
+        assert_eq!(
+            researchers(&mut state, &h, 4 * COOLDOWN).unwrap().name,
+            "researcher2"
+        );
+    }
+
+    #[test]
+    fn staffing_off_still_ticks_in_a_researcher_and_stop_holds_it() {
+        struct Leading(Fake);
+        impl World for Leading {
+            fn paused(&self) -> bool {
+                self.0.paused()
+            }
+            fn snapshot(&self, s: &State) -> Result<Vec<Host>> {
+                assert!(!s.enabled);
+                let mut h = host();
+                h.pools[0].agents.push(lead());
+                Ok(vec![h])
+            }
+            fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.0.apply(c)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let w = Leading(Fake {
+            paused: std::cell::Cell::new(true),
+            fail: false,
+            calls: Default::default(),
+        });
+        r.tick(&w, 100).unwrap();
+        assert!(w.0.calls.borrow().is_empty());
+        w.0.paused.set(false);
+        r.tick(&w, 100).unwrap();
+        let calls = w.0.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].hire && calls[0].researcher);
+        assert_eq!(calls[0].name, "researcher1");
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.note, "Added researcher1 (codex)");
+    }
+
+    #[test]
+    fn researchers_never_take_build_work_or_retire_as_build_agents() {
+        let mut state = State {
+            enabled: true,
+            ..State::default()
+        };
+        let mut h = host();
+        h.pools[0].agents.push(lead());
+        let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher1", "codex"),
+        );
+        // Three ready tasks and an idle researcher Yoke added: a build agent is added for them.
+        let build = pick(&mut state, &[h.clone_for_test()], COOLDOWN).unwrap();
+        assert!(build.hire && !build.work && !build.researcher && !build.reviewer);
+        assert_eq!(build.name, "Atlas");
+        // No ready work and a long idle spell: the lone researcher stays.
+        h.pools[0].ready = 0;
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN).is_none());
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN + IDLE).is_none());
+    }
+
+    #[test]
+    fn a_warm_researcher_starts_in_the_researcher_role_without_a_task_ticket() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let mut h = host();
+        h.name = "box".into();
+        h.pools[0].project = p.clone();
+        let c = Change {
+            researcher: true,
+            ..hire_change(&h.pools[0], &h, "researcher1".into(), false, 1000)
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        // Staffing is off: the researcher pool runs anyway.
+        assert!(r.apply(&live, &mut State::default(), c.clone()).unwrap());
+        let calls = rig.calls();
+        assert!(calls.iter().any(|args| args.iter().any(|arg| arg == "hire")
+            && args.windows(2).any(|args| args == ["--role", "researcher"])));
+        assert!(!calls
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+        let saved = r.state().unwrap();
+        assert!(saved.managed[0].change.researcher && !saved.enabled);
+        let role = rig.dir.path().join(".kitchen/roles/researcher.md");
+        let text = std::fs::read_to_string(&role).unwrap();
+        assert!(text.starts_with(
+            "+++\ndescription = \"Answers the research questions a project's lead hands it.\"\n+++\nYou are a researcher in this project."
+        ), "{text}");
+        assert!(
+            text.contains("Never claim tasks from the tracker, take reply checks or code reviews"),
+            "{text}"
+        );
+        // A researcher role someone wrote on that Mac stays as they wrote it.
+        std::fs::write(&role, "Mine.\n").unwrap();
+        let again = Change {
+            name: "researcher2".into(),
+            at: 2000,
+            ..c
+        };
+        assert!(r.apply(&live, &mut State::default(), again).unwrap());
+        assert_eq!(std::fs::read_to_string(&role).unwrap(), "Mine.\n");
     }
 
     #[test]
@@ -2593,6 +2951,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: Some(since),
             at: IDLE,
         };
@@ -2797,6 +3156,7 @@ mod tests {
                 hire: true,
                 work: false,
                 reviewer: false,
+                researcher: false,
                 owner_since: None,
                 at: 0,
             },
