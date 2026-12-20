@@ -49,6 +49,22 @@ try {
   await lead.locator('.share-url').waitFor();
   assert.match(await lead.locator('.share-url').inputValue(), /mock-link-lead-/);
   await dialog.locator('.share-roles').screenshot({ path: `${out}/2-lead-link.png` });
+  // Open, the card keeps its link, copy and Revoke inside it, at the narrowest window too.
+  for (const width of [1280, 760]) {
+    await page.setViewportSize({ width, height: 900 });
+    const open = await lead.evaluate((c) => {
+      const box = c.getBoundingClientRect();
+      const inside = [...c.querySelectorAll('.share-url, .share-copy, button')].every((e) => {
+        const r = e.getBoundingClientRect();
+        return r.left >= box.left - 0.5 && r.right <= box.right + 0.5;
+      });
+      return { inside, over: c.scrollWidth - c.clientWidth, url: c.querySelector('.share-url').getBoundingClientRect().width };
+    });
+    assert.ok(open.inside && open.over === 0, `the open card holds its controls at ${width}: ${JSON.stringify(open)}`);
+    assert.ok(open.url >= 200, `the link box stays readable at ${width}: ${JSON.stringify(open)}`);
+    await dialog.locator('.share-roles').screenshot({ path: `${out}/2-lead-link-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await lead.getByRole('button', { name: 'Close Team lead link details' }).click();
 
   const pick = dialog.locator('select.room-role');

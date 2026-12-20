@@ -28,7 +28,7 @@ export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-export const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
 export interface Member {
   id: string;
