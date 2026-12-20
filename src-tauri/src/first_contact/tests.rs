@@ -657,3 +657,33 @@ fn undo_goes_newest_first_so_the_key_there_can_still_be_removed() {
     undo(&f, "Mini.local", "trust").unwrap();
     assert_eq!(f.hosts(), "");
 }
+
+#[test]
+fn undo_says_nothing_to_undo_unless_a_step_stands() {
+    let f = Fake::new(ReachStep::HostKey);
+    for what in ["trust", "authorize"] {
+        let e = undo(&f, "Mini.local", what).unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == "Nothing to undo for that Mac."),
+            "{e:?}"
+        );
+    }
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    let e = undo(&f, "Mini.local", "authorize").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m == "Nothing to undo for that Mac."),
+        "{e:?}"
+    );
+    f.step.set(ReachStep::Login);
+    assert_eq!(
+        look(&f, "Mini.local").unwrap().undo,
+        vec!["trust"],
+        "trust alone still offers Forget"
+    );
+    authorize(&f, "Mini.local", "hunter2").unwrap();
+    let e = undo(&f, "Mini.local", "trust").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.starts_with("Remove this Mac's key there first")),
+        "{e:?}"
+    );
+}
