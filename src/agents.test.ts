@@ -146,33 +146,6 @@ describe("auto-retire sweep", () => {
     expect(app.render).toHaveBeenCalledTimes(2);
   });
 
-  it("drains a retire countdown's ring on each clock tick, with no redraw", async () => {
-    const { autoRetire } = await import("./agents");
-    const { countdownRing } = await import("./components/agentsPanel");
-    const { tickClocks } = await import("./components/chatView");
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    try {
-      const at = 1_000_000 + autoRetire.delayMs / 2;
-      const n = document.createElement("span");
-      Object.assign(n.dataset, { retiresAt: String(at), show: "ring" });
-      const count = document.createElement("span");
-      count.append(countdownRing(0.5), n);
-      document.body.append(count);
-      const arc = () => count.querySelector(".ring .arc")?.getAttribute("stroke-dasharray");
-      const half = arc();
-      app.render.mockClear();
-      now.mockReturnValue(1_000_000 + autoRetire.delayMs / 4);
-      tickClocks();
-      expect(arc()).not.toBe(half);
-      expect(arc()).toBe(countdownRing(0.25).querySelector(".arc")!.getAttribute("stroke-dasharray"));
-      expect(count.querySelectorAll(".ring")).toHaveLength(1);
-      expect(app.render).not.toHaveBeenCalled();
-      count.remove();
-    } finally {
-      now.mockRestore();
-    }
-  });
-
   it("never sweeps from a guest's window", async () => {
     const { sweepIdle } = await import("./agents");
     app.state.role = "guest";

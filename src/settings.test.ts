@@ -506,8 +506,8 @@ describe("Settings backlog sweep", () => {
       expect(box().disabled).toBe(true);
       await flush();
       expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Idle agents");
-      // Keep lives in the agent's ⋯ menu; hovering shows only the countdown and Retire now.
-      expect(box().closest("section")?.textContent).toContain("Open its ⋯ menu and choose Keep to pin it.");
+      // The time left and Keep live in the agent's ⋯ menu; hovering the row shows no countdown.
+      expect(box().closest("section")?.textContent).toContain("Its ⋯ menu says how long is left. Choose Keep there to pin it.");
       expect(box().closest("section")?.textContent).not.toContain("Hover an agent");
       expect(box().checked).toBe(false);
       box().click();

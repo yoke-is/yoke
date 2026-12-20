@@ -1055,26 +1055,6 @@ export const SCENES = {
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
     },
   },
-  'retire-now': {
-    alt: 'An idle agent’s row, saying when it retires, with Retire now',
-    query: 'calm',
-    steps: [
-      { text: 'Point at an idle agent to see how long until it retires.', at: 'aside.panel .agent:hover .retire-line' },
-      { text: 'Press Retire now to let it go at once.', at: 'aside.panel .agent:hover .retire-line .link' },
-    ],
-    run: async ({ page }) => {
-      const idle = page.locator('aside.panel ul.agents > .agent:has(.retire-line)').first();
-      await idle.waitFor();
-      // The window is rebuilt just after it loads and again on the first 5 s availability read.
-      // A rebuild under a still pointer can leave no row hovered for a few frames, and the
-      // picture is then measured without the retire line. Hover once the panel has stayed put
-      // for longer than that read.
-      await settled(page, 'aside.panel', 6000);
-      await idle.hover();
-      await idle.locator('.retire-line .link').waitFor();
-      return { selector: 'aside.panel .agent:hover', pad: 60 };
-    },
-  },
   'claude-pointer': {
     alt: 'Add agents, offering to write a CLAUDE.md that points at AGENTS.md',
     steps: [

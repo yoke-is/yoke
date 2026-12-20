@@ -91,10 +91,10 @@ export function retireCount(ms: number): { n: string; unit: "h" | "min" | "sec" 
   return { n: String(Math.max(1, Math.ceil(ms / 1000))), unit: "sec" };
 }
 
-/** What the hover line or the number in the ring (`ring`) says with `ms` left. */
-export function retireText(ms: number, ring: boolean): string {
+/** What an agent's ⋯ menu says with `ms` left. */
+export function retireText(ms: number): string {
   const c = retireCount(ms);
-  return ring ? c.n : `${c.n} ${c.unit} until retired`;
+  return `${c.n} ${c.unit} until retired`;
 }
 
 /** "1h 20m" · "9m" · "36s" in the last minute (rounded up, so it never says 0 early). */

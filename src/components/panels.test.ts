@@ -641,51 +641,44 @@ describe("agents panel", () => {
     list.push({ name: "improver", role: "eng", state: "idle", active: null });
     const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
     autoRetire.idleSince.set("p:improver", { ...since });
-    expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
+    // With its ⋯ menu open, the only place the countdown shows.
+    await menuOf("improver");
+    autoRetire.idleSince.set("p:improver", { ...since });
+    expect(row(agentsPanel(p as never), "improver").querySelector(".agent-menu [data-retires-at]")!.textContent).toBe("5 min until retired");
     autoRetire.idleSince.set("p:improver", { ...since });
     const improving = agentsPanel({ ...p, improving: true } as never);
-    expect(row(improving, "improver").querySelector(".ring, .retire-line, [data-retires-at]")).toBeNull();
+    expect(row(improving, "improver").querySelector(".agent-menu")).not.toBeNull();
+    expect(row(improving, "improver").querySelector("[data-retires-at]")).toBeNull();
   });
 
-  it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
+  it("shows the time left in the ⋯ menu only, never on hover; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
-    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(row(el, "rev").querySelector("[data-retires-at]")).toBeNull();
     expect(autoRetire.idleSince.get("p:rev")!.seen).toBeLessThan(Date.now() - 3600_000);
     autoRetire.idleSince.get("p:rev")!.seen = Date.now();
     el = await panel();
-    const arc = row(el, "rev").querySelector(".mark .count .ring .arc")!.getAttribute("stroke-dasharray")!;
-    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
-    expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
-    expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // Hovered or focused, the row says in words how long is left and offers Retire now; the
-    // line is there only then (agents.css), and the time left also heads the ⋯ menu, above Keep.
-    expect(row(el, "rev").querySelector(".now")).toBeNull();
-    const line = row(el, "rev").querySelector(".retire-line")!;
-    expect(line.querySelector("[data-retires-at]")!.textContent).toBe("5 min until retired");
-    const now = [...line.querySelectorAll("button")].find((b) => b.textContent === "Retire now")!;
-    expect(now.getAttribute("aria-label")).toBe("Retire rev now");
-    click(now);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", expect.objectContaining({ cook: "rev" })));
+    // Hovering the row shows no countdown: no line under it, no ring or number over its mark.
+    expect(row(el, "rev").querySelector(".retire-line, .ring, .mark .count")).toBeNull();
+    expect([...row(el, "rev").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Retire now");
     await menuOf("rev");
     el = await panel();
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
+    expect(row(el, "rev").querySelectorAll("[data-retires-at]")).toHaveLength(1);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).not.toMatch(/padding-bottom/);
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
-    expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
-    const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
     const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
-    time.dataset.retiresAt = n.dataset.retiresAt = String(Date.now() + 35_200);
+    time.dataset.retiresAt = String(Date.now() + 35_200);
     tickClocks();
-    expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
+    expect(time.textContent).toBe("36 sec until retired");
     el.remove();
     // A held request's "held … ago" keeps counting the same way, in Share and the Inbox.
     const since = document.createElement("span");
@@ -695,14 +688,14 @@ describe("agents panel", () => {
     tickClocks();
     expect(since.textContent).toBe("held 7 min ago");
     since.remove();
-    expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
+    expect(row(el, "Concierge").querySelector("[data-retires-at], .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
     el = await panel();
-    expect(row(el, "app").querySelector(".ring")).toBeNull();
+    expect(row(el, "app").querySelector("[data-retires-at]")).toBeNull();
     await pick("rev", "Keep");
     el = await panel();
-    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(row(el, "rev").querySelector("[data-retires-at], .now")).toBeNull();
     expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
@@ -733,14 +726,6 @@ describe("agents panel", () => {
       autoRetire.kept.clear();
       vi.unstubAllGlobals();
     }
-  });
-
-  it("draws the ring gray, with no dot, shrinking as time runs out to an 8% floor, and gone at zero", async () => {
-    const { countdownRing } = await import("./agentsPanel");
-    const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
-    expect([len(1), len(0.5), len(0.1), len(0.08), len(0.01), len(0.0001)]).toEqual([64.4, 32.2, 6.44, 5.15, 5.15, 5.15]);
-    expect(countdownRing(0.5).querySelector(".dot")).toBeNull();
-    expect(countdownRing(0).querySelector("svg")).toBeNull();
   });
 
   it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {

@@ -279,8 +279,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const host = !guest && !sous;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
-  // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
-  // inside a ring that empties over the delay. A row that shows work now shows no countdown.
+  // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
+  // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
   const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now(), !!p.improving) : null;
   const at = left !== null ? String(Date.now() + left) : "";
@@ -291,8 +291,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
-  // Hovered or focused, the countdown in words, with Retire now beside it.
-  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only, and the Concierge has none.
   const more = host
@@ -301,7 +299,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         shown,
         [
           details ? detailsNote(details) : null,
-          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
@@ -314,17 +312,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         p,
       )
     : null;
-  const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
-    : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
   // and the task's pill beside them opens its card.
   const head = opened
-    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
+    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, mark), nameCell(p, a.name, shown, sous))
     : closedPill && !keepsName
-      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
-      : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
+      ? closedOnTask(caret(p.id, a.name, shown, false, mark), shown, r.role, stateWord(a))
+      : caret(p.id, a.name, shown, false, mark, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
@@ -335,7 +330,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     owner,
     autonomy,
     peek,
-    retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
@@ -372,37 +366,10 @@ export function ticketWords(line: string, bead: string): string {
   return rest || line;
 }
 
-const RING_R = 10.25;
-const RING_C = 2 * Math.PI * RING_R;
-
-/** Below this share the arc stops shrinking, so the last stretch stays visible until zero. */
-const RING_FLOOR = 0.08;
-
-/** A thin gray arc for the share of the delay left, from the top clockwise; none at zero. */
-export function countdownRing(share: number): HTMLElement {
-  const left = Math.min(1, Math.max(0, share));
-  const f = left && Math.max(left, RING_FLOOR);
-  const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  if (f) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 22 22");
-    const arc = document.createElementNS(svg.namespaceURI, "circle");
-    arc.setAttribute("class", "arc");
-    arc.setAttribute("cx", "11");
-    arc.setAttribute("cy", "11");
-    arc.setAttribute("r", String(RING_R));
-    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
-    arc.setAttribute("transform", "rotate(-90 11 11)");
-    svg.append(arc);
-    ring.append(svg);
-  }
-  return ring;
-}
-
-/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
-function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
-  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
+/** Retires an idle agent at once: the row's Retire. */
+function retireNow(p: Project, cook: string, shown: string): HTMLElement {
+  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", `Retire ${shown}`);
   return b;
 }
 
