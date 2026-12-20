@@ -936,14 +936,15 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
             let p = asks::prompt(&screen.lines)?
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
             let ask = asks::prompt_ask(&project.id, c, &p);
-            if let Err(e) = keep_prompt_screen(b.store(), &ask, &screen.lines) {
-                // Each read of a prompt still up tries again: say each new failure once.
-                static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-                if *last != e.to_string() {
-                    *last = e.to_string();
+            // Each read of a prompt still up tries again: say a failure once until a keep works.
+            static FAILING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            match keep_prompt_screen(b.store(), &ask, &screen.lines) {
+                Ok(()) => FAILING.store(false, std::sync::atomic::Ordering::Relaxed),
+                Err(e) if !FAILING.swap(true, std::sync::atomic::Ordering::Relaxed) => {
                     eprintln!("yoke: couldn't keep the screen of {c}'s prompt: {e}");
                 }
+                Err(_) => {}
             }
             Some(ask)
         })
@@ -971,17 +972,14 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let mut kept: Vec<(Option<String>, &str)> = old
+    let mut kept: Vec<(String, &str)> = old
         .lines()
         .filter_map(|l| {
             let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
-            Some((v["id"].as_str().map(str::to_string), l))
+            Some((v["id"].as_str()?.to_string(), l))
         })
         .collect();
-    if kept
-        .iter()
-        .any(|(id, _)| id.as_deref() == Some(ask.id.as_str()))
-    {
+    if kept.iter().any(|(id, _)| *id == ask.id) {
         return Ok(());
     }
     let line = serde_json::json!({
@@ -989,12 +987,12 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
         "lines": redact_screen(lines),
     })
     .to_string();
-    kept.push((None, &line));
+    kept.push((ask.id.clone(), &line));
     let newest = &kept[kept.len().saturating_sub(PROMPT_SCREENS_KEPT)..];
     let text: String = newest.iter().map(|(_, l)| format!("{l}\n")).collect();
     // Another Yoke on this Mac (a dev build) writes its own temp file, never this one.
     let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
-    {
+    let written = (|| {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new()
@@ -1004,29 +1002,46 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &path)
+    written
 }
 
 /// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
-/// terminal wrapped onto the next line included: words are found in the lines glued end to end,
-/// and a word across a line break is hidden on both lines.
+/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
+/// in its own line or in the lines glued end to end; a glued word across a line break is hidden
+/// on both lines. Gluing can also join two unrelated words at a break and hide both: hiding
+/// too much is the safe side.
 fn redact_screen(lines: &[String]) -> Vec<String> {
     let glued = lines.concat();
-    let hidden = crate::secrets::spans(&glued, false);
+    let across = crate::secrets::spans(&glued, false);
     let mut start = 0;
     lines
         .iter()
         .map(|l| {
             let end = start + l.len();
+            let mut hide: Vec<std::ops::Range<usize>> = crate::secrets::spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > start)
+                    .map(|s| s.start.max(start) - start..s.end.min(end) - start),
+            );
+            hide.sort_by_key(|r| r.start);
             let mut out = String::with_capacity(l.len());
-            let mut at = start;
-            for s in hidden.iter().filter(|s| s.start < end && s.end > start) {
-                out.push_str(&glued[at..s.start.max(at)]);
+            let mut at = 0;
+            for r in hide {
+                if r.end <= at {
+                    continue;
+                }
+                out.push_str(&l[at..r.start.max(at)]);
                 out.push_str(crate::secrets::MARKER);
-                at = s.end.min(end);
+                at = r.end;
             }
-            out.push_str(&glued[at..end]);
+            out.push_str(&l[at..]);
             start = end;
             out
         })
@@ -1579,6 +1594,13 @@ mod tests {
         assert_eq!(
             redact_screen(&screen),
             ["$ export [REDACTED SECRET]", "[REDACTED SECRET]", "  done"]
+        );
+        // A key that starts a line stays hidden though the line before ends in a word.
+        let key = format!("AKIA{}", "ABCDEFGH23456789");
+        let screen = lines(&["aws key", &format!("{key} is set")]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["aws key", "[REDACTED SECRET] is set"]
         );
     }
 
