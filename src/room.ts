@@ -7,7 +7,7 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -878,7 +878,7 @@ async function peek(id: string) {
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
-    if ((e as UiError)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;

@@ -62,6 +62,11 @@ export interface UiError {
   message: string;
 }
 
+/** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
+ *  reads when it is drawn, as at launch, treats that as not read yet, never as a failure: the app
+ *  draws again once the swarm is ready, and that draw reads again. */
+export const refusedWhilePreparing = (e: unknown) => (e as UiError | null)?.kind === "preparing";
+
 export interface NewProjectForm {
   name: string;
   folder: string;
