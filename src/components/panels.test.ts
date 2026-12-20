@@ -174,7 +174,15 @@ describe("agents panel", () => {
       const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: erica, ops: erica };
       for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
       expect(tree(await panel())).toEqual(["# Erica", "ops", "rev", "# DROdio", "Concierge", "  app"]);
+      // A channel holding only DROdio's agent lists no row for Erica.
+      call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      expect(tree(await panel())).toEqual(["app"]);
     } finally {
+      call.mockImplementation(async () => null);
       spy.mockRestore();
     }
   });

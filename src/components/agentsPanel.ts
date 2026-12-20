@@ -93,7 +93,9 @@ export function agentsPanel(p: Project): HTMLElement {
       // with their agents under it. The person's own come first: each of their Macs, this one first,
       // with its lead and that lead's agents nested under it.
       const viewer = signedInPerson()?.user_id ?? null;
-      const groups = withViewerFirst(ownerGroups(ordered, viewer, isGuestIn(p.id)), !!viewer || isGuestIn(p.id));
+      // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
+      const owned = ownerGroups(ordered, viewer, isGuestIn(p.id));
+      const groups = only ? owned : withViewerFirst(owned, !!viewer || isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
