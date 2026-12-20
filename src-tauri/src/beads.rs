@@ -233,7 +233,7 @@ fn transfer_tasks_with(
         (moved.catch_up)(project);
     }
     let who = format!("--assignee={from}");
-    let tasks: Vec<_> = if let Some(store) = &remote {
+    let mut tasks: Vec<_> = if let Some(store) = &remote {
         store.list()?
     } else {
         parse_list(&bd_read(
@@ -270,12 +270,19 @@ fn transfer_tasks_with(
             store.write(&task.id, Change::Edit(&give), &actor)?;
         }
     } else if let Some(server) = server {
-        let gave = tasks
-            .iter()
-            .try_for_each(|task| project_tasks::board::write(server.as_ref(), &task.id, &give));
+        // The copy can be behind the server, so each task goes over only while the server still
+        // has it open and with `from`: one someone else took meanwhile stays theirs.
+        let mut handed = Vec::new();
+        let gave = tasks.iter().try_for_each(|task| {
+            if project_tasks::board::hand_over(server.as_ref(), &task.id, from, to)? {
+                handed.push(task.id.clone());
+            }
+            Ok::<_, String>(())
+        });
         // Those given before a refusal stay given: the copy shows them either way.
         (moved.catch_up)(project);
         gave.map_err(BridgeError::Refused)?;
+        tasks.retain(|task| handed.contains(&task.id));
     } else {
         bd(b, project, &args)?;
     }
@@ -1187,7 +1194,8 @@ fn reaching<T>(b: &KitchenBridge, f: impl FnOnce(&Moved) -> T) -> T {
 
 /// Brings a moved project's bd copy up to date from its server now, waiting behind a pass already
 /// under way, rather than leaving the Board on the old copy until the loop's next pass
-/// (`bd_mirror::EVERY`). A pass that fails leaves the copy as it was, says why in the app log, and
+/// (`bd_mirror::EVERY`). The change that asked for it returns only after this pass, so its time
+/// includes the pass's. A pass that fails leaves the copy as it was, says why in the app log, and
 /// the loop tries again.
 fn catch_up(b: &KitchenBridge, project: &Project) {
     let dir = b.store().dir();
@@ -1302,22 +1310,36 @@ pub fn remember(
     now: u64,
 ) -> Result<()> {
     reaching(b, |moved| {
-        let server = memory_server(b, project, moved.servers)?;
-        remember_on(
-            b,
-            project,
-            server.as_deref(),
-            key,
-            text,
-            priority,
-            host,
-            now,
-        )?;
-        if server.is_some() {
-            (moved.catch_up)(project);
-        }
-        Ok(())
+        remember_with(b, project, key, text, priority, host, now, moved)
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remember_with(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    host: &str,
+    now: u64,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    remember_on(
+        b,
+        project,
+        server.as_deref(),
+        key,
+        text,
+        priority,
+        host,
+        now,
+    )?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1350,14 +1372,22 @@ fn remember_on(
 
 /// Delete memory `key` (`bd forget`) as `host`, returning it as it was so it can be restored.
 pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Result<SavedMemory> {
-    reaching(b, |moved| {
-        let server = memory_server(b, project, moved.servers)?;
-        let was = forget_on(b, project, server.as_deref(), key, host)?;
-        if server.is_some() {
-            (moved.catch_up)(project);
-        }
-        Ok(was)
-    })
+    reaching(b, |moved| forget_with(b, project, key, host, moved))
+}
+
+fn forget_with(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    host: &str,
+    moved: &Moved,
+) -> Result<SavedMemory> {
+    let server = memory_server(b, project, moved.servers)?;
+    let was = forget_on(b, project, server.as_deref(), key, host)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(was)
 }
 
 fn forget_on(
@@ -1383,14 +1413,22 @@ fn forget_on(
 /// Put back a memory `forget` deleted, with its text, priority and the human it came from.
 /// Refused when the key was saved again since, so an undo never overwrites newer words.
 pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str) -> Result<()> {
-    reaching(b, |moved| {
-        let server = memory_server(b, project, moved.servers)?;
-        restore_on(b, project, server.as_deref(), m, host)?;
-        if server.is_some() {
-            (moved.catch_up)(project);
-        }
-        Ok(())
-    })
+    reaching(b, |moved| restore_with(b, project, m, host, moved))
+}
+
+fn restore_with(
+    b: &KitchenBridge,
+    project: &Project,
+    m: &SavedMemory,
+    host: &str,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    restore_on(b, project, server.as_deref(), m, host)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
 }
 
 fn restore_on(
@@ -3536,11 +3574,18 @@ mod tests {
         assert_eq!(caught.get(), 2);
         hold_with(&rig.bridge, &p, &["p-1".into()], true, "Pat", &moved).unwrap();
         assert_eq!(caught.get(), 3);
+        remember_with(&rig.bridge, &p, "k", "Fridays", None, "Pat", 0, &moved).unwrap();
+        assert_eq!(caught.get(), 4);
+        let was = forget_with(&rig.bridge, &p, "k", "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 5);
+        restore_with(&rig.bridge, &p, &was, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 6);
         // A change the server didn't take changed nothing to catch up with.
         server.refuse("viewer");
         assert!(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved).is_err());
         assert!(set_priority_with(&rig.bridge, &p, "p-1", 1, &moved).is_err());
-        assert_eq!(caught.get(), 3);
+        assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
+        assert_eq!(caught.get(), 6);
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
     }
 
@@ -3570,12 +3615,19 @@ mod tests {
             "p-2",
             serde_json::json!({ "status": "open", "assignee": "eng" }),
         );
+        server.change("p-1", serde_json::json!({ "assignee": "eng" }));
+        // The copy still says p-4 is eng's; on the server qa took it since.
+        server.change(
+            "p-4",
+            serde_json::json!({ "status": "open", "assignee": "qa" }),
+        );
         std::fs::write(
             rig.dir.path().join("list.json"),
             r#"[
                 {"id":"p-1","issue_type":"task","status":"blocked","assignee":"eng"},
                 {"id":"p-2","issue_type":"task","status":"open","assignee":"eng"},
-                {"id":"p-3","issue_type":"task","status":"closed","assignee":"eng"}
+                {"id":"p-3","issue_type":"task","status":"closed","assignee":"eng"},
+                {"id":"p-4","issue_type":"task","status":"open","assignee":"eng"}
             ]"#,
         )
         .unwrap();
@@ -3591,6 +3643,7 @@ mod tests {
         assert_eq!(given, ["task-1 (bd id p-1)", "task-2 (bd id p-2)"]);
         assert_eq!(server.task("p-1")["assignee"], "eng-moved");
         assert_eq!(server.task("p-2")["assignee"], "eng-moved");
+        assert_eq!(server.task("p-4")["assignee"], "qa");
         // Once before the copy lists the tasks, once after they moved.
         assert_eq!(caught.get(), 2);
         assert_eq!(

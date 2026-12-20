@@ -399,6 +399,10 @@ impl Desk<'_> {
 
     /// The next step of `answer`; false when it waits for Resume.
     fn step(&self, project: &Project, answer: &mut Answer, again: bool) -> Result<bool> {
+        // A moved project's every step goes to its server, which Stop doesn't reach.
+        if (self.stopped)() && crate::bd_mirror::kept_here(project) {
+            return Ok(false);
+        }
         let (bead, held) = (answer.card.bead.clone(), answer.held.clone());
         let hold = |on: bool, by: &str| beads::hold(self.bridge, project, &held, on, by);
         if let Some(undo) = answer.undo.clone() {

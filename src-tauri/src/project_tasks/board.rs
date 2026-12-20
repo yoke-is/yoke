@@ -78,6 +78,17 @@ pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(),
     })
 }
 
+/// Gives task `id` to `to` only while the server still has it open and with `from`; says whether
+/// it did.
+pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<bool, String> {
+    let handed = std::cell::Cell::new(false);
+    change(server, id, |task| {
+        handed.set(task["assignee"] == from && task["status"] != "closed");
+        handed.get().then(|| json!({ "assignee": to }))
+    })?;
+    Ok(handed.get())
+}
+
 /// The project's memories as bd would print them (`bd memories --json`): key to text.
 pub fn memories(server: &dyn Server) -> Result<String, String> {
     let saved = server.ask("GET", "/memories", None).map_err(words)?;
