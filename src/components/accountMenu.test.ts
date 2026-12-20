@@ -135,13 +135,22 @@ describe("account menu", () => {
     expect(labels(draw())).toEqual(["Help"]);
   });
 
-  it("closes on Escape and on a press outside, not on a press inside", () => {
+  it("closes on Escape and once a click outside is done, not on a press inside", async () => {
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    draw().querySelector(".menu-version")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const inside = draw().querySelector(".menu-version")!;
+    inside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    inside.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await new Promise((done) => setTimeout(done));
     expect(draw().querySelector(".account-menu")).not.toBeNull();
     const outside = document.createElement("main");
     document.body.append(outside);
+    app.render.mockClear();
     outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    // Still open until the click lands: closing on the press redraws the page under it.
+    expect(document.querySelector(".account-menu")).not.toBeNull();
+    expect(app.render).not.toHaveBeenCalled();
+    outside.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await new Promise((done) => setTimeout(done));
     expect(draw().querySelector(".account-menu")).toBeNull();
     expect(escapeAccountMenu()).toBe(false);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
@@ -219,7 +228,7 @@ describe("account menu", () => {
     } finally { app.render.mockReset(); }
   });
 
-  it("signed out, Escape returns focus to the caret; a press outside leaves focus where it landed", () => {
+  it("signed out, Escape returns focus to the caret; a click outside leaves focus where it landed", async () => {
     app.render.mockImplementation(() => void draw());
     try {
       draw().querySelector<HTMLButtonElement>(".account-more")!.click();
@@ -230,6 +239,8 @@ describe("account menu", () => {
       const outside = document.createElement("main");
       document.body.append(outside);
       outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      outside.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((done) => setTimeout(done));
       expect(document.querySelector(".account-menu")).toBeNull();
       expect(document.activeElement?.closest(".account")).toBeNull();
     } finally { app.render.mockReset(); }

@@ -27,11 +27,22 @@ function setOpen(on: boolean, byPointer = false) {
   outside?.abort();
   outside = null;
   if (on) {
-    // A press anywhere outside the menu and its row closes it.
+    // A press anywhere outside the menu and its row closes it, once its click is done: closing
+    // sooner draws the page again and the click misses the control it landed on.
     outside = new AbortController();
+    const listen = { capture: true, signal: outside.signal };
+    let pressedOutside = false;
     document.addEventListener("pointerdown", (e) => {
-      if (!(e.target instanceof Element && e.target.closest(".account"))) setOpen(false, true);
-    }, { capture: true, signal: outside.signal });
+      pressedOutside = !(e.target instanceof Element && e.target.closest(".account"));
+    }, listen);
+    document.addEventListener("pointercancel", () => (pressedOutside = false), listen);
+    document.addEventListener("click", () => {
+      if (!pressedOutside) return;
+      pressedOutside = false;
+      setTimeout(() => {
+        if (open) setOpen(false, true);
+      });
+    }, listen);
   }
   render();
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
