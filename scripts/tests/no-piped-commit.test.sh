@@ -78,5 +78,11 @@ expect block "npm test | tail -3 &&
   git commit -qm x"
 expect allow "git commit -m \"it's # not a comment | x\" && git push"
 
+expect allow "git commit -m \"one \\
+two | x\" && git push"
+expect allow "git commit -m \"say \\\"a | b\\\"\" && git push"
+expect block "echo a;# don't
+npm test | tail -3 && git commit -m \"can't\""
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"

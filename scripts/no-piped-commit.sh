@@ -3,8 +3,8 @@
 # onto a pipeline (`cargo clippy | tail -3 && git commit`). A pipeline's status is its last
 # command's, so tail or grep succeeds and the commit goes in after the check failed. Allowed when
 # the command sets pipefail or reads PIPESTATUS. Best-effort text matching, not a sandbox: quoted
-# text and heredoc bodies are dropped first, so a | in a commit message is no pipe, and an
-# escaped quote can confuse it.
+# text, comments and heredoc bodies are dropped first, so a | in a commit message is no pipe. An
+# escaped quote outside quotes (\') or a $'...' string can still confuse it.
 set -uo pipefail
 for tool in jq perl; do
   command -v $tool >/dev/null || { echo "no-piped-commit: $tool not found, so commits are not checked" >&2; exit 0; }
@@ -17,7 +17,7 @@ cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
 text=$(awk '
   end != "" { t = $0; sub(/^\t+/, "", t); if (t == end) end = ""; next }
   { print; if (match($0, /(^|[^<])<<-?[ \t]*["\047]?[A-Za-z_][A-Za-z0-9_]*/)) { end = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[ \t]*["\047]?/, "", end) } }
-' <<<"$cmd" | perl -0pe "s/'[^']*'|\"(?:[^\"\\\\]|\\\\.)*\"|(?:^|(?<=\s))#[^\n]*//gm; s/\\\\\n//g")
+' <<<"$cmd" | perl -0pe "s/'[^']*'|\"(?:[^\"\\\\]|\\\\[\s\S])*\"|(?:^|(?<=[\s;&|(]))#[^\n]*//gm; s/\\\\\n//g")
 status_kept='set[[:space:]]+-[a-z]*o[[:space:]]+pipefail|PIPESTATUS'
 [[ $text =~ $status_kept ]] && exit 0
 
