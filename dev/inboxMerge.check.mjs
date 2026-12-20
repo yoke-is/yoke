@@ -31,7 +31,6 @@ try {
     assert.equal(await page.locator("section[aria-label='Tasks that need you'] .inbox-item", { hasText: 'Land the voice composer' }).count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing overflows');
 
-
     await asks.first().getByRole('button', { name: /^Review/ }).click();
     const card = page.locator('.inbox-card');
     await card.getByRole('button', { name: 'Approve merge #49' }).waitFor();
