@@ -29,5 +29,9 @@ try {
   const withEpics = heads.filter((h) => /epic/.test(h.count));
   assert(withEpics.length > 0, 'The mock board has a lane holding an epic');
   for (const h of withEpics) assert.match(h.count, /^\d+ epics?, \d+ tasks?$/, `${h.name} counts its epics first`);
+  for (const h of heads.filter((x) => !withEpics.includes(x))) assert.match(h.count, /^\d+$/, `${h.name}, with no epic, keeps a bare count`);
+  // The Epics strip's heading shares the rule, when the board shows the strip.
+  const strip = await page.locator('.board-view .epics > h3 span').evaluateAll((ss) => ss.map((s) => Number(getComputedStyle(s).fontWeight)));
+  for (const w of strip) assert.equal(w, 400, 'The Epics strip count is plain');
   console.log({ screenshots: out, heads });
 } finally { await browser.close(); }
