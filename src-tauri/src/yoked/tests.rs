@@ -2457,6 +2457,48 @@ fn a_project_unfollowed_in_its_wait_is_attached_at_once_when_followed_again() {
 }
 
 #[test]
+fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (_n, mut c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(300),
+        "`a` waits",
+    );
+    // Both changes can reach the connection as one: it never sees `a` unfollowed.
+    let asked = Instant::now();
+    let r = c.ask("f2", "node.follow", json!({"projects": []}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("f3", "node.follow", json!({ "projects": [a] }));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "followed again, `a` was attached after {took:?}: the wait it had when unfollowed went with it"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
 fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
     let home = tempfile::tempdir().unwrap();
     let a = "a".repeat(32);

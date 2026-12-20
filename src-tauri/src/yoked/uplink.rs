@@ -10,7 +10,7 @@ use super::pairing::{connecting, Paired};
 use super::Shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,6 +28,10 @@ const CLOSE_REVOKED: u16 = 4003;
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Follow {
     pub projects: BTreeMap<String, u64>,
+    /// Projects unfollowed since the connection last took in a change, so it forgets their waits
+    /// even when a later change follows them again first.
+    #[serde(skip)]
+    pub dropped: BTreeSet<String>,
 }
 
 impl Follow {
@@ -52,11 +56,18 @@ impl Follow {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
+        let mut dropped = self.dropped.clone();
+        dropped.extend(
+            (self.projects.keys())
+                .filter(|p| !projects.contains(p))
+                .cloned(),
+        );
         let next = Follow {
             projects: projects
                 .iter()
                 .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
                 .collect(),
+            dropped,
         };
         next.save(dir)
             .map_err(|e| format!("couldn't save what the node follows: {e}"))?;
@@ -169,12 +180,6 @@ impl Unread {
     fn forget(&mut self, project: &str) {
         self.backoff.remove(project);
         self.until.remove(project);
-    }
-
-    /// Forget the waits of every project `followed` no longer names.
-    fn keep_only(&mut self, followed: &BTreeMap<String, u64>) {
-        self.backoff.retain(|p, _| followed.contains_key(p));
-        self.until.retain(|p, _| followed.contains_key(p));
     }
 
     /// Whether a wait ended since last asked.
@@ -409,7 +414,9 @@ fn follow_loop(
         let changed = {
             let mut s = shared.lock();
             std::mem::take(&mut s.refollow).then(|| {
-                unread.keep_only(&s.follow.projects);
+                for project in std::mem::take(&mut s.follow.dropped) {
+                    unread.forget(&project);
+                }
                 let add: Vec<(String, u64)> = s
                     .follow
                     .projects
