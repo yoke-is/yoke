@@ -5612,7 +5612,8 @@ fn memory_events(
         let mut read = Some(read);
         let kept = hold(&mut || {
             let screens = read.take().unwrap_or_default();
-            // An untick during the read already deleted the log; it isn't written again.
+            // An untick during the read (seconds) already deleted the log: don't write it back.
+            // Best effort: one landing between this check and the write still loses that race.
             if !allowed() {
                 return Ok(());
             }
