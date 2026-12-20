@@ -441,6 +441,26 @@ const SWITCH_AT_KEY = "yoke-mock-switch-at";
 /** Settings → Usage limits: whether the watcher moves agents paused on a limit (off unless set). */
 const MOVE_PAUSED_KEY = "yoke-mock-move-paused";
 const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
+/** Settings → Integrations: the Builder Index username, and whether a (made-up) key is saved. */
+const BUILDER_INDEX_USER_KEY = "yoke-mock-builder-index-user";
+const BUILDER_INDEX_HAS_KEY = "yoke-mock-builder-index-has-key";
+const BUILDER_INDEX_CONSENT_KEY = "yoke-mock-builder-index-consent";
+const builderIndexView = () => {
+  const on = localStorage.getItem(BUILDER_INDEX_KEY) === "true";
+  const username = localStorage.getItem(BUILDER_INDEX_USER_KEY);
+  const hasKey = localStorage.getItem(BUILDER_INDEX_HAS_KEY) === "true";
+  const consented = localStorage.getItem(BUILDER_INDEX_CONSENT_KEY) === "true";
+  const waiting = !on ? null
+    : !consented ? "Turn the switch off and on again to start reporting."
+    : !username ? "Add your Builder Index username to start reporting."
+    : !hasKey ? "Add your Builder Index API key to start reporting."
+    : null;
+  return { builder_index: on, builder_index_username: username, builder_index_has_key: hasKey, builder_index_waiting: waiting };
+};
+const builderIndexConsent = () => {
+  if (localStorage.getItem(BUILDER_INDEX_KEY) === "true" && localStorage.getItem(BUILDER_INDEX_USER_KEY) && localStorage.getItem(BUILDER_INDEX_HAS_KEY) === "true")
+    localStorage.setItem(BUILDER_INDEX_CONSENT_KEY, "true");
+};
 /** Agents kept paused on a limit from their ⋯ menu, as `[project, cook]` pairs. */
 const KEPT_PAUSED_KEY = "yoke-mock-kept-paused";
 const keptPaused = (): { project: string; cook: string }[] => {
@@ -2741,7 +2761,21 @@ mockIPC(async (cmd, args) => {
       return localStorage.getItem(BUILDER_INDEX_KEY) === "true";
     case "set_builder_index":
       localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
+      if (a.on) builderIndexConsent();
+      else localStorage.removeItem(BUILDER_INDEX_CONSENT_KEY);
       return a.on;
+    case "set_builder_index_account": {
+      const username = String(a.username ?? "").trim();
+      if (!username) throw { kind: "invalid", message: "Enter your Builder Index username." };
+      if (localStorage.getItem(BUILDER_INDEX_USER_KEY) !== username) localStorage.removeItem(BUILDER_INDEX_CONSENT_KEY);
+      localStorage.setItem(BUILDER_INDEX_USER_KEY, username);
+      if (String(a.key ?? "").trim()) localStorage.setItem(BUILDER_INDEX_HAS_KEY, "true");
+      builderIndexConsent();
+      return null;
+    }
+    case "forget_builder_index":
+      for (const k of [BUILDER_INDEX_KEY, BUILDER_INDEX_USER_KEY, BUILDER_INDEX_HAS_KEY, BUILDER_INDEX_CONSENT_KEY]) localStorage.removeItem(k);
+      return null;
     case "set_agent_sessions":
       localStorage.setItem(AGENT_SESSIONS_KEY, a.on ? "on" : "off");
       return a.on;
@@ -3027,7 +3061,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", builder_index: localStorage.getItem(BUILDER_INDEX_KEY) === "true", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

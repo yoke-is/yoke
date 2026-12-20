@@ -10,7 +10,7 @@ import { forgetList } from "./beadLists";
 import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
-import type { KitchenStatus, Project, UiError } from "./logic";
+import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelTurns } from "./components/channelsPanel";
@@ -104,7 +104,7 @@ export async function takeJoinLink() {
         detail: "It isn't letting you in right now. This invite asks to join it again.",
         yes: "Rejoin",
         from: null,
-        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+        act: () => void joinRoom(link, () => {}, (error) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't join the project." }))),
       });
       return;
     }
@@ -231,7 +231,7 @@ export async function openBrowserRoom(id: string, start?: () => void) {
     select(id);
     start?.();
   } catch (error) {
-    if (opening === browserOpen) toast((error as UiError).message);
+    if (opening === browserOpen) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
@@ -704,7 +704,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     }
     return "left";
   } catch (e) {
-    toast((e as UiError).message);
+    toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
     return "failed";
   } finally {
     leavePending = false;
@@ -798,7 +798,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
       ),
     );
   });
