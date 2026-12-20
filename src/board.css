@@ -271,6 +271,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 /* On the toast's own black, a button takes amber to be seen. */
 .board-toast button, .board-prompt button:not([type="button"]) { background: var(--amber); color: var(--ink); }
+.board-prompt[role="alertdialog"] button[type="submit"] { background: var(--danger); color: var(--white); }
 .board-prompt {
   position: absolute; left: 50%; top: 30%; transform: translateX(-50%); z-index: 5; width: min(360px, 90%);
   display: flex; flex-wrap: wrap; gap: 8px; background: #fff; padding: 14px; border-radius: 10px;

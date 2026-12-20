@@ -41,6 +41,7 @@
 .settings input, .settings select { padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
 .settings button { background: var(--ink); color: var(--white); border: 1px solid var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 .settings button:disabled { opacity: 0.55; }
+.settings button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; }
 .settings button.primary { background: var(--amber); color: var(--ink); border-color: var(--amber); }
 .settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
 .settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
@@ -91,8 +92,8 @@
 .settings .instruction-updates li p { margin: 0 0 6px; }
 .settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates .muted { color: var(--ink-2); }
-.settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
-.settings .autonomy p.help button.link { border: 0; padding: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; }
+.settings .instruction-updates button.link { text-align: left; overflow-wrap: anywhere; }
+.settings .autonomy p.help button.link { font: inherit; }
 .settings .moment-noise { overflow-x: auto; }
 .settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }

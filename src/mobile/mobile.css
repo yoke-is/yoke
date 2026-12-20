@@ -50,4 +50,5 @@ html.scanning, html.scanning body { background: transparent; }
 .stop-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 10px 12px; border-radius: 6px; background: var(--side); }
 .stop-bar p { margin: 0; flex-basis: 100%; font-size: 15px; }
 .stop-bar.danger p { color: var(--danger); }
+.stop-bar .stop-button { background: var(--danger); }
 .stop-cancel { min-height: 36px; padding: 0 14px; font-weight: 600; font-size: 15px; }

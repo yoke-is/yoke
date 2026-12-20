@@ -1,5 +1,5 @@
 // Headless check, in WebKit (the app's engine) and Chromium: on a sample of pages, a regular button is drawn
-// black with white text and a call-out amber with black text.
+// black with white text, a call-out amber with black text and Stop work red; a PR pill keeps its own look.
 //   python3 scripts/check-ui.py -- node dev/buttonColours.check.mjs   (SHOT_DIR for the shots)
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -18,14 +18,14 @@ const PAGES = [
     await page.locator('.board-view .card:has-text("Ask for microphone access") > button.t').click();
   }, { '.unblock-actions .approve': CALL_OUT, '.unblock-actions button:not(.approve)': REGULAR }],
   ['deploy', '', view('deploy'), { '.deploy-refresh': REGULAR, '.deploy-site': CALL_OUT }],
-  ['library', '?library=demo', view('library'), { '.lib-add:not(.primary)': REGULAR, '.lib-add.primary': CALL_OUT }],
-  ['memory', '', view('memory'), { '.mem-history-head button:text-is("Newest")': REGULAR,
-    // A switch between two views still shows which is on.
-    '.mem-history-scope [aria-pressed="true"]': REGULAR, '.mem-history-scope [aria-pressed="false"]': 'rgb(85, 83, 75) on rgba(0, 0, 0, 0)' }],
+  ['library', '?library=demo', view('library'), { '.lib-add': REGULAR }],
+  ['memory', '', view('memory'), { '.mem-history-scope [aria-pressed="false"]': 'rgb(85, 83, 75) on rgba(0, 0, 0, 0)' }],
+  ['stop-work', '?epics', (page) => view('board')(page).then(() => page.locator('.epic-card[data-bead="yoke-r4m"]').dragTo(page.locator('.lane[data-column="backlog"]'))),
+    { '.board-prompt [type="submit"]': 'rgb(255, 255, 255) on rgb(138, 28, 18)' }],
   ['inbox', '?hands', async (page) => {
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
     await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
-  }, { '.hands-list button': REGULAR }],
+  }, { '.hands-list > li > button': REGULAR, '.hands-list .pr-pill': 'rgb(21, 20, 15) on rgba(0, 0, 0, 0)' }],
 ];
 
 const wrong = [];

@@ -22,7 +22,6 @@
 .library .lib-adders { display: flex; flex-wrap: wrap; gap: 6px; }
 .library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
 .library .lib-add:is(:hover, [aria-expanded="true"]) { background: var(--ink-2); }
-.library .lib-add.primary { background: var(--amber); color: var(--ink); }
 
 .library .lib-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
 .library .lib-panel-row { flex-direction: row; align-items: center; flex-wrap: wrap; }

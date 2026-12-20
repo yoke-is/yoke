@@ -65,7 +65,7 @@
 .demo-prompt-card .btn { padding: 2px 10px; }
 .demo-prompt-card .demo-yes { animation: demo-press 6s steps(1) infinite; }
 .demo-prompt-card .demo-pointer { animation: demo-prompt-pointer 6s infinite; }
-@keyframes demo-press { 0% { background: transparent; } 42% { background: var(--side-sel); } 62% { background: transparent; } }
+@keyframes demo-press { 0% { background: var(--ink); } 42% { background: var(--ink-2); } 62% { background: var(--ink); } }
 @keyframes demo-answered { 0%, 62% { opacity: 1; } 72%, 92% { opacity: 0.35; } 100% { opacity: 1; } }
 @keyframes demo-prompt-pointer {
   0% { transform: translate(260px, 160px); }

@@ -797,7 +797,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A regular button is black; amber (.primary) only calls one out, and red (.danger) deletes. Buttons with
    a rule of their own keep to the same three (dev/buttonColours.check.mjs). */
 .btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
-.btn:disabled { opacity: 0.55; }
+:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .registry-actions button):disabled { opacity: 0.55; }
 .btn.danger { background: var(--danger); }
 /* Ink on amber is about 11:1 contrast. */
 .btn.primary { background: var(--amber); color: var(--ink); }
@@ -1108,8 +1108,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
-/* Outlined, so the black button has an edge on the dark backdrop. */
-.viewer-close { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
+/* Outlined, so a black button has an edge on the dark backdrop. */
+.viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
 .viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
@@ -1420,9 +1420,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .merge-ask-title { display: block; margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
 .merge-ask-why { margin: 2px 0 0; overflow-wrap: anywhere; }
 .merge-ask-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; }
-.merge-review { background: var(--ink); color: var(--white); }
-.merge-source { background: var(--white); box-shadow: inset 0 0 0 1px #cfccc4; }
+.merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
 .merge-ask.unavailable { background: #fff8e6; border-color: #f0d48a; }
 .merge-ask.unavailable .icon { color: var(--warn-mark, #b05e00); }
 .merge-ask.handled { background: none; border-color: var(--rule); }
@@ -1485,7 +1483,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
 .hands-list .handled h3 { text-decoration: line-through; }
-.hands-list button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
+.hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 .inbox-card-part { margin: 12px 0; }
 .inbox-card-part p { margin: 2px 0 0; }

@@ -47,6 +47,7 @@
 .deploy-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .deploy-site, .deploy-take-down, .deploy-roll-back { background: var(--ink); color: var(--white); padding: 7px 12px; border-radius: 6px; }
 .deploy-site, .deploy-document { background: var(--amber); color: var(--ink); }
+.deploy-take-down { background: var(--danger); }
 .deploy-site:disabled, .deploy-take-down:disabled, .deploy-roll-back:disabled { opacity: 0.6; }
 .deploy-live, .deploy-skipped { overflow-wrap: anywhere; }
 .deploy-preview h4 { margin: 18px 0 6px; font-size: 13px; }
