@@ -18,6 +18,9 @@ try {
   const section = page.locator('section.fleet');
   await section.scrollIntoViewIfNeeded();
   assert.equal(await section.locator('.fleet-mac').count(), 0, 'nothing read before Read');
+  // Room shows only here: a second, uncapped estimate elsewhere in Settings would contradict it.
+  assert.deepEqual(await page.locator('h2', { hasText: /capacity/i }).allTextContents(), []);
+  assert.equal(await page.getByRole('button', { name: 'Estimate available room' }).count(), 0);
   await section.locator('button.fleet-read').click();
   await section.locator('.fleet-mac').nth(2).waitFor();
   const macs = await section.locator('.fleet-mac').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('h3, p, li')].map((x) => x.textContent)));
