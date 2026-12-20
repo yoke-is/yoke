@@ -16,6 +16,7 @@ pub mod attention;
 pub mod audit;
 pub mod auth;
 mod autoscale;
+pub mod bd_mirror;
 pub mod beads;
 mod blog_share;
 pub mod bots;
@@ -162,6 +163,8 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bd_mirror_now",
+    "bd_mirror_seen",
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
@@ -226,6 +229,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_default_folder",
     "worker_folders",
     "worker_setup",
     // The host's own project kitchens.
@@ -400,6 +404,9 @@ const HOST_ONLY: &[&str] = &[
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
+    // Whether this Mac's token use goes to the Builder Index is the host's choice.
+    "builder_index_status",
+    "set_builder_index",
     // Sending chat or Library content to Sparkle is the host's choice.
     "ai_status",
     "allow_memory_agents",
@@ -2512,6 +2519,26 @@ async fn worker_folders(
     })?
 }
 
+/// `~/Projects` on a worker Mac, made first when it is missing, for setup with no folder chosen.
+#[tauri::command]
+async fn worker_default_folder(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<worker::DefaultFolder> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: one bounded SSH command; the bridge's child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::default_folder(&bridge, stop, &host).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Yoke couldn't make a Projects folder on that Mac.".into(),
+    })?
+}
+
 /// The person's other Macs on this network that accept SSH, and on their tailnet, for the worker picker.
 #[tauri::command]
 async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
@@ -4076,6 +4103,8 @@ struct SettingsView {
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
+    /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
+    builder_index: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -4192,6 +4221,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
+            builder_index: c.builder_index,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -4456,6 +4486,26 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "AI Enabled turned off in Settings"
         });
         Ok(enabled)
+    })
+    .await
+}
+
+/// Whether the person turned on the Builder Index report in Settings → Integrations.
+#[tauri::command]
+async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
+    blocking(&b, |b| Ok(b.config().builder_index)).await
+}
+
+#[tauri::command]
+async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_builder_index(on)?;
+        applog::write(if on {
+            "Builder Index report turned on in Settings"
+        } else {
+            "Builder Index report turned off in Settings"
+        });
+        Ok(on)
     })
     .await
 }
@@ -7334,6 +7384,49 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
+/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
+/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
+/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+#[tauri::command]
+async fn bd_mirror_now(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<bd_mirror::Copy>> {
+    if !g.hosts(&id) {
+        return Ok(None);
+    }
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id).map_err(BridgeError::from)?;
+        if !bd_mirror::kept_here(&project) {
+            return Ok(None);
+        }
+        let dir = b.store().dir();
+        let path = b.local_search_path()?;
+        let running = || !s.is_stopped();
+        Ok(Some(bd_mirror::mirror_project(
+            dir,
+            &project,
+            path,
+            &bd_mirror::server_of(dir),
+            &running,
+            false,
+        )?))
+    })
+    .await
+}
+
+/// The host has seen that `ids` were put back to what the server says.
+#[tauri::command]
+async fn bd_mirror_seen(b: State<'_, Bridge>, id: String, ids: Vec<String>) -> R<bd_mirror::Copy> {
+    blocking(&b, move |b| {
+        Ok(bd_mirror::seen(b.store().dir(), &id, &ids)?)
+    })
+    .await
+}
+
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
@@ -8077,6 +8170,20 @@ pub fn run() {
             }
         })
     };
+    // Keeps the bd copy of each moved project current from its project server.
+    let bd_mirror_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(bd_mirror::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("bd copies: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -8245,6 +8352,8 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
+            bd_mirror_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -8419,6 +8528,7 @@ pub fn run() {
             worker_setup,
             nearby_macs,
             worker_folders,
+            worker_default_folder,
             team_offer,
             give_own_team,
             claude_pointer_offer,
@@ -8499,6 +8609,8 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            builder_index_status,
+            set_builder_index,
             voices_get,
             voices_set,
             set_guidelines,
@@ -8605,6 +8717,8 @@ pub fn run() {
             node_unpair,
             node_agent_stop,
             node_agents,
+            bd_mirror_now,
+            bd_mirror_seen,
             agent_models,
             agent_move_paused,
             agent_last_move,

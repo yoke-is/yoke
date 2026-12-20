@@ -262,8 +262,12 @@ pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String>
     ]
 }
 
-/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`.
+/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`. The crate's unit tests
+/// get a folder of their own instead, so none reads or writes the kitchen of the Mac running it.
 pub fn kitchen_root() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("yoke-test-kitchen-{}", std::process::id()));
+    }
     std::env::var_os("KITCHEN_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -558,6 +562,21 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).into(),
             String::from_utf8_lossy(&out.stderr).into(),
         )
+    }
+
+    #[test]
+    fn tests_never_reach_the_kitchen_of_the_mac_running_them() {
+        let root = kitchen_root();
+        assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
+        let name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        assert!(name.starts_with("yoke-test-kitchen-"), "{name}");
+        assert_ne!(root, home().join(".kitchen"));
+        if let Some(live) = std::env::var_os("KITCHEN_HOME").filter(|v| !v.is_empty()) {
+            assert_ne!(root, PathBuf::from(live));
+        }
     }
 
     #[test]
