@@ -120,7 +120,7 @@ server.serve_forever()
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
         vite.touch()
-        self.assertIn("missing or empty", self.refusal(self.repo))
+        self.assertIn("has no .package-lock.json, which every npm install writes", self.refusal(self.repo))
 
     def test_names_the_link_script_above_the_checkout_instead_of_npm_ci(self):
         script = self.repo / ".build-cache/bin/node-modules"
@@ -131,6 +131,30 @@ server.serve_forever()
         message = self.refusal(checkout)
         self.assertIn(f"run {script} {checkout} to link it", message)
         self.assertNotIn("run npm ci", message)
+
+    def link_script_above(self):
+        script = self.repo / ".build-cache/bin/node-modules"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        return script
+
+    def test_a_linked_empty_copy_names_the_link_script(self):
+        script = self.link_script_above()
+        checkout = self.repo / "wt.noindex/linked"
+        checkout.mkdir(parents=True)
+        (checkout / "node_modules").symlink_to(self.repo / "emptied", target_is_directory=True)
+        (self.repo / "emptied").mkdir()
+        message = self.refusal(checkout)
+        self.assertIn(f"run {script} {checkout} to link it", message)
+        self.assertNotIn("run npm ci", message)
+
+    def test_a_checkout_with_its_own_node_modules_folder_says_npm_ci_even_beside_the_script(self):
+        self.link_script_above()
+        checkout = self.repo / "wt.noindex/own"
+        (checkout / "node_modules").mkdir(parents=True)
+        message = self.refusal(checkout)
+        self.assertIn(f"run npm ci in {checkout} first.", message)
+        self.assertNotIn("node-modules", message.split("so Vite can't start;")[1])
 
     def test_a_linked_empty_copy_without_the_script_never_says_npm_ci(self):
         shared = self.repo / "shared"

@@ -108,12 +108,16 @@ def dependencies_ready(repo):
 
 def dependencies_fix(repo):
     """What to run. Where checkouts share one node_modules through a link, npm ci through that link
-    empties the copy for all of them, so name the script that links it instead."""
+    empties the copy for all of them, so name the script that links it instead. A node_modules
+    that is its own folder belongs to this checkout alone, and npm ci is right there."""
+    modules = repo / "node_modules"
+    if modules.is_dir() and not modules.is_symlink():
+        return f"run npm ci in {repo} first."
     for folder in (repo, *repo.parents):
         script = folder / ".build-cache/bin/node-modules"
         if script.is_file():
             return f"run {script} {repo} to link it (not npm ci, which empties a shared copy)."
-    if (repo / "node_modules").is_symlink():
+    if modules.is_symlink():
         return "it links to a copy other checkouts share: link it to a full copy again, not npm ci through the link."
     return f"run npm ci in {repo} first."
 
@@ -122,8 +126,10 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
     if server_command is None and not dependencies_ready(repo):
-        print(f"node_modules in {repo} is missing or empty, so Vite can't start; {dependencies_fix(repo)}",
-              file=sys.stderr)
+        modules = repo / "node_modules"
+        what = ("has no .package-lock.json, which every npm install writes"
+                if (modules / "vite/bin/vite.js").is_file() else "is missing or empty")
+        print(f"node_modules in {repo} {what}, so Vite can't start; {dependencies_fix(repo)}", file=sys.stderr)
         return 1
     if port is None:
         with socket.socket() as probe:
