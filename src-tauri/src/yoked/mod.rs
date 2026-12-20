@@ -305,11 +305,22 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
             to.name()
         ))?;
     }
+    // The prompt can stay open a long time: read again what it asked about before changing it.
     let mut s = shared.lock();
+    if s.stopped() {
+        return Err(server::STOPPED.into());
+    }
+    let now = match s.agents.get(id) {
+        Some(n) if n.life == Life::Running => n.autonomy,
+        _ => return Err(format!("{} isn't running.", a.name)),
+    };
+    if Some(to) > now && Some(to) <= a.autonomy {
+        return Err("Its level changed meanwhile. Send it again.".into());
+    }
     s.agents
         .set_autonomy(id, to)
         .map_err(|e| format!("couldn't save the agent: {e}"))?;
-    let from = a.autonomy.map(Autonomy::name);
+    let from = now.map(Autonomy::name);
     let _ = s.record(
         json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
         "project": a.project, "from": from, "to": to.name()}),

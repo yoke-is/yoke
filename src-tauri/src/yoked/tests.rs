@@ -2887,6 +2887,41 @@ fn raising_a_concierges_autonomy_asks_the_person_every_time_and_lowering_doesnt(
 }
 
 #[test]
+fn a_raise_confirmed_after_its_concierge_stopped_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
+               "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let agent = body(&r)["result"].as_str().unwrap().to_string();
+    // The Concierge stops while the person's prompt is still open, and they then confirm.
+    let (shared, gone) = (n.shared.clone(), agent.clone());
+    *n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        let _ = shared
+            .lock()
+            .agents
+            .set(&gone, super::agents::Life::Stopped, None, None);
+    }));
+    let r = c.ask(
+        "up",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "senior"}),
+    );
+    assert_eq!(body(&r)["error"], "concierge isn't running.", "{r:?}");
+    assert_eq!(n.confirm.asked(), 1);
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert_eq!(list["agents"][0]["autonomy"], "intern", "{list}");
+}
+
+#[test]
 fn agents_path_takes_only_the_marked_line_of_a_chatty_login_shell() {
     let d = tempfile::tempdir().unwrap();
     // A login shell whose profile prints a banner before and a note after, as nvm or a motd does.
