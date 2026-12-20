@@ -163,11 +163,11 @@ fn not_stopped(link: &dyn Link) -> Result<()> {
 
 const KINDS: [&str; 3] = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"];
 
-/// The key lines the Mac offers, under the name ssh checks them by, ed25519 first. A Mac the
-/// ssh config reaches through another machine is refused: keyscan would read that one's key.
 /// The ssh target, the name its key goes under, and each offered `(line, kind)`.
 type Offers = (Target, String, Vec<(String, String)>);
 
+/// The key lines the Mac offers, under the name ssh checks them by, ed25519 first. A Mac the
+/// ssh config reaches through another machine is refused: keyscan would read that one's key.
 fn offers(link: &dyn Link, reach: &WorkerReach) -> Result<Offers> {
     let target = link.target(&reach.address)?;
     if target.proxied {
