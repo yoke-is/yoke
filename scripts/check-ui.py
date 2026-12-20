@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import shutil
 import tempfile
 import threading
 
@@ -84,15 +85,24 @@ def browser_hint(path, env):
             "will fail; install it with: npx playwright-core install chromium")
 
 
-def tee(stream, log, out):
-    """Copy a check's output to the terminal and to its log file as it comes."""
+def follow(log, done, out):
+    """Show a check's log file on the terminal as it grows, until `done` is set and it's all shown.
+
+    The check writes to the file itself rather than to a pipe: Node writes to a pipe on macOS
+    asynchronously, so a check that logs and then calls process.exit() could lose its last lines."""
     text = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    for chunk in iter(lambda: stream.read1(65536), b""):
-        out.write(text.decode(chunk))
-        out.flush()
-        log.write(chunk)
-        log.flush()
-    stream.close()
+    offset = 0
+    while True:
+        finished = done.is_set()
+        chunk = os.pread(log.fileno(), 65536, offset)
+        offset += len(chunk)
+        with contextlib.suppress(OSError, ValueError):
+            out.write(text.decode(chunk, final=finished and not chunk))
+            out.flush()
+        if not chunk:
+            if finished:
+                return
+            time.sleep(0.05)
 
 
 @contextlib.contextmanager
@@ -129,27 +139,28 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         "node", str(repo / "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1",
         "--port", str(port), "--strictPort",
     ]
-    server = checker = None
-    # With log_dir, the run's whole output stays in NAME.log and the server's in NAME-vite.log, so a
-    # one-off failure can be read after it scrolled by or was interleaved with another run's.
-    log = open(Path(log_dir) / f"{name}-vite.log", "w+b") if log_dir else tempfile.TemporaryFile()
-    kept = open(Path(log_dir) / f"{name}.log", "wb") if log_dir else None
-    copies = []
+    server = checker = log = kept = shown = None
+    done = threading.Event()
     try:
+        # With log_dir, the run's whole output stays in NAME.log and the server's in NAME-vite.log, so
+        # a one-off failure can be read after it scrolled by or was interleaved with another run's.
+        log = open(Path(log_dir) / f"{name}-vite.log", "w+b") if log_dir else tempfile.TemporaryFile()
+        kept = open(Path(log_dir) / f"{name}.log", "w+b") if log_dir else None
         server = subprocess.Popen(argv, cwd=site or repo, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
         wait_ready(server, log, port, startup_timeout)
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
-        piped = subprocess.PIPE if kept else None
-        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **(env or {}), "YOKE_MOCK_URL": url},
-                                   stdin=subprocess.DEVNULL, stdout=piped, stderr=piped, start_new_session=True)
+        # Kept, stdout and stderr share one file in the order they were written, shown on stdout.
+        # A Python check writing to a file holds its output back unless it's told not to.
+        unbuffered = {"PYTHONUNBUFFERED": "1"} if kept else {}
+        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **unbuffered, **(env or {}), "YOKE_MOCK_URL": url},
+                                   stdin=subprocess.DEVNULL, stdout=kept, stderr=subprocess.STDOUT if kept else None,
+                                   start_new_session=True)
         if kept:
-            copies = [threading.Thread(target=tee, args=(stream, kept, out), daemon=True)
-                      for stream, out in ((checker.stdout, sys.stdout), (checker.stderr, sys.stderr))]
-            for copy in copies:
-                copy.start()
+            shown = threading.Thread(target=follow, args=(kept, done, sys.stdout), daemon=True)
+            shown.start()
         result = checker.wait(timeout=timeout)
         if result != 0:
             server_log(log)
@@ -164,9 +175,11 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
     finally:
         stop(checker)
         stop(server)
-        for copy in copies:
-            copy.join(timeout=3)
-        log.close()
+        done.set()
+        if shown:
+            shown.join(timeout=3)
+        if log:
+            log.close()
         if kept:
             kept.close()
             print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
@@ -221,6 +234,11 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
+    # Folders of earlier runs go after a week, so a Mac many agents share doesn't fill up with them.
+    for old in Path(tempfile.gettempdir()).glob("check-ui-logs-*"):
+        with contextlib.suppress(OSError):
+            if time.time() - old.stat().st_mtime > 7 * 86400:
+                shutil.rmtree(old)
     log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
     log_dir.mkdir(parents=True, exist_ok=True)
     hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
