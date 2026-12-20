@@ -403,7 +403,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       return { selector: '.share-roles', pad: 60 };
     },
@@ -709,7 +709,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();

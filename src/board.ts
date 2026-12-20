@@ -94,7 +94,6 @@ import {
   unblockPlan,
   APPROVED,
   citedMessages,
-  refusalWords,
 } from "./boardLogic";
 import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
@@ -102,7 +101,7 @@ import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
-import { isUnreachable, type Project, type UiError } from "./logic";
+import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
@@ -827,7 +826,7 @@ class Board {
       done = await this.call<Done | null>("accountable_set", { id: this.project.id, bead: b.id, name: arciName(to), expect: arciName(shown), ...ids, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${plainWords(this.call, e, { from: "Yoke", failed: "something went wrong." })}`);
     }
     this.accounting.delete(b.id);
     this.accountableGen++;
@@ -904,12 +903,14 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${refusalWords(asUiError(e))}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${plainWords(this.call, e)}`);
       return null;
     }
   }
 
-  /** Move a card to `to`: status, a comment saying so, and a ticket to the Concierge. */
+  /** Move a card to `to`: status, a comment saying so, and a ticket to the Concierge.
+   *  An action that writes to several beads after a question or an Undo starts from `fresh()`
+   *  instead, and checks each bead against it before writing. */
   async move(b: Bead, to: Column, reason = "") {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
@@ -1093,7 +1094,7 @@ class Board {
       .catch((e) => {
         if (this.opening !== opening) return;
         this.opening = null;
-        this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
+        this.toast(`Couldn't open the canvas: ${plainWords(this.call, e, { from: "Yoke", failed: "it didn't load." })}`);
       });
   }
 
@@ -1874,7 +1875,25 @@ class Board {
     if (!writes.length) return this.render();
     const title = this.beads?.find((b) => b.id === id)?.title || id;
     if (!(await this.writeRanks(writes))) return;
-    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.writeRanks(undoRankWrites(writes, before)));
+    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.undoRerank(writes, before));
+  }
+
+  /** Undo of a reorder: each epic still at the rank the move gave it goes back to the one it had. */
+  private async undoRerank(writes: RankWrite[], before: Map<string, number | null>) {
+    this.render();
+    // A later move changes ranks too: read once it is stored, and again if one was made meanwhile.
+    let seen: Promise<unknown>, byId: Map<string, Bead> | null;
+    do {
+      await (seen = this.rankQueue);
+      byId = await this.fresh();
+    } while (seen !== this.rankQueue);
+    if (!byId) return this.toast("Couldn't read the board, so the epics' order was left as it is.");
+    const back = writes.filter((w) => byId.get(w.id)?.rank === w.rank);
+    if (back.length && !(await this.writeRanks(undoRankWrites(back, before)))) return;
+    const left = writes.length - back.length;
+    if (!left) return;
+    const put = back.length ? `Put back the rank of ${back.length} ${back.length === 1 ? "epic" : "epics"}.` : "Put back no ranks.";
+    this.toast(`${put} ${left} changed since the move and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.`);
   }
 
   /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
@@ -2276,7 +2295,7 @@ class Board {
     this.pending.delete(id);
     if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${refusalWords(asUiError(failed))}`;
+      this.flash = `Couldn't change ${id}'s priority: ${plainWords(this.call, failed)}`;
       this.render();
     }
     this.reread();
@@ -2449,7 +2468,7 @@ class Board {
       this.toast(`Added ${this.label(id)} to Backlog.`);
       return true;
     } catch (e) {
-      this.toast(`Couldn't add the task: ${refusalWords(asUiError(e))}`);
+      this.toast(`Couldn't add the task: ${plainWords(this.call, e)}`);
       return false;
     }
   }
@@ -2670,7 +2689,7 @@ class Board {
       await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${plainWords(this.call, e, { from: "Yoke", failed: "something went wrong." })}`);
     }
     this.listing.delete(b.id);
     this.listGen++;
@@ -2704,7 +2723,7 @@ class Board {
       if (x.kind === "code") return [codeChip(x.text)];
       if (x.kind === "link") {
         const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
-        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${plainWords(this.call, err, { from: "your browser", failed: "your browser didn't open it." })}`));
         link.addEventListener("click", open);
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
