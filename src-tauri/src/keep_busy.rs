@@ -11,8 +11,9 @@
 //! Both read only `bd` and the swarm's status, and exit 0 when they have news, since the swarm
 //! pauses a command schedule after three failures in a row, and say nothing when the Mac has no
 //! room, which a busy Mac would otherwise repeat every 5 minutes; a broken `bd`, `jq` or swarm exits 2,
-//! so a check that can't run isn't silent. Worker setup adds them to a new worker's swarm, and the
-//! Concierge's preamble keeps them on every Mac.
+//! so a check that can't run isn't silent. Yoke writes them as scripts to each agent Mac
+//! (`install`); worker setup adds them to a new worker's swarm, and the Concierge's preamble keeps
+//! them on every Mac with one short command (`keep_line`).
 
 use crate::preamble::{pull_next, pull_order, ROOM_OK};
 use crate::quote::sh_quote;
@@ -58,57 +59,84 @@ n=$(printf '%s\\n' \"$order\" | grep -c .); \
     )
 }
 
-/// A command that keeps one schedule `name` running `run` every `every` with its output for
-/// `to`, through `kitchen` (the swarm CLI, with any flags that pick the swarm). With that schedule
-/// already in place it does nothing, so running it again never resets the timer, except that one
-/// the swarm paused (after three failed runs, such as a tracker locked for a while) is resumed. A
-/// schedule of that name that differs is removed and the new one added. A removal that fails stops
-/// there, so its own error shows and no duplicate is added.
+/// A command that keeps one schedule `name` running `run` every `every` from `folder`, with its
+/// output for `to`, through `kitchen` (the swarm CLI, with any flags that pick the swarm). `to`,
+/// `folder` and `run` are shell words, quoted by the caller. With that schedule already in place
+/// it does nothing, so running it again never resets the timer, except that one the swarm paused
+/// (after three failed runs, such as a tracker locked for a while) is resumed. A schedule of that
+/// name that differs is removed and the new one added. A removal that fails stops there, so its
+/// own error shows and no duplicate is added.
 pub fn keep(kitchen: &str, name: &str, every: &str, to: &str, folder: &str, run: &str) -> String {
     let args = format!(
-        "--arg name {} --arg when {} --arg run {}",
+        "--arg name {} --arg when {} --arg to {to} --arg cwd {folder} --arg run {run}",
         sh_quote(name),
         sh_quote(&format!("every {every}")),
-        sh_quote(run)
     );
-    let same = "any(.[]; .name == $name and .when == $when and .command.run == $run)";
-    let paused = "any(.[]; .name == $name and .when == $when and .command.run == $run and (.paused // false) != false)";
-    let named = "any(.[]; .name == $name)";
+    let same = "any(.[]; .name == $name and .when == $when and .to == $to and .command.cwd == $cwd and .command.run == $run";
     format!(
         "s=$({kitchen} schedule ls) && \
-if printf %s \"$s\" | jq -e {args} '{same}' >/dev/null; then \
-{{ ! printf %s \"$s\" | jq -e {args} '{paused}' >/dev/null || {kitchen} schedule resume {qname}; }}; \
-else {{ ! printf %s \"$s\" | jq -e {args} '{named}' >/dev/null || {kitchen} schedule rm {qname}; }} && \
-{kitchen} schedule add {qname} --every {qevery} --to {qto} --cwd {folder} --run {qrun}; fi",
+if printf %s \"$s\" | jq -e {args} '{same})' >/dev/null; then \
+{{ ! printf %s \"$s\" | jq -e {args} '{same} and (.paused // false) != false)' >/dev/null || {kitchen} schedule resume {qname}; }}; \
+else {{ ! printf %s \"$s\" | jq -e {args} 'any(.[]; .name == $name)' >/dev/null || {kitchen} schedule rm {qname}; }} && \
+{kitchen} schedule add {qname} --every {qevery} --to {to} --cwd {folder} --run {run}; fi",
         qname = sh_quote(name),
         qevery = sh_quote(every),
-        qto = sh_quote(to),
-        folder = sh_quote(folder),
-        qrun = sh_quote(run),
     )
 }
 
-/// The command that keeps both schedules in the swarm `kitchen` names, for the project in
-/// `folder`, sent to `lead`. `env` goes ahead of each check (a worker's PATH), or is empty.
-pub fn keep_both(kitchen: &str, lead: &str, folder: &str, env: &str) -> String {
+/// Where Yoke keeps the scripts on each agent Mac.
+const DIR: &str = "$HOME/.yoke/keep-busy";
+
+/// What each script starts with: the worker's tools first on PATH (folders a Mac without them
+/// simply lacks) and Homebrew's last, for a swarm started with a short PATH; and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
+fn prelude(at: u8) -> String {
     format!(
-        "{} && {}",
-        keep(
-            kitchen,
-            IDLE_CHECK,
-            IDLE_EVERY,
-            lead,
-            folder,
-            &format!("{env}{}", idle_check(kitchen))
+        "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
+id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
+    )
+}
+
+/// The script that writes the two checks and `keep.sh` to `DIR`, each through a temporary file,
+/// so a schedule running meanwhile reads the old file or the new one whole. `keep.sh FOLDER LEAD
+/// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
+/// line a re-run compares exactly, and a newer check reaches a schedule with the file.
+pub fn install() -> String {
+    let keep_sh = format!(
+        "{}folder=${{1:?folder}}; lead=${{2:?lead}}\n\
+idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backlog-drain.sh\\\"${{id:+ $id}}\"\n{} && \\\n{}\n",
+        prelude(3),
+        keep("kc", IDLE_CHECK, IDLE_EVERY, "\"$lead\"", "\"$folder\"", "\"$idle\""),
+        keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),
+    );
+    let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n");
+    for (file, body) in [
+        (
+            "idle-check.sh",
+            format!("{}{}\n", prelude(1), idle_check("kc")),
         ),
-        keep(
-            kitchen,
-            DRAIN,
-            DRAIN_EVERY,
-            lead,
-            folder,
-            &format!("{env}{}", drain_check(kitchen))
+        (
+            "backlog-drain.sh",
+            format!("{}{}\n", prelude(1), drain_check("kc")),
         ),
+        ("keep.sh", keep_sh),
+    ] {
+        out.push_str(&format!(
+            "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY'\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
+        ));
+    }
+    out
+}
+
+/// The one command that keeps both schedules for the project in `folder`, sent to `lead`, in the
+/// swarm `swarm` names, or the folder's own.
+pub fn keep_line(folder: &str, lead: &str, swarm: Option<&str>) -> String {
+    let id = swarm
+        .map(|s| format!(" {}", sh_quote(s)))
+        .unwrap_or_default();
+    format!(
+        "sh \"{DIR}/keep.sh\" {} {}{id}",
+        sh_quote(folder),
+        sh_quote(lead)
     )
 }
 
@@ -241,102 +269,147 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         );
     }
 
+    /// A throwaway home with `install` run in it, and a `bin` of stand-ins: `kitchen` accepts only
+    /// `--kitchen-id k1`, answers `schedule ls` with `$EXISTING` and `status` with `STATUS`, prints
+    /// every other call's arguments NUL-separated on a line, and fails `schedule rm` when
+    /// `$RM_FAILS` is set; `bd`, `sysctl`, `top` and `df` report READY and a Mac with room.
+    fn home() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let status = STATUS.replace('\n', " ");
+        for (name, body) in [
+            ("kitchen", format!("[ \"$1\" = --kitchen-id ] && [ \"$2\" = k1 ] || {{ echo \"wrong swarm: $*\" >&2; exit 9; }}; shift 2\n\
+case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s' '{status}';; *) printf '%s\\0' \"$@\"; echo; [ \"$2\" != rm ] || [ -z \"$RM_FAILS\" ];; esac")),
+            ("bd", format!("case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; esac")),
+            ("sysctl", "echo 80".into()),
+            ("top", "for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done".into()),
+            ("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'".into()),
+        ] {
+            let f = bin.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = sh(&home, &install(), "", false);
+        assert!(out.0, "{:?}", out.1);
+        home
+    }
+
+    /// Runs `script` in `home` with its stand-ins first on PATH: whether it succeeded, and each
+    /// line it printed split at NULs.
+    fn sh(
+        home: &tempfile::TempDir,
+        script: &str,
+        existing: &str,
+        rm_fails: bool,
+    ) -> (bool, Vec<Vec<String>>) {
+        let path = format!(
+            "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+            home.path().join("bin").display()
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .env("HOME", home.path())
+            .env("PATH", path)
+            .env("EXISTING", existing)
+            .env("RM_FAILS", if rm_fails { "1" } else { "" })
+            .output()
+            .unwrap();
+        let lines = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                l.trim_end_matches('\0')
+                    .split('\0')
+                    .map(String::from)
+                    .collect()
+            })
+            .collect();
+        (out.status.success(), lines)
+    }
+
     #[test]
-    fn keeping_both_adds_each_once_and_leaves_a_current_one_alone() {
+    fn keeping_both_adds_each_once_and_a_re_run_leaves_them_alone() {
+        let home = home();
         let folder = "/work/it's here";
-        // `schedule ls` answers `existing`; every other call is printed as one line.
-        let calls_with = |existing: &str, rm_fails: bool| -> (bool, Vec<Vec<String>>) {
-            let out = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(format!(
-                    "kitchen() {{ [ \"$1\" = --kitchen-id ] && shift 2; if [ \"$2\" = ls ]; then printf '%s' \"$EXISTING\"; else printf '%s\\0' \"$@\"; echo; [ \"$2\" != rm ] || [ -z \"$RM_FAILS\" ]; fi; }}; {}",
-                    keep_both("kitchen --kitchen-id k1", "sous", folder, "")
-                ))
-                .env("EXISTING", existing)
-                .env("RM_FAILS", if rm_fails { "1" } else { "" })
-                .output()
-                .unwrap();
-            let lines = String::from_utf8(out.stdout)
-                .unwrap()
-                .lines()
-                .map(|l| {
-                    l.trim_end_matches('\0')
-                        .split('\0')
-                        .map(String::from)
-                        .collect()
-                })
-                .collect();
-            (out.status.success(), lines)
-        };
+        let line = keep_line(folder, "sous", Some("k1"));
+        assert!(line.len() < 200, "{line}");
         let calls = |existing: &str| {
-            let (ok, lines) = calls_with(existing, false);
+            let (ok, lines) = sh(&home, &line, existing, false);
             assert!(ok, "{lines:?}");
             lines
         };
         let added = calls("[]");
-        assert_eq!(added.len(), 2, "{added:?}");
-        assert_eq!(
-            added[0][..7],
-            [
-                "schedule",
-                "add",
-                "idle-check",
-                "--every",
-                "5m",
-                "--to",
-                "sous"
+        let dir = home.path().join(".yoke/keep-busy").display().to_string();
+        let row = |name: &str, every: &str, file: &str| {
+            vec![
+                "schedule".to_string(),
+                "add".into(),
+                name.into(),
+                "--every".into(),
+                every.into(),
+                "--to".into(),
+                "sous".into(),
+                "--cwd".into(),
+                folder.into(),
+                "--run".into(),
+                format!("sh \"{dir}/{file}\" k1"),
             ]
-        );
-        assert_eq!(
-            added[1][..7],
-            [
-                "schedule",
-                "add",
-                "backlog-drain",
-                "--every",
-                "30m",
-                "--to",
-                "sous"
-            ]
-        );
-        let after = |args: &[String], flag: &str| {
-            args[args.iter().position(|a| a == flag).unwrap() + 1].clone()
         };
-        assert_eq!(after(&added[0], "--cwd"), folder);
         assert_eq!(
-            after(&added[0], "--run"),
-            idle_check("kitchen --kitchen-id k1")
+            added,
+            [
+                row("idle-check", "5m", "idle-check.sh"),
+                row("backlog-drain", "30m", "backlog-drain.sh")
+            ]
+        );
+        // What `schedule ls` then lists for them, from what was added.
+        let listed = |paused: [Option<&str>; 2], cwd: &str| {
+            serde_json::Value::from(
+                added
+                    .iter()
+                    .zip(paused)
+                    .map(|(a, p)| serde_json::json!({"name": a[2], "when": format!("every {}", a[4]), "to": a[6], "paused": p, "command": {"cwd": cwd, "run": a[10]}}))
+                    .collect::<Vec<_>>(),
+            )
+            .to_string()
+        };
+        assert!(
+            calls(&listed([None, None], folder)).is_empty(),
+            "a re-run changes nothing"
         );
         assert_eq!(
-            after(&added[1], "--run"),
-            drain_check("kitchen --kitchen-id k1")
+            calls(&listed([Some("3 failures"), None], folder)),
+            [["schedule", "resume", "idle-check"]],
+            "a paused one is resumed"
         );
-        let current = serde_json::json!([
-            {"name": "idle-check", "when": "every 5m", "command": {"run": idle_check("kitchen --kitchen-id k1")}},
-            {"name": "backlog-drain", "when": "every 30m", "command": {"run": drain_check("kitchen --kitchen-id k1")}},
-        ]);
-        assert!(calls(&current.to_string()).is_empty());
-        // A schedule of that name running something else gives way.
-        let older = serde_json::json!([
-            {"name": "idle-check", "when": "every 5m", "command": {"run": "exit 1"}},
-            {"name": "backlog-drain", "when": "every 30m", "command": {"run": drain_check("kitchen --kitchen-id k1")}},
-        ]);
-        let replaced = calls(&older.to_string());
-        assert_eq!(replaced.len(), 2, "{replaced:?}");
-        assert_eq!(replaced[0], ["schedule", "rm", "idle-check"]);
-        assert_eq!(replaced[1][..3], ["schedule", "add", "idle-check"]);
+        // A schedule of that name that differs (here: the project's folder moved) gives way.
+        let moved = calls(&listed([None, None], "/work/old"));
+        assert_eq!(moved.len(), 4, "{moved:?}");
+        assert_eq!(moved[0], ["schedule", "rm", "idle-check"]);
+        assert_eq!(moved[1], row("idle-check", "5m", "idle-check.sh"));
         // A removal that fails adds nothing beside the old one.
-        let (ok, failed) = calls_with(&older.to_string(), true);
+        let (ok, failed) = sh(&home, &line, &listed([None, None], "/work/old"), true);
         assert!(!ok);
         assert_eq!(failed, [["schedule", "rm", "idle-check"]]);
-        // One the swarm paused after failed runs is resumed, not left paused for good.
-        let paused = serde_json::json!([
-            {"name": "idle-check", "when": "every 5m", "paused": "3 failures", "command": {"run": idle_check("kitchen --kitchen-id k1")}},
-            {"name": "backlog-drain", "when": "every 30m", "paused": false, "command": {"run": drain_check("kitchen --kitchen-id k1")}},
-        ]);
-        assert_eq!(
-            calls(&paused.to_string()),
-            [["schedule", "resume", "idle-check"]]
+    }
+
+    #[test]
+    fn the_scheduled_run_tickets_an_idle_agent_on_its_first_run() {
+        let home = home();
+        let (ok, out) = sh(
+            &home,
+            "sh \"$HOME/.yoke/keep-busy/idle-check.sh\" k1",
+            "",
+            false,
         );
+        assert!(ok, "{out:?}");
+        let who: Vec<&str> = out
+            .iter()
+            .filter(|l| l[0] == "ticket")
+            .map(|l| l[1].as_str())
+            .collect();
+        assert_eq!(who, ["birch", "ash"], "{out:?}");
     }
 }

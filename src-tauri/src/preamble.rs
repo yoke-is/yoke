@@ -236,13 +236,14 @@ kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads
 /// resets the timer; an older one (the hourly check, or an earlier check) is removed and the new
 /// one added.
 fn improve_schedule(folder: &str) -> String {
+    use crate::quote::sh_quote;
     crate::keep_busy::keep(
         "kitchen",
         "improve",
         "10m",
         "improver",
-        folder,
-        IMPROVE_CHECK,
+        &sh_quote(folder),
+        &sh_quote(IMPROVE_CHECK),
     )
 }
 
@@ -879,12 +880,7 @@ pub fn render_with_risks(
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
-                &crate::keep_busy::keep_both(
-                    "kitchen",
-                    crate::bridge::CHIEF_OF_STAFF,
-                    &project.folder,
-                    "",
-                ),
+                &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
             ),
             ("share", &share),
             ("library", &library),
@@ -1466,11 +1462,10 @@ mod tests {
         assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Start no new agents for this"));
         // The schedules that keep that true between tickets, for the project's own folder.
-        let keep = crate::keep_busy::keep_both("kitchen", "sous", "/work/proj", "");
         assert!(
-            t.contains(&format!(
-                "it does nothing when both already run:\n  `{keep}`\n"
-            )),
+            t.contains(
+                "it does nothing when both already run:\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+            ),
             "{t}"
         );
     }
@@ -1976,7 +1971,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         let current = serde_json::json!([
-            {"name": "improve", "when": "every 10m", "command": {"run": IMPROVE_CHECK}}
+            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": IMPROVE_CHECK}}
         ]);
         assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
         // An older check every 10 minutes gives way too, so a changed check reaches kitchens.

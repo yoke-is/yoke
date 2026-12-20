@@ -112,25 +112,15 @@ trait Remote {
 fn script(target: &Target, body: &str) -> String {
     format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
 }
-/// The worker's PATH, ahead of each scheduled check, so the swarm finds the tools setup put
-/// there.
-const WORKER_PATH: &str = "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; ";
-
-/// Adds the idle check and backlog drain (`keep_busy`) to the worker's swarm `engine`, so an
-/// idle agent there gets work while the board has some. False when that didn't work.
+/// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
+/// `engine`, so an idle agent there gets work while the board has some. False when that didn't
+/// work.
 fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
-    let kitchen = format!("kitchen --kitchen-id {}", sh_quote(engine));
-    let body = crate::keep_busy::keep_both(
-        &kitchen,
-        crate::bridge::CHIEF_OF_STAFF,
-        &target.folder,
-        WORKER_PATH,
-    );
+    let line =
+        crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
+    let body = format!("{}{line} </dev/null", crate::keep_busy::install());
     remote
-        .run(
-            &script(target, &format!("{{ {body}; }} </dev/null")),
-            Duration::from_secs(60),
-        )
+        .run(&script(target, &body), Duration::from_secs(60))
         .is_ok_and(|out| out.success())
 }
 
@@ -2724,7 +2714,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
-        // The new worker's swarm gets the idle check and backlog drain, with the worker's PATH.
+        // The new worker's swarm gets the idle check and backlog drain.
         assert!(
             !check.detail.contains("couldn't be added"),
             "{}",
@@ -2736,28 +2726,16 @@ printf '%s\n' "$!" > "$1/helper""#,
             .filter(|l| l.starts_with("schedule add"))
             .collect();
         assert_eq!(adds.len(), 2, "{schedules}");
-        let prefix = |name: &str, every: &str| {
-            format!(
-                "schedule add {name} --every {every} --to sous --cwd {} --run export PATH=",
-                target.folder
-            )
-        };
-        assert!(
-            adds[0].starts_with(&prefix("idle-check", "5m")),
-            "{}",
-            adds[0]
+        // Each runs its script, written to the worker, in the swarm it was added to.
+        let home = dir.path().display();
+        assert_eq!(
+            adds,
+            [
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+            ]
         );
-        assert!(
-            adds[1].starts_with(&prefix("backlog-drain", "30m")),
-            "{}",
-            adds[1]
-        );
-        // The checks call the swarm they were added to, not whichever one the folder finds.
-        assert!(
-            adds[0].contains("k=$(kitchen --kitchen-id i1 status)"),
-            "{}",
-            adds[0]
-        );
+        assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
             "\"state\":\"idle\"",
