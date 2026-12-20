@@ -507,12 +507,15 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
-  it("keeps the view switch right after the project name, ahead of the members' circles", async () => {
+  it("names the project on Build only for screen readers, so the view switch sits right after the Concierge's mark, ahead of the members' circles", async () => {
     vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
     try {
       const bar = (await import("./toolbar")).toolbar();
-      const toggle = bar.querySelector("h1")!.nextElementSibling!;
-      expect([toggle.className, toggle.nextElementSibling?.className]).toEqual(["modes view-toggle", "member-avatars"]);
+      const heading = bar.querySelector("h1")!;
+      // The sidebar already shows the project's name; a visible copy beside Build repeated it.
+      expect([heading.textContent, heading.className]).toEqual([p.name, "visually-hidden"]);
+      const shown = [...bar.children].filter((el) => !el.classList.contains("visually-hidden")).map((el) => el.className);
+      expect(shown.slice(0, 3)).toEqual(["concierge-mark mark-gray", "modes view-toggle", "member-avatars"]);
     } finally { vi.doUnmock("../room"); }
   });
 
