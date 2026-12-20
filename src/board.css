@@ -396,6 +396,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .start-task:disabled { opacity: 1; background: var(--rule); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }
 .board-view .drawer .unblock.needs-you { position: relative; }
 .board-view .drawer .unblock.needs-you > .term-help { position: absolute; top: 8px; right: 8px; }
+/* Room for the ? beside the heading, so a narrow drawer wraps the heading before it reaches the ?. */
+.board-view .drawer .unblock.needs-you > h3 { padding-right: 26px; }
 .board-view .drawer .unblock.needs-you > .term-help-text { margin: 0 0 8px; }
 .drawer .arci-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; }
 /* Letter and label sit level with the row's first line of people, above a note under them. */
