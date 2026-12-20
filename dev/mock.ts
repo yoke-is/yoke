@@ -2,6 +2,11 @@
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised.
 //
+// Unread Inbox items: the mock opens on the first seed project's chat (Yoke, 01SEEDLOCAL), and
+// showing a chat marks it read, so a message seeded there is never unread. Seed another project
+// (Site, 01SEEDREMOTEREPO) through its `yoke-mock-thread-<id>` and `yoke.inbox.read` keys in an init
+// script, as dev/inboxBadge.check.mjs does.
+//
 // URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
 // adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
 // mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
@@ -86,6 +91,7 @@
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
+//   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
@@ -120,7 +126,8 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
-//   people              the People page as a host sees it, with two guests in the first room
+//   people              the People page as a host sees it, with two guests in the first room; the first
+//                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
@@ -132,7 +139,8 @@
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
 //   project=NAME        the name of the room a guest sees
-//   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
+//   prompt[=cut|multi|offer]  the Concierge waits at a prompt (cut: its options are missing;
+//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
@@ -155,7 +163,8 @@
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
-//   signedin            starts signed in
+//   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
+//                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
@@ -168,6 +177,7 @@
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
+//   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
@@ -186,6 +196,7 @@
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
+//   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -376,6 +387,9 @@ for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.
 const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
 let workerCodeFailed = false;
+/** `?worker-new-mac`: what the pretend Mac still needs before setup can check it. */
+let workerContact: "trust" | "ready" = "trust";
+let workerContactUndo: "trust"[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
@@ -430,6 +444,27 @@ const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const SWITCH_AT_KEY = "yoke-mock-switch-at";
 /** Settings → Usage limits: whether the watcher moves agents paused on a limit (off unless set). */
 const MOVE_PAUSED_KEY = "yoke-mock-move-paused";
+const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
+/** Settings → Integrations: the Builder Index username, and whether a (made-up) key is saved. */
+const BUILDER_INDEX_USER_KEY = "yoke-mock-builder-index-user";
+const BUILDER_INDEX_HAS_KEY = "yoke-mock-builder-index-has-key";
+const BUILDER_INDEX_CONSENT_KEY = "yoke-mock-builder-index-consent";
+const builderIndexView = () => {
+  const on = localStorage.getItem(BUILDER_INDEX_KEY) === "true";
+  const username = localStorage.getItem(BUILDER_INDEX_USER_KEY);
+  const hasKey = localStorage.getItem(BUILDER_INDEX_HAS_KEY) === "true";
+  const consented = localStorage.getItem(BUILDER_INDEX_CONSENT_KEY) === "true";
+  const waiting = !on ? null
+    : !consented ? "Turn the switch off and on again to start reporting."
+    : !username ? "Add your Builder Index username to start reporting."
+    : !hasKey ? "Add your Builder Index API key to start reporting."
+    : null;
+  return { builder_index: on, builder_index_username: username, builder_index_has_key: hasKey, builder_index_waiting: waiting };
+};
+const builderIndexConsent = () => {
+  if (localStorage.getItem(BUILDER_INDEX_KEY) === "true" && localStorage.getItem(BUILDER_INDEX_USER_KEY) && localStorage.getItem(BUILDER_INDEX_HAS_KEY) === "true")
+    localStorage.setItem(BUILDER_INDEX_CONSENT_KEY, "true");
+};
 /** Agents kept paused on a limit from their ⋯ menu, as `[project, cook]` pairs. */
 const KEPT_PAUSED_KEY = "yoke-mock-kept-paused";
 const keptPaused = (): { project: string; cook: string }[] => {
@@ -498,6 +533,12 @@ const hooliBeads = () => [
 ];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
+// The built-in set is a handful of tasks (one in Backlog), too few for a count to differ; a dump holds
+// private titles a public PR can't show. A check that needs many tasks routes the file to a
+// made-up list instead, with no mock change:
+//   page.route('**/dev/beads.local.json*', (r) => r.fulfill({ json: list, headers: { etag: '"x"' } }))
+// (dev/needsYou.check.mjs, dev/taskPage.check.mjs). A raw dump leaves out empty `labels` and
+// `dependencies`, so code that runs boardLogic on one directly defaults them, as the Rust Bead does.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
@@ -690,11 +731,22 @@ let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
 const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
+// The app opens on the first of these, which marks its chat read (see the header on unread Inbox items).
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?tasknews`: the host is Accountable for yoke-7k2.7, which waits on them (needs-you, with an
+// Unblock comment) and so is blocked, and the Inbox has that news. The task really is blocked, so
+// a read of the tasks keeps the news (`pruneTaskNews`). Seeded once, so marking it seen holds. The
+// news is the Yoke project's (01SEEDLOCAL), which holds the sample tasks; with `hooli` it has none.
+if (params.has("tasknews")) {
+  accountable.set("yoke-7k2.7", "Me");
+  if (localStorage.getItem("yoke.inbox.tasks") === null) {
+    localStorage.setItem("yoke.inbox.tasks", JSON.stringify([{ project: "01SEEDLOCAL", id: "yoke-7k2.7", title: "Mock data for the board", to: "blocked", why: "accountable", at: Date.now() - 5 * 60_000 }]));
+  }
+}
 // `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its
 // open room beside anyone `?members` admitted. With `?calm=1` Site's light is green, with no red
 // reason of its own, so waiting people there are the only thing that can turn it red.
@@ -1882,6 +1934,7 @@ mockIPC(async (cmd, args) => {
       });
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
+      // Kitchen reads an agent at any numbered choice as blocked, an optional tip included.
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
       // As the core does: a kitchen the stop suspended has its agents read "stopped".
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
@@ -1905,6 +1958,13 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
+    case "worker_contact": case "worker_trust": case "worker_contact_undo": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (!params.has("worker-new-mac")) workerContact = "ready";
+      if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "ready"; workerContactUndo = ["trust"]; }
+      if (cmd === "worker_contact_undo") { workerContactUndo = []; workerContact = "trust"; }
+      return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
+    }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     case "worker_default_folder": await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true};
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
@@ -1922,6 +1982,7 @@ mockIPC(async (cmd, args) => {
     case "chat_history":
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
+      if (params.has("slowimages")) await new Promise((r) => setTimeout(r, Number(params.get("slowimages")) || 1500));
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
       if (a.channel && a.channel !== "general" && !(guestIn(a.id) ? channelsForGuest(a.id) : channelsView(a.id)).channels.some((c) => c.id === a.channel)) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
@@ -2707,6 +2768,25 @@ mockIPC(async (cmd, args) => {
     case "set_move_paused":
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
       return a.on;
+    case "builder_index_status":
+      return localStorage.getItem(BUILDER_INDEX_KEY) === "true";
+    case "set_builder_index":
+      localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
+      if (a.on) builderIndexConsent();
+      else localStorage.removeItem(BUILDER_INDEX_CONSENT_KEY);
+      return a.on;
+    case "set_builder_index_account": {
+      const username = String(a.username ?? "").trim();
+      if (!username) throw { kind: "invalid", message: "Enter your Builder Index username." };
+      if (localStorage.getItem(BUILDER_INDEX_USER_KEY) !== username) localStorage.removeItem(BUILDER_INDEX_CONSENT_KEY);
+      localStorage.setItem(BUILDER_INDEX_USER_KEY, username);
+      if (String(a.key ?? "").trim()) localStorage.setItem(BUILDER_INDEX_HAS_KEY, "true");
+      builderIndexConsent();
+      return null;
+    }
+    case "forget_builder_index":
+      for (const k of [BUILDER_INDEX_KEY, BUILDER_INDEX_USER_KEY, BUILDER_INDEX_HAS_KEY, BUILDER_INDEX_CONSENT_KEY]) localStorage.removeItem(k);
+      return null;
     case "set_agent_sessions":
       localStorage.setItem(AGENT_SESSIONS_KEY, a.on ? "on" : "off");
       return a.on;
@@ -2963,6 +3043,13 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    case "fleet_read":
+      return [
+        { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },
+        { host: "studio.local", problem: null, agents: { working: 0, idle: 2, blocked: 0, other: 0 }, queued: 0, room: 6, capacity: 8, free_memory_percent: 70, idle_cpu_percent: 91, claimed: [], claims_problem: null },
+        { host: "offline.local", problem: "offline.local didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, free_memory_percent: null, idle_cpu_percent: null, claimed: null, claims_problem: null },
+      ];
     case "autoscale_kept":
       return null;
     case "autoscale_state":
@@ -2992,7 +3079,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

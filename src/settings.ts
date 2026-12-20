@@ -2,7 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
-import { capacitySection } from "./capacity";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -30,6 +30,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -60,6 +61,14 @@ interface SettingsData {
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
+  /** The Builder Index username; the API key itself never comes to the page. */
+  builder_index_username?: string | null;
+  /** Whether a Builder Index API key is saved in the Keychain. */
+  builder_index_has_key?: boolean;
+  /** While the switch is on, what still keeps reporting from starting. */
+  builder_index_waiting?: string | null;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -238,6 +247,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
 
   // Inputs that keep their text across redraws.
+  const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
+  const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
+  let builderLoaded = false;
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
@@ -255,7 +267,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
-  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -361,8 +372,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
   }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
@@ -491,6 +505,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       instructions.value = instructionsShown = d.instructions;
       instructionsLoaded = true;
     }
+    if (d && !builderLoaded) {
+      builderUser.value = d.builder_index_username ?? "";
+      builderLoaded = true;
+    }
+    builderKey.placeholder = d?.builder_index_has_key ? "Saved in the Keychain" : "Paste your API key";
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
       homeLoaded = true;
@@ -576,6 +595,34 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke will report this Mac's token use once reporting arrives in an update." : "Saved. Yoke won't report this Mac's token use.");
+    });
+
+    const builderReload = () => { builderLoaded = false; };
+    const builderSave = btn("Save account", () => {
+      const username = builderUser.value;
+      const key = builderKey.value;
+      void save(async () => {
+        await call("set_builder_index_account", { username, key });
+        builderKey.value = "";
+      }, "Saved your Builder Index account.", builderReload);
+    }, "builder-index-save");
+    builderSave.disabled = typeof d?.builder_index !== "boolean";
+    const builderKnown = !!(d?.builder_index || d?.builder_index_username || d?.builder_index_has_key);
+    const builderForget = builderKnown
+      ? btn("Turn off and forget", () => {
+          builderKey.value = "";
+          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac.", builderReload);
+        }, "builder-index-forget")
+      : null;
+    const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -637,7 +684,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,
@@ -663,6 +710,23 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         keyControl,
         momentNoise(call, ownProjects()),
         otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        builderWaiting,
+        h("label", { class: "field" }, "Username", builderUser),
+        h("label", { class: "field" }, "API key", builderKey),
+        h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
+        h("div", { class: "row" }, builderSave, builderForget),
+        settingsHelp(
+          "This version only saves your choice: it sends nothing to the Builder Index yet. Reporting comes in a later update, and only with this on.",
+          "The report will send the token counts of every Claude Code and Codex account Yoke finds on this Mac: input, output and cached tokens, totalled per day and model, starting with the last 180 days. It will never send a prompt, a reply, a folder, a file name or a sign-in, and nothing while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+        ),
       ),
       knightwatch,
       onePassword,

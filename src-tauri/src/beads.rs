@@ -254,9 +254,13 @@ pub(crate) fn transfer_tasks(
     } else {
         bd(b, project, &args)?;
     }
+    // People read the alias; the new agent runs bd, which knows only the canonical id.
     Ok(tasks
         .iter()
-        .map(|task| format!("task-{}", task.id.rsplit('-').next().unwrap_or(&task.id)))
+        .map(|task| {
+            let short = task.id.rsplit('-').next().unwrap_or(&task.id);
+            format!("task-{short} (bd id {})", task.id)
+        })
         .collect())
 }
 
@@ -1821,7 +1825,10 @@ mod tests {
 
         assert_eq!(
             transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || Ok(())).unwrap(),
-            ["task-run", "task-ask.2"]
+            [
+                "task-run (bd id my-project-run)",
+                "task-ask.2 (bd id my-project-ask.2)"
+            ]
         );
         assert_eq!(
             rig.calls(),

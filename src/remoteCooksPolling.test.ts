@@ -5,7 +5,7 @@ const app = vi.hoisted(() => {
   return { state, call: vi.fn(), render: vi.fn(), statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock('./app', () => app);
-vi.mock('./agentPrompts', () => ({ readPrompts: vi.fn(), waitingAgents: () => new Set(), waitingNames: () => new Set() }));
+vi.mock('./agentPrompts', () => ({ readPrompts: vi.fn(), tipAgents: () => [], waitingAgents: () => new Set(), waitingNames: () => new Set() }));
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockClear(); app.state.role = "host"; app.state.status.clear(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 it("reads remote task claims initially and refreshes them with the existing polling cadence", async () => {
