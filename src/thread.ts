@@ -607,7 +607,8 @@ export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
-const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
+// Most messages hold no marker, and a long thread asks this of each one several times a draw.
+const hasMarker = (text: string, marker: string) => text.includes(marker) && markerLines(text).includes(marker);
 
 /** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
 function leadingMarkers(text: string): { markers: string[]; rest: string } {

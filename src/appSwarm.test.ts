@@ -136,3 +136,14 @@ it("forgetMac says why it couldn't, and leaves the person and the list as they w
  expect(await forgetMac(mac as never)).toBe(false);
  expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
 });
+
+it("draws a project once when it's selected, without waiting for any read of it",async()=>{
+ const {select,onRender}=await import("./app");
+ state.role="host";state.projects=[projects[0],{...projects[0],id:"next",name:"Next"}];state.selected="p";
+ invoke.mockImplementation(()=>new Promise(()=>{}));
+ const drawn: unknown[]=[];
+ onRender(()=>drawn.push([state.selected,state.status.get("next")]));
+ try { select("next"); } finally { onRender(()=>{}); }
+ expect(drawn).toEqual([["next","loading"]]);
+ expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
+});

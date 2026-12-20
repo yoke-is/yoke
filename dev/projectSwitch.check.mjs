@@ -1,0 +1,87 @@
+// Headless check that ⌘1 into a large project shows its name and chat within 100 ms of the key,
+// with every backend read the switch starts held unanswered: 3,000 chat lines and 600 tasks.
+// Prints each switch's time from the key event to the frame that shows both, and how many times
+// the window was redrawn before that frame.
+//   python3 scripts/check-ui.py --base origin/main -- node dev/projectSwitch.check.mjs
+// LIMIT_MS=0 only measures. RUNS is how many switches (default 9); the median is what must be fast,
+// since one switch can land on another program's burst of work.
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { ID } from './threadFixture.mjs';
+
+const limit = Number(process.env.LIMIT_MS ?? 100);
+const runs = Number(process.env.RUNS ?? 9);
+const LAST = 'The last thing said in the large project.';
+const task = (i) => `yoke-big${i}`;
+const events = Array.from({ length: 1500 }, (_, i) => [
+  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}: where is ${task(i % 600)}, and who has it?` },
+  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: i === 1499 ? LAST : `**${task(i % 600)}** is under way, after ${task((i + 7) % 600)}.\n\n- The first part is done.\n- The second waits on \`${task((i + 11) % 600)}\`.\n\nMore when it lands.` },
+]).flat();
+const tasks = Array.from({ length: 600 }, (_, i) => ({ id: task(i), title: `Task number ${i}`, status: ['open', 'in_progress', 'closed'][i % 3], issue_type: 'task', priority: i % 4, labels: [], dependencies: [], created_at: '2026-12-01T10:00:00Z' }));
+
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(60_000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/dev/beads.local.json*', (r) => r.fulfill({ json: tasks, headers: { etag: '"large"' } }));
+  await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [`yoke-mock-thread-${ID}`, events]);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.thread').getByText(LAST).waitFor();
+  // Its task list has been read too: its replies name tasks by their pills.
+  await page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadIds.get(id)?.size === 600, ID);
+  await page.evaluate(() => {
+    const inside = window.__TAURI_INTERNALS__;
+    const invoke = inside.invoke;
+    window.__held = [];
+    inside.invoke = (cmd, ...rest) => (window.__hold ? new Promise((answer) => window.__held.push({ cmd, go: () => answer(invoke(cmd, ...rest)) })) : invoke(cmd, ...rest));
+    window.__drew = () => { window.__draws = (window.__draws ?? 0) + 1; };
+  });
+  const times = [];
+  for (let i = 0; i < runs; i++) {
+    await page.keyboard.press('Meta+2');
+    await page.locator('.project-switch .name-text').getByText('Site', { exact: true }).waitFor();
+    // Let what that switch read land, so each ⌘1 is timed alone.
+    await page.waitForFunction(async () => { const { state } = await import('/src/app.ts'); return typeof state.status.get(state.selected) === 'object'; });
+    await page.evaluate((last) => {
+      window.__hold = true;
+      window.__draws = 0;
+      window.__shown = new Promise((done) => {
+        addEventListener('keydown', function pressed(e) {
+          if (e.key !== '1') return; // The ⌘ itself comes first.
+          removeEventListener('keydown', pressed, true);
+          const look = () => requestAnimationFrame(() => {
+            const thread = document.querySelector('.thread');
+            const box = thread?.getBoundingClientRect();
+            const said = [...(thread?.querySelectorAll('[data-msg]') ?? [])].at(-1);
+            const at = said?.getBoundingClientRect();
+            const named = document.querySelector('.project-switch .name-text')?.textContent === 'Yoke';
+            if (!named || !said?.textContent.includes(last) || at.top >= box.bottom || at.bottom <= box.top) return look();
+            const draws = window.__draws;
+            // A task queued from a frame runs once that frame is painted.
+            const painted = new MessageChannel();
+            painted.port1.onmessage = () => done({ ms: performance.now() - e.timeStamp, draws });
+            painted.port2.postMessage(0);
+          });
+          look();
+        }, true);
+      });
+    }, LAST);
+    await page.keyboard.press('Meta+1');
+    const { ms, draws } = await page.evaluate(() => window.__shown);
+    const held = await page.evaluate(() => { window.__hold = false; const h = window.__held.splice(0); h.forEach((x) => x.go()); return h.map((x) => x.cmd); });
+    assert.ok(held.includes('kitchen_status'), 'the switch read the project’s status, held here');
+    times.push({ ms: Math.round(ms), draws });
+    await page.waitForFunction(async () => { const { state } = await import('/src/app.ts'); return typeof state.status.get(state.selected) === 'object'; });
+  }
+  const sorted = times.map((t) => t.ms).sort((a, b) => a - b);
+  const median = sorted[runs >> 1];
+  console.log(`${process.env.SHOT_TAG ?? 'after'}: ⌘1 into 3,000 chat lines and 600 tasks: median ${median} ms, ${sorted[0]}–${sorted.at(-1)} ms; redraws before it showed: ${times.map((t) => t.draws).join(' ')}`);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${process.env.SHOT_TAG ?? 'after'}.png` });
+  assert.deepEqual(errors, []);
+  if (limit) assert.ok(median <= limit, `the project's name and chat took ${median} ms, over ${limit} ms`);
+} finally {
+  await browser.close();
+}
