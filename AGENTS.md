@@ -12,7 +12,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - UI build (typecheck + bundle): `npm run build`
 - Tests that use what you changed: `npm run test:affected`, for UI, scripts and Rust. It compares your files, uncommitted ones included, with where your branch left `origin/main` (`npm run test:affected -- --list` only names the tests, `-- --base REF` compares with another commit)
 - The full suites, which you can leave to CI: `npm test` (UI) and `cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e` (Rust)
-- Format: `cd src-tauri && cargo fmt --check`
+- Format: `cd src-tauri && cargo fmt --check`. It leaves the inside of raw strings (`r#"…"#`) alone, so a script that re-indents Rust code must skip them: check the diff
 - Lint: `cd src-tauri && ../scripts/cargo-slot.sh clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
 - Voice code: the same test and clippy lines with `--features voice,dev-tools`
 - Cargo builds on a Mac many agents share: run cargo build, check, test and clippy through `scripts/cargo-slot.sh` in place of `cargo`. It allows 2 cargo builds at once machine-wide (`YOKE_CARGO_SLOTS`), gives each 4 jobs and 4 test threads, notes when load passed the core count, and never blocks for good. It refuses a build at once (exit 28) while the disk has under 20 GiB free (`YOKE_CARGO_MIN_FREE_GIB`; 0 turns that off). A new checkout's first build starts from the third-party crates another checkout compiled (`scripts/cargo-warm.py`). On CI it runs cargo unchanged. While iterating, run the narrow test you're working on; run `npm run test:affected` once before the PR.
