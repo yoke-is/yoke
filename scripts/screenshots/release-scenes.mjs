@@ -298,7 +298,7 @@ export const SCENES = {
     alt: 'The chat box’s @ list, offering the project’s people and groups',
     query: 'members=3&photos&calm&relay=up',
     steps: [
-      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text(", person here")' },
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li.mention-row[data-kind="people"]:not(:has-text("You")):not(:has-text("@all"))' },
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
