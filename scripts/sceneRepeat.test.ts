@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 it("reads the scene, the run count, how many at once and the throttle, and refuses what can't run", async () => {
   const { repeatArgs } = await import("./screenshots/scene-repeat.mjs");
@@ -48,3 +48,46 @@ it("says to set YOKE_MOCK_URL when it is missing, not a bare Invalid URL", async
   const run = () => execFileSync("node", [script, "--scene", "retire-now"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
   expect(run).toThrow(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
+
+// A mock page whose scene frames a 400×300 box at (100, 100), and whose steps' controls sit at `step`.
+function scenePage(step: { x: number; y: number; width: number; height: number }) {
+  const opened: string[] = [];
+  const open = async (query: string) => {
+    opened.push(query);
+    return {
+      on: () => {},
+      url: () => "http://127.0.0.1/dev/mock.html",
+      evaluate: async () => false,
+      viewportSize: () => ({ width: 1200, height: 900 }),
+      locator: () => ({
+        count: async () => 1,
+        first: () => ({ waitFor: async () => {}, boundingBox: async () => ({ x: 100, y: 100, width: 400, height: 300 }) }),
+        all: async () => [{ evaluate: async () => step }],
+      }),
+      context: () => ({ close: async () => {} }),
+    };
+  };
+  return { open, opened };
+}
+
+it("fails a run whose step points at a control outside the frame, as a release capture would", async () => {
+  const { runScene } = await import("./screenshots/scene-repeat.mjs");
+  const scene = { query: "", steps: [{ text: "Press Retire", at: ".retire" }], run: async () => ({ selector: ".window" }) };
+  await expect(runScene("retire-now", scene, scenePage({ x: 200, y: 200, width: 50, height: 20 }).open)).resolves.toBeUndefined();
+  await expect(runScene("retire-now", scene, scenePage({ x: 1000, y: 800, width: 50, height: 20 }).open)).rejects.toThrow(
+    'Scene retire-now: Nothing in the picture for "Press Retire" (.retire)',
+  );
+});
+
+it("counts a run that failed once as failed, without the second try a release capture gets", async () => {
+  const { runScene } = await import("./screenshots/scene-repeat.mjs");
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const { open, opened } = scenePage({ x: 200, y: 200, width: 50, height: 20 });
+    const scene = { query: "q", steps: [], run: async () => { throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation."); } };
+    await expect(runScene("retire-now", scene, open)).rejects.toThrow(/Execution context was destroyed/);
+    expect(opened).toEqual(["q"]);
+  } finally {
+    said.mockRestore();
+  }
+});
