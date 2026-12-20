@@ -15,6 +15,8 @@ export const prompts = {
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
   note: new Map<string, string>(),
+  /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
+  missed: new Set<string>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
@@ -61,7 +63,13 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   const was = prompts.open.get(p.id) ?? [];
   // Real asks that left the screen with no answer pressed here: answered in the terminal, or
   // the agent went on. An answer sent from here takes its card off before this read.
-  const closed = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
+  const gone = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
+  // One read that misses an ask may have caught a redraw: it stays up until the next read misses it too.
+  const closed = gone.filter((x) => prompts.missed.has(x.id));
+  for (const x of found) prompts.missed.delete(x.id);
+  for (const x of closed) prompts.missed.delete(x.id);
+  for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
+  found = [...found, ...gone.filter((x) => !closed.includes(x))];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   if (ids(was) !== ids(found)) {

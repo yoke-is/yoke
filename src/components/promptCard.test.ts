@@ -21,6 +21,7 @@ beforeEach(async () => {
   prompts.open.clear();
   prompts.note.clear();
   prompts.answered.clear();
+  prompts.missed.clear();
   app.call.mockReset();
   app.state.role = "host";
   app.state.status.set("p", busySous);
@@ -100,10 +101,13 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never)).toEqual([]);
   });
 
-  it("clears the card once the agent is no longer held", async () => {
+  it("clears the card once two reads in a row find the agent no longer held", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     prompts.open.set("p", [ask]);
-    await readPrompts(p as never, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] } as never);
+    const idle = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] };
+    await readPrompts(p as never, idle as never);
+    expect(prompts.open.get("p")).toEqual([ask]);
+    await readPrompts(p as never, idle as never);
     expect(app.call).not.toHaveBeenCalled();
     expect(prompts.open.has("p")).toBe(false);
   });
@@ -116,9 +120,27 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never).map((c) => c.querySelector("h3")?.textContent)).toEqual(["Concierge is waiting on you"]);
     app.call.mockImplementation(async () => []);
     await readPrompts(p as never, busySous as never);
+    // One read without it may have caught a redraw.
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(prompts.note.has("p")).toBe(false);
+    await readPrompts(p as never, busySous as never);
     expect(prompts.open.has("p")).toBe(false);
     const cards = promptCards(p as never);
     expect(cards.map((c) => c.textContent)).toEqual(["Concierge's question closed without an answer from here: it was answered in its terminal, or is no longer needed."]);
+  });
+
+  it("keeps the card when a read misses it once and the next shows it again", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
+    await readPrompts(p as never, busySous as never);
+    app.call.mockImplementation(async () => []);
+    await readPrompts(p as never, busySous as never);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
+    await readPrompts(p as never, busySous as never);
+    app.call.mockImplementation(async () => []);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(prompts.note.has("p")).toBe(false);
   });
 
   it("leaves no closing note for a prompt answered from here", async () => {

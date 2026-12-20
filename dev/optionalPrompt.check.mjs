@@ -40,7 +40,8 @@ try {
   await waiting.first().scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/real-prompt-persists-${tag}.png` });
   await page.evaluate(() => window.__promptLeaves());
-  await waiting.first().waitFor({ state: 'detached', timeout: READ_MS + 10_000 });
+  // Two reads in a row must miss it: one may have caught a redraw.
+  await waiting.first().waitFor({ state: 'detached', timeout: 2 * READ_MS + 10_000 });
   const note = page.locator('.prompt-note');
   if (tag === 'after') {
     await note.waitFor();

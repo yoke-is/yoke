@@ -242,10 +242,9 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     if !block.iter().any(|l| cursor(l)) {
         return None;
     }
-    let question = screen[..first]
-        .iter()
-        .rev()
-        .find(|l| !inner(l).is_empty() && !border(inner(l)))?;
+    let asked =
+        (0..first).rfind(|&i| !inner(&screen[i]).is_empty() && !border(inner(&screen[i])))?;
+    let question = &screen[asked];
     // An option straight above option 1 is another list's, not a question: no prompt to show.
     if option(question).is_some() {
         return None;
@@ -293,12 +292,19 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let window = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
     // The lines above a short box (an edit's own tool line names its file), and all of a long
     // box however long: an answer must go only to the prompt the person saw.
-    let optional = opts.iter().any(|(_, l)| {
-        let l = l.replace('\u{2019}', "'").to_lowercase();
-        DISMISSALS.contains(&l.as_str())
-    });
+    let labels: Vec<String> = opts
+        .iter()
+        .map(|(_, l)| l.replace('\u{2019}', "'").to_lowercase())
+        .collect();
+    // Any "No" option makes it a refusable request, whatever else it offers.
+    let optional = labels.iter().any(|l| DISMISSALS.contains(&l.as_str()))
+        && !labels.iter().any(|l| {
+            l == "no" || l.starts_with("no,") || l.starts_with("no ") || l.starts_with("no(")
+        });
+    // An offer is only its own box; with no box on screen, only its question line.
     let from = match top {
         Some(t) if optional => t + 1,
+        None if optional => asked,
         _ => top.map_or(window, |t| window.min(t + 1)),
     };
     let subject = screen[from..first]
@@ -554,6 +560,33 @@ Proceed with the deploy?
         // "don't ask again" inside a Yes is a permission, not a way out of an offer.
         let bare = prompt(&lines("Proceed?\n❯ 1. Yes, and don't show again\n  2. No")).unwrap();
         assert!(!bare.optional);
+    }
+
+    #[test]
+    fn a_request_with_a_no_is_never_optional_even_with_a_not_now() {
+        for no in [
+            "No",
+            "No, and tell Claude what to do differently (esc)",
+            "No (esc)",
+        ] {
+            let s = format!(
+                "{}\n Run the deploy?\n ❯ 1. Yes\n   2. Not now\n   3. {no}",
+                "─".repeat(40)
+            );
+            assert!(!prompt(&lines(&s)).unwrap().optional, "{no}");
+        }
+    }
+
+    #[test]
+    fn an_offer_with_no_box_on_screen_keeps_only_its_question() {
+        let s = TEACH_AUTO_MODE.replace(&"─".repeat(80), "");
+        let p = prompt(&lines(&s)).unwrap();
+        assert!(p.optional);
+        assert_eq!(
+            p.subject,
+            "Auto mode works better when it knows your environment. Takes about a minute."
+        );
+        assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
     }
 
     #[test]
