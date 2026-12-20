@@ -244,12 +244,10 @@ settings_case workflow_dispatch "" true
 settings_case schedule "" true
 capture_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/ci.yml)
 shots_job=$(awk '/^  capture:/ { job = 1; next } job && /^  [^ ]/ { exit } job' .github/workflows/screenshots.yml)
-settings_run='python3 scripts/check-ui.py --timeout 180 -- node "$check" "$RUNNER_TEMP/settings-checks" || failed="$failed $check"'
-if grep -qF "if: needs.changes.outputs.settings == 'true'" <<<"$capture_job" &&
-    grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$capture_job" && grep -qF "$settings_run" <<<"$capture_job"; then
-  echo "ok   the merge queue's capture job runs every Settings check when they are wanted"
+if grep -qF "if: needs.changes.outputs.settings == 'true'" <<<"$capture_job"; then
+  echo "ok   the merge queue's capture job runs the Settings checks when they are wanted"
 else
-  echo "FAIL ci.yml's capture job must run every dev/settings*.check.mjs when settings is true"
+  echo "FAIL ci.yml's capture job must run the Settings checks when settings is true"
   fail=1
 fi
 # Both workflows pick the PRs that run the checks with one pattern, written out in each.
@@ -262,13 +260,47 @@ else
   echo "FAIL the Settings path patterns differ: ci.yml [$ci_paths], screenshots.yml [$shots_paths]"
   fail=1
 fi
-if grep -qF 'for check in dev/settings*.check.mjs; do' <<<"$shots_job" && grep -qF "$settings_run" <<<"$shots_job"; then
-  echo "ok   App screenshots runs every Settings check on a PR that touches the same files"
-else
-  echo "FAIL screenshots.yml must run every dev/settings*.check.mjs on a PR that touches Settings or the checks"
-  fail=1
-fi
-
+# Run each workflow's Settings step as Actions does (bash -e), with check-ui stubbed to log the check
+# it was given and fail for $FAILING. Every check runs, and one failure fails the step and is named.
+settings_step() { # workflow file, check that fails or ""
+  local body tmp status
+  body=$(awk '
+    /^      - name: Settings checks$/ { step = 1; next }
+    step && /^        run: \|/ { run = 1; next }
+    run && /^          / { sub(/^          /, ""); print; next }
+    run { exit }
+  ' "$1")
+  [ -n "$body" ] || { echo "no Settings checks step"; return 99; }
+  tmp=$(mktemp -d)
+  python3() { [ "$1" = scripts/check-ui.py ] || return 2; echo "ran ${@: -2:1}"; [ "${@: -2:1}" != "$FAILING" ]; }
+  export -f python3
+  status=0
+  RUNNER_TEMP=$tmp FAILING="$2" BASE=base123 CHANGED=src/settings.ts bash -e -c "$body" || status=$?
+  unset -f python3
+  rm -rf "$tmp"
+  return "$status"
+}
+checks=$(ls dev/settings*.check.mjs)
+first=$(head -n 1 <<<"$checks")
+last=$(tail -n 1 <<<"$checks")
+for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
+  out=$(settings_step "$wf" "")
+  status=$?
+  if [ "$status" = 0 ] && [ "$(grep '^ran ' <<<"$out" | sed 's/^ran //')" = "$checks" ]; then
+    echo "ok   $wf runs every Settings check and passes when they pass"
+  else
+    echo "FAIL $wf must run each of [$(paste -sd' ' - <<<"$checks")] and pass, ran [$(paste -sd' ' - <<<"$out")] status $status"
+    fail=1
+  fi
+  out=$(settings_step "$wf" "$first")
+  status=$?
+  if [ "$status" = 1 ] && grep -qx "ran $last" <<<"$out" && grep -qx "Failed: $first" <<<"$out"; then
+    echo "ok   $wf runs the rest after a failing check, then fails naming it"
+  else
+    echo "FAIL $wf must run on past failing $first, then fail naming it; got [$(paste -sd' ' - <<<"$out")] status $status"
+    fail=1
+  fi
+done
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1

@@ -136,7 +136,8 @@ jobs:
             fi
             # The Settings checks (dev/settings*.check.mjs), run in the capture job: Settings' code and
             # styles, the checks, their helper, the mock they load, and what runs them. screenshots.yml
-            # runs them on a PR with the same pattern.
+            # runs them on a PR with the same pattern. It is narrower than capture's on purpose: other
+            # src/ and dev/ files can reach Settings too, but most changes there don't.
             settings=false
             if printf '%s\n' "$files" | grep -E '^(src/settings|dev/(settings|mock)|scripts/check-ui\.py$|\.github/workflows/(ci|screenshots)\.yml$)' > /dev/null; then
               settings=true
