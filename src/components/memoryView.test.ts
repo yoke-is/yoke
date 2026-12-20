@@ -279,7 +279,7 @@ describe("the Memory view", () => {
   it("guides an older no-key response to sign-in and funded AI settings", async () => {
     memory = { state: "no_key" };
     const el = await drawn();
-    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sign in to Yoke and check AI Enabled and your credits");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sign up or log in to Yoke, then check AI Enabled and your credits");
   });
 
   it("labels each moment kind with its own name and icon, and filters History by kind", async () => {

@@ -422,6 +422,21 @@ it("Log in starts the same browser sign-in as Sign up and then shares", async ()
   expect(calls()).toContain("room_create");
 });
 
+it("the account row's offer to sign in opens Sign up or log in, with Log in beside Sign up", async () => {
+  backend();
+  await loadPerson();
+  const row = accountMenu().querySelector<HTMLButtonElement>("button.sign-in")!;
+  expect(row.textContent).toBe("Sign up or log in");
+  row.click();
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Sign up or log in");
+  expect(step.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("Sign up or log in");
+  const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  expect(labels).toEqual(["Close", "Log in", "Sign up"]);
+  expect(step.querySelector(".btn.primary")!.textContent).toBe("Sign up");
+  expect(step.querySelector("button.link")!.textContent).toBe("Log in");
+});
+
 it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
   await loadRoom(null, "first-person");
   backend(null, { ...ANA, name: "DROdio", org: "org_first", org_name: "Yoke project" });
@@ -724,7 +739,7 @@ describe("a saved sign-in that couldn't be checked", () => {
     await loadPerson();
     expect(signedInPerson()).toBeNull();
     expect(rowText()).toBe("Couldn't reach sign-in");
-    expect(rowText()).not.toContain("Sign up / Sign in");
+    expect(rowText()).not.toContain("Sign up or log in");
     reachable = true;
     window.dispatchEvent(new Event("online"));
     await settle();
@@ -802,9 +817,9 @@ describe("a saved sign-in that couldn't be checked", () => {
     expect(signedInPerson()?.user_id).toBe("user_1");
   });
 
-  it("a signed-out answer still says Sign up / Sign in", async () => {
+  it("a signed-out answer still says Sign up or log in", async () => {
     app.call.mockImplementation(async () => null);
     await loadPerson();
-    expect(rowText()).toBe("Sign up / Sign in");
+    expect(rowText()).toBe("Sign up or log in");
   });
 });
