@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
+    "test": "node --test scripts/vitest-cache.node-test.mjs && vitest run",
     "test:workerd": "node scripts/workerd-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
