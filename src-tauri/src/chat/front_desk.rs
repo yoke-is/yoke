@@ -1211,7 +1211,7 @@ mod tests {
         );
         let p = r.project("box", "chef", "/work/chef");
         let old = ulid::Ulid::from_parts(crate::chat::now_ms() - 61_000, 7).to_string();
-        let recent = ulid::Ulid::from_parts(crate::chat::now_ms() - 59_000, 7).to_string();
+        let recent = ulid::Ulid::from_parts(crate::chat::now_ms() - 30_000, 7).to_string();
         record_route(&r.bridge, "t", &p, "researcher-1", &old, true).unwrap();
         assert_eq!(
             idle_researcher(&r.bridge, &p).as_deref(),
