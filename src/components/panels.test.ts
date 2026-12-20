@@ -816,8 +816,17 @@ describe("remote agents", () => {
     const ap = panel.querySelector('.remote-cook[data-cook="sous"]')!;
     const own = [...panel.querySelectorAll(".agent")].find((x) => x.querySelector(".name")?.textContent === "Concierge")!;
     expect([ap.classList.contains("mark-green"), ap.querySelector(".caret, .agent-pill") !== null, own.querySelector(".caret, .agent-pill") !== null]).toEqual([true, true, true]);
-    // Messaging works as before: it opens the agent's own chat.
+    // Its name shows AP's live screen over this project's chat, and the window stays in this project.
+    Object.assign(app.state, { selected: "p", view: "chat", mode: { kind: "view" } });
+    expect(r.querySelector("button.name")!.getAttribute("title")).toBe("Show AP's live screen");
     click(r.querySelector("button.name"));
+    const lv = await import("./liveView");
+    expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
+    lv.closeLive();
+    // Its chat is one menu item away: that does open it.
+    click(r.querySelector(".more-btn"));
+    const chat = [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .agent-menu [role=menuitem]")].find((i) => i.getAttribute("aria-label") === "Open its chat");
+    click(chat!);
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it again, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-mac")).toBeNull();
@@ -908,10 +917,11 @@ describe("remote agents", () => {
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
+      ["Open its chat", "Message AP on imac"],
       ["Rename", "Change its name in Yoke"],
       ["Forget this Mac", "Remove it from Yoke; imac keeps its agents"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget this Mac"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Open its chat", "Rename", "Forget this Mac"]);
   });
 
   it("forgets a remote agent from its Mac's row, after asking", async () => {
@@ -983,7 +993,8 @@ describe("remote agents", () => {
   it("offers a remote agent's own panel the way back to the project it was opened from", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
-    click(agentsPanel(p as never).querySelector(".remote-mac button.name"));
+    click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Open its chat")!);
     app.state.selected = "ph";
     // Another project's panel drawn meanwhile doesn't take it away.
     agentsPanel(p as never);

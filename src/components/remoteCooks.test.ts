@@ -119,12 +119,12 @@ it("an open remote cook shows its live screen and ⋯ actions; a closed one read
   (await import("./agentPreview")).stopPreviews();
 });
 
-it("a remote cook's live screen selects its Mac's project first, so it stays open", async () => {
+it("a remote cook's live screen opens over the project on screen, which stays selected", async () => {
   const { setOpen } = await import("../agentOpen");
   setOpen(remote.id, "ph-1", true);
   const el = await view();
   el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .peek')!.click();
-  expect(app.state.selected).toBe(remote.id);
+  expect([app.state.selected, app.select.mock.calls.length]).toEqual(["local", 0]);
   const { closeLive, liveCook, liveOverlay } = await import("./liveView");
   expect(liveOverlay()).not.toBeNull();
   expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });

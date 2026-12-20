@@ -13,7 +13,7 @@ import { blobToBase64 } from "../base64";
 import { h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import type { AgentState, Project, UiError } from "../logic";
+import { isRemoteAgent, type AgentState, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -136,10 +136,12 @@ export function closeLive() {
   live = null;
 }
 
-/** The overlay for the current render, or null; closes when its project isn't on screen. */
+/** The overlay for the current render, or null; closes when its project isn't on screen. Another
+ *  Mac's agent is listed in every project's panel, so its view stays over whichever chat is open. */
 export function liveOverlay(): HTMLElement | null {
   if (!live) return null;
-  if (state.selected !== live.project.id || state.view !== "chat" || state.mode.kind !== "view") {
+  const shown = state.selected === live.project.id || isRemoteAgent(live.project);
+  if (!shown || state.view !== "chat" || state.mode.kind !== "view") {
     closeLive();
     return null;
   }

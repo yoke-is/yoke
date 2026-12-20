@@ -1,5 +1,6 @@
 // The agents panel's other Macs: each of the host's other Macs, with its lead and its agents,
-// shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
+// shown in every project this Mac hosts. A Mac's name shows its lead's live screen over the chat
+// that is open; its chat opens from the row's menu, as selecting a project does.
 
 import { forgetMac, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
@@ -19,6 +20,7 @@ import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
+import { openLive } from "./liveView";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
@@ -71,7 +73,8 @@ function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
   return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
 
-/** The Mac's own row: its name opens its chat; how it is connected shows here, and its lead's
+/** The Mac's own row: its name shows its lead's live screen in place, leaving the window in the
+ *  project it was in, and its menu opens its chat; how it is connected shows here, and its lead's
  *  state on the lead's row under it. */
 function remoteRow(r: Project, here: Project): HTMLElement {
   const st = state.status.get(r.id);
@@ -80,9 +83,13 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
   mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
-  const open = withContext(button(r.name, () => { openedFrom = { from: here.id, to: r.id }; select(r.id); }, "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
-  open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
   const host = state.role !== "guest";
+  const lead = conciergeName(r);
+  const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };
+  const open = sous && host
+    ? withContext(button(r.name, () => openLive(r, sous.name), "name"), controlContext(`Show ${lead}'s live screen on ${r.kitchen.host}`, r))
+    : h("span", { class: "name" }, r.name);
+  if (sous && host) open.setAttribute("title", `Show ${lead}'s live screen`);
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
@@ -95,6 +102,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
           `remote:${r.id}`,
           r.name,
           [
+            withContext(menuItem("Open its chat", openChat, `Message ${lead} on ${r.kitchen.host}`), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`)),
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
             forget && !asking
               ? withContext(menuItem("Forget this Mac", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps its agents`), controlContext(`Remove ${r.name}`))
