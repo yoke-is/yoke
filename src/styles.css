@@ -380,9 +380,10 @@ input, select { font: inherit; color: inherit; }
 .dialog .session-setup select { width: auto; }
 .dialog .session-setup .code-block pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
-.dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
-.dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
-.dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
+.dialog .add-agent > section > h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.dialog .add-existing { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.dialog .plow-chats { margin-top: 10px; }
+.dialog .plow-chats summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
@@ -1244,10 +1245,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .app-bar .member-avatar-open:hover, .app-bar .member-avatar-open[aria-pressed="true"] { border-color: var(--ink-2); }
 
 .project-facts { margin-bottom: 16px; }
-.project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
+.project-facts > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
 .project-facts[open] > summary { margin-bottom: 12px; }
-.agent-type-help { margin: 8px 0; }
-.agent-type-help dl { font-size: 12.5px; }
 /* Share this Project: a card per way to share, and a card per role's secret link. */
 .whats-new.dialog:has(.room.share) { width: min(680px, calc(100vw - 40px)); }
 .dialog .room.share { display: grid; gap: 12px; }

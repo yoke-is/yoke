@@ -578,8 +578,8 @@ export const SCENES = {
   'agent-model': {
     alt: 'Add agents, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Model"]' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Effort"]' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
@@ -592,7 +592,7 @@ export const SCENES = {
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
       await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
       // The dialog redraws as the choices load, so frame it by role rather than marking it.
-      return { selector: '[role="dialog"][aria-label="Add agents"]', pad: 0 };
+      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"]', pad: 0 };
     },
   },
   'account-usage': {
@@ -1105,7 +1105,7 @@ export const SCENES = {
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
-      return { selector: '[role="dialog"][aria-label="Add agents"] .claude-pointer', pad: 120 };
+      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"] .claude-pointer', pad: 120 };
     },
   },
   'inbox-card': {
