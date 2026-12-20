@@ -1,6 +1,6 @@
 # Remote agents over a client and server, not SSH: design
 
-Date: 2026-12-18 · Epic: yoke-mfus9 · Status: design for review. No code until it is reviewed. Risk high: it changes how the app reaches every agent on another Mac, adds a long-running Yoke process on that Mac, and sends a new kind of data through the relay.
+Date: 2026-12-18 · Epic: yoke-mfus9 · Status: superseded by `2026-12-19-yoke-nodes-design.md`, which DROdio agreed on 2026-12-19. Kept for its sources and for the reasoning behind that design; build from the newer spec. Risk high: it changes how the app reaches every agent on another Mac, adds a long-running Yoke process on that Mac, and sends a new kind of data through the relay.
 
 Goal, in DROdio's words (msg-01MA51SR0ZBW6M1WMGE6HFW5KP): agents on another Mac keep "jamming 100% of the time". Change the infrastructure to Alex's client/server model, "keep the public endpoint model; we're not making tailscale private".
 
