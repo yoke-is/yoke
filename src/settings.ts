@@ -245,7 +245,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     if (view === el) onAccountsRead?.(list, sequence);
   });
   stopMacs?.();
-  const macs = macsSection(call);
+  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
   const capacity = capacitySection(call);

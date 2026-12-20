@@ -19,6 +19,7 @@ const app = {
   loadProjects: vi.fn(),
   renameProject: vi.fn(),
   removeProject: vi.fn(),
+  forgetMac: vi.fn(),
   selectedProject: () => app.state.projects[0],
   setView: vi.fn(),
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
@@ -73,7 +74,8 @@ describe("agents panel", () => {
       call.mockImplementation(async () => null);
     }
   });
-  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  // A closed row on a task shows its task's pill, not its name; its caret still names it.
+  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
@@ -93,12 +95,12 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = dro;
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
-  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+  it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     try {
-      // app works on a task, so open it would show the task's pill.
+      // app works on a task: closed, its row shows that task's pill in place of its name.
       const { agents } = await import("../agents");
       agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
       const { chat } = await import("../chat");
@@ -108,14 +110,36 @@ describe("agents panel", () => {
       const caret = app1.querySelector<HTMLElement>(".who .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
       expect(caret.getAttribute("aria-label")).toBe("Details for app");
-      // Closed, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
-      expect(caret.classList).toContain("agent-pill");
-      expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
-      expect(app1.querySelector("button.name, .pencil")).toBeNull();
-      // Closed: nothing below the name, and only the role beside it, without the model...
-      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
-      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      // Closed on a task: the mark and arrow open the row, and the task's pill follows them, no name.
+      expect(caret.querySelector(".kind")).not.toBeNull();
+      expect(caret.querySelector(".name, .task-pill")).toBeNull();
+      expect(app1.querySelector(".name")).toBeNull();
+      expect(caret.nextElementSibling?.classList).toContain("task-pill");
+      // On hover, its caret says whose row it is, its role and its state.
+      expect(caret.title).toBe("app · eng · working");
+      expect(app1.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(app1.querySelectorAll(".task-pill")).toHaveLength(1);
+      // Its name, role and state word are the open row's (the mark's colour says its state); nothing below the pill.
+      expect(app1.querySelector(".role, .agent-state")).toBeNull();
+      expect(app1.querySelector(".now, .peek, .preview, .owner, .voice-line, button.name, .pencil")).toBeNull();
+      // With no task, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
+      const rev = row(el, "rev").querySelector<HTMLElement>(".who .caret")!;
+      expect(rev.classList).toContain("agent-pill");
+      expect([rev.querySelector(".kind") !== null, rev.querySelector(".name")?.textContent]).toEqual([true, "rev"]);
+      expect(row(el, "rev").querySelector(".task-pill, button.name")).toBeNull();
+      // ...and only the role beside it, without the model.
+      expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
       expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      // The Concierge keeps its name closed.
+      expect(row(el, "Concierge").querySelector(".caret .name")?.textContent).toBe("Concierge");
+      expect(row(el, "Concierge").querySelector(".task-pill")).toBeNull();
+      // The pill follows the agent's work: a new ticket's bead replaces it on the next render.
+      agents.briefs.set("p", { tickets: { t1: "yoke-9rp: Fix the sidebar" }, last_reports: {} });
+      chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
+      el = await panel();
+      expect(row(el, "app").querySelector(".who > .task-pill .pill-id")!.textContent).toContain("9rp");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      el = await panel();
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
@@ -129,9 +153,11 @@ describe("agents panel", () => {
       const pill = row(el, "app").querySelector(".who .agent-pill")!;
       expect(pill.tagName).toBe("SPAN");
       expect([pill.querySelector(".caret .kind") !== null, pill.querySelector("button.name")?.getAttribute("title")]).toEqual([true, "Rename"]);
-      // Open, the role and the model kitchen started it with sit beside the name.
+      // Open, the name, the role and the model kitchen started it with sit together, the task pill below.
+      expect(row(el, "app").querySelector(".who button.name .label")!.textContent).toBe("app");
       expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
-      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".who .task-pill")).toBeNull();
+      expect(row(el, "app").querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
       expect(row(el, "app").querySelector(".peek")).not.toBeNull();
       // Only that agent opened; a new module (as after a restart) reads it back.
       expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
@@ -545,6 +571,19 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("shows no retire countdown on the improver of a project that keeps improving", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const { autoRetire } = await import("../agents");
+    const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
+    list.push({ name: "improver", role: "eng", state: "idle", active: null });
+    const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.idleSince.set("p:improver", { ...since });
+    expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
+    autoRetire.idleSince.set("p:improver", { ...since });
+    const improving = agentsPanel({ ...p, improving: true } as never);
+    expect(row(improving, "improver").querySelector(".ring, .retire-line, [data-retires-at]")).toBeNull();
+  });
+
   it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
@@ -852,16 +891,15 @@ describe("remote agents", () => {
     expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
   });
 
-  it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
+  it("never offers to turn a project into a Mac or a Mac into a project", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it with your Macs")!);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
-    click(agentsPanel(ph as never).querySelector(".remote-switch button"));
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
-    await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
-    expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
+    for (const shown of [repo, ph, p]) {
+      const panel = agentsPanel(shown as never);
+      expect(panel.querySelector(".remote-switch")).toBeNull();
+      expect(panel.textContent).not.toContain("rather than a repo");
+      expect(panel.textContent).not.toContain("Add to Projects list");
+    }
     app.state.role = "guest";
-    expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
     expect(agentsPanel(p as never).querySelector(".remote-mac .more-btn")).toBeNull();
   });
 
@@ -871,19 +909,19 @@ describe("remote agents", () => {
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
       ["Rename", "Change its name in Yoke"],
-      ["Forget", "Remove it from Yoke; imac keeps it"],
+      ["Forget this Mac", "Remove it from Yoke; imac keeps its agents"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget this Mac"]);
   });
 
   it("forgets a remote agent from its Mac's row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget this Mac")!);
     const ask = agentsPanel(p as never).querySelector(".remote-mac .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
-    await vi.waitFor(() => expect(app.removeProject).toHaveBeenCalledWith(ph));
+    await vi.waitFor(() => expect(app.forgetMac).toHaveBeenCalledWith(ph));
   });
 
   it("renames a remote agent from its Mac's row", async () => {
@@ -958,12 +996,7 @@ describe("remote agents", () => {
     agentsPanel(p as never);
     app.state.selected = "ph";
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
-    app.state.selected = "p";
-    const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
-    expect(note.textContent).toContain("Shown with your Macs, not in Projects.");
-    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
-    app.state.role = "guest";
+    // With no way back, the Mac's panel carries no note at all.
     expect(agentsPanel(ph as never).querySelector(".remote-switch")).toBeNull();
   });
 });

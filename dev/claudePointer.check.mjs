@@ -15,6 +15,7 @@ try {
 
   await page.locator('.bar-act', { hasText: 'Add agents' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('form.hire').waitFor();
   assert.equal(await dialog.locator('.claude-pointer').count(), 0, 'Codex reads AGENTS.md itself');
@@ -37,6 +38,7 @@ try {
   await line.getByRole('button', { name: 'Undo', exact: true }).click();
   await line.waitFor({ state: 'detached' });
   await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
   await point.waitFor();
 

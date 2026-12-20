@@ -1,5 +1,5 @@
 // Headless check of @-mentions in an agent's reply: each person (a name written with a space too)
-// and each agent is a pill, and pressing one opens it.
+// and each agent is a pill, and pressing a person's opens their side panel beside the chat.
 //   python3 scripts/check-ui.py -- node dev/replyMentions.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -26,10 +26,16 @@ try {
     assert.ok(words.some((w) => w.endsWith('@Sam Ortiz')), 'a name written with a space is one pill');
     assert.ok(words.some((w) => w.endsWith('@Priya')));
     assert.equal(await reply.locator('.agent-pill').count(), 1, 'the agent is a pill');
-    // Pressing a person's pill opens their page in People.
-    await reply.locator('.person-mention').first().click();
-    await page.locator('main.person-page section.dir-person', { hasText: 'Sam Ortiz' }).waitFor({ timeout: 5000 });
+    // Pressing a person's pill opens their side panel; pressing it again closes it.
+    const sam = reply.locator('.person-mention', { hasText: '@Sam Ortiz' });
+    await sam.click();
+    const panel = page.locator('aside.person-panel');
+    await panel.waitFor({ timeout: 5000 });
+    assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Sam Ortiz');
+    assert.equal(await page.locator('main.person-page').count(), 0, 'the chat stays in place');
     await page.screenshot({ path: `${out}/reply-mentions-opened-${tag}.png` });
+    await sam.click();
+    await panel.waitFor({ state: 'detached', timeout: 5000 });
   }
   assert.deepEqual(errors, []);
   console.log('ok');

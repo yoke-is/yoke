@@ -36,6 +36,15 @@ impl Proc {
         }
     }
 
+    /// A process with a known tag, as a test describes one.
+    #[cfg(test)]
+    pub fn tagged(pid: i32, ppid: i32, sid: i32, start: u64, tag: Option<&str>) -> Proc {
+        Proc {
+            tag: OnceCell::from(tag.map(str::to_string)),
+            ..Proc::new(pid, ppid, sid, start)
+        }
+    }
+
     /// The tag of the agent spawn this process was started for, if any.
     pub fn tag(&self) -> Option<&str> {
         self.tag.get_or_init(|| tag_of(self.pid)).as_deref()
