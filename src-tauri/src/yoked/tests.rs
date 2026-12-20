@@ -708,9 +708,10 @@ fi
 if [ -f start.txt ]; then
   mv start.txt started.txt
   printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
-  read -r line <&3; printf '%s\n' "$line" > start-answer.txt
+  read -r line <&3; printf '%s\n' "$line" > start-answer.tmp
   printf '%s\n' '{"request":"g2","method":"start_agent","name":"x","prompt":"y","folder":"/"}' >&3
-  read -r line <&3; printf '%s\n' "$line" >> start-answer.txt
+  read -r line <&3; printf '%s\n' "$line" >> start-answer.tmp
+  mv start-answer.tmp start-answer.txt
   wait; exit 0
 fi
 sleep 1000 & echo $! > bg.pid
@@ -798,6 +799,9 @@ fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
     node(home, kitchen, Timing::default())
 }
 
+/// `f` once it ends with a newline. A stand-in that writes a file of several lines for this to
+/// read writes it to NAME.tmp and moves it into place: a shell writes each line on its own, so
+/// the first line alone already ends with a newline.
 fn file_when_written(f: &Path) -> String {
     file_written_within(f, Duration::from_secs(10))
 }
@@ -1224,11 +1228,6 @@ fn concierge_asks_on(level: &str, per_mac: usize) -> (Vec<Value>, Value) {
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let answers = file_when_written(&work.join("start-answer.txt"));
-    let until = Instant::now() + Duration::from_secs(10);
-    while answers.lines().count() < 2 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let answers = fs::read_to_string(work.join("start-answer.txt")).unwrap();
     let list = body(&c.ask("l", "agent.list", json!({})));
     c.ask("s", "stop", json!({}));
     let answers = answers
@@ -1375,8 +1374,9 @@ mv concierge.txt asked.txt 2>/dev/null || exec sleep 1000
 while [ ! -f go.txt ]; do sleep 0.05; done
 printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
 printf '%s\n' '{"request":"w1","method":"whoami"}' >&3
-read -r line <&3; printf '%s\n' "$line" > answers.txt
-read -r line <&3; printf '%s\n' "$line" >> answers.txt
+read -r line <&3; printf '%s\n' "$line" > answers.tmp
+read -r line <&3; printf '%s\n' "$line" >> answers.tmp
+mv answers.tmp answers.txt
 wait
 "#;
 
@@ -1407,15 +1407,7 @@ fn a_slow_sign_in_check_doesnt_hold_the_concierges_connection() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     fs::write(bin.join("slow-auth"), "").unwrap();
     fs::write(work.join("go.txt"), "").unwrap();
-    file_when_written(&work.join("answers.txt"));
-    let until = Instant::now() + Duration::from_secs(10);
-    let answers = loop {
-        let a = fs::read_to_string(work.join("answers.txt")).unwrap();
-        if a.lines().count() >= 2 || Instant::now() > until {
-            break a;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let answers = file_when_written(&work.join("answers.txt"));
     let answers: Vec<Value> = answers
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
