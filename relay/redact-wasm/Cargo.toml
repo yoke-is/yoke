@@ -12,7 +12,9 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-# The versions src-tauri/Cargo.lock has, so both sides run the same matcher.
+# The versions src-tauri/Cargo.lock has. This crate's own Cargo.lock holds the rest of the
+# matcher (regex-automata, aho-corasick, memchr) at the app's versions too; when the app's move,
+# update both.
 regex = "=1.13.2"
 regex-syntax = "=0.8.12"
 unicode-normalization = "=0.1.26"

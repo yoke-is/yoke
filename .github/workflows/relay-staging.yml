@@ -10,6 +10,10 @@ on:
     paths:
       - relay/**
       - src/invitePath.ts
+      # The relay's redactor is built from these (relay/redact-wasm).
+      - src-tauri/src/redact.rs
+      - src-tauri/src/secrets.rs
+      - src-tauri/src/mention.rs
   workflow_dispatch:
 
 permissions:
@@ -52,13 +56,19 @@ jobs:
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
         run: npm ci
+      # The redactor is built to WebAssembly here, without the token, since cargo runs the build
+      # scripts of the crates it compiles.
+      - if: steps.token.outputs.ready == 'true'
+        working-directory: relay
+        run: rustup target add wasm32-unknown-unknown && npm run build:redact
+      # --ignore-scripts skips predeploy:staging, the same build, so it doesn't run with the token.
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # Optional: wrangler finds the account itself when the token may list accounts.
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npm run deploy:staging
+        run: npm run deploy:staging --ignore-scripts
       # The health route names the commit it was deployed from: wait for this run's to answer.
       - if: steps.token.outputs.ready == 'true'
         name: Staging runs this commit after the deploy

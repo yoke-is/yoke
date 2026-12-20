@@ -115,9 +115,8 @@ describe("redact", () => {
 });
 
 describe("hostile text", () => {
-  // Each of these took the earlier TypeScript port of the regexes minutes or seconds at 16 KB
-  // ("key" repeated: 575 s), because a backtracking engine retried every start. Rust's engine is
-  // linear, so 64 KB of any of them takes milliseconds.
+  // A backtracking regex engine takes seconds to minutes on each of these at this size, retrying
+  // every start ("key" repeated, 16 KB: 575 s). Rust's engine is linear: milliseconds.
   const shapes: [string, string][] = [
     ["key", "key"],
     ["token_", "token_"],
@@ -161,6 +160,12 @@ describe("people", () => {
 
   it("reads a null host as no host", () => {
     expect(redact("ask Dana Example", "full", { host: null, names: ["Dana Example"], agents: [] })).toBe("ask \uE000n12\uE001");
+  });
+
+  it("reads a lone surrogate as U+FFFD, keeping offsets into the original text", () => {
+    expect(redact("a\uD800b dana@example.com \uDC00", "full", people)).toBe("a\uFFFDb \uE000e16\uE001 \uFFFD");
+    expect(spans("a\uD800b dana@example.com", "full", people)).toEqual([{ start: 4, end: 20, kind: "email" }]);
+    expect(redact("ask Dana\uD800", "full", { host: null, names: ["Dana\uD800"], agents: [] })).toBe("ask \uE000n8\uE001");
   });
 
   it("throws on a level it doesn't know, and works again after", () => {

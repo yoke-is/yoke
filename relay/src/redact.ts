@@ -87,16 +87,25 @@ function ask<T>(request: object): T {
   }
 }
 
-const who = (people: People) => ({ host: people.host ?? null, names: people.names, agents: people.agents });
+// A lone UTF-16 surrogate has no UTF-8 form, so it can't reach Rust: each becomes U+FFFD, as
+// TextEncoder would make it. That keeps the length, so span offsets still index the original text.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const whole = (s: string) => s.replace(LONE, "\uFFFD");
+
+const who = (people: People) => ({
+  host: people.host == null ? null : whole(people.host),
+  names: people.names.map(whole),
+  agents: people.agents.map(whole),
+});
 
 /** `text` with every span at `level` replaced by its placeholder, and the placeholder delimiters
  *  dropped from everything else. */
 export function redact(text: string, level: Level, people: People): string {
-  return ask<{ text: string }>({ op: "redact", text, level, people: who(people) }).text;
+  return ask<{ text: string }>({ op: "redact", text: whole(text), level, people: who(people) }).text;
 }
 
 /** Sorted, non-overlapping spans of `text` to hide at `level`. */
 export function spans(text: string, level: Level, people: People): Span[] {
-  const found = ask<{ spans: [number, number, Kind][] }>({ op: "spans", text, level, people: who(people) }).spans;
+  const found = ask<{ spans: [number, number, Kind][] }>({ op: "spans", text: whole(text), level, people: who(people) }).spans;
   return found.map(([start, end, kind]) => ({ start, end, kind }));
 }
