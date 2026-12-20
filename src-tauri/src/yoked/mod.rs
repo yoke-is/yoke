@@ -152,7 +152,11 @@ pub fn run(
         }
         "stop" => {
             // The node's own agents first, all at once, so one slow to exit holds up no other.
-            let running = shared.lock().agents.running();
+            // Without a listing no agent can be told running or ended, so none is stopped.
+            let (running, unlisted) = match shared.lock().agents.running_listed() {
+                Ok(running) => (running, None),
+                Err((_, why)) => (Vec::new(), Some(why)),
+            };
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let left: Vec<String> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
@@ -172,7 +176,12 @@ pub fn run(
             } else {
                 server::run("stop", shared.kitchen.as_ref())
             };
-            if left.is_empty() {
+            if let Some(why) = unlisted {
+                (
+                    State::Failed,
+                    format!("{text} {why}").trim_start().to_string(),
+                )
+            } else if left.is_empty() {
                 let text = format!("{text} Stopped {} agents.", running.len())
                     .trim_start()
                     .to_string();

@@ -212,14 +212,28 @@ impl Start {
     }
 }
 
+/// Why global Stop fails when this Mac's processes couldn't be listed.
+pub const UNLISTED: &str =
+    "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.";
+
 pub struct Agents {
     dir: PathBuf,
     by_id: BTreeMap<String, Agent>,
+    /// This Mac's processes, or None when they can't be listed: [`tree::listed`].
+    listed: fn() -> Option<Vec<tree::Proc>>,
 }
 
 impl Agents {
     /// `dir` is `yoked`'s folder; the agents' files go in `dir/agents/`.
     pub fn open(dir: &Path) -> io::Result<Agents> {
+        Agents::open_listing(dir, tree::listed)
+    }
+
+    /// [`Agents::open`], with the processes read from `listed`.
+    pub(super) fn open_listing(
+        dir: &Path,
+        listed: fn() -> Option<Vec<tree::Proc>>,
+    ) -> io::Result<Agents> {
         let dir = dir.join("agents");
         fs::create_dir_all(&dir)?;
         let file = dir.join("agents.json");
@@ -245,15 +259,17 @@ impl Agents {
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
-        let procs = tree::snapshot();
+        // Without a listing nothing seems to run, so a running agent keeps its saved life:
+        // marking it exited here would be saved for good.
+        let procs = listed();
         for a in by_id.values_mut() {
-            match a.life {
-                Life::Starting => a.life = Life::Unconfirmed,
-                Life::Running if !a.runs(&procs) => a.life = Life::Exited,
-                _ => {}
+            if a.life == Life::Starting {
+                a.life = Life::Unconfirmed;
+            } else if a.life == Life::Running && procs.as_ref().is_some_and(|p| !a.runs(p)) {
+                a.life = Life::Exited;
             }
         }
-        let a = Agents { dir, by_id };
+        let a = Agents { dir, by_id, listed };
         a.save()?;
         Ok(a)
     }
@@ -273,27 +289,61 @@ impl Agents {
     /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
+    /// When this Mac's processes can't be listed, each agent is shown as it was saved.
     pub fn list(&self) -> Vec<Agent> {
+        self.list_read().0
+    }
+
+    /// [`Agents::list`], and whether the processes were listed. With no running agent there
+    /// is nothing to check, so no listing is read.
+    fn list_read(&self) -> (Vec<Agent>, bool) {
         let any = self.by_id.values().any(|a| a.life == Life::Running);
-        let procs = if any { tree::snapshot() } else { Vec::new() };
-        self.by_id
+        let procs = if any {
+            (self.listed)()
+        } else {
+            Some(Vec::new())
+        };
+        let listed = procs.is_some();
+        let agents = self
+            .by_id
             .values()
             .cloned()
             .map(|mut a| {
-                if a.life == Life::Running && !a.runs(&procs) {
-                    a.life = Life::Exited;
+                if let Some(procs) = &procs {
+                    if a.life == Life::Running && !a.runs(procs) {
+                        a.life = Life::Exited;
+                    }
                 }
                 a
             })
-            .collect()
+            .collect();
+        (agents, listed)
     }
 
-    /// Every agent still running.
+    /// Every agent still running; every one saved as running when the processes can't be listed.
     pub fn running(&self) -> Vec<Agent> {
-        self.list()
+        self.running_listed().unwrap_or_else(|(saved, _)| saved)
+    }
+
+    /// Every agent still running, or, when this Mac's processes can't be listed, every one
+    /// saved as running and why none can be told apart.
+    pub fn running_listed(&self) -> Result<Vec<Agent>, (Vec<Agent>, &'static str)> {
+        let (agents, listed) = self.list_read();
+        let running: Vec<Agent> = agents
             .into_iter()
             .filter(|a| a.life == Life::Running)
-            .collect()
+            .collect();
+        if listed {
+            Ok(running)
+        } else {
+            Err((running, UNLISTED))
+        }
+    }
+
+    /// Read this Mac's processes from `listed` from now on.
+    #[cfg(test)]
+    pub(super) fn set_listing(&mut self, listed: fn() -> Option<Vec<tree::Proc>>) {
+        self.listed = listed;
     }
 
     /// Every agent starting or running.

@@ -2323,3 +2323,76 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
 }
+
+/// Ends the session `pid` leads when the test ends, whatever it asserted.
+struct EndSession(i32);
+
+impl Drop for EndSession {
+    fn drop(&mut self) {
+        super::tree::end(self.0, None, Duration::ZERO);
+    }
+}
+
+/// A process listing that failed.
+fn unlisted() -> Option<Vec<super::tree::Proc>> {
+    None
+}
+
+#[test]
+fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    let mut after = Agents::open_listing(&dir, unlisted).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(after.running().len(), 1);
+    assert!(after.running_listed().is_err());
+    // Nothing was saved as ended: a node opened with a working listing still finds it running.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert_eq!(Agents::open(&dir).unwrap().running().len(), 1);
+    // Once the listing works again, an agent that ended reads ended.
+    after.set_listing(super::tree::listed);
+    super::tree::end(pid, None, Duration::ZERO);
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    // An id and tag of its own: Stop also ends processes carrying an agent's tag, and a
+    // parallel test's untagged `a1` is matched by that bare id.
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let id = "t-unlisted-global-stop";
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(format!("{id}.0123456789abcdef"));
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    let k = Arc::new(StandInKitchen::default());
+    let n = node(home.path(), k.clone(), Timing::default());
+    n.shared.lock().agents.set_listing(unlisted);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({})));
+    assert_eq!(r["ok"], false, "{r:?}");
+    let why = r["error"].as_str().unwrap_or_default();
+    assert!(why.contains("couldn't be listed"), "{r:?}");
+    assert!(
+        super::tree::running(pid),
+        "an agent was ended on a failed listing"
+    );
+    // The kitchens' stop doesn't read the listing, so it still ran.
+    assert_eq!(*k.suspended.lock().unwrap(), vec!["k1"]);
+    // Tried again once the listing works, Stop ends the agent.
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let r = body(&c.ask("s2", "stop", json!({"agents_only": true})));
+    assert_eq!(r["ok"], true, "{r:?}");
+    assert!(!super::tree::running(pid), "the agent still runs");
+}
