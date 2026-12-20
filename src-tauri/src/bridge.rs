@@ -190,6 +190,14 @@ pub struct Reply {
     pub text: String,
 }
 
+/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, or that it
+/// was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxNote {
+    Held,
+    Refused,
+}
+
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outgoing {
@@ -2050,6 +2058,41 @@ impl KitchenBridge {
             .collect())
     }
 
+    /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
+    /// send it: a sender that reads neither the chat nor a session's inbox, such as the project's
+    /// chief, otherwise sees only its file sit in `claimed/`. Nothing is written once the file has
+    /// left `claimed/`.
+    pub fn note_outbox(
+        &self,
+        project: &Project,
+        file: &str,
+        note: OutboxNote,
+        text: &str,
+    ) -> Result<()> {
+        check_id(&project.id)?;
+        if !outbox_name(file) {
+            return Err(BridgeError::Invalid(format!("not an outbox file: {file}")));
+        }
+        let kind = match note {
+            OutboxNote::Held => "held",
+            OutboxNote::Refused => "why",
+        };
+        let script = format!(
+            "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+            sh_quote(&project.id),
+            sh_quote(file),
+            sh_quote(text)
+        );
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "leaving an outbox note: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     /// Move posted outbox files into its `sent/` folder.
     pub fn ack_outbox(&self, project: &Project, files: &[String]) -> Result<()> {
         self.ack_outbox_noting(project, files, &[])
@@ -2700,6 +2743,15 @@ t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
 printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
 "#;
 
+/// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
+/// there, replaced whole so its sender never reads half of it. The ack removes a `held` note and
+/// moves a `why` note into `sent/` with its file.
+const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
+[ -e "$c/$2" ] || exit 0
+t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+"#;
+
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
 /// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
@@ -2708,7 +2760,8 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
+  if [ -e "$d/claimed/$n.why" ]; then mv -f "$d/claimed/$n.why" "$d/sent/$n.why" || exit 1; fi
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do

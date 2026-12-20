@@ -313,7 +313,9 @@ YOKE_AGENT_JSON
   per participant, may wait for answers. Answer a thread post in its reply
   file; to bring someone in, post again naming them. The host reads the thread
   and posts in it too. After 6 agent posts in a row with no word from the
-  host, Yoke holds the next until the host writes.
+  host, Yoke holds the next until the host writes. Yoke moves each file it
+  reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
+  says why; when it sends none of one, sent/FILE.why says why.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
