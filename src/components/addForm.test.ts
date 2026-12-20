@@ -84,7 +84,8 @@ it("still adds an existing folder, or a project on another Mac, behind Use an ex
   toggle.click();
   expect([field("host"), field("folder")].map((el) => !el.closest("[hidden]"))).toEqual([true, true]);
   expect(toggle.hidden).toBe(true);
-  expect(form.textContent).not.toContain("It gets a new folder in ~/Projects");
+  // Left empty on this Mac, Folder still gets a new one, and the form still says so.
+  expect(form.textContent).toContain("Leave Folder empty on this Mac for a new one in ~/Projects.");
   field("name").value = "Mine";
   field("host").value = "imac";
   field("host").dispatchEvent(new Event("input"));

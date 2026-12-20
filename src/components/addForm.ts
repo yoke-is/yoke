@@ -57,7 +57,7 @@ export function addForm(): HTMLElement {
   const useExisting = button("Use an existing folder or another Mac…", () => {
     existing.hidden = false;
     useExisting.hidden = true;
-    swarmInfo.textContent = "This project gets its own swarm and chat thread.";
+    swarmInfo.textContent = "Leave Folder empty on this Mac for a new one in ~/Projects. It gets its own swarm and chat thread.";
     folder.focus();
   }, "link add-existing-toggle");
 

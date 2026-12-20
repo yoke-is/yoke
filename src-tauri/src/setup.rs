@@ -282,7 +282,8 @@ pub(crate) fn folder_for_new(
             _ => None,
         })
         .collect();
-    let base = base.trim_start_matches('.').to_string();
+    // Short of the 255-byte limit on a folder's name, with room for a -N.
+    let base: String = base.trim_start_matches('.').chars().take(80).collect();
     let base = if base.is_empty() {
         "Project".to_string()
     } else {
@@ -290,10 +291,10 @@ pub(crate) fn folder_for_new(
     };
     let parent = home.join("Projects");
     let failed = |e: std::io::Error| {
-        crate::bridge::BridgeError::Failed(format!(
-            "Couldn't make the project's folder in {}: {e}",
-            parent.display()
-        ))
+        eprintln!("yoke: making a project folder in {}: {e}", parent.display());
+        crate::bridge::BridgeError::Failed(
+            "Couldn't make a folder for it in ~/Projects. Use an existing folder instead.".into(),
+        )
     };
     std::fs::create_dir_all(&parent).map_err(failed)?;
     for n in 1..=1000 {
@@ -308,8 +309,7 @@ pub(crate) fn folder_for_new(
         }
     }
     Err(crate::bridge::BridgeError::Failed(format!(
-        "Every folder name for {base} in {} is taken.",
-        parent.display()
+        "Every folder name for {base} in ~/Projects is taken. Use an existing folder instead."
     )))
 }
 
@@ -318,7 +318,34 @@ pub(crate) fn open_with_storage(
     host: &str,
     folder: &str,
     name: &str,
+    storage: crate::storage::Setup,
+) -> BResult<Project> {
+    open_in(b, host, folder, name, storage, None)
+}
+
+/// Add project from its form: in the folder picked, or in a new one under `home`'s `~/Projects`
+/// when none is (`folder_for_new`).
+pub(crate) fn add_project(
+    b: &KitchenBridge,
+    home: &Path,
+    host: &str,
+    folder: &str,
+    name: &str,
+    storage: crate::storage::Setup,
+) -> BResult<Project> {
+    let (folder, made) = folder_for_new(home, host, folder, name)?;
+    open_in(b, host, &folder, name, storage, made.as_deref())
+}
+
+/// `made`: a folder made just now for this add, taken away again (while still empty) only when
+/// its swarm couldn't start, since a later failure leaves that swarm running in it.
+fn open_in(
+    b: &KitchenBridge,
+    host: &str,
+    folder: &str,
+    name: &str,
     mut storage: crate::storage::Setup,
+    made: Option<&Path>,
 ) -> BResult<Project> {
     let _guard = b.swarm_lock();
     if !folder.starts_with('/') {
@@ -328,6 +355,9 @@ pub(crate) fn open_with_storage(
     }
     let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
         eprintln!("yoke: preparing project swarm: {e}");
+        if let Some(dir) = made {
+            let _ = std::fs::remove_dir(dir);
+        }
         let detail = e.to_string();
         let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
             "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
@@ -1016,6 +1046,66 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_long_name_gets_a_folder_name_the_disk_takes() {
+        let home = tempfile::tempdir().unwrap();
+        let (folder, _) =
+            super::folder_for_new(home.path(), super::LOCAL, "", &"é".repeat(300)).unwrap();
+        assert_eq!(
+            folder,
+            home.path()
+                .join("Projects")
+                .join("é".repeat(80))
+                .to_str()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_new_folder_goes_again_only_when_its_swarm_couldnt_start() {
+        // Both cases stay off this Mac's own ~/.claude.json: a local kitchen the rig doesn't list
+        // would have its folder trusted there. The first goes to another Mac through the rig's
+        // ssh; the second to the rig's kitchen already running in /work/chef.
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path().join("New");
+        std::fs::create_dir(&dir).unwrap();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.kitchen_cases(
+            "  ls) echo '{\"kitchens\":[]}' ;;\n  open) echo 'no room' >&2; exit 1 ;;",
+        );
+        let e = super::open_in(
+            &rig.bridge,
+            "box",
+            "/work/new",
+            "New",
+            Default::default(),
+            Some(&dir),
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("Could not prepare this project's swarm"),
+            "{e}"
+        );
+        assert!(!dir.exists());
+
+        // Its log can't be written: the add fails after its swarm started there, so it stays.
+        std::fs::create_dir(&dir).unwrap();
+        let rig = crate::bridge::tests::Rig::new();
+        std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
+        let e = super::open_in(
+            &rig.bridge,
+            super::LOCAL,
+            "/work/chef",
+            "Chef",
+            Default::default(),
+            Some(&dir),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("couldn't record the add"), "{e}");
+        assert!(dir.is_dir());
     }
 
     #[test]
