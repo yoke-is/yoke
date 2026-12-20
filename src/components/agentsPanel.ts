@@ -106,8 +106,9 @@ export function agentsPanel(p: Project): HTMLElement {
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
         if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
         const shut = personShut || (!!mac && isFolded(p.id, "mac:this"));
-        const hasLead = g.agents[0]?.role === "sous";
         const shown = shut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
+        // A kept row nests only under a lead that is drawn.
+        const hasLead = shown[0]?.role === "sous";
         if (mac && (!personShut || shown.length)) ul.append(mac);
         const rows = shown.map((a) => {
           const agent = row(p, a);

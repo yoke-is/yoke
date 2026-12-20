@@ -74,18 +74,18 @@ export function thisMacHead(p: Project): HTMLElement {
 function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) => boolean): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
-  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if (!st || st === "loading") return keep ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
   if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
+  // Folded, only the rows that need the person stay, nested only under a lead that is drawn.
   const listed = orderAgents(st.agents);
-  const lead = listed.some((a) => a.role === "sous");
-  // Folded, only the rows that need the person stay.
   const all = keep ? listed.filter(keep) : listed;
   if (!all.length) return null;
+  const lead = all.some((a) => a.role === "sous");
   const rows = all.map((a) => {
     const row = agentRow(r, a);
     if (lead && a.role !== "sous") row.classList.add("agent-child");

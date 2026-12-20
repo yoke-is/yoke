@@ -990,22 +990,25 @@ describe("remote agents", () => {
     expect(counts(here)).toEqual(["green 1", "gray 2"]);
     // An agent that needs the person stays shown under its folded Mac.
     app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
-    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "  eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
     // The other Mac folds the same way.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     panel = agentsPanel(p as never);
-    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "  eng1", "@ Pool House iMac"]);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
     expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
     // Folding the person leaves their row and counts, and only what needs them under it.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     click(caret(agentsPanel(p as never), "This Mac"));
     click(caret(agentsPanel(p as never), "DROdio"));
     panel = agentsPanel(p as never);
-    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "  eng1"]);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1"]);
     expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 1", "red 1"]);
+    // A Mac still being read shows nothing under the folded person.
+    app.state.status.set("ph", "loading" as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1"]);
     // A Mac whose connection has a problem keeps its row while the person is folded.
     app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
-    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "  eng1", "@ Pool House iMac"]);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
     // The choice is kept, as after a restart.
     const { isFolded, reloadOpen } = await import("../agentOpen");
     reloadOpen();
