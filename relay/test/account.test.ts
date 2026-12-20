@@ -534,6 +534,41 @@ describe("DELETE /api/account", () => {
       expect(await r.rows("SELECT id FROM people ORDER BY id")).toEqual([{ id: "user_host" }, { id: "user_other" }]);
     });
 
+    it("tell the room the person left, by id alone, so the host's app drops them too", async () => {
+      const r = await joined();
+      expect((await call()).status).toBe(204);
+      const frames = await r.rows<{ frame: string }>("SELECT frame FROM frames ORDER BY seq");
+      expect(frames.map((f) => JSON.parse(f.frame))).toEqual([{ v: 1, from: "relay", type: "member", body: "", member: "user_me", left: true, seq: 1 }]);
+    });
+
+    it("drop their own request to join, and their invites waiting even with no membership left", async () => {
+      const r = await joined();
+      await runInDurableObject(r.stub, (_, state) => {
+        const sql = state.storage.sql;
+        sql.exec("DELETE FROM members WHERE id = 'user_me'");
+        sql.exec("UPDATE people SET addresses = '[\"mona@example.com\"]' WHERE id = 'user_me'");
+        sql.exec("INSERT INTO address_invites (address, id, role, created) VALUES ('mona@example.com', 'inv-1', 'viewer', 0), ('otto@example.com', 'inv-2', 'viewer', 0)");
+        sql.exec("INSERT INTO join_requests (id, name, email, share, created) VALUES ('user_me', 'Mona Member', 'mona@example.com', 's1', 0), ('user_other', 'Otto Other', 'otto@example.com', 's1', 0)");
+      });
+      expect((await call()).status).toBe(204);
+      expect(await r.rows("SELECT address FROM address_invites")).toEqual([{ address: "otto@example.com" }]);
+      expect(await r.rows("SELECT id, name FROM join_requests")).toEqual([{ id: "user_other", name: "Otto Other" }]);
+    });
+
+    it("keep the Clerk user and the list when a room fails, and finish on a retry", async () => {
+      const good = await joined(), bad = await joined();
+      // The room can't take anyone out until its table is back.
+      await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members RENAME TO members_away"));
+      const res = await call();
+      expect([res.status, await res.json()]).toEqual([502, { error: "joined_projects_failed" }]);
+      expect(seen.some((x) => x.url.startsWith("https://api.clerk.test")), "Clerk untouched").toBe(false);
+      expect((await mine().notedProjects()).map((n) => n.room), "the room done is off the list, the failed one stays").toEqual([bad.room]);
+      expect(await good.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_other" }]);
+      await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members_away RENAME TO members"));
+      expect((await call()).status).toBe(204);
+      expect(await bad.rows("SELECT id FROM members ORDER BY id")).toEqual([{ id: "user_other" }]);
+    });
+
     it("keep what they wrote, as the project's record", async () => {
       const r = await joined();
       expect((await call()).status).toBe(204);

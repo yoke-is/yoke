@@ -466,13 +466,22 @@ export class Room extends DurableObject<RoomEnv> {
    *  record. Never its creator: their own rooms go by `closeItemShares`. */
   async forgetJoined(user: string): Promise<void> {
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
-    const ended = this.takeOut(user, 4003, "revoked") ?? [];
-    // Someone with no membership row left still has no person row kept.
+    // Invites waiting for their addresses go even with no membership left, read before the person
+    // row that holds those addresses.
+    const waiting = this.sql.exec<{ address: string }>(
+      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
+      user,
+    ).toArray().map((r) => r.address);
+    const ended = this.takeOut(user, 4003, "revoked");
+    // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
+    if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
     this.sql.exec("DELETE FROM people WHERE id = ?", user);
+    this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
     if (this.has("SELECT 1 FROM events LIMIT 0")) {
       this.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", user);
     }
-    await this.unnote(ended);
+    await this.unnote([...waiting, ...(ended ?? [])]);
+    if (ended) await this.schedule();
   }
 
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can

@@ -965,11 +965,14 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,
    photo and addresses, invites waiting for those addresses, their member keys, the frames from or
-   to them, and their sockets) and deletes the name from their member events in the
-   [project log](#project-server). What they wrote stays, under their user id. A room never takes
-   out its own creator this way. If a room fails the answer is 502 `joined_projects_failed` and
-   nothing else goes; the list is kept for the retry. Known limit: a room someone joined before
-   rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them.
+   to them, and their sockets), drops their own request to join, tells the room they left (a
+   `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
+   member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room never takes out its own creator this way. Each room leaves the list once done; if one
+   fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
+   that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
+   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item links shared from every
    room it lists are revoked. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
