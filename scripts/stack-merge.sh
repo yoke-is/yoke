@@ -15,14 +15,12 @@
 set -euo pipefail
 base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
 main=${2:-origin/main}
-roborev=${STACK_MERGE_ROBOREV:-roborev}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
 base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}")
 # Git names conflicted files from the top of the checkout, so work from there.
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
-start=$(git rev-parse HEAD)
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
@@ -33,7 +31,13 @@ build="before you push, build and test the merged tree (npm run test:affected, a
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
   local out
-  if out=$(git merge -q --no-edit "$1" 2>&1); then return 0; fi
+  # git merge runs no post-commit hook, so commit through git commit, which does.
+  if out=$(git merge -q --no-commit "$1" 2>&1); then
+    if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      git commit -q --no-edit || { echo "stack-merge: committing the merge of $1 failed (above); git merge --abort undoes it"; exit 2; }
+    fi
+    return 0
+  fi
   if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
   printf '%s\n' "$out"
   echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
@@ -77,16 +81,6 @@ else
     exit 1
   fi
   git commit -q --no-edit
-  hooked=1
-fi
-
-# A merge commit made by git merge itself ran no post-commit hook, so roborev has no job for it.
-if [ "$(git rev-parse HEAD)" != "$start" ] && [ -z "${hooked:-}" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
-  if out=$("$roborev" review --quiet HEAD 2>&1); then
-    echo "stack-merge: asked roborev to review the merge commit $(git rev-parse --short HEAD)"
-  else
-    echo "stack-merge: couldn't ask roborev to review the merge commit ($(printf '%s\n' "$out" | tail -1)); run roborev review --quiet HEAD before asking for a review"
-  fi
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
