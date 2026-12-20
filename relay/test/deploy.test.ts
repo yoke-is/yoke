@@ -59,7 +59,7 @@ beforeEach(async () => {
     if (typeof body === "string") body = JSON.parse(body);
     else if (body instanceof FormData) {
       const form = body;
-      if (path.includes("/scripts/")) for (const [key, v] of form.entries()) if (key !== "metadata") { const part = v as unknown as Blob; parts.push({ key, type: part.type, text: await part.text() }); }
+      if (path.includes("/scripts/")) for (const [key, v] of form.entries()) if (key !== "metadata" && (v as unknown) instanceof Blob) { const part = v as unknown as Blob; parts.push({ key, type: part.type, text: await part.text() }); }
       body = Object.fromEntries([...form.keys()].map((k) => {
         const v = form.get(k);
         return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
@@ -524,6 +524,11 @@ describe("namespace hosting", () => {
     expect(await workers()).toBe(false);
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     expect(await workers()).toBe(true);
+    // The deploy route takes a Worker project exactly when the status says so.
+    expect((await call("POST", "w", { files: [], worker: workerCode({ assets: {} }) })).status).toBe(200);
+    settings.DEPLOY_DISPATCH_NAMESPACE = undefined; settings.DEPLOY_CONTENT_DOMAIN = undefined;
+    expect(await workers()).toBe(false);
+    expect((await call("POST", "w2", { files: [], worker: workerCode({ assets: {} }) })).status).toBe(409);
   });
 
   it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
@@ -610,6 +615,8 @@ describe("Worker project bundles", () => {
     expect(await refused(workerCode({ compatibility_flags: ["Bad Flag"] }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ compatibility_flags: ["experimental"] }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ compatibility_flags: ["nodejs_compat_v2", "nodejs_als"] }))).toBe("taken");
+    expect(await refused(workerCode({ compatibility_flags: ["nodejs_compat", "nodejs_compat"] }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_flags: ["nodejs_compat_v2", "no_nodejs_compat_v2"] }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ assets: { not_found_handling: "everything" } }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ assets: { binding: "env.ASSETS" } }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode(), [])).toEqual(["invalid_worker", undefined]);

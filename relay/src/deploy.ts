@@ -53,6 +53,9 @@ const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}(?:-v[0-9a-f]{20})?$/;
 type HostedEnv = DeployEnv & { DEPLOY_METERS?: DurableObjectNamespace<DeployMeter> };
 
+/** Whether a Worker project's own code can be hosted: only in a configured dispatch namespace. */
+export const hostsWorkers = (env: DeployEnv): boolean => !!env.DEPLOY_DISPATCH_NAMESPACE && hostingConfigured(env);
+
 export function hostingConfigured(env: DeployEnv): boolean {
   const namespace = env.DEPLOY_DISPATCH_NAMESPACE, domain = env.DEPLOY_CONTENT_DOMAIN;
   if (!namespace && !domain) return !env.DEPLOY_HOST_SUFFIX;
@@ -228,8 +231,11 @@ const NOT_FOUND_HANDLING = ["none", "404-page", "single-page-application"];
 /** The compatibility flags a project may ask for: Node.js APIs, which reach no binding. */
 const FLAGS = ["nodejs_compat", "nodejs_compat_v2", "nodejs_als", "no_nodejs_compat_v2"];
 /** A real calendar day, no later than today (UTC). */
-const dayOk = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))
-  && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day && day <= new Date().toISOString().slice(0, 10);
+function dayOk(day: string): boolean {
+  const at = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(at.getTime())) return false;
+  return at.toISOString().slice(0, 10) === day && day <= new Date().toISOString().slice(0, 10);
+}
 
 /** `worker` in the bundle, or why it can't be taken. Its modules count toward the bundle's bytes. */
 function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes: number } | { error: string; status: number; path?: string } {
@@ -258,7 +264,8 @@ function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes:
   const date = w.compatibility_date;
   if (typeof date !== "string" || !dayOk(date)) return bad;
   const flags = w.compatibility_flags ?? [];
-  if (!Array.isArray(flags) || flags.length > FLAGS.length || flags.some(f => typeof f !== "string" || !FLAGS.includes(f))) return bad;
+  if (!Array.isArray(flags) || flags.some(f => typeof f !== "string" || !FLAGS.includes(f)) || new Set(flags).size !== flags.length
+    || (flags.includes("nodejs_compat_v2") && flags.includes("no_nodejs_compat_v2"))) return bad;
   const assets = (w.assets ?? {}) as Record<string, unknown>;
   if (typeof assets !== "object" || Array.isArray(assets)) return bad;
   const binding = assets.binding;
@@ -581,7 +588,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
       // `workers` says whether this relay takes a Worker project's code, so the Mac knows before
       // building whether to send one or the project's static site.
-      return json({ ...(await (await meterFor()).status()), workers: !!env.DEPLOY_DISPATCH_NAMESPACE && hostingConfigured(env) }, 200);
+      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env) }, 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
       return json({ error: "status_unavailable" }, 502);
@@ -649,7 +656,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     const parsed = await parseBundle(body);
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     // A project's own code runs only where the dispatcher limits it and checks its egress.
-    if (parsed.worker && !env.DEPLOY_DISPATCH_NAMESPACE) return json({ error: "workers_not_hosted" }, 409);
+    if (parsed.worker && !hostsWorkers(env)) return json({ error: "workers_not_hosted" }, 409);
     const meter = await meterFor();
     const storedNamespace = await meter.namespaceConfig();
     const existingState = (await meter.status()).state;
