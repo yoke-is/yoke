@@ -67,6 +67,25 @@ describe("the Channels panel", () => {
     expect(panel.channelTurns("p", turns).map((t) => t.id)).toEqual(["m2"]);
   });
 
+  it("gives a channel whose messages @-mention the person a blue count of its own, apart from what waits on them", () => {
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    const turns3 = [...turns, { id: "m3" }];
+    const placed = panel.channelsOf("p").placed;
+    placed.m3 = launch.id;
+    const mark = (id: string) => document.querySelector(`[data-channel="${id}"] .channel-mentions`);
+    document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(["m3"]), [], [], new Set(["m2"])));
+    expect([mark("c-launch")?.textContent, mark("c-launch")?.getAttribute("aria-label"), document.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent]).toEqual(["@", "1 message mentions you, not opened yet", "1"]);
+    document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
+    expect([mark("c-launch")?.textContent, document.querySelector('[data-channel="c-launch"] .channel-waiting')]).toEqual(["@2", null]);
+    // The open channel's mentions are marked on the chat's rail.
+    expect(mark("general")).toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
+    expect(mark("c-launch")).toBeNull();
+    delete placed.m3;
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+  });
+
   it("opens a jumped-to message's channel once, so the person can leave it", () => {
     const jump = { key: "m2#0" };
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();

@@ -62,8 +62,10 @@ try {
   // A channel holding one agent lists that agent alone, and a message naming no one goes to it.
   await page.evaluate(() => localStorage.clear());
   await open("mode=guest&channelagents");
-  const listed = page.locator("aside.panel .agent .name");
-  await listed.nth(1).waitFor();
+  // Each listed agent's name: a closed row on a task shows its pill instead, and its caret names it.
+  const rows = page.locator("aside.panel .agent .caret");
+  const listed = { allTextContents: () => rows.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label").replace(/^Details for /, ""))) };
+  await rows.nth(1).waitFor();
   await panel.locator('[data-channel="c-build"]').click();
   await page.getByRole("heading", { name: "Agents in #build" }).waitFor();
   assert.deepEqual(await listed.allTextContents(), ["mock"]);
