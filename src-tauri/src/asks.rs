@@ -342,10 +342,61 @@ fn hash(parts: &[&str]) -> String {
         .collect()
 }
 
+/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
+/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
+/// in its own line or in the lines' text inside the prompt's box glued end to end, and a glued
+/// word is hidden on each line it crosses. Gluing can also join two unrelated words at a break
+/// and hide both: hiding too much is the safe side.
+fn redact_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    use crate::secrets::{spans, MARKER};
+    let lines: Vec<&str> = lines.collect();
+    // Each line's text inside the box, as a range of the line, and where it starts in `glued`.
+    let mut glued = String::new();
+    let cores: Vec<(std::ops::Range<usize>, usize)> = lines
+        .iter()
+        .map(|l| {
+            let core = inner(l);
+            let start = core.as_ptr() as usize - l.as_ptr() as usize;
+            let at = glued.len();
+            glued.push_str(core);
+            (start..start + core.len(), at)
+        })
+        .collect();
+    let across = spans(&glued, false);
+    lines
+        .iter()
+        .zip(&cores)
+        .map(|(l, (core, at))| {
+            let end = at + core.len();
+            let mut hide = spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > *at)
+                    .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
+            );
+            hide.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(l.len());
+            let mut done = 0;
+            for r in hide {
+                if r.end <= done {
+                    continue;
+                }
+                out.push_str(&l[done..r.start.max(done)]);
+                out.push_str(MARKER);
+                done = r.end;
+            }
+            out.push_str(&l[done..]);
+            out
+        })
+        .collect()
+}
+
 /// The ask for a prompt on `agent`'s screen. Its id covers the screen around
 /// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
 /// about a different command each time, and an answer must only ever go to
-/// the one the person saw.
+/// the one the person saw. Its words are the screen's with keys hidden, since the
+/// ask goes on to the owner's phone; the id and the press still read the screen as it is.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
@@ -355,10 +406,14 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         kind: Kind::Prompt,
         agent: agent.into(),
         bead: None,
-        question: p.question.clone(),
-        subject: p.subject.clone(),
-        excerpt: p.excerpt.clone(),
-        options: p.options.clone(),
+        question: crate::secrets::redact(&p.question),
+        subject: redact_lines(p.subject.split('\n')).join("\n"),
+        excerpt: redact_lines(p.excerpt.split('\n')).join("\n"),
+        options: p
+            .options
+            .iter()
+            .map(|o| crate::secrets::redact(o))
+            .collect(),
         multi_select: p.multi_select,
     }
 }
@@ -493,6 +548,34 @@ Proceed with the deploy?
                 "{open}: an answer to one command must not go to the other"
             );
         }
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_inside_the_box_is_hidden_from_the_card() {
+        // Built here so no raw text matches a provider's key pattern.
+        let (head, tail) = (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm");
+        let screen = lines(&format!(
+            "\
+⏺ Bash(curl)
+╭──────────────────────────────────────────╮
+│ Bash command                             │
+│   curl -H 'x-api-key: {head}            │
+│   {tail}' https://api.example.com │
+│ Do you want to proceed?                  │
+│ ❯ 1. Yes                                 │
+│   2. No                                  │
+╰──────────────────────────────────────────╯"
+        ));
+        let p = prompt(&screen).unwrap();
+        let ask = prompt_ask("p", "cook", &p);
+        for (field, text) in [("excerpt", &ask.excerpt), ("subject", &ask.subject)] {
+            assert!(!text.contains(&head), "{field}: {text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{field}: {text}");
+            assert!(text.contains("[REDACTED SECRET]"), "{field}: {text}");
+            assert!(text.contains("https://api.example.com"), "{field}: {text}");
+        }
+        // Only the card is hidden: the press still checks the screen as it is.
+        assert_eq!(p.anchor, format!("{tail}' https://api.example.com"));
     }
 
     #[test]
