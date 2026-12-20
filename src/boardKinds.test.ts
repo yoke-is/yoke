@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import { boardView, stopBoard } from "./board";
 import { hiddenByKindText, readBoardKinds, toggleBoardKind } from "./boardKindsLogic";
 import { beads, room } from "./boardTestFixtures";
@@ -118,9 +117,7 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(epic.className).toBe("card epic-card");
     expect(epic.querySelector(".epic-board")).not.toBeNull();
     expect(lane(el).querySelector('[data-bead-id="t-1"]')!.className).toBe("card");
-    const css = readFileSync(`${__dirname}/board.css`, "utf8");
-    expect(css).toMatch(/\.board-view \.card\.epic-card \{[^}]*box-shadow: 0 0 0 1px var\(--edge\), 3px 3px 0 0 #fff, 3px 3px 0 1px var\(--edge\);/);
-    expect(css).not.toMatch(/\.card\.epic-card[^{]*\{[^}]*background:\s*var\(--ink/);
+    // How it looks (white, a second edge peeking out) is measured in dev/boardKinds.check.mjs.
   });
 });
 

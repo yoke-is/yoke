@@ -88,7 +88,7 @@ describe("buildBoard", () => {
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
   });
 
-  it("lists open epics at the top of a lane in the left's order, and keeps closed ones out of Done", () => {
+  it("lists open epics at the top of a lane in rank order, and keeps closed ones out of Done", () => {
     const m = buildBoard(
       [
         bead("t-1", { priority: 0 }),
@@ -108,6 +108,8 @@ describe("buildBoard", () => {
     expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-a", "e-b", "t-1"]);
     expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-p0", "e-blocked", "e-p0.1", "e-blocked.1"]);
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-finished", "t-new", "e-finished.1"]);
+    // A closed epic is in no lane and has no rank.
+    expect(m.epics.map((e) => e.epic.id)).toEqual(["e-p0", "e-a", "e-b", "e-blocked", "e-finished"]);
   });
 
   it("draws an epic's strip as a mini board: a bar per task, naming it, grouped by column in board order", () => {
