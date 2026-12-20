@@ -11,7 +11,7 @@ let cargo: string;
 let calls: string;
 
 // A stand-in cargo that answers as libtest does: mod::slow is listed by two binaries and waits,
-// mod::bad fails, mod::skipped runs nothing (as an #[ignore] test does), and the filters
+// mod::bad fails, mod::crash dies with no summary, mod::skipped runs nothing (as an #[ignore] test does), and the filters
 // broken:: and refused:: fail the build or the run without running a test.
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "time-rust-tests-"));
@@ -23,9 +23,10 @@ case " $* " in
   *" broken:: --list "*) printf 'error[E0425]: cannot find value x\\n' >&2; exit 101 ;;
   *" refused:: --list "*) printf 'refused::one: test\\n' ;;
   *" --exact refused::one "*) printf 'cargo-slot: under 20 GiB free, not building\\n' >&2; exit 28 ;;
-  *" mod:: --list "*) printf 'mod::fast: test\\nmod::slow: test\\nmod::bad: test\\nmod::skipped: test\\nmod::slow: test\\n'; printf 'warning: noise\\n' >&2 ;;
+  *" mod:: --list "*) printf 'mod::fast: test\\nmod::slow: test\\nmod::bad: test\\nmod::crash: test\\nmod::skipped: test\\nmod::slow: test\\n'; printf 'warning: noise\\n' >&2 ;;
   *" --exact mod::slow "*) sleep 0.6; printf 'test result: ok. 0 passed; 0 failed\\ntest result: ok. 1 passed; 0 failed\\n' ;;
-  *" --exact mod::bad "*) printf 'assertion failed: left == right\\ntest result: FAILED. 0 passed; 1 failed\\n'; exit 101 ;;
+  *" --exact mod::bad "*) printf 'running 1 test\\nassertion failed: left == right\\ntest result: FAILED. 0 passed; 1 failed\\n'; exit 101 ;;
+  *" --exact mod::crash "*) printf 'running 1 test\\nerror: test failed, signal: 6, SIGABRT\\n'; exit 101 ;;
   *" --exact mod::skipped "*) printf 'test result: ok. 0 passed; 0 failed; 1 ignored\\n' ;;
   *" --exact "*) printf 'test result: ok. 1 passed; 0 failed\\n' ;;
 esac
@@ -44,12 +45,13 @@ it("times each matching test alone, slowest first, and shows why one failed", ()
   const rows = table.trim().split("\n").map((l) => l.trim().split(/\s+/));
   expect(rows[0].slice(1)).toEqual(["ok", "mod::slow"]);
   expect(parseFloat(rows[0][0])).toBeGreaterThanOrEqual(0.5);
-  expect(Object.fromEntries(rows.map((row) => [row[2], row[1]]))).toEqual({ "mod::slow": "ok", "mod::fast": "ok", "mod::bad": "FAILED", "mod::skipped": "not-run" });
-  expect(failure).toContain("mod::bad ---\nassertion failed: left == right");
+  expect(Object.fromEntries(rows.map((row) => [row[2], row[1]]))).toEqual({ "mod::slow": "ok", "mod::fast": "ok", "mod::bad": "FAILED", "mod::crash": "FAILED", "mod::skipped": "not-run" });
+  expect(failure).toContain("mod::bad ---\nrunning 1 test\nassertion failed: left == right");
   const log = readFileSync(calls, "utf8").trim().split("\n");
   expect(log[0]).toBe("test --features dev-tools -- mod:: --list --format terse");
   expect(log.filter((l) => l.includes("--exact mod::slow"))).toEqual(["test --features dev-tools -- --exact mod::slow --test-threads=1"]);
-  expect(log).toHaveLength(5);
+  expect(r.stdout).toContain("mod::crash ---\nrunning 1 test\nerror: test failed, signal: 6, SIGABRT");
+  expect(log).toHaveLength(6);
 });
 
 it("stops with cargo's error when listing the tests fails", () => {

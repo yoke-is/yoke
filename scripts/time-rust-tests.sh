@@ -6,7 +6,7 @@
 # Prints "SECONDS  ok|FAILED|not-run  NAME" per test, then the output of each failed run. A time
 # covers the whole cargo call (cargo's freshness check, starting each test binary, any wait for a
 # cargo slot), so compare tests with each other rather than reading one as the test's own time.
-# not-run: the run executed no test by that name (an #[ignore] test, for one).
+# not-run: the run executed no test by that name (an #[ignore] test, for one); it doesn't fail the run.
 # Exits 1 when a test failed, 3 when none match, 4 when cargo itself failed (the build, a slot refusal).
 # YOKE_TIME_CARGO overrides the cargo command (default: scripts/cargo-slot.sh beside this script).
 set -euo pipefail
@@ -45,7 +45,8 @@ while IFS= read -r name; do
   end=$(now)
   if [ "$code" -eq 0 ]; then
     if grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$out"; then status=ok; else status=not-run; fi
-  elif grep -Eq '^test result: FAILED\.' "$out"; then
+  elif grep -Eq '^running [1-9][0-9]* tests?$' "$out"; then
+    # The test started: a failed assert, or a crash (abort, a signal) that leaves no summary.
     status=FAILED
     failed=1
     cp "$out" "$work/failed.$n"
