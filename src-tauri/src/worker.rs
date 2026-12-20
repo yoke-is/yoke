@@ -669,32 +669,11 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nnowait=\nkitchen open --help 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
     )
-}
-/// Opens the folder's supervisor, and once more if the first open fails: Claude Code updating
-/// itself on its first launch on a Mac can outlast the swarm's start window, and the second
-/// launch finds it current. Both opens write the same attempt's receipt.
-fn open_engine(
-    remote: &impl Remote,
-    target: &Target,
-    attempt: &str,
-    resume: bool,
-    cancelled: impl Fn() -> bool,
-) -> Result<bool> {
-    let body = script(target, &open_with_receipt(target, attempt, resume));
-    for _ in 0..2 {
-        if remote.run(&body, Duration::from_secs(90))?.success() {
-            return Ok(true);
-        }
-        if cancelled() {
-            break;
-        }
-    }
-    Ok(false)
 }
 enum Receipt {
     /// The open never started on the worker, so it made nothing.
@@ -874,6 +853,41 @@ fn wait_for_engine(
         std::thread::sleep(pause);
     }
     Err(failed("The new supervisor hasn't confirmed it is running."))
+}
+
+/// How many times, a second apart, setup reads whether a new supervisor takes tickets: long
+/// enough for Claude Code to update itself on its first launch on a Mac, which can outlast the
+/// half minute the swarm engine itself would wait.
+const SUPERVISOR_TRIES: usize = 180;
+
+/// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
+/// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
+/// without `--no-wait`, so its open has already waited: its listed sous counts as ready.
+fn wait_for_supervisor(
+    mut status: impl FnMut() -> Result<String>,
+    cancelled: impl Fn() -> bool,
+    pause: Duration,
+    tries: usize,
+) -> Result<()> {
+    for _ in 0..tries {
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        let ready = status().ok().and_then(|text| {
+            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+            v.get("agents")?.as_array()?.iter().find_map(|a| {
+                (a.get("role").and_then(|r| r.as_str()) == Some("sous"))
+                    .then(|| a.get("ready").and_then(|r| r.as_bool()).unwrap_or(true))
+            })
+        });
+        if ready == Some(true) {
+            return Ok(());
+        }
+        std::thread::sleep(pause);
+    }
+    Err(failed(
+        "The swarm supervisor couldn't start. Existing swarms were kept.",
+    ))
 }
 
 fn valid_signin_code(code: &str) -> bool {
@@ -1257,19 +1271,29 @@ pub fn act(
                 )?;
                 new_engine.attempt = Some(attempt.clone());
                 new_engine.armed = created_engine;
-                let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
-                if !open_engine(&remote, &target, &attempt, matching.is_some(), cancelled)? {
+                let body = open_with_receipt(&target, &attempt, matching.is_some());
+                if !remote
+                    .run(&script(&target, &body), Duration::from_secs(90))?
+                    .success()
+                {
                     return Err(failed(
                         "The swarm supervisor couldn't start. Existing swarms were kept.",
                     ));
                 }
-                wait_for_engine(
+                let engine = wait_for_engine(
                     || b.list_kitchens(&target.host),
                     &target,
                     &check.folder,
                     || stop.is_stopped() || cancel.load(Ordering::SeqCst),
                     Duration::from_millis(500),
-                )?
+                )?;
+                wait_for_supervisor(
+                    || b.kitchen_call(&target.host, &engine.id, &["status"]),
+                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                    Duration::from_secs(1),
+                    SUPERVISOR_TRIES,
+                )?;
+                engine
             } else {
                 matching.unwrap().clone()
             };
@@ -1707,36 +1731,70 @@ mod tests {
             signin_code: None,
         }
     }
-    fn failed_open() -> Output {
-        Output {
-            code: Some(1),
-            stdout: String::new(),
-            stderr: String::new(),
-        }
+    fn sous(ready: bool) -> Result<String> {
+        Ok(format!(
+            r#"{{"agents":[{{"name":"sous","role":"sous","ready":{ready},"state":"idle"}}]}}"#
+        ))
     }
     #[test]
-    fn a_supervisor_that_misses_its_start_window_once_is_opened_again() {
-        // Claude Code updating itself on its first launch can outlast the swarm's start window;
-        // the second open finds it current.
-        let f = fake(vec![failed_open(), out(String::new())]);
-        assert!(open_engine(&f, &target(), "attempt-1", false, || false).unwrap());
-        let scripts = f.scripts.lock().unwrap();
-        assert_eq!(scripts.len(), 2);
-        assert!(scripts.iter().all(|s| s.contains("kitchen open --detach")));
-        assert_eq!(scripts[0], scripts[1]);
+    fn the_supervisor_open_returns_once_it_starts_and_setup_waits_for_it() {
+        // Claude Code updating itself on its first launch can outlast the swarm engine's own
+        // half-minute wait, so setup does the waiting.
+        let body = open_with_receipt(&target(), "attempt-1", false);
+        assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
+        assert!(body.contains("kitchen open --detach $nowait  </dev/null"));
+        const { assert!(SUPERVISOR_TRIES >= 120) };
     }
     #[test]
-    fn a_supervisor_that_fails_twice_is_not_opened_a_third_time() {
-        let f = fake(vec![failed_open(), failed_open()]);
-        assert!(!open_engine(&f, &target(), "attempt-1", true, || false).unwrap());
-        assert_eq!(f.scripts.lock().unwrap().len(), 2);
-        assert!(f.scripts.lock().unwrap()[0].contains("kitchen open --detach --resume"));
+    fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
+        let old = r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+        wait_for_supervisor(|| Ok(old.to_string()), || false, Duration::ZERO, 1).unwrap();
     }
     #[test]
-    fn a_stopped_setup_does_not_open_the_supervisor_again() {
-        let f = fake(vec![failed_open()]);
-        assert!(!open_engine(&f, &target(), "attempt-1", false, || true).unwrap());
-        assert_eq!(f.scripts.lock().unwrap().len(), 1);
+    fn setup_waits_through_a_slow_first_launch_until_the_supervisor_is_ready() {
+        let mut replies = vec![
+            Err(failed("ssh dropped")),
+            sous(false),
+            Ok("not json".into()),
+            sous(false),
+            sous(true),
+        ]
+        .into_iter();
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                replies.next().unwrap()
+            },
+            || false,
+            Duration::ZERO,
+            10,
+        )
+        .unwrap();
+        assert_eq!(reads, 5);
+    }
+    #[test]
+    fn a_supervisor_that_never_gets_ready_fails_start() {
+        let err = wait_for_supervisor(|| sous(false), || false, Duration::ZERO, 3).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("The swarm supervisor couldn't start"));
+    }
+    #[test]
+    fn a_stopped_setup_stops_waiting_for_the_supervisor() {
+        let mut reads = 0;
+        let err = wait_for_supervisor(
+            || {
+                reads += 1;
+                sous(false)
+            },
+            || true,
+            Duration::ZERO,
+            3,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Worker setup stopped."));
+        assert_eq!(reads, 0);
     }
     #[test]
     fn installs_missing_tools_then_requires_signin_on_the_fake_remote() {
