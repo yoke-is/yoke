@@ -2215,11 +2215,21 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
 
     #[test]
     fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
-        // Another checkout running this test at the same moment has its own stand-in sleep.
-        let mut theirs = std::process::Command::new("sleep")
-            .arg("37")
-            .spawn()
-            .unwrap();
+        // Another checkout running this test at the same moment has its own stand-in sleep. It is
+        // ended when the test ends, passed or not.
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _theirs = Ended(
+            std::process::Command::new("sleep")
+                .arg("37")
+                .spawn()
+                .unwrap(),
+        );
         let start = std::time::Instant::now();
         let (code, out) = pull(READY, "", "slow", false, false);
         assert_eq!(code, 0, "{out}");
@@ -2237,8 +2247,6 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             .args(["-f", &format!("^sleep {}$", hang().replace('.', "\\."))])
             .output()
             .unwrap();
-        let _ = theirs.kill();
-        let _ = theirs.wait();
         assert!(
             left.stdout.is_empty(),
             "{}",
