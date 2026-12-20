@@ -2562,10 +2562,13 @@ mockIPC(async (cmd, args) => {
       if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
       if (params.has("held")) {
         guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: "waiting" });
+        // The host's answer reaches the real guest as a room frame, and the room loop then fires guest-changed.
+        void emit("guest-changed", null);
         return { state: "waiting", name: a.name };
       }
       hiredCooks.push({ name: a.name, backend: a.backend, swarm });
       registerMockAgent(a.id, a.name, a.backend);
+      void emit("guest-changed", null);
       return { state: "added", name: a.name };
     }
     case "guest_dismiss": {
