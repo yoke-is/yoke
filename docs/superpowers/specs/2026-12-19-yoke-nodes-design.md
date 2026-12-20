@@ -2,7 +2,7 @@
 
 Status: design agreed with DROdio on 2026-12-19 (Q23, the server reading content, confirmed), starting from the client/server design ("Yoke nodes"). Its author has not yet confirmed these answers; §11 lists where they may change them. This spec replaces `2026-12-18-remote-client-server-design.md`.
 
-Sources: a Q number (Q10, Q19, Q20, Q21, Q23) names one of the questions DROdio answered in agreeing this design on 2026-12-19. That list of questions isn't kept in the repo, so each is restated where it is used. "Chief" is Chief capture 6cf4cbbc, the meeting Alex's client/server proposal came from, as that design's Sources line says.
+Sources: a Q number (Q10, Q19, Q20, Q21, Q23) names one of the questions DROdio answered in agreeing this design on 2026-12-19, except Q10, which the Chief meeting answered for the client/server design (§11). That list of questions isn't kept in the repo, so each is restated where it is used. "Chief" is Chief capture 6cf4cbbc, the meeting Alex's client/server proposal came from, as that design's Sources line says.
 
 ## 1. Goal
 
@@ -121,7 +121,7 @@ Risk map: adversarial review applies to identity and pairing (§4, §5), Stop (�
 
 Multiplayer decisions D2, D3, D7, D14 and D16 change as §7 describes.
 
-House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" were to be rewritten for nodes as part of Chunk 1; its Hard boundaries now read "Yoke runs agents through its node". AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: DROdio agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that sends something new updates its entry in the same PR. Chunk 7, which removes the sealed rooms, updates the "Rooms" entry.
+House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" were to be rewritten for nodes as part of Chunk 1; its Hard boundaries now read "Yoke runs agents through its node". AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: DROdio agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that changes or removes what leaves the Mac updates its entry in the same PR. Chunk 7, which removes the sealed rooms, updates the "Rooms" entry.
 
 ## Chunks
 
@@ -135,7 +135,7 @@ House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run thro
 - **Settings:** every time limit in this spec is a setting with the stated default, not a constant.
 - **Open source:** both the server and the client stay open source. No ops tooling, vault ids or account ids go in the repo.
 - **Kitchen:** changes to the Kitchen repo need DROdio's yes before any push.
-- **The old path:** one project stays on it until the new path has run Yoke's own project for a short test.
+- **The old path:** one project stays on it until the new path has run Yoke's own project for 3 days (§12); Chunk 7 then moves it too.
 
 ### Chunk 1: The node runs agents on this Mac
 Implements: §9, §10 (local Stop), §12 step 1, and the AGENTS.md rule rewrite
@@ -152,7 +152,7 @@ Review: plain.
 ### Chunk 3: The project server
 Implements: §7, §10 (mailbox), §3 (server)
 Interfaces: consumes the relay's rooms, sign-in and tasks · produces the server API (project log, chat, mailbox, membership, numbered events with attach-since-N) that Chunks 4–7 use
-Done when: a project's task log, chat and mailbox live on the server as the single copy, imported from each host's bd as §7 says; a direct bd write is refused or carried over (test); `docs/multiplayer-decisions.md` says, for D2, D3, D7, D14 and D16, what holds in a moved project and in one not moved (§7 lists what changes); AGENTS.md's "Project server" entry says what the server keeps, and its invariant "A person's data stays on their Mac" names a moved project's log on the server, as agreed in Q23; clients read and write through one API; attach-since-N replays missed events (test); mailbox expiry at 7 days and id memory at 14 days, both settings, ids kept at least twice the wait whatever the settings say, and expiry shown (tests); the same code runs on workerd locally (a smoke test). Net code budget: about 1,500 lines.
+Done when: a project's task log, chat and mailbox live on the server as the single copy, imported from each host's bd as §7 says; a direct bd write is refused or carried over (test); `docs/multiplayer-decisions.md` says, for D2, D3, D7 and D14, what holds in a moved project and in one not moved, and that D16 holds in both (§7 lists what changes); AGENTS.md's "Project server" entry says what the server keeps, and its invariant "A person's data stays on their Mac" names a moved project's log on the server, as agreed in Q23; clients read and write through one API; attach-since-N replays missed events (test); mailbox expiry at 7 days and id memory at 14 days, both settings, ids kept at least twice the wait whatever the settings say, and expiry shown (tests); the same code runs on workerd locally (a smoke test). Net code budget: about 1,500 lines.
 Review: plain, adversarial on membership checks.
 
 ### Chunk 4: Node connection and pairing by sign-in
