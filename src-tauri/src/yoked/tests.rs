@@ -755,7 +755,26 @@ fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
 }
 
 fn file_when_written(f: &Path) -> String {
-    let until = Instant::now() + Duration::from_secs(10);
+    file_written_within(f, Duration::from_secs(10))
+}
+
+#[test]
+fn a_file_that_never_comes_names_what_the_folder_holds() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("sock-answer.txt"), "").unwrap();
+    fs::write(d.path().join("sock-done.txt"), "half").unwrap();
+    let err = std::panic::catch_unwind(|| {
+        file_written_within(&d.path().join("sock-done.txt"), Duration::from_millis(50))
+    })
+    .unwrap_err();
+    let msg = err.downcast_ref::<String>().unwrap();
+    assert!(msg.contains("sock-done.txt never came"), "{msg}");
+    assert!(msg.contains("sock-answer.txt (0 bytes)"), "{msg}");
+    assert!(msg.contains("so far: \"half\""), "{msg}");
+}
+
+fn file_written_within(f: &Path, wait: Duration) -> String {
+    let until = Instant::now() + wait;
     while Instant::now() < until {
         if let Ok(s) = fs::read_to_string(f) {
             if s.ends_with('\n') {
@@ -764,7 +783,27 @@ fn file_when_written(f: &Path) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("{} never came", f.display());
+    // What the folder holds tells a test that stalled from one whose writer died: an
+    // empty answer file found yoke-hzbph's SIGPIPE where 'never came' alone hid it.
+    let dir = f.parent().unwrap_or(Path::new("."));
+    let mut held: Vec<String> = fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| {
+                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                })
+                .collect()
+        })
+        .unwrap_or_else(|e| vec![format!("unreadable: {e}")]);
+    held.sort();
+    let partial = fs::read_to_string(f).map_or(String::new(), |s| format!("; so far: {s:?}"));
+    panic!(
+        "{} never came{partial}; {} holds: {}",
+        f.display(),
+        dir.display(),
+        held.join(", ")
+    );
 }
 
 fn pid_in(f: &Path) -> i32 {
