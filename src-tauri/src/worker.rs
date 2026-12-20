@@ -668,6 +668,9 @@ fn new_attempt_id() -> String {
 const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// The open, wrapped so the worker records which engine it made even if SSH drops: an
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
+/// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
+/// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
+/// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
         "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
