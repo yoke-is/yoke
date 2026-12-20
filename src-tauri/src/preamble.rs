@@ -1297,6 +1297,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_settles_every_message_that_asked_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // Two needs-answer messages carried one choice; resolving only the first left the other
+        // still waiting, and the person answered the same choice again.
+        assert!(t.contains(
+            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
+        ));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.

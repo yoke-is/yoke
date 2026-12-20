@@ -185,6 +185,10 @@ run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing
 reported as a finding. A reviewer may run such a command only when it just reads or tests;
 never run one that changes state to check it.
 
+A task's Done-when can name parts that are not code, such as an answer posted to the person or a follow-up filed.
+Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
+An author names those parts, and where each one is, in the review request.
+
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
