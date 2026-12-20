@@ -465,13 +465,17 @@ describe("sendMessage", () => {
       cmds.push(cmd);
       return cmd === "get_settings" ? { bots: chat.bots } : null;
     });
-    const refused = async (text: string, context?: string) => [await sendMessage(fanHome as never, text, context), chat.sendError.get(fanHome.id)];
+    const refused = async (text: string, context?: string) => {
+      chat.sendError.delete(fanHome.id);
+      return [await sendMessage(fanHome as never, text, context), chat.sendError.get(fanHome.id)];
+    };
     try {
       expect(draftRecipients(fanHome as never, "@grok ask @Dragon")).toEqual([]);
       expect(await refused("@grok")).toEqual([false, "Say something after @grok."]);
       expect(await refused("@grok hi", "> picked")).toEqual([false, "A selection goes to a Concierge, not @grok. Ask @grok from the chat."]);
+      const asked = cmds.length;
       expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the toolbar."]);
-      expect(cmds).toContain("get_settings");
+      expect(cmds.slice(asked)).toEqual(["get_settings"]);
       expect(await refused("@ph-1")).toEqual([false, "Say something after @ph-1."]);
       expect(cmds).not.toContain("chat_send");
     } finally {

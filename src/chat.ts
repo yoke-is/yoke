@@ -479,6 +479,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
+  // Never empty: routes() names someone, and withoutFrontDesks drops a desk agent only beside its Concierge.
   const [r] = sent.to;
   return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
 }
