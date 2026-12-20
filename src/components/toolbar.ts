@@ -21,8 +21,8 @@ import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
-/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
- *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark (then "Project › Section" on
+ *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
  *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -68,7 +68,8 @@ export function toolbar(): HTMLElement {
       ? crumbNav([projectCrumb(p), state.view === "deploy"
         ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
         : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
-      : h("h1", {}, p.name),
+      // The sidebar already names the project, so on Build the name is the page's heading for screen readers only.
+      : h("h1", { class: "visually-hidden" }, p.name),
     toggle,
     guest ? null : memberAvatars(p, {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
