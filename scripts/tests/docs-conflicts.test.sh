@@ -133,6 +133,10 @@ out=$(run AGENTS.md)
 code=$?
 [ "$code" -eq 2 ] && ok "exits 2 when a head can't be fetched" || bad "exit $code, want 2"
 has "$out" "INCOMPLETE: couldn't fetch #15" "names the PR it couldn't check"
+out=$(run AGENTS.md --section "How we work")
+code=$?
+[ "$code" -eq 2 ] && ok "exits 2 in section mode when a head can't be fetched" || bad "exit $code, want 2"
+has "$out" "INCOMPLETE: these spots weren't checked against #15" "says the spots weren't checked against it"
 
 touch "$tmp/gh.fail"
 out=$(run AGENTS.md)

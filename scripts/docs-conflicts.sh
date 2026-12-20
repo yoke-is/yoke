@@ -77,7 +77,12 @@ while read -r n sha how; do
     continue
   fi
   if [ "$how" = capped ]; then
-    git diff --quiet "$(git merge-base "$base" "$sha")" "$sha" -- "$file" && continue
+    if ! fork=$(git merge-base "$base" "$sha"); then
+      echo "skipped #$n: no merge base with $base" >&2
+      skipped="$skipped #$n"
+      continue
+    fi
+    git diff --quiet "$fork" "$sha" -- "$file" && continue
   fi
   if clean "$base" "$sha"; then
     candidates="$candidates$n $sha"$'\n'
@@ -149,4 +154,5 @@ while read -r at; do
   fi
 done <<<"$spots"
 [ $found -eq 1 ] || echo "  none"
+[ -z "$skipped" ] || echo "INCOMPLETE: these spots weren't checked against$skipped"
 exit $new
