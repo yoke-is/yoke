@@ -3850,6 +3850,27 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
         rig
     }
 
+    #[test]
+    fn a_tests_kitchen_cases_answer_first_and_hand_every_other_call_on() {
+        let rig = Rig::new();
+        rig.kitchen_cases("  ls) echo 'from the test' ;;\n  move) exit 3 ;;\n  status) exit 99 ;;");
+        let run = |args: &[&str]| {
+            std::process::Command::new(rig.dir.path().join("kitchen"))
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let ls = run(&["ls"]);
+        assert_eq!(String::from_utf8_lossy(&ls.stdout), "from the test\n");
+        assert_eq!(run(&["move", "--help"]).status.code(), Some(3));
+        let status = run(&["status"]);
+        assert!(status.status.success());
+        assert!(String::from_utf8_lossy(&status.stdout).contains("\"agents\""));
+        assert!(fs::read_to_string(rig.dir.path().join("kitchen.log"))
+            .unwrap()
+            .contains("move"));
+    }
+
     /// The mDNS rig's stand-in host finds the rig's own runtimes even when the outer login
     /// shell is zsh and an installed `kitchen` comes first on PATH, as on a cook's Mac.
     #[test]
@@ -4345,6 +4366,8 @@ if [ "$1" = ticket ]; then
   [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
+# A `kitchen-hook` script (`Rig::kitchen_cases`) answers first; its exit 99 hands the call on.
+if [ -e {dir}/kitchen-hook ]; then sh {dir}/kitchen-hook "$@"; rc=$?; [ $rc -eq 99 ] || exit $rc; fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
@@ -4445,6 +4468,18 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
+        }
+
+        /// Arms of a `case "$1" in` the fake kitchen tries before its own, so a test overrides a
+        /// subcommand without editing the script. A call no arm matches, or one whose arm ends in
+        /// `exit 99`, goes on to the rig's own arms. `$(dirname "$0")` is the rig's folder. Each
+        /// call replaces the earlier arms.
+        pub(crate) fn kitchen_cases(&self, arms: &str) {
+            fs::write(
+                self.dir.path().join("kitchen-hook"),
+                format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
+            )
+            .unwrap();
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
