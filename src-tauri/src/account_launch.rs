@@ -262,8 +262,12 @@ pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String>
     ]
 }
 
-/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`.
+/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`. A test build gets a
+/// folder of its own instead, so no test reads or writes the kitchen of the Mac running it.
 pub fn kitchen_root() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("yoke-test-kitchen-{}", std::process::id()));
+    }
     std::env::var_os("KITCHEN_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -560,6 +564,18 @@ mod tests {
         )
     }
 
+    #[test]
+    fn tests_never_reach_the_kitchen_of_the_mac_running_them() {
+        let root = kitchen_root();
+        assert!(!root.starts_with(home()), "{}", root.display());
+        if let Some(live) = std::env::var_os("KITCHEN_HOME").filter(|v| !v.is_empty()) {
+            assert!(!root.starts_with(live), "{}", root.display());
+        }
+        assert_eq!(
+            root.file_name().and_then(|n| n.to_str()),
+            Some(format!("yoke-test-kitchen-{}", std::process::id()).as_str())
+        );
+    }
     #[test]
     fn a_tokens_date_is_the_keychain_items_modification_date() {
         let listing = concat!(
