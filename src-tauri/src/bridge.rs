@@ -2750,6 +2750,8 @@ const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
 t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
 printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# An ack that moved the file meanwhile left nothing to clear this note.
+[ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
@@ -2761,7 +2763,10 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
   rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
-  if [ -e "$d/claimed/$n.why" ]; then mv -f "$d/claimed/$n.why" "$d/sent/$n.why" || exit 1; fi
+  # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
+  if [ -e "$d/claimed/$n.why" ]; then
+    mv -f "$d/claimed/$n.why" "$d/sent/$n.why" 2>/dev/null || rm -f "$d/claimed/$n.why"
+  fi
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
@@ -3490,6 +3495,66 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".yoke/outbox").join(ID);
+        fs::create_dir_all(d.join("sent")).unwrap();
+        let sh = |script: String| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let poll = || parse_files(&sh(format!("set -- {ID}\n{OUTBOX_POLL_SCRIPT}")));
+        let note = |file: &str, kind: &str, text: &str| {
+            sh(format!(
+                "set -- {ID} {file} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+                sh_quote(text)
+            ))
+        };
+        let ack = |file: &str| sh(format!("set -- {ID} {file}\n{OUTBOX_ACK_SCRIPT}"));
+        fs::write(d.join("a.md"), "post").unwrap();
+        fs::write(d.join("sent/c.md.why"), "an older c.md's reason").unwrap();
+        fs::write(d.join("c.md"), "again").unwrap();
+        assert_eq!(poll().len(), 2);
+        // A file that isn't claimed gets no note.
+        note("b.md", "why", "nobody wrote this");
+        assert!(!d.join("claimed/b.md.why").exists());
+        note("a.md", "held", "held for now");
+        note("a.md", "why", "not sent");
+        assert_eq!(
+            fs::read_to_string(d.join("claimed/a.md.held")).unwrap(),
+            "held for now\n"
+        );
+        // A note is never read as a post.
+        assert_eq!(
+            poll(),
+            [
+                ("a.md".into(), "post".into()),
+                ("c.md".into(), "again".into())
+            ]
+        );
+        ack("a.md");
+        assert!(!d.join("claimed/a.md.held").exists(), "a hold ends with it");
+        assert_eq!(
+            fs::read_to_string(d.join("sent/a.md.why")).unwrap(),
+            "not sent\n"
+        );
+        ack("c.md");
+        assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        let left: Vec<_> = fs::read_dir(d.join("claimed"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

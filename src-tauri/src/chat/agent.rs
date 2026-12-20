@@ -483,24 +483,22 @@ impl Threads {
                 self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post."))?;
                 // The sender may read neither the chat nor an inbox: it is told beside its file,
                 // once per run of posts.
+                // It is tried once per run, so a Mac that can't be reached isn't asked on every poll.
                 let key = format!("{}/{}/{since}", source.id, post.file);
-                let told = self
-                    .outbox_notes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains(&key);
-                if !told && deliver() {
+                if deliver()
+                    && self
+                        .outbox_notes
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key)
+                {
                     let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
-                    match bridge.note_outbox(source, &post.file, OutboxNote::Held, &why) {
-                        Ok(()) => {
-                            self.outbox_notes
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(key);
-                        }
-                        Err(error) => crate::report::record(&format!(
+                    if let Err(error) =
+                        bridge.note_outbox(source, &post.file, OutboxNote::Held, &why)
+                    {
+                        crate::report::record(&format!(
                             "a held outbox post's note could not be left: {error}"
-                        )),
+                        ));
                     }
                 }
                 return Ok(false);
