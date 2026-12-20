@@ -146,6 +146,7 @@
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in
+//   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
@@ -1540,7 +1541,9 @@ mockIPC(async (cmd, args) => {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
+    // `?signincheck=fail`: the saved sign-in can't be checked (offline at launch), until Sign in.
     case "auth_person":
+      if (params.get("signincheck") === "fail" && !person) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
       return person;
     case "auth_available":
       return !params.has("nosignin");
