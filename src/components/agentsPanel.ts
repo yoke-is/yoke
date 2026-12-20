@@ -16,10 +16,10 @@ import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { isGuestIn, onServer } from "../role";
 import { ChevronRight, Pencil } from "lucide";
-import { isOpen, setOpen } from "../agentOpen";
+import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
+import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
 import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
@@ -98,13 +98,20 @@ export function agentsPanel(p: Project): HTMLElement {
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        const person = groups.length > 1 || macs.length ? personHead(g, isGuestIn(p.id)) : null;
+        const person = groups.length > 1 || macs.length ? personHead(p, g, isGuestIn(p.id)) : null;
         if (person) ul.append(person);
+        // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
+        // counts and the rows that need the person.
+        const personShut = !!person && isFolded(p.id, `person:${g.key}`);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
-        if (mac) ul.append(mac);
-        const hasLead = g.agents[0]?.role === "sous";
-        const rows = g.agents.map((a) => {
+        if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
+        const shut = personShut || (!!mac && isFolded(p.id, "mac:this"));
+        const shown = shut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
+        // A kept row nests only under a lead that is drawn.
+        const hasLead = shown[0]?.role === "sous";
+        if (mac && (!personShut || shown.length)) ul.append(mac);
+        const rows = shown.map((a) => {
           const agent = row(p, a);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
@@ -113,7 +120,7 @@ export function agentsPanel(p: Project): HTMLElement {
         ul.append(...rows);
         // Each other Mac is counted once, for its own row and for the person's.
         const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
-        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id))) : [];
+        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
         ul.append(...others);
         // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
         const counts = agentCounts(p, g.agents);
@@ -130,12 +137,12 @@ export function agentsPanel(p: Project): HTMLElement {
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
@@ -155,14 +162,45 @@ function serverAgents(p: Project): HTMLElement {
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
  *  whichever names their agents were recorded under. */
-function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
+function personHead(p: Project, g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   const me = g.you ? signedInPerson() : null;
   const signedIn = me ? shownName(me) : "";
   // A name recorded as an email shows as the email's local part, as a signed-in name does.
   const recorded = g.owner?.name.trim() ?? "";
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+}
+
+/** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
+ *  (a Mac under its folded person) the group reads folded too, and showing it shows the parent. */
+function foldCaret(p: Project, group: string, what: string, parent?: string): HTMLElement {
+  const inShut = !!parent && isFolded(p.id, parent);
+  const shown = !inShut && !isFolded(p.id, group);
+  const b = button(icon(ChevronRight, 14), () => {
+    if (inShut) setFolded(p.id, parent, false);
+    setFolded(p.id, group, shown);
+    render();
+  }, "fold-caret");
+  b.setAttribute("aria-expanded", String(shown));
+  b.setAttribute("aria-label", `${shown ? "Fold" : "Show"} ${what}`);
+  return b;
+}
+
+/** How the person's other Macs fold: each from its own caret, and all of them with the person's. */
+function macFold(p: Project, personShut: boolean, person?: string): MacFold {
+  return {
+    caret: (r) => foldCaret(p, `mac:${r.id}`, `the agents on ${r.name}`, person),
+    shut: (r) => personShut || isFolded(p.id, `mac:${r.id}`),
+    keep: (r, a) => needsPerson(r, a, true, p.id),
+    personShut,
+  };
+}
+
+/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them),
+ *  so a folded group still shows it. `remote` and `panel` as for `row`. */
+function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
+  return agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
