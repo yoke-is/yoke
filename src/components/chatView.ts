@@ -1,4 +1,5 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
@@ -831,7 +832,14 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
+  const f = turnNodes(p, t, known, after, group);
+  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  return f;
+}
+
+function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
     f.append(interruptedNote(p, t));
@@ -1295,6 +1303,9 @@ function sendProblem(p: Project): HTMLElement | null {
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-held-at]")) {
+    el.textContent = heldAgo(Number(el.dataset.heldAt));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());

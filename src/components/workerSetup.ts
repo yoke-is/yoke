@@ -1,7 +1,7 @@
 import { call } from "../app";
 import { button, h } from "../dom";
 import { copyButton } from "./copyButton";
-import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
+import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -17,13 +17,18 @@ let firstLook: (() => void) | null = null;
 export function workerSetupShown(): void { const run = firstLook; firstLook = null; run?.(); }
 export function workerSetup(): HTMLElement {
   if (built) return built;
-  const field = (name: string, placeholder: string) => {
-    const input = h("input", { placeholder, required: "", autocomplete: "off" }) as HTMLInputElement;
+  const field = (name: string, placeholder: string, required = true) => {
+    const input = h("input", { placeholder, ...(required ? { required: "" } : {}), autocomplete: "off" }) as HTMLInputElement;
     return { input, label: h("label", {}, name, input) };
   };
   const host = field("Mac address", "you@worker-mac.local");
   host.label.hidden = true;
-  const folder = field("Project folder on that Mac", "/Users/you/projects/app");
+  // Left empty, setup uses ~/Projects on that Mac and makes it when it isn't there.
+  const folder = field("Project folder on that Mac", "~/Projects", false);
+  const madeFolder = h("p", { class: "note worker-made-folder", "aria-live": "polite" });
+  /** The ~/Projects path setup filled in, so picking another Mac works it out again there. */
+  let autoFolder = "";
+  const forgetAutoFolder = () => { if (autoFolder && folder.input.value === autoFolder) folder.input.value = ""; autoFolder = ""; madeFolder.textContent = ""; };
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
   const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
@@ -39,12 +44,13 @@ export function workerSetup(): HTMLElement {
   let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
     picked = m;
-    if (host.input.value !== m.host) closeBrowser();
+    if (host.input.value !== m.host) { closeBrowser(); forgetAutoFolder(); }
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => { picked = null; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  folder.input.addEventListener("input", () => { autoFolder = ""; madeFolder.textContent = ""; });
+  host.input.addEventListener("input", () => { picked = null; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -91,7 +97,7 @@ export function workerSetup(): HTMLElement {
           ...got.folders.map(f => button(f, () => void openFolder(inside(f)), "worker-folder"))),
         ...(got.folders.length ? [] : [h("p", { class: "note" }, "No folders inside this one.")]),
         h("div", { class: "worker-browser-actions" },
-          button("Use this folder", () => { folder.input.value = got.path; closeBrowser(); }, "btn primary"),
+          button("Use this folder", () => { folder.input.value = got.path; autoFolder = ""; madeFolder.textContent = ""; closeBrowser(); }, "btn primary"),
           button("Close", closeBrowser, "link")));
     } catch {
       if (mine !== browsing) return;
@@ -107,10 +113,12 @@ export function workerSetup(): HTMLElement {
     }
   }
   const browse = button("Choose a folder", () => void openFolder(folder.input.value.trim()), "btn");
-  const form = h("form", { class: "worker-form" }, picker, folder.label, h("div", { class: "worker-browse" }, browse, browser), name.label);
+  const form = h("form", { class: "worker-form" }, picker, folder.label, madeFolder, h("div", { class: "worker-browse" }, browse, browser), name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
+  /** Asking the Mac for ~/Projects: nothing of setup's runs there yet, so there is nothing to cancel. */
+  let makingFolder = false;
   /** A background check for the sign-in is waiting on the worker: other commands wait, the link and Copy don't. */
   let checking = false;
   let generation = 0;
@@ -149,7 +157,7 @@ export function workerSetup(): HTMLElement {
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
     lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
     if (busy || current) closeBrowser();
-    cancel.hidden = !busy && !signing && (!current || current.phase === "running");
+    cancel.hidden = makingFolder || (!busy && !signing && (!current || current.phase === "running"));
     if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
@@ -193,9 +201,34 @@ export function workerSetup(): HTMLElement {
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
-      const problem = workerProblem(target);
+      // An empty folder is ~/Projects, worked out on that Mac below.
+      const problem = workerProblem({ ...target, folder: target.folder || "/" });
       if (problem) { error.textContent = problem; return; }
       mac = macLabel(target.host, picked);
+      if (!target.folder) {
+        const mine = ++generation;
+        busy = makingFolder = true;
+        error.textContent = "";
+        paint();
+        error.textContent = `Getting ~/Projects ready on ${mac}…`;
+        try {
+          const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
+          if (mine !== generation) return;
+          makingFolder = false;
+          folder.input.value = autoFolder = target.folder = got.path;
+          madeFolder.textContent = got.made ? `Yoke made ${got.path} on ${mac} for this swarm's projects.` : "";
+        } catch (e) {
+          if (mine !== generation) return;
+          busy = makingFolder = false;
+          // Not reaching the Mac is the same failure a check would have, and gets the same help.
+          const revealed = !refusal(e) && !host.input.value.includes("@");
+          if (!refusal(e)) showAddress();
+          error.textContent = refusal(e) ?? ("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""));
+          paint();
+          return;
+        }
+        busy = false;
+      }
     }
     if (command !== "worker_status") timedOut = false;
     if (command !== "worker_status") noBrowser = false;
