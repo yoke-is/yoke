@@ -3227,6 +3227,10 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    // A short, as the Mac makes it once its recording ends; Stop refuses it as the app's gate does.
+    case "short_clip_record":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a short video." };
+      return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
