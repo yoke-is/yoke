@@ -2704,8 +2704,9 @@ impl HostRoom {
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             self.library_answer(member, ask, payload, members)
         });
-        let (reply, payload) =
+        let (mut reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        self.mark_lead_edits(member, &mut reply);
         let reply = reply.for_guests();
         let room = &self.room.room;
         lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
@@ -2722,6 +2723,35 @@ impl HostRoom {
                 .unwrap_or_default()
             },
         )
+    }
+
+    /// Whether a Team lead may change an item `adder` added over the room: only one someone who
+    /// isn't an Owner added, not one then and not one now. An adder who has left counts as what
+    /// they were then; an item added on this Mac, or before adders were kept, has none.
+    fn lead_may_change(&self, adder: Option<&crate::library::RoomAdder>) -> bool {
+        adder.is_some_and(|a| {
+            !a.owner
+                && !self
+                    .member(&a.member)
+                    .is_some_and(|m| m.role == RoomRole::Owner)
+        })
+    }
+
+    /// Marks each item in `reply` that `member`, when a Team lead, may change, so their window
+    /// offers Edit and Remove on those alone; for anyone else none is marked.
+    fn mark_lead_edits(&self, member: &str, reply: &mut crate::library_room::Reply) {
+        use crate::library_room::Reply;
+        let lead = self
+            .member(member)
+            .is_some_and(|m| m.role == RoomRole::Lead);
+        let items = match reply {
+            Reply::Items { items } => items.iter_mut().collect(),
+            Reply::Added { item } | Reply::Changed { item } => vec![item],
+            _ => Vec::new(),
+        };
+        for item in items {
+            item.lead_edit = lead && self.lead_may_change(item.room_adder.as_ref());
+        }
     }
 
     fn library_answer(
@@ -2770,13 +2800,7 @@ impl HostRoom {
                 .is_some_and(|m| m.role == RoomRole::Lead)
             {
                 let adder = lib.room_adder(item).map_err(guest_library_error)?;
-                let owners = adder.is_none_or(|a| {
-                    a.owner
-                        || self
-                            .member(&a.member)
-                            .is_some_and(|m| m.role == RoomRole::Owner)
-                });
-                if owners {
+                if !self.lead_may_change(adder.as_ref()) {
                     return Err(crate::library_room::LEAD_EDIT.into());
                 }
             }
