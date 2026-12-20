@@ -7366,9 +7366,10 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
-/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
-/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
-/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+/// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
+/// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
+/// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
+/// last pass left it.
 #[tauri::command]
 async fn bd_mirror_now(
     b: State<'_, Bridge>,
@@ -7388,13 +7389,13 @@ async fn bd_mirror_now(
         let dir = b.store().dir();
         let path = b.local_search_path()?;
         let running = || !s.is_stopped();
-        Ok(Some(bd_mirror::mirror_project(
+        Ok(Some(bd_mirror::for_board(
             dir,
             &project,
             path,
             &bd_mirror::server_of(dir),
             &running,
-            false,
+            &chat::now_ms,
         )?))
     })
     .await
