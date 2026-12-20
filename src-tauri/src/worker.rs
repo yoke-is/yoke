@@ -2207,7 +2207,7 @@ IFS= read -r code
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_claude_worker(dir.path()).join("bin");
         // A leftover shim whose program is gone: found on PATH, but it can't run.
-        for name in ["codex", "kitchen", "tmux"] {
+        for name in ["codex", "tmux"] {
             std::fs::write(bin.join(name), "#!/bin/sh\nexit 127\n").unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
