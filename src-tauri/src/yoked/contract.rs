@@ -11,6 +11,11 @@
 //! any connection, it gets nothing until the request ends, and then the same final response as
 //! the first. A connection opens with `connect`, which settles the protocol version, then a
 //! client `attach`es with the last event it has (`since`).
+//!
+//! An error with `retry: true` took nothing: the same request, id and all, can be sent again after
+//! a while. An `agent.start` gets one while the node is being replaced ([`REPLACING_FOR`]).
+//! Between the old node and the new one nothing answers for a moment, and `yoked call` exits
+//! [`CALL_NOT_RUNNING`]: that start wasn't taken either.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -28,6 +33,11 @@ pub const IDS_KEPT_DAYS: u64 = 14;
 pub const PING_EVERY: Duration = Duration::from_secs(15);
 /// ...and treats the other as offline, and closes, after this long with nothing from it.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(45);
+
+/// After `node.replace` answers `replacing: true`, the node takes no `agent.start` for this long,
+/// so the app can install a newer node in its place. If it hasn't by then, starts are taken again.
+/// `replacing: false` means something still runs on the node, which goes on as before.
+pub const REPLACING_FOR: Duration = Duration::from_secs(30);
 
 /// The longest line the node reads: a longer one gets an error and ends the connection. It
 /// doesn't apply to what the node writes; an event carries a whole reply, so a client reads

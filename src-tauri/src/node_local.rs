@@ -158,7 +158,7 @@ enum Found {
     Missing,
     /// As new as the app's, or the app carries none to replace it with.
     Current,
-    /// Older, and no agent runs on it.
+    /// Older, and no agent runs on it. It takes no starts now, so it can be replaced.
     Older,
     /// Older, and an agent may run on it.
     OlderBusy,
@@ -182,6 +182,13 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
             let procs = crate::yoked::tree::snapshot();
             !agents.iter().any(|a| a.may_run(&procs))
         });
+    // The node has the last word, as a start from another Mac may have just come; it refuses
+    // them from here on. One too old to know `node.replace` goes by its list.
+    let idle = idle
+        && match ask(dir, "node.replace", json!({})) {
+            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+            Err(e) => e.starts_with(REFUSED),
+        };
     Ok(if idle { Found::Older } else { Found::OlderBusy })
 }
 
@@ -843,6 +850,7 @@ mod tests {
                 launchctl,
             };
             mac.set_agents(agents);
+            mac.set_replace(json!({"replacing": true}));
             // one-shot: a test's stand-in node, which ends with the test process.
             std::thread::spawn(move || {
                 for c in l.incoming().flatten() {
@@ -857,9 +865,15 @@ mod tests {
                             "agent.list" => {
                                 json!({"agents": serde_json::from_str::<Value>(&read("agents")).unwrap()})
                             }
+                            "node.replace" => serde_json::from_str(&read("replace")).unwrap(),
                             _ => json!({}),
                         };
-                        let _ = writeln!(out, "{}", Message::ok(&id, body).to_line());
+                        let m = if body.is_null() {
+                            Message::error(&id, "This Mac's Yoke node doesn't take that.")
+                        } else {
+                            Message::ok(&id, body)
+                        };
+                        let _ = writeln!(out, "{}", m.to_line());
                     }
                 }
             });
@@ -868,6 +882,11 @@ mod tests {
 
         fn set_agents(&self, agents: Value) {
             std::fs::write(self.home.path().join("agents"), agents.to_string()).unwrap();
+        }
+
+        /// What the node answers `node.replace`; null for one that doesn't know it.
+        fn set_replace(&self, answer: Value) {
+            std::fs::write(self.home.path().join("replace"), answer.to_string()).unwrap();
         }
 
         fn update(&self) -> bool {
@@ -906,6 +925,18 @@ mod tests {
 
         let mac = Mac::running("0.1.2", ended);
         mac.ensure().unwrap();
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn the_older_node_has_the_last_word_unless_it_doesnt_know_the_question() {
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!({"replacing": false}));
+        assert!(!mac.update());
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+        mac.set_replace(Value::Null);
+        assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
     }
 

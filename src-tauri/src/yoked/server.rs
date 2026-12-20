@@ -33,6 +33,7 @@ const OTHERS: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.list",
     "node.follow",
 ];
@@ -44,6 +45,7 @@ const WHILE_STOPPED: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.stop",
     "agent.list",
     "node.unpaired",
@@ -73,6 +75,8 @@ impl KeyState {
 }
 
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
+pub const REPLACING: &str =
+    "Yoke is being updated on this Mac, so the agent wasn't started. Try again in a minute.";
 
 pub struct Server {
     yoke: PathBuf,
@@ -102,6 +106,8 @@ pub struct Server {
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// While a newer node is being installed in this one's place: until when starts are refused.
+    pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
 }
@@ -190,6 +196,7 @@ impl Server {
             follow,
             pending_pair: None,
             waiting: HashMap::new(),
+            replacing: None,
             agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -450,6 +457,13 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
+        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+            let mut m = Message::error(id, REPLACING);
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            return reply(m);
+        }
         match method {
             "attach" => match serde_json::from_value(Value::Object(params.clone())) {
                 Ok(a) => self.attach(id, a),
@@ -465,6 +479,15 @@ impl Server {
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
+            }
+            // Decided with the server held, so no start can come between this and the refusals.
+            "node.replace" => {
+                let idle = !self.done.any_running() && {
+                    let procs = super::tree::snapshot();
+                    !self.agents.list().iter().any(|a| a.may_run(&procs))
+                };
+                self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
+                reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
             "node.follow" => {
