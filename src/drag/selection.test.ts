@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { describe as group, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { YokeContext } from "../context";
-import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, pressOnText, rectOf, selectionFor, selectionTag, startsAsk, textUnder } from "./selection";
+import { contextBlock, describe as describeSelection, intersects, isDrag, mayStartDrag, parseContextBlock, pick, pressOnText, rectOf, selectionFor, selectionTag, startsAsk, textUnder } from "./selection";
 
 const bead: YokeContext = { kind: "bead", id: "yoke-7k2.6", title: "Scale the countdown", status: "open", column: "backlog", epic: "Voice composer", assignee: null };
 const add: YokeContext = { kind: "control", purpose: "Add a project to Yoke" };
 const view: YokeContext = { kind: "view", view: "board", project: "Yoke" };
 
-group("the gesture", () => {
+describe("the gesture", () => {
   it("is a click up to 6 px of travel and a drag past it", () => {
     expect(isDrag({ x: 0, y: 0 }, { x: 6, y: 0 })).toBe(false);
     expect(isDrag({ x: 0, y: 0 }, { x: 4, y: 4 })).toBe(false);
@@ -26,7 +26,7 @@ group("the gesture", () => {
   });
 });
 
-group("picking what was selected", () => {
+describe("picking what was selected", () => {
   const sel = { left: 100, top: 100, right: 200, bottom: 150 };
   const at = (left: number, top: number, w = 50, h = 20) => ({ left, top, right: left + w, bottom: top + h });
   it("keeps covered elements in order, without hidden ones or repeats", () => {
@@ -48,7 +48,7 @@ group("picking what was selected", () => {
   });
 });
 
-group("the context block", () => {
+describe("the context block", () => {
   it("says what it is and lists one element per line", () => {
     expect(contextBlock([bead, add], "Project “Yoke”, board view")).toBe(
       [
@@ -70,7 +70,7 @@ group("the context block", () => {
   });
 });
 
-group("the tag", () => {
+describe("the tag", () => {
   it("names the most specific elements first and counts the rest", () => {
     expect(selectionTag([view, add, bead])).toBe("yoke-7k2.6 Scale the countdown · Add a project to Yoke +1 more");
     expect(selectionTag([add])).toBe("Add a project to Yoke");
@@ -78,11 +78,11 @@ group("the tag", () => {
   });
   it("shortens long text", () => {
     const msg: YokeContext = { kind: "chat-message", project: "Yoke", id: "m", from: "me", to: "AD", text: "a ".repeat(60) };
-    expect(describe(msg).length).toBeLessThanOrEqual(38);
+    expect(describeSelection(msg).length).toBeLessThanOrEqual(38);
   });
 });
 
-group("mayStartDrag", () => {
+describe("mayStartDrag", () => {
   const press = { button: 0, altKey: false, metaKey: false, ctrlKey: false };
   it("starts on a plain primary press", () => {
     expect(mayStartDrag(press)).toBe(true);
@@ -98,7 +98,7 @@ group("mayStartDrag", () => {
   });
 });
 
-group("startsAsk: the cursor decides", () => {
+describe("startsAsk: the cursor decides", () => {
   document.body.innerHTML = `<div class="lane"><p class="empty">Nothing here</p><button class="card" data-drag><p class="t">Card</p></button></div><div class="pane-handle"></div><textarea></textarea><div class="yk-pop"><button>Send</button></div>`;
   const at = (sel: string) => document.querySelector(sel)!;
   it("moves a draggable card or pane edge (grab hand), and starts drag-to-ask on empty space or text", () => {
@@ -120,7 +120,7 @@ group("startsAsk: the cursor decides", () => {
   });
 });
 
-group("text keeps its own selection", () => {
+describe("text keeps its own selection", () => {
   it("leaves a press on text (the I-beam) to the browser, unless ⌥ is held", () => {
     document.body.innerHTML = `<div class="msg"><p>Reply text</p></div>`;
     const p = document.querySelector("p")!;
@@ -149,7 +149,7 @@ group("text keeps its own selection", () => {
   });
 });
 
-group("a box over nothing described", () => {
+describe("a box over nothing described", () => {
   const sel = { left: 100, top: 100, right: 200, bottom: 150 };
   const run = (text: string, left: number, top: number) => ({ text, rects: [{ left, top, right: left + 60, bottom: top + 16 }] });
   it("falls back to the visible text under the box, in order and clipped", () => {
@@ -157,7 +157,7 @@ group("a box over nothing described", () => {
     expect(text).toBe("Deploy the relay then restart");
     expect(textUnder([run("x".repeat(900), 110, 110)], sel).length).toBeLessThanOrEqual(400);
     expect(selectionFor([], text)).toEqual([{ kind: "region", text }]);
-    expect(describe({ kind: "region", text })).toBe("“Deploy the relay then restart”");
+    expect(describeSelection({ kind: "region", text })).toBe("“Deploy the relay then restart”");
   });
   it("keeps described elements over the text, and is empty when there is neither", () => {
     expect(selectionFor([bead], "some text")).toEqual([bead]);
@@ -165,7 +165,7 @@ group("a box over nothing described", () => {
   });
 });
 
-group("the prompt rail", () => {
+describe("the prompt rail", () => {
   it("is its own gesture: a drag on it scrubs, even with ⌥ held", () => {
     const rail = document.createElement("div");
     rail.className = "rail";
