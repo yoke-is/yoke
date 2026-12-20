@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -141,6 +141,35 @@ describe("checkChangelogPage", () => {
     // Whatever the check accepts, evaluate can find: other markup with the same id still works.
     const variant = `<div data-x="1" class="cl-entry is-new" id="${feat.sha.slice(0, 7)}-t">`;
     expect(evaluate({ ...base, commits: [feat], changelogHtml: checkChangelogPage(variant) }).gaps).toEqual([]);
+  });
+});
+
+describe("readChangelog", () => {
+  const next = (n) => `<a href="/changelog?page=${n}">Older</a>`;
+  const site = (pages) => {
+    const asked = [];
+    const get = async (path) => { asked.push(path); return path in pages ? { status: 200, body: pages[path] } : { status: 404, body: "" }; };
+    return { asked, get };
+  };
+
+  it("reads every page, so an entry past the first is an entry and not a skip", async () => {
+    const { asked, get } = site({
+      "/changelog": page("e".repeat(40)) + next(2),
+      "/changelog?page=2": page("f".repeat(40)) + next(3),
+      "/changelog?page=3": page(fix.sha),
+    });
+    const changelogHtml = await readChangelog(get);
+    expect(asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3"]);
+    const r = evaluate({ ...base, commits: [fix], changelogHtml, changelogHandled: new Set([fix.sha]) });
+    expect(r.gaps).toEqual([]);
+    expect(r.report).not.toContain("Judged not user-facing");
+  });
+
+  it("refuses a page that doesn't answer or can't be read, and a list that never ends", async () => {
+    await expect(readChangelog(site({ "/changelog": page(feat.sha) + next(2) }).get)).rejects.toThrow("https://yoke.is/changelog?page=2: HTTP 404");
+    await expect(readChangelog(site({ "/changelog": "<p>No entries yet.</p>" }).get)).rejects.toThrow(/format this gate reads/);
+    const endless = async (path) => ({ status: 200, body: page(feat.sha) + next(Number(path.split("=")[1] ?? 1) + 1) });
+    await expect(readChangelog(endless, 3)).rejects.toThrow("https://yoke.is/changelog: more than 3 pages");
   });
 });
 

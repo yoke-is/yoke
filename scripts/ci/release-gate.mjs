@@ -56,6 +56,21 @@ export function checkChangelogPage(html) {
   return html;
 }
 
+// yoke.is/changelog shows 50 entries a page, newest first, and each page but the last links the
+// next as /changelog?page=N. An entry on a later page is still an entry, so every page is read,
+// or a user-visible commit whose entry moved there reads as judged not user-facing.
+export async function readChangelog(get, maxPages = 500) {
+  const pages = [];
+  for (let n = 1; n <= maxPages; n++) {
+    const path = n === 1 ? "/changelog" : `/changelog?page=${n}`;
+    const { status, body } = await get(path);
+    if (status !== 200) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
+    pages.push(checkChangelogPage(body));
+    if (!body.includes(`href="/changelog?page=${n + 1}"`)) return pages.join("\n");
+  }
+  throw new Error(`${CHANGELOG_URL}: more than ${maxPages} pages`);
+}
+
 // Every commit changelog-sync has handled, as an entry or as a skip: { shas: [full sha, ...] }.
 // Anything else is refused, so a broken answer never reads as "nothing handled" or as a pass.
 export function readHandled(json) {
@@ -302,14 +317,7 @@ async function main(argv) {
     if (log) writeFileSync(log, result.report + "\n");
     return result.blocked ? 1 : 0;
   }
-  let res;
-  try {
-    res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
-  } catch (err) {
-    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
-  }
-  if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
-  const changelogHtml = checkChangelogPage(await res.text());
+  const changelogHtml = await readChangelog(getYoke);
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const featuresExists = featuresOnSite();
   const result = evaluate({
