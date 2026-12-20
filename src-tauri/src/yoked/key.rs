@@ -39,11 +39,14 @@ pub struct NodeKey {
     public: String,
 }
 
+/// Held while the node reads, makes or replaces its key, so the Keychain and the node never end
+/// up holding different keys.
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl NodeKey {
     /// This Mac's node key, made the first time. Never asks the person: a locked Keychain is
     /// [`KeyError::Locked`], and a key that is there but can't be read is never replaced.
     pub fn load() -> Result<NodeKey, KeyError> {
-        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _held = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         let refused = |code| match code {
             LOCKED => KeyError::Locked,
@@ -63,7 +66,6 @@ impl NodeKey {
     /// A new key in place of this Mac's, for a node unpaired from its server: the server never
     /// takes a revoked key again, so pairing again needs a new one.
     pub fn replace() -> Result<NodeKey, KeyError> {
-        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _held = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         let doc = make().map_err(KeyError::Failed)?;
         keychain::set(SERVICE, ACCOUNT, &doc).map_err(|code| match code {

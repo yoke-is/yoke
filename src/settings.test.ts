@@ -8,6 +8,33 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
+  it("opens on Keep improving for the project behind it, above Autonomy", async () => {
+    const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
+    state.selected = "p2";
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    try {
+      await flush();
+      const headings = [...el.querySelectorAll(".settings-content > section h2")].map((h) => h.textContent);
+      expect(headings.slice(0, 2)).toEqual(["Keep improving", "Autonomy"]);
+      expect(el.querySelector(".keep-improving-settings")?.textContent).toContain("For Mail.");
+      const nav = [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
+      expect(nav[0].textContent).toBe("Keep improving");
+      expect(nav[0].getAttribute("aria-current")).toBe("location");
+    } finally {
+      el.remove();
+      closeSettings();
+      state.selected = null;
+    }
+  });
+
   it("lists each section, jumps to it, and follows scrolling after a save", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };

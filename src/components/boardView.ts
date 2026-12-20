@@ -12,7 +12,7 @@ import { openLinear } from "./dialogs";
 import { button, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, roleIn } from "../role";
+import { accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
@@ -61,7 +61,12 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+  // A project on the server has no Concierge to tell: its people and agents see the change itself.
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+    server: () => {
+      const s = onServer(p.id);
+      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+    },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),

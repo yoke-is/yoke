@@ -10,7 +10,10 @@ const open = async (q) => {
   const p = await b.newPage({ viewport: { width: 1400, height: 900 } });
   await p.goto(base + q);
   await p.waitForSelector("html[data-mock-ready]");
-  await p.locator("nav.side .proj").first().waitFor();
+  // A project is open once the sidebar's switch names it (its subtitle shows only then) and the app bar
+  // is drawn: the Collaborator's count of Add agents below means nothing before that.
+  await p.locator("nav.side .project-switch .sub").waitFor();
+  await p.locator("header.app-bar").waitFor();
   return p;
 };
 try {

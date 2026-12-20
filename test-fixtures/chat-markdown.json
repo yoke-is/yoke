@@ -1,0 +1,21 @@
+[
+  {"name": "bold", "text": "**Done:** it works", "shape": ["p strong"]},
+  {"name": "italic with stars", "text": "it *works* now", "shape": ["p em"]},
+  {"name": "italic with underscores", "text": "it _works_ now", "shape": ["p em"]},
+  {"name": "inline code and a link", "text": "Run `npm test`, then read [the docs](https://yoke.is/docs).", "shape": ["p code link"]},
+  {"name": "a bulleted list", "text": "- one\n- **two**", "shape": ["ul(2) strong"]},
+  {"name": "a numbered list", "text": "1. first\n2. `second`", "shape": ["ol(2) code"]},
+  {"name": "a code block keeps its words", "text": "```\n**not bold** [the docs](https://yoke.is/docs)\n```", "shape": ["code"]},
+  {"name": "a snake_case word stays a word", "text": "set snake_case_name now", "shape": ["p"]},
+  {"name": "a lone * stays as written", "text": "a * b * c", "shape": ["p"]},
+  {"name": "a lone ** stays as written", "text": "2 ** 3 is eight", "shape": ["p"]},
+  {"name": "bold around a link", "text": "**see [the docs](https://yoke.is/docs)**", "shape": ["p link strong"]},
+  {"name": "a blank line starts a new paragraph", "text": "one\n\ntwo", "shape": ["p", "p"]},
+  {"name": "a quote line is a paragraph in both", "text": "> **Name:** text", "shape": ["p strong"]},
+  {"name": "a heading", "text": "## Next\nwords", "shape": ["p strong", "p"], "sharedPage": {"shape": ["heading", "p"], "why": "the page draws headings as headings, below its own title and sections; the chat draws them as bold lines"}},
+  {"name": "a table", "text": "| a | b |\n|---|---|\n| 1 | 2 |", "shape": ["table"]},
+  {"name": "a bare address", "text": "See https://yoke.is/docs for more", "shape": ["p link"]},
+  {"name": "a bare address in parentheses", "text": "(see https://yoke.is/docs)", "shape": ["p link"]},
+  {"name": "a bare address in square brackets", "text": "[https://yoke.is]", "shape": ["p link"]},
+  {"name": "a bare http address", "text": "See http://yoke.is/docs for more", "shape": ["p link"], "sharedPage": {"shape": ["p"], "why": "a public page links only https addresses, as its [label](https://...) links do"}}
+]

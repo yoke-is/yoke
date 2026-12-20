@@ -180,7 +180,7 @@ export function recordingTitle(at: Date): string {
  *  The host's app checks the role again on every guest add, edit and removal. */
 export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
   if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
-  return { add: access === "collaborator", edit: false, remove: false };
+  return { add: access === "lead" || access === "collaborator", edit: false, remove: false };
 }
 
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or

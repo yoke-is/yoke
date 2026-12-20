@@ -382,9 +382,17 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list { list-style: none; margin: 0; padding: 0; }
 .board-view .drawer .audit-list li { padding: 6px 0; border-top: 1px solid var(--rule); font-size: 12.5px; }
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
-.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
+.board-view .task-assignee { margin: 0 0 4px; }
+/* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
+.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; }
+/* Letter and label sit level with the row's first line of people, above a note under them. */
+.drawer .arci-row > .arci { margin: 6px 0 0; font-size: 11px; width: 18px; height: 18px; }
+.drawer .arci-row-label { color: var(--muted); line-height: 30px; }
+.drawer .arci-row-value { display: flex; min-width: 0; min-height: 30px; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.drawer .task-people-add { flex: none; width: 22px; height: 22px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 0; background: var(--white); color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
+.drawer .task-people-add:hover { color: var(--ink); }
 /* People attached to a task, with suggestions anchored to the editable tags. */
-.drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
 /* A person in a people field reads like their @mention in chat: face, name, the same soft pill.
@@ -395,9 +403,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .person-pill-chip:hover .arci-remove, .drawer .person-pill-chip:focus-within .arci-remove { opacity: 1; }
 @media (hover: none) { .drawer .person-pill-chip .arci-remove { opacity: 1; } }
 .drawer .arci-note { flex-basis: 100%; font-size: 11px; }
-.drawer .task-person-input, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .task-person-input { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.drawer .assignee-label { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
 .drawer .task-people-picker { position: relative; display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
 .drawer .task-people-picker .arci-chip { min-width: 0; max-width: 100%; }
 .drawer .arci-default { color: var(--muted); }
@@ -410,9 +417,10 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   box-shadow: 0 5px 14px rgba(21, 20, 15, .12); font-size: 12px;
 }
 .drawer .task-people-option, .drawer .task-people-group { padding: 3px 6px; }
-.drawer .task-people-option { overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
+.drawer .task-people-option { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
 .drawer .task-people-option:is(:hover, [aria-selected="true"]) { background: var(--side-sel); }
 .drawer .task-people-group { font-weight: 600; color: var(--muted); }
+.drawer .task-people-option .member-avatar { flex: none; width: 18px; height: 18px; font-size: 9px; }
 .board-view .lane .lane-claimable { margin: -2px 0 6px; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
 
 /* An in-progress card's last line: how long since its task last moved. */

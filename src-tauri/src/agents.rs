@@ -347,7 +347,7 @@ pub fn hire(
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )?;
     // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
@@ -387,7 +387,7 @@ pub fn hire_as(
         (name, folder, "claude", account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )
 }
 
@@ -569,6 +569,11 @@ fn hire_in(
             } else {
                 accounts::signed_in(&acc)
             };
+            if !signed_in && acc.keychain {
+                return problem(
+                    format!("{}'s token has ended or isn't in the Keychain. Renew it in Settings → Accounts, or choose another account.", acc.label),
+                );
+            }
             if !signed_in {
                 return problem(
                     format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
@@ -2237,6 +2242,17 @@ mod tests {
             Some("01out"),
         ));
         assert!(m.contains("isn't signed in any more"), "{m}");
+        // A token past its end date (or gone from the Keychain) says where to renew it.
+        saved(&rig, "01end", "claude", true, true);
+        let m = problem(hire_in(
+            &rig.bridge,
+            &local,
+            ("eng1", &folder, "claude", Some("01end")),
+            &Profile::default(),
+            &rig.dir.path().join("kroot"),
+            |_| false,
+        ));
+        assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
             hire_t(&rig, &local, "eng1", &folder, "codex", Some("01acc")),
             Err(BridgeError::Invalid(_))

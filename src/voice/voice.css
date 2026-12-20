@@ -16,6 +16,8 @@
 .vc-level i { flex: 1; border-radius: 1px; background: var(--vc-rule); min-height: 2px; height: 2px; transition: height 60ms linear; }
 .vc-level i.on { background: var(--vc-amber); }
 .vc-state { font-size: 12px; font-weight: 400; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
+/* The talk key in "[Fn] to talk": a rounded, light-grey, monospace key pill. */
+.vc kbd.talk-key { font: 500 11px/16px ui-monospace, "SF Mono", Menlo, monospace; padding: 0 5px; border-radius: 4px; background: var(--side); color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; }
 /* A notice is a sentence: it wraps rather than being clipped in a narrow window. */
 .vc-listen[data-notice] { height: auto; min-height: 22px; }
 .vc-listen[data-notice] .vc-state { white-space: normal; }
@@ -102,3 +104,9 @@
 .vc-listen[data-tone="responding"] .vc-level i.on, .vc-listen[data-tone="responding"] .vc-dot { background: var(--vc-ink); box-shadow: none; }
 .vc-mute { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--vc-ink); }
 .vc-mute:hover { background: var(--side, #f3f2ee); }
+/* An agent's @name in the draft draws as its pill in a sent message: its runtime's icon and its
+   name in monospace. The box and the ghost's copy share these, so the live words stay at the draft's end. */
+.vc-mark.agent-mention { font: 500 12px/1 ui-monospace, "SF Mono", monospace; white-space: nowrap; }
+.vc-mark.agent-mention .kind { display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+.vc-mark.agent-mention .kind svg { display: block; width: 100%; height: 100%; }
+.vc-text .vc-mark.agent-mention .kind { color: var(--idle); }

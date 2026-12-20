@@ -14,6 +14,14 @@ const WAITING = 'Waiting for the owner to let you in.';
  *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
 const asker = { token: null, standing: null, retry: false, reading: null };
 
+/** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
+ *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
+let blurred = false;
+
+/** A run of the item's words as the page shows them: placeholders as blurs when the item was
+ *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
+const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
+
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
@@ -75,7 +83,8 @@ async function readItem(key, token) {
   if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
       typeof item.text !== 'string') throw new Error();
 
-  title.textContent = item.title || 'Shared ' + item.kind;
+  blurred = item.level === 'floor' || item.level === 'full';
+  title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
   actions.replaceChildren();
@@ -277,7 +286,7 @@ function withPills(text, refs, mentions = null) {
     at = match.index + match[0].length;
   }
   parts.push(...withMentions(text, at, text.length, mentions));
-  return parts.filter(part => part !== '');
+  return parts.filter(part => part !== '').flatMap(part => (typeof part === 'string' ? shown(part) : [part]));
 }
 
 /** ARCI letters as the app's chat draws them (ARCI and TOKEN in src/arciLogic.ts): [A], [R], [C] or
@@ -305,39 +314,106 @@ function decorated(text, refs, mentions) {
   return parts;
 }
 
-/** `code`, **bold**, *italic* or _italic_, and [a link](https://…), as the app's Markdown shows them.
- *  Code stays as written; bold and italic words keep their pills. */
+/** `code`, **bold**, *italic* or _italic_, [a link](https://…) and a bare https address, as the
+ *  app's Markdown shows them. Code stays as written; bold and italic words keep their pills. */
 const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
   '\\[([^\\]\\n]+)\\]\\((https://[^\\s()]+)\\)',
+  '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
 ].join('|'), 'gu');
+
+/** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
+ *  open, as the app trims it (trimUrl in src/markdown.ts). */
+function trimmedUrl(url) {
+  const n = { '(': 0, ')': 0, '[': 0, ']': 0 };
+  for (const c of url) if (c in n) n[c]++;
+  let end = url.length;
+  for (;;) {
+    const last = url[end - 1];
+    const unbalanced = (last === ')' && n['('] < n[')']) || (last === ']' && n['['] < n[']']);
+    if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) return url.slice(0, end);
+    if (last in n) n[last]--;
+    end--;
+  }
+}
+
+/** The address a link may open: https, with a host, no longer than the app opens (safeHref and
+ *  MAX_URL in src/markdown.ts). */
+function openable(url) {
+  if (url.length > 4096 || !/^https:\/\/[^/?#]/.test(url)) return false;
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A link that opens in a new tab, its words shown as written. */
+function mdLink(href, label) {
+  const link = el('a', 'md-link', ...shown(label));
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
 
 function inline(text, refs, mentions) {
   const parts = [];
   let at = 0;
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
-    const [, code, bold, label, href, star, under] = match;
-    if (code !== undefined) parts.push(el('code', null, code));
+    const [, code, bold, label, href, bare, star, under] = match;
+    if (bare !== undefined) {
+      const url = trimmedUrl(bare);
+      if (openable(url)) {
+        parts.push(mdLink(url, url));
+        // Punctuation trimmed off goes on as words.
+        at = match.index + url.length;
+      } else {
+        parts.push(...decorated(bare, refs, mentions));
+        at = match.index + bare.length;
+      }
+      continue;
+    }
+    if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
-    else if (label !== undefined) {
-      const link = el('a', 'md-link', label);
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      parts.push(link);
-    } else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
+    else if (label !== undefined) parts.push(mdLink(href, label));
+    else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
     at = match.index + match[0].length;
   }
   parts.push(...decorated(text.slice(at), refs, mentions));
   return parts;
 }
 
-/** The item's words as the app shows a message: paragraphs, headings, lists, rules and code blocks,
- *  with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
+/** A table row's cells, split on pipes that aren't escaped, as the app splits them (tableCells in
+ *  src/markdown.ts). */
+function tableCells(line) {
+  const source = line.trim();
+  const cells = [];
+  let cell = '';
+  let endedOnPipe = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    endedOnPipe = false;
+    if (c === '\\' && source[i + 1] === '|') { cell += '|'; i++; }
+    else if (c === '\\' && source[i + 1] === '\\') { cell += '\\\\'; i++; }
+    else if (c === '|') { cells.push(cell.trim()); cell = ''; endedOnPipe = true; }
+    else cell += c;
+  }
+  cells.push(cell.trim());
+  if (source.startsWith('|')) cells.shift();
+  if (endedOnPipe) cells.pop();
+  return cells;
+}
+
+const LIST_ENTRY = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+
+/** The item's words as the app shows a message: paragraphs, headings, lists, rules, tables and code
+ *  blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
 function formatted(text, refs, mentions) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
@@ -350,7 +426,7 @@ function formatted(text, refs, mentions) {
     if (fence) {
       const code = [];
       for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
-      blocks.push(el('pre', null, el('code', null, code.join('\n'))));
+      blocks.push(el('pre', null, el('code', null, ...shown(code.join('\n')))));
       paragraph = list = null;
       continue;
     }
@@ -360,6 +436,27 @@ function formatted(text, refs, mentions) {
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       blocks.push(el('hr'));
+      paragraph = list = null;
+      continue;
+    }
+    const header = tableCells(line);
+    const separator = tableCells(lines[i + 1] ?? '');
+    if (line.includes('|') && !LIST_ENTRY.test(line) && separator.length && header.length === separator.length && separator.every(c => /^:?-{3,}:?$/.test(c))) {
+      const align = separator.map(c => (c.startsWith(':') ? (c.endsWith(':') ? 'center' : 'left') : c.endsWith(':') ? 'right' : null));
+      const cell = (tag, words_, n) => el(tag, align[n] ? 'md-align-' + align[n] : null, ...words(words_));
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].trim() && !/^\s*(`{3,}|~{3,})/.test(lines[i]) && !/^\s{0,3}#{1,6}\s/.test(lines[i]) && !LIST_ENTRY.test(lines[i]); i++) {
+        const cells = tableCells(lines[i]);
+        rows.push(el('tr', null, ...header.map((_, n) => cell('td', cells[n] ?? '', n))));
+      }
+      i--;
+      const head = el('tr', null, ...header.map((c, n) => cell('th', c, n)));
+      for (const th of head.children) th.scope = 'col';
+      const table = el('div', 'markdown-table', el('table', null, el('thead', null, head), el('tbody', null, ...rows)));
+      table.tabIndex = 0;
+      table.setAttribute('role', 'region');
+      table.setAttribute('aria-label', 'Table');
+      blocks.push(table);
       paragraph = list = null;
       continue;
     }
@@ -376,7 +473,7 @@ function formatted(text, refs, mentions) {
       paragraph = list = null;
       continue;
     }
-    const entry = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
+    const entry = LIST_ENTRY.exec(line);
     if (entry) {
       const ordered = entry[2] !== undefined;
       if (!list || list.ordered !== ordered) {
@@ -432,15 +529,15 @@ function showItem(item) {
   if (typeof item.risk === 'string' && item.risk) {
     // The level's name in the purple pill the app draws: "Very high", not the label's "very-high".
     const name = RISK_NAMES[item.risk] || item.risk[0].toUpperCase() + item.risk.slice(1, 40);
-    const risk = el('span', 'risk', name);
-    risk.title = `${name} risk`;
+    const risk = el('span', 'risk', ...shown(name));
+    if (!name.includes('\uE000')) risk.title = `${name} risk`;
     row('Risk', risk);
   }
   if (self.size) row('Size', el('span', 'size', self.size));
   const parent = byId.get(item.parent);
   if (parent) row('Epic', beadPill(parent));
   const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
-  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
+  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', ...shown(label.slice(0, 60)))));
   content.before(el('h2', 'section-title', 'Details'), rows);
   if (item.text) content.before(el('h2', 'section-title', 'Description'));
   const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
@@ -462,7 +559,7 @@ function showItem(item) {
 
 function showProject(project) {
   const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').textContent = name;
+  banner.querySelector('.project').replaceChildren(...shown(name));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */

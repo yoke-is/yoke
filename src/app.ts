@@ -47,7 +47,7 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   /** What the host let this guest do; a Viewer can't type or act. */
-  access?: "owner" | "collaborator" | "viewer";
+  access?: "owner" | "lead" | "collaborator" | "viewer";
   removed: boolean;
   /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
   revoked?: boolean;
@@ -60,6 +60,9 @@ export interface GuestView {
   /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
   not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -72,6 +75,8 @@ export interface GuestView {
   /** The channels this person can read, where each message is, and the names of the people the
    *  channels are for; none until the host shares them, as an older Yoke never does. */
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {
@@ -157,7 +162,7 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -326,6 +331,25 @@ export async function removeProject(p: Project) {
   state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();
+}
+
+/** Forget one of the person's other Macs in Yoke, leaving the person where they are; resolves once
+ *  the project list has been read again, or false when it couldn't forget it (the notice says why).
+ *  Its agents keep running on that Mac. */
+export async function forgetMac(p: Project): Promise<boolean> {
+  let note: string | null;
+  try {
+    note = await call<string | null>("remove_project", { id: p.id });
+  } catch (e) {
+    showNotice((e as UiError).message);
+    return false;
+  }
+  // A view about it (a rename) ends; other views stay. A selection of it moves on with the list.
+  if ("id" in state.mode && state.mode.id === p.id) state.mode = { kind: "view" };
+  state.notice = `Forgot “${p.name}”. Its agents keep running on ${p.kitchen.host}.${note ? ` ${note}` : ""}`;
+  state.status.delete(p.id);
+  await loadProjects();
+  return true;
 }
 
 export async function initBeads(p: Project) {

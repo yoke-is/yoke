@@ -19,7 +19,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn } from "../role";
+import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -164,7 +164,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     switcher?.needs ?? null,
     h("div", { class: "grow" }),
-    selectedProject() ? button([icon(FolderGit2), label("Project registry")], () => {
+    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
       const project = selectedProject();
       if (project) navigate(() => openRegistry(project));
     }, "add") : null,

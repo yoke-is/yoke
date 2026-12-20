@@ -313,6 +313,37 @@ describe("the rail", () => {
     expect(r.el.classList.contains("scrub")).toBe(true);
   });
 
+  describe("where the line ends", () => {
+    const end = (r: { el: HTMLElement }) => r.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers)")!.style.getPropertyValue("--rail-end");
+
+    it("fades out by the top of the lowest prompt's mark", () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      r.layout();
+      const dots = placeDots(prompts.map((p) => p.el.offsetTop), 40_000, 400);
+      // The current prompt's mark, the largest, is 8 px across.
+      expect(end(r)).toBe(`${dots[dots.length - 1].y - 4}px`);
+    });
+
+    it("ends above a red answer mark drawn below every prompt", () => {
+      const r = promptRail(thread, prompts.slice(0, 50));
+      document.body.append(r.el);
+      const msg = prompts[90].el;
+      r.update(prompts.slice(0, 50), [{ el: msg, label: "Answer Ada's question", open: () => {} }]);
+      r.layout();
+      const tick = r.el.querySelector<HTMLElement>(".rail-answer")!;
+      // The red bar is 3 px tall, centred on the tick's place.
+      expect(end(r)).toBe(`${parseFloat(tick.style.top) - 1.5}px`);
+    });
+
+    it("runs the rail's whole height with no mark on it", () => {
+      const r = promptRail(thread, []);
+      document.body.append(r.el);
+      r.layout();
+      expect(end(r)).toBe("");
+    });
+  });
+
   describe("a red tick for a question waiting on an answer", () => {
     const setup = () => {
       const r = promptRail(thread, prompts);

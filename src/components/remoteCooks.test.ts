@@ -2,7 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
+  call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), forgetMac: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
   state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map() },
 }));
 const board = vi.hoisted(() => ({ openBead: vi.fn() }));
@@ -70,13 +70,14 @@ it("lists every remote cook under its Mac with backend marks, live state and the
   expect(board.openBead).toHaveBeenCalledWith('yoke-ph1');
 });
 
-it("a remote cook is closed by default like a local one: its mark, name and role, and the caret opens it", async () => {
+it("a remote cook is closed by default like a local one: its mark and its task's pill, and the caret opens it", async () => {
   const el = await view();
   const row = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
   const caret = row.querySelector<HTMLButtonElement>('.caret')!;
   expect(caret.getAttribute('aria-expanded')).toBe('false');
-  expect(row.querySelector('.role')?.textContent).toBe('eng');
-  expect(row.querySelector('.task-pill')).toBeNull();
+  // Closed on a task, the task's pill takes the place of its name and role.
+  expect(row.querySelector('.name, .role')).toBeNull();
+  expect(row.querySelector('.who > .task-pill .pill-id')?.textContent).toBe('task-ph1');
   // A held agent's reason stays on a closed row.
   expect(el.querySelector('.remote-cook[data-cook="ph-4"] .now')?.textContent).toContain('permission prompt');
   caret.click();
@@ -124,9 +125,11 @@ it("a remote cook's live screen selects its Mac's project first, so it stays ope
   const el = await view();
   el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .peek')!.click();
   expect(app.state.selected).toBe(remote.id);
-  const { liveCook, liveOverlay } = await import("./liveView");
+  const { closeLive, liveCook, liveOverlay } = await import("./liveView");
   expect(liveOverlay()).not.toBeNull();
   expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });
+  // Its screen poll outlives vi.resetModules and would call app.call in later tests.
+  closeLive();
   (await import("./agentPreview")).stopPreviews();
 });
 
@@ -178,6 +181,9 @@ it("loads remote ticket and task facts through existing commands, while guests i
   expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';
   await view(false);
+  // Long enough for any poll an earlier test left running (the live screen's) to have fired.
+  const { PEEK_MS } = await import("./liveView");
+  await new Promise((r) => setTimeout(r, PEEK_MS + 200));
   expect(app.call).not.toHaveBeenCalled();
 });
 

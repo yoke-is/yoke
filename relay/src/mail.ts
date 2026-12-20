@@ -148,6 +148,13 @@ export class Directory extends DurableObject<MailEnv> {
     return true;
   }
 
+  /** Lists a room of this person's that was made before rooms were listed here. Nothing once they
+   * deleted their account: a room's listing can still be on its way when the deletion lands. */
+  async noteRoom(room: string, org: string): Promise<void> {
+    if (await this.accountDeleted()) return;
+    this.sql.exec("INSERT OR IGNORE INTO rooms (id, org, kind, created) VALUES (?, ?, 'project', ?)", room, org, Date.now());
+  }
+
   /** Set when this person deletes their account. Their rooms check it before serving or taking a
    * shared item, so it holds in rooms this directory doesn't list. */
   async markDeleted(): Promise<void> {
@@ -172,6 +179,11 @@ export class Directory extends DurableObject<MailEnv> {
   /** Drops a project whose room said no, unless it was noted again since it was read. */
   async dropProject(room: string, at: number): Promise<void> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
+  }
+
+  /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
+  async forgetProject(room: string): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ?", room);
   }
 
   async notedProjects(): Promise<{ room: string; at: number }[]> {

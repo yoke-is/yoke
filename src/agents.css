@@ -37,6 +37,9 @@
 .agent .now { grid-column: 2 / 4; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
+/* Closed, the task pill takes the name's place beside the mark and arrow, on one line. */
+.agent .who > .task-pill { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; overflow: hidden; padding-block: 2px; }
+.agent .who > .task-pill .pill-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .agent .task-pill:hover { background: var(--side-sel); }
 /* The agent's working line, live off its terminal: light gray and monospace. */
 .agent .preview { display: block; grid-column: 2 / 4; min-width: 0; margin-top: 2px; font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--faint); }
@@ -177,6 +180,14 @@
 .agents > .owner-head { display: flex; align-items: center; gap: 7px; margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
 .owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
+/* A person's and a Mac's row: how many of its agents show each mark colour, as a small square in
+   that colour beside the number, which stays in plain text so it reads at any colour. */
+.agent-counts { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 11.5px; font-weight: 400; font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
+.agent-count { display: inline-flex; align-items: center; gap: 3px; }
+.agent-count::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--idle); }
+.agent-count.count-green::before { background: var(--ok); }
+.agent-count.count-amber::before { background: var(--warn-mark); }
+.agent-count.count-red::before { background: var(--bad); }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
 
 /* Leads view: a Leads | All agents control, then one row per job that opens to its exceptions and agents. */
@@ -202,3 +213,12 @@
 .job-card p { margin: 0 0 4px; }
 .job-card .job-acts { display: flex; gap: 12px; margin: 0; }
 .job-card button.link { padding: 0; font-size: 12px; }
+/* Agents this Mac's node runs, under the kitchen roster: a status dot, the name, its state in words, and Stop while it runs. */
+.node-agents h3 { margin: 14px 0 4px; font-size: 12.5px; font-weight: 600; }
+.node-agents ul { margin: 0; padding: 0; list-style: none; }
+.node-agent { display: flex; align-items: center; gap: 7px; padding: 4px 0; font-size: 13px; }
+.node-agent .node-agent-state { color: var(--muted); font-size: 12px; }
+.node-agent .node-agent-row-stop { margin-inline-start: auto; }
+.node-life { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
+.node-life.green { background: var(--ok); }
+.node-life.amber { background: var(--warn); }
