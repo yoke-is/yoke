@@ -1,5 +1,6 @@
-// Headless check that an agent tool's optional tip is never a waiting-on-you card, and that a
-// real prompt stays up through later reads and leaves a note when it closes on its own.
+// Headless check that an agent tool's optional tip is a quiet note with its own Not now, never a
+// waiting-on-you card or a blocked agent, and that a real prompt stays up through later reads
+// and leaves a note when it closes on its own.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/optionalPrompt.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -15,8 +16,9 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   const waiting = page.locator('.agent-prompt h3', { hasText: 'waiting on you' });
 
-  // The "Teach auto mode" tip, as the Concierge's screen showed it.
-  await page.goto(`${process.env.YOKE_MOCK_URL}?prompt=offer`);
+  // The "Teach auto mode" tip, as the Concierge's screen showed it. `calm` leaves no other agent
+  // blocked, so the light shows whether the tip counts as one.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?prompt=offer&calm`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.agent-prompt').first().waitFor();
   await page.locator('.agent-prompt').first().scrollIntoViewIfNeeded();
@@ -24,10 +26,15 @@ try {
   if (tag === 'after') {
     assert.equal(await waiting.count(), 0, 'a tip is not a waiting-on-you card');
     assert.equal(
-      await page.locator('.agent-offer').textContent(),
-      "AD's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d Nothing is waiting on you, and it closes by itself.",
+      await page.locator('.agent-offer .offer').textContent(),
+      "AD's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d Press Not now to dismiss it.",
     );
-    assert.equal(await page.locator('.agent-offer button').count(), 0, 'nothing to press');
+    // Kitchen reads the agent at the tip as blocked; a tip alone doesn't make it count as blocked.
+    const light = await page.locator('nav.side .project-switch .mono').getAttribute('aria-label');
+    assert.ok(light?.startsWith('Status '), `the project's light is read: ${light}`);
+    assert.ok(!/agents? (is|are) blocked/.test(light), `the light doesn't count the agent at a tip as blocked: ${light}`);
+    await page.locator('.agent-offer button.offer-dismiss', { hasText: 'Not now' }).click();
+    await page.locator('.agent-offer').waitFor({ state: 'detached' });
   }
 
   // A real permission prompt: it stays through later reads, then closes in the terminal.

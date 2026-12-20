@@ -364,6 +364,8 @@ export interface LightFacts {
   waiting?: string[];
   /** The same agents by kitchen name: held at their prompt, they wait on the person rather than being blocked. */
   waitingAgents?: string[];
+  /** Agents whose only prompt is an optional tip, by kitchen name: held at the tip, not blocked. */
+  tipAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Tasks within that total that are waiting on the person. */
@@ -413,7 +415,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   // A kitchen shared by several projects: say whose agents these are.
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
-  const held = new Set(facts.waitingAgents ?? []);
+  const held = new Set([...(facts.waitingAgents ?? []), ...(facts.tipAgents ?? [])]);
   const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;

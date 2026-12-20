@@ -96,6 +96,12 @@ export function waitingAgents(p: Project): string[] {
   return realPrompts(p.id).map((x) => x.agent);
 }
 
+/** The kitchen names of the project's agents whose only open prompt is an optional tip. */
+export function tipAgents(p: Project): string[] {
+  const real = new Set(waitingAgents(p));
+  return [...new Set((prompts.open.get(p.id) ?? []).filter((x) => x.optional && !real.has(x.agent)).map((x) => x.agent))];
+}
+
 const roleOf = (p: Project, name: string): string => {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];

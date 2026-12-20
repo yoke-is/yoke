@@ -196,16 +196,51 @@ describe("an optional offer on an agent's screen", () => {
   };
 
   it("is a quiet note, not a waiting-on-you card, and nobody counts as waiting", async () => {
-    const { readPrompts, waitingAgents } = await import("../agentPrompts");
+    const { readPrompts, tipAgents, waitingAgents } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [offer] : null));
     await readPrompts(p as never, busySous as never);
     const [card] = promptCards(p as never);
     expect(card.querySelector("h3")).toBeNull();
-    expect(card.querySelectorAll("button").length).toBe(0);
-    expect(card.textContent).toBe("Concierge's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d Nothing is waiting on you, and it closes by itself.");
-    expect(card.textContent).not.toContain("waiting on you\u201d");
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Not now"]);
+    expect(card.querySelector(".offer")!.textContent).toBe("Concierge's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d Press Not now to dismiss it.");
     expect(waitingAgents(p as never)).toEqual([]);
+    expect(tipAgents(p as never)).toEqual(["sous"]);
+  });
+
+  it("presses the tip's own Not now once, then drops the note", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [offer]);
+    let answer: (v: unknown) => void = () => {};
+    app.call.mockImplementation(() => new Promise((r) => (answer = r)));
+    const dismiss = promptCards(p as never)[0].querySelector("button")!;
+    dismiss.click();
+    dismiss.click();
+    expect(app.call).toHaveBeenCalledTimes(1);
+    expect(app.call).toHaveBeenCalledWith("agent_answer", { id: "p", cook: "sous", ask: "poffer", option: 2 });
+    expect(promptCards(p as never)[0].querySelector("button")!.disabled).toBe(true);
+    answer("pressed");
+    await settle();
+    expect(promptCards(p as never)).toEqual([]);
+  });
+
+  it("falls back to Don't show again, and offers nothing to press without a way out", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [{ ...offer, options: ["Yes", "Don\u2019t show again"] }]);
+    expect([...promptCards(p as never)[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Don\u2019t show again"]);
+    prompts.open.set("p", [{ ...offer, options: ["Yes"] }]);
+    const [card] = promptCards(p as never);
+    expect(card.querySelectorAll("button").length).toBe(0);
+    expect(card.textContent).toBe("Concierge's terminal shows an optional tip: \u201cTeach auto mode about your environment?\u201d");
+  });
+
+  it("leaves a tip-only agent out of tipAgents once a real prompt holds it too", async () => {
+    const { prompts, tipAgents, waitingAgents } = await import("../agentPrompts");
+    prompts.open.set("p", [offer, { ...ask, id: "preal" }]);
+    expect(waitingAgents(p as never)).toEqual(["sous"]);
+    expect(tipAgents(p as never)).toEqual([]);
   });
 
   it("closes without a note", async () => {

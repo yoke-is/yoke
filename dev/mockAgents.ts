@@ -159,7 +159,6 @@ function fakeScreen(cook: string, full: boolean) {
  *  an answer in the terminal does. */
 let promptAnswered = false;
 export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
-export const conciergeAtOffer = () => conciergeAtPrompt() && params.get("prompt") === "offer";
 (window as unknown as { __promptLeaves: () => void }).__promptLeaves = () => {
   promptAnswered = true;
 };

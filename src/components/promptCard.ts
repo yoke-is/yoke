@@ -19,6 +19,13 @@ export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElemen
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
+/** The 1-based number of an offer's "Not now", else its "Don't show again"; 0 when it has neither. */
+function dismissal(options: string[]): number {
+  const norm = options.map((o) => o.replace(/\u2019/g, "'").trim().toLowerCase());
+  const i = norm.indexOf("not now");
+  return (i >= 0 ? i : norm.indexOf("don't show again")) + 1;
+}
+
 function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLElement {
   const st = state.status.get(p.id);
   const role = st && typeof st === "object" && "agents" in st ? (st.agents.find((a) => a.name === ask.agent)?.role ?? "") : "";
@@ -26,10 +33,16 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
   if (ask.optional) {
     // The offer's own first line names it ("Teach auto mode about your environment?").
     const title = (ask.subject ?? "").split("\n").find((l) => l.trim())?.trim() || ask.question;
+    // Pressing the tip's own way out lets an agent go on that the tip holds.
+    const n = dismissal(ask.options ?? []);
+    const label = n ? ask.options![n - 1] : null;
+    const dismiss = label ? button(label, () => void answerPrompt(p, ask, n!), "btn offer-dismiss") : null;
+    if (dismiss) dismiss.disabled = prompts.sending.has(ask.id);
     return h(
       "section",
       { class: "agent-prompt agent-offer", "aria-label": `${who}'s optional tip`, "data-ask": ask.id },
-      h("p", { class: "offer" }, `${who}'s terminal shows an optional tip: \u201c${title}\u201d Nothing is waiting on you, and it closes by itself.`),
+      h("p", { class: "offer" }, `${who}'s terminal shows an optional tip: \u201c${title}\u201d${label ? ` Press ${label} to dismiss it.` : ""}`),
+      dismiss,
     );
   }
   const sending = prompts.sending.has(ask.id);
