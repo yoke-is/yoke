@@ -250,8 +250,9 @@ describe("Settings: Integrations", () => {
       expect(box.checked).toBe(false);
       expect(box.disabled).toBe(false);
       expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
-      expect(section.textContent).toContain("input, output and cached tokens, totalled per day and model");
-      expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name or a sign-in.");
+      expect(section.textContent).toContain("This version only saves your choice: it sends nothing to the Builder Index yet.");
+      expect(section.textContent).toContain("input, output and cached tokens, totalled per day and model, starting with the last 180 days");
+      expect(section.textContent).toContain("It will never send a prompt, a reply, a folder, a file name or a sign-in");
       expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
 
       box.checked = true;

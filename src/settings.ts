@@ -576,7 +576,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     builderBox.addEventListener("change", () => {
       const on = builderBox.checked;
       builderBox.disabled = true;
-      void save(() => call("set_builder_index", { on }), on ? "Yoke will report this Mac's token use to the Builder Index." : "Yoke no longer reports this Mac's token use to the Builder Index.");
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke will report this Mac's token use once reporting arrives in an update." : "Saved. Yoke won't report this Mac's token use.");
     });
 
     const sendBoxes = ownProjects().map((p) => {
@@ -675,8 +675,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
         h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
         settingsHelp(
-          "With this on, Yoke sends the Builder Index the token counts of every Claude Code and Codex account it finds on this Mac: input, output and cached tokens, totalled per day and model. The first report covers the last 180 days.",
-          "It never sends a prompt, a reply, a folder, a file name or a sign-in. Nothing is read or sent while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+          "This version only saves your choice: it sends nothing to the Builder Index yet. Reporting comes in a later update, and only with this on.",
+          "The report will send the token counts of every Claude Code and Codex account Yoke finds on this Mac: input, output and cached tokens, totalled per day and model, starting with the last 180 days. It will never send a prompt, a reply, a folder, a file name or a sign-in, and nothing while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
         ),
       ),
       knightwatch,
