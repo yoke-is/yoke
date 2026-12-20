@@ -91,8 +91,8 @@ it("hides without asking for a name while the canvas is still opening",async()=>
 });
 it("leaving the title after Save as draft asked for a name lets Enter only end a rename again",async()=>{
  const r=rig();const root=await r.open();r.edit("first");const name=field(root,"Sketch name");
- button(root,"Save as draft").click();expect(document.activeElement).toBe(name);
- name.value="Wider header";name.dispatchEvent(new Event("input"));name.blur();
- name.focus();name.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));await flush();
+ button(root,"Save as draft").click();expect(document.activeElement).toBe(name);name.blur();
+ expect(root.querySelector('[role="status"]')!.textContent).toBe("");
+ name.focus();name.value="Wider header";name.dispatchEvent(new Event("input"));name.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));await flush();
  expect(inlineSketch("p1")).toBe(root);
 });

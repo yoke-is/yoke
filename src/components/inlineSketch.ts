@@ -3,6 +3,8 @@ import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import "./inlineSketch.css";
 
+const ASK_NAME = "Name this sketch to save it as a draft.";
+
 /** `name` is what the person called the sketch; drafts kept before sketches had names have none. */
 export interface SketchDraft { scene: string; note: string; name?: string }
 export interface SketchIO {
@@ -52,7 +54,11 @@ class Sketch {
       this.persist();
     });
     // Leaving the title without saving lets Enter go back to ending a rename.
-    this.name.addEventListener("blur", () => { this.naming = false; this.root.classList.remove("naming"); });
+    this.name.addEventListener("blur", () => {
+      this.naming = false;
+      this.root.classList.remove("naming");
+      if (this.status.textContent === ASK_NAME) this.status.textContent = "";
+    });
     this.name.addEventListener("keydown", e => {
       if (e.key !== "Enter" || e.isComposing) return;
       e.preventDefault();
@@ -67,7 +73,7 @@ class Sketch {
     if (this.editor && !this.name.value.trim()) {
       this.naming = true;
       this.root.classList.add("naming");
-      this.status.textContent = "Name this sketch to save it as a draft.";
+      this.status.textContent = ASK_NAME;
       this.name.focus();
       return;
     }
