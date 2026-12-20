@@ -145,30 +145,37 @@ describe("checkChangelogPage", () => {
 });
 
 describe("readChangelog", () => {
-  const next = (n) => `<a href="/changelog?page=${n}">Older</a>`;
-  const site = (pages) => {
+  const [e, f, g] = ["e", "f", "9"].map((c) => c.repeat(40));
+  const site = (pages, rest = () => ({ status: 404, body: "" })) => {
     const asked = [];
-    const get = async (path) => { asked.push(path); return path in pages ? { status: 200, body: pages[path] } : { status: 404, body: "" }; };
+    const get = async (path) => { asked.push(path); return path in pages ? { status: 200, body: pages[path] } : rest(path); };
     return { asked, get };
   };
+  const three = { "/changelog": page(e, f), "/changelog?page=2": page(g), "/changelog?page=3": page(fix.sha) };
 
   it("reads every page, so an entry past the first is an entry and not a skip", async () => {
-    const { asked, get } = site({
-      "/changelog": page("e".repeat(40)) + next(2),
-      "/changelog?page=2": page("f".repeat(40)) + "<a class='older' href='https://yoke.is/changelog?page=3'>Older</a>",
-      "/changelog?page=3": page(fix.sha),
-    });
+    // Past the last page the site shows the last page again.
+    const { asked, get } = site(three, () => ({ status: 200, body: page(fix.sha) }));
     const changelogHtml = await readChangelog(get);
-    expect(asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3"]);
+    expect(asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3", "/changelog?page=4"]);
     const r = evaluate({ ...base, commits: [fix], changelogHtml, changelogHandled: new Set([fix.sha]) });
     expect(r.gaps).toEqual([]);
     expect(r.report).not.toContain("Judged not user-facing");
   });
 
+  it("ends at a page with no entries, or one sent back to a page already read", async () => {
+    const empty = site(three, () => ({ status: 200, body: "<p>No entries.</p>" }));
+    await readChangelog(empty.get);
+    expect(empty.asked.at(-1)).toBe("/changelog?page=4");
+    const back = site(three, () => ({ status: 200, body: three["/changelog"] }));
+    await readChangelog(back.get);
+    expect(back.asked.at(-1)).toBe("/changelog?page=4");
+  });
+
   it("refuses a page that doesn't answer or can't be read, and a list that never ends", async () => {
-    await expect(readChangelog(site({ "/changelog": page(feat.sha) + next(2) }).get)).rejects.toThrow("https://yoke.is/changelog?page=2: HTTP 404");
+    await expect(readChangelog(site({ "/changelog": page(feat.sha) }).get)).rejects.toThrow("https://yoke.is/changelog?page=2: HTTP 404");
     await expect(readChangelog(site({ "/changelog": "<p>No entries yet.</p>" }).get)).rejects.toThrow(/format this gate reads/);
-    const endless = async (path) => ({ status: 200, body: page(feat.sha) + next(Number(path.split("=")[1] ?? 1) + 1) });
+    const endless = async (path) => ({ status: 200, body: page((Number(path.split("=")[1] ?? 1)).toString(16).padEnd(40, "0")) });
     await expect(readChangelog(endless, 3)).rejects.toThrow("https://yoke.is/changelog: more than 3 pages");
   });
 });

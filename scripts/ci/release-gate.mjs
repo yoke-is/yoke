@@ -56,18 +56,21 @@ export function checkChangelogPage(html) {
   return html;
 }
 
-// yoke.is/changelog shows 50 entries a page, newest first, and each page but the last links the
-// next as /changelog?page=N (in whatever markup: an absolute or quoted address counts). An entry
-// on a later page is still an entry, so every page is read, or a user-visible commit whose entry
-// moved there reads as judged not user-facing.
-export async function readChangelog(get, maxPages = 500) {
-  const pages = [];
+// yoke.is/changelog shows 50 entries a page, newest first, at /changelog?page=N, and a page past the
+// last shows the last one again. An entry on a later page is still an entry, so every page is read,
+// or a user-visible commit whose entry moved there reads as judged not user-facing. Reading stops at
+// the first page with no entry the earlier ones lacked (past the end, empty, or redirected back to
+// one already read), so it needs no link to the next page.
+export async function readChangelog(get, maxPages = 200) {
+  const pages = [], seen = new Set();
   for (let n = 1; n <= maxPages; n++) {
     const path = n === 1 ? "/changelog" : `/changelog?page=${n}`;
     const { status, body } = await get(path);
     if (status !== 200) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
-    pages.push(checkChangelogPage(body));
-    if (!new RegExp(`/changelog\\?page=${n + 1}(?![0-9])`).test(body)) return pages.join("\n");
+    const ids = (n === 1 ? checkChangelogPage(body) : body).match(/id="[0-9a-f]{7}[^"]*"/g) ?? [];
+    if (n > 1 && ids.every((id) => seen.has(id))) return pages.join("\n");
+    for (const id of ids) seen.add(id);
+    pages.push(body);
   }
   throw new Error(`${CHANGELOG_URL}: more than ${maxPages} pages`);
 }
