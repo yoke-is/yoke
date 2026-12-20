@@ -281,7 +281,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
+  const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
@@ -326,6 +326,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     autonomyTitle.textContent = label;
     autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
     autonomySlider.setAttribute("aria-valuetext", label);
+    autonomySlider.style.setProperty("--at", String(index / (AUTONOMY_LEVELS.length - 1)));
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
