@@ -908,7 +908,9 @@ class Board {
     }
   }
 
-  /** Move a card to `to`: status, a comment saying so, and a ticket to the Concierge. */
+  /** Move a card to `to`: status, a comment saying so, and a ticket to the Concierge.
+   *  An action that writes to several beads after a question or an Undo starts from `fresh()`
+   *  instead, and checks each bead against it before writing. */
   async move(b: Bead, to: Column, reason = "") {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
@@ -1912,7 +1914,25 @@ class Board {
     if (!writes.length) return this.render();
     const title = this.beads?.find((b) => b.id === id)?.title || id;
     if (!(await this.writeRanks(writes))) return;
-    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.writeRanks(undoRankWrites(writes, before)));
+    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.undoRerank(writes, before));
+  }
+
+  /** Undo of a reorder: each epic still at the rank the move gave it goes back to the one it had. */
+  private async undoRerank(writes: RankWrite[], before: Map<string, number | null>) {
+    this.render();
+    // A later move changes ranks too: read once it is stored, and again if one was made meanwhile.
+    let seen: Promise<unknown>, byId: Map<string, Bead> | null;
+    do {
+      await (seen = this.rankQueue);
+      byId = await this.fresh();
+    } while (seen !== this.rankQueue);
+    if (!byId) return this.toast("Couldn't read the board, so the epics' order was left as it is.");
+    const back = writes.filter((w) => byId.get(w.id)?.rank === w.rank);
+    if (back.length && !(await this.writeRanks(undoRankWrites(back, before)))) return;
+    const left = writes.length - back.length;
+    if (!left) return;
+    const put = back.length ? `Put back the rank of ${back.length} ${back.length === 1 ? "epic" : "epics"}.` : "Put back no ranks.";
+    this.toast(`${put} ${left} changed since the move and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.`);
   }
 
   /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
