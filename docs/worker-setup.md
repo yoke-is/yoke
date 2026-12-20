@@ -12,6 +12,8 @@ If Yoke can't parse its own setup history (which workers it connected, which eng
 
 The current bootstrap supports Apple silicon and Intel Macs. Rust installs with the minimal rustup profile; native builds may separately require Apple's developer tools. A build whose bundled tmux lacks the worker’s architecture reports that an updated Yoke build is needed; it never sends a binary for the wrong Mac.
 
+To write to you in Yoke unasked, an agent on the worker needs that Mac's project ID, which setup doesn't give it: see [Finding the project ID](agent-requests.md#finding-the-project-id).
+
 ## Macs on your tailnet
 
 When Tailscale is running on this Mac, **Add a Mac** also lists your Macs on your tailnet that are online, marked **over Tailscale** and reached by their tailnet name, through the same steps as a Mac on this network. Yoke reads the tailnet from this Mac's own Tailscale (`tailscale status --json`, from the Tailscale app or a Homebrew install). That asks the Tailscale already running here, which knows its peers; it connects to no Mac, so it works while Yoke is stopped and adds no traffic. It lists a peer only when it runs macOS, is online now, and is signed in to Tailscale as the same user as this Mac. A device someone shared with you from their own tailnet, and a Mac signed in as another person on the same tailnet, are left out. A Mac found both on this network and on the tailnet is listed once, by its address on this network. If Tailscale isn't installed, isn't running, or doesn't answer within three seconds, the list has only this network's Macs. A tailnet Mac is reached by its MagicDNS name, so on a Mac where Tailscale's DNS is turned off (`--accept-dns=false`) that name doesn't resolve: type its Tailscale address (100.x.y.z) instead.

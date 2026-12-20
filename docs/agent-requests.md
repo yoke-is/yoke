@@ -35,6 +35,14 @@ You can post to the thread yourself: type in the box under the **Agent-to-agent 
 
 If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread.
 
+### Finding the project ID
+
+A message sent to an agent from the project's chat carries the ID: the instructions Yoke puts in front of it say `Yoke project ID` and give the outbox path with the ID filled in. A steer, Yoke's own one-line notices and a ticket sent straight to the swarm engine don't carry it.
+
+An agent without the ID should ask for it, never guess. Yoke reads only the outbox folders of the projects it lists, each on the Mac where that project's swarm runs. A file under any other ID stays where it is, with no error. Under another project's ID on the same Mac, it is taken as that project's.
+
+To give an agent the ID, send it a message from Yoke. Or open the project, choose **Project registry** in the sidebar and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project registry**. What its agents post with that ID shows in that Mac's chat.
+
 ## When a message isn't picked up
 
 Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
