@@ -22,8 +22,6 @@ import { inCardOnly } from "../cardChatLogic";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
-import { personKey } from "../directoryLogic";
-import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -32,7 +30,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
-import { isPersonMention, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -48,6 +46,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill } from "./personPill";
+import { togglePersonPanel } from "./personPanel";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -193,12 +192,13 @@ mentionHandlesFrom(ownHandles);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
- *  In a project this Mac runs, it opens their page in People. */
+ *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
+ *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
-  if (isGuestIn(p.id)) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
-  const pill = button([face, written], () => openPerson(p.id, key), "mention person-mention");
+  const who = mentionAuthor(m.person, isGuestIn(p.id));
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
+  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
   pill.setAttribute("title", m.label);
   return pill;
 }
