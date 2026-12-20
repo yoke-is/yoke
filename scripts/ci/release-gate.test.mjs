@@ -155,7 +155,7 @@ describe("readChangelog", () => {
   it("reads every page, so an entry past the first is an entry and not a skip", async () => {
     const { asked, get } = site({
       "/changelog": page("e".repeat(40)) + next(2),
-      "/changelog?page=2": page("f".repeat(40)) + next(3),
+      "/changelog?page=2": page("f".repeat(40)) + "<a class='older' href='https://yoke.is/changelog?page=3'>Older</a>",
       "/changelog?page=3": page(fix.sha),
     });
     const changelogHtml = await readChangelog(get);

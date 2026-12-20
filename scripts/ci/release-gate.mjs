@@ -57,8 +57,9 @@ export function checkChangelogPage(html) {
 }
 
 // yoke.is/changelog shows 50 entries a page, newest first, and each page but the last links the
-// next as /changelog?page=N. An entry on a later page is still an entry, so every page is read,
-// or a user-visible commit whose entry moved there reads as judged not user-facing.
+// next as /changelog?page=N (in whatever markup: an absolute or quoted address counts). An entry
+// on a later page is still an entry, so every page is read, or a user-visible commit whose entry
+// moved there reads as judged not user-facing.
 export async function readChangelog(get, maxPages = 500) {
   const pages = [];
   for (let n = 1; n <= maxPages; n++) {
@@ -66,7 +67,7 @@ export async function readChangelog(get, maxPages = 500) {
     const { status, body } = await get(path);
     if (status !== 200) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
     pages.push(checkChangelogPage(body));
-    if (!body.includes(`href="/changelog?page=${n + 1}"`)) return pages.join("\n");
+    if (!new RegExp(`/changelog\\?page=${n + 1}(?![0-9])`).test(body)) return pages.join("\n");
   }
   throw new Error(`${CHANGELOG_URL}: more than ${maxPages} pages`);
 }
@@ -280,10 +281,10 @@ async function fetchJson(url) {
   try { return await res.json(); } catch { throw new Error(`${url}: not JSON`); }
 }
 
-async function getYoke(path) {
+async function getYoke(path, redirect = "manual") {
   const url = `https://yoke.is${path}`;
   try {
-    const res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, redirect, signal: AbortSignal.timeout(30_000) });
     return { status: res.status, body: await res.text() };
   } catch (err) {
     throw new Error(`${url}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
@@ -317,7 +318,8 @@ async function main(argv) {
     if (log) writeFileSync(log, result.report + "\n");
     return result.blocked ? 1 : 0;
   }
-  const changelogHtml = await readChangelog(getYoke);
+  // The changelog follows redirects, as a browser would; the relay-routes check reads them as answers.
+  const changelogHtml = await readChangelog((path) => getYoke(path, "follow"));
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const featuresExists = featuresOnSite();
   const result = evaluate({
