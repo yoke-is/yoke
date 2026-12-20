@@ -1,0 +1,53 @@
+// Headless check of the sketch's expand control in the mock: inline, over the whole window, and back.
+// 1000 px tall: in a shorter window the thread covers the inline sketch's header (a separate bug).
+//   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
+  const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
+  await media.waitFor();
+  await media.scrollIntoViewIfNeeded();
+  await media.locator('img').hover();
+  await media.getByRole('button', { name: 'Annotate' }).click();
+  const sketch = page.locator('.inline-sketch');
+  await sketch.locator('.excalidraw').waitFor({ timeout: 20000 });
+  await page.waitForTimeout(1500);
+  // Mark the editor's element: the same one must still be there after expanding and collapsing.
+  await sketch.locator('.excalidraw').evaluate((el) => { el.dataset.mark = 'first-mount'; });
+  await sketch.locator('input[aria-label="Sketch note"]').fill('Make the logo bigger');
+  await sketch.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/1-inline.png` });
+
+  await sketch.getByRole('button', { name: 'Expand sketch to the whole window' }).click();
+  await page.waitForTimeout(800);
+  const box = await sketch.boundingBox();
+  assert.deepEqual([box.x, box.y, box.width, box.height], [0, 0, 1280, 1000], 'sketch covers the window');
+  const editor = await sketch.locator('.inline-sketch-editor').boundingBox();
+  assert.ok(editor.height > 750, `editor fills the window, got ${editor.height}px`);
+  assert.equal(await page.evaluate(() => { const r = document.querySelector('.inline-sketch').getBoundingClientRect(); return document.elementFromPoint(r.width / 2, r.height / 2)?.closest('.inline-sketch') !== null; }), true, 'nothing sits over the sketch');
+  assert.equal(await sketch.locator('.excalidraw').getAttribute('data-mark'), 'first-mount', 'same editor, not remounted');
+  await page.screenshot({ path: `${out}/2-expanded.png` });
+
+  await sketch.locator('input[aria-label="Sketch note"]').press('Escape');
+  await page.waitForTimeout(500);
+  assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), false, 'Escape collapses it');
+  assert.equal(await sketch.locator('input[aria-label="Sketch note"]').inputValue(), 'Make the logo bigger');
+  assert.equal(await sketch.locator('.excalidraw').getAttribute('data-mark'), 'first-mount');
+  await sketch.getByRole('button', { name: 'Expand sketch to the whole window' }).click();
+  await sketch.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
+  await page.waitForTimeout(500);
+  assert.ok((await sketch.boundingBox()).width < 1280, 'collapse puts it back inline');
+  await sketch.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/3-collapsed.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok');
+} finally {
+  await browser.close();
+}

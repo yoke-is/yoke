@@ -50,3 +50,28 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
 });
+it("expands the same sketch over the window and collapses it back, drawing and note kept",async()=>{
+ const r=rig({scene:scene("saved"),note:"Bigger logo"});const root=await r.open();
+ const expander=()=>root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ expect(expander().getAttribute("aria-label")).toBe("Expand sketch to the whole window");
+ expander().click();
+ expect(root.classList.contains("expanded")).toBe(true);expect(inlineSketch("p1")).toBe(root);
+ expect(expander().getAttribute("aria-label")).toBe("Collapse sketch back above the message box");
+ expander().click();
+ expect(root.classList.contains("expanded")).toBe(false);
+ expect(r.mount).toHaveBeenCalledTimes(1);expect(r.destroy).not.toHaveBeenCalled();expect(root.querySelector("input")!.value).toBe("Bigger logo");
+});
+it("Escape collapses an expanded sketch, except on the drawing, where the canvas keeps it",async()=>{
+ const r=rig();const root=await r.open();const outside=vi.fn();window.addEventListener("keydown",outside);
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ root.querySelector(".inline-sketch-editor")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(true);
+ root.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(false);expect(outside).toHaveBeenCalledTimes(1);
+ window.removeEventListener("keydown",outside);
+});
+it("Keep draft while expanded reopens the sketch inline",async()=>{
+ const r=rig();let root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
+ root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
+});

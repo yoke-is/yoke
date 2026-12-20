@@ -1,6 +1,8 @@
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
+import { icon, iconButton } from "./icons";
+import { Maximize2, Minimize2 } from "lucide";
 import "./inlineSketch.css";
 
 export interface SketchDraft { scene: string; note: string }
@@ -22,6 +24,8 @@ class Sketch {
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
   readonly root: HTMLElement;
   open = true;
+  /** Drawn over the whole window instead of inline above the composer. */
+  expanded = false;
   disposed = false;
   busy = false;
   empty = true;
@@ -34,18 +38,39 @@ class Sketch {
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
+  private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
+
   constructor(readonly id: string, readonly io: SketchIO) {
     const keep = button("Keep draft", () => {
       this.open = false;
+      this.expand(false);
       if (this.editor) this.persist(true);
       io.changed();
     }, "btn");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), keep), this.host,
+      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "sketch-header-actions" }, this.expander, keep)), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach));
     this.attach.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
+    // Escape on the drawing itself stays with the canvas, which cancels its tool or selection there.
+    this.root.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !this.expanded || e.isComposing || this.host.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.expand(false);
+    });
     void this.start();
+  }
+
+  /** Same section and editor either way, so the drawing, note and draft carry over. */
+  expand(on: boolean) {
+    if (this.expanded === on) return;
+    this.expanded = on;
+    this.root.classList.toggle("expanded", on);
+    const label = on ? "Collapse sketch back above the message box" : "Expand sketch to the whole window";
+    this.expander.replaceChildren(icon(on ? Minimize2 : Maximize2));
+    this.expander.setAttribute("aria-label", label);
+    this.expander.setAttribute("title", label);
   }
 
   private async start() {
