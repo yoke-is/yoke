@@ -41,14 +41,7 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
             }
             Some(body)
         }),
-        Write::Label { label } => change(server, id, |task| {
-            let mut labels = labels(task);
-            if labels.contains(label) {
-                return None;
-            }
-            labels.push(label.clone());
-            Some(json!({ "labels": labels }))
-        }),
+        Write::Label { label: l } => label(server, id, l, true),
         Write::Rank { rank } => change(server, id, |task| {
             let mut metadata = task["metadata"].as_object().cloned().unwrap_or_default();
             match rank {
@@ -67,6 +60,22 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
             json!({ "assignee": Some(assignee.trim()).filter(|a| !a.is_empty()) }),
         ),
     }
+}
+
+/// Puts `label` on task `id`, or takes it off, keeping any other label someone gives it meanwhile.
+pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(), String> {
+    change(server, id, |task| {
+        let mut labels = labels(task);
+        if labels.iter().any(|l| l == label) == on {
+            return None;
+        }
+        if on {
+            labels.push(label.to_string());
+        } else {
+            labels.retain(|l| l != label);
+        }
+        Some(json!({ "labels": labels }))
+    })
 }
 
 /// The project's memories as bd would print them (`bd memories --json`): key to text.
@@ -129,15 +138,25 @@ fn labels(task: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What to tell the person about a write the server didn't take.
-fn words(r: Refusal) -> String {
-    match r.code.as_deref() {
-        Some("tasks_not_here") => "This project's tasks aren't on its server yet.".into(),
-        Some("viewer") => "Viewers can't change this project's tasks.".into(),
-        Some("no_task") => "The project server has no such task.".into(),
-        Some(code) if code.starts_with("bad_") => {
-            "The project server can't take that change.".into()
-        }
-        _ => r.why,
+/// What to tell the person about a write the server didn't take. A refusal that names no code is
+/// Yoke's own words (the server couldn't be reached, or there was no sign-in to send); a code is
+/// the relay's, so each one gets words here and none reaches the person as it is.
+pub(crate) fn words(r: Refusal) -> String {
+    let Some(code) = r.code.as_deref() else {
+        return r.why;
+    };
+    match code {
+        "tasks_not_here" => "This project's tasks aren't on its server yet.",
+        "viewer" => "Viewers can't change this project's tasks.",
+        "no_task" => "The project server has no such task.",
+        "unauthorized" => "Yoke's sign-in has ended. Sign in again, then try once more.",
+        "not_member" => "You're no longer in this project on its server.",
+        "host_only" | "owner_only" => "Only the project's owner can change that.",
+        "no_change" => "There was nothing for the project server to change.",
+        "not_found" => "The project server doesn't take that change. Update Yoke, then try again.",
+        code if code.starts_with("bad_") => "The project server can't take that change.",
+        // `id_used`, `changed` and any code added later.
+        _ => "The project server didn't take that change. Try again in a moment.",
     }
+    .into()
 }

@@ -994,7 +994,7 @@ pub fn remember(
             Some("bad_text") => "The project server can't keep a memory that long.".into(),
             Some("viewer") => "Viewers can't save memories.".into(),
             Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
-            _ => r.why,
+            _ => board::words(r),
         }),
     }
 }
