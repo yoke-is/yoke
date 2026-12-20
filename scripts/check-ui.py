@@ -126,13 +126,37 @@ def slot(label):
             holder.terminate()
 
 
+def dependencies_ready(repo):
+    """npm writes node_modules/.package-lock.json on every install; a copy emptied through a link has none."""
+    modules = repo / "node_modules"
+    return (modules / "vite/bin/vite.js").is_file() and (modules / ".package-lock.json").is_file()
+
+
+def dependencies_fix(repo):
+    """What to run. Where checkouts share one node_modules through a link, npm ci through that link
+    empties the copy for all of them, so name the script that links it instead. A node_modules
+    that is its own folder belongs to this checkout alone, and npm ci is right there."""
+    modules = repo / "node_modules"
+    if modules.is_dir() and not modules.is_symlink():
+        return f"run npm ci in {repo} first."
+    for folder in (repo, *repo.parents):
+        script = folder / ".build-cache/bin/node-modules"
+        if script.is_file():
+            return f"run {script} {repo} to link it (not npm ci, which empties a shared copy)."
+    if modules.is_symlink():
+        return "it links to a copy other checkouts share: link it to a full copy again, not npm ci through the link."
+    return f"run npm ci in {repo} first."
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
-    if server_command is None and not (repo / "node_modules/vite/bin/vite.js").is_file():
-        print(f"Vite is missing from {repo / 'node_modules'}; run npm ci in {repo} first.",
-              file=sys.stderr)
+    if server_command is None and not dependencies_ready(repo):
+        modules = repo / "node_modules"
+        what = ("has Vite but no .package-lock.json, the record npm writes by default, so check-ui treats it as incomplete"
+                if (modules / "vite/bin/vite.js").is_file() else "is missing or empty, so Vite can't start")
+        print(f"node_modules in {repo} {what}; {dependencies_fix(repo)}", file=sys.stderr)
         return 1
     if port is None:
         with socket.socket() as probe:
