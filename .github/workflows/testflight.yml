@@ -61,7 +61,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri-ios
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       - name: Phone page
         run: npm run build:mobile
