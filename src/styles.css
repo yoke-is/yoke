@@ -758,17 +758,13 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
-/* An open sketch can make the composer taller than a short window. The composer then shrinks (its
-   canvas does: inlineSketch.css) instead of the thread, which keeps a few lines: squeezed to nothing,
-   the thread's own padding would spill over the sketch's header and take its clicks. A window too
-   short even for the smallest canvas scrolls the composer instead. */
-.composer-wrap:has(.inline-sketch), .composer-wrap:has(.inline-sketch) > .col { display: flex; flex-direction: column; }
-.composer-wrap:has(.inline-sketch) { overflow-y: auto; }
-.composer-wrap:has(.inline-sketch) > .col { min-height: 0; }
-.composer-wrap .sketch-slot:has(> .inline-sketch) { display: contents; }
-/* The sketch gives up only canvas height: its header, note and footer (about 146px) stay whole. */
-.composer-wrap .col > .sketch-slot > .inline-sketch { min-height: 300px; }
-main.chat:has(> .composer-wrap .inline-sketch) > .thread-box { min-height: 96px; }
+/* An open sketch can make the composer taller than a short window. The composer then shrinks by its
+   sketch's canvas (inlineSketch.css) instead of squeezing the thread to nothing, where the thread's own
+   padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
+   the sketch scrolls in its slot; the message box, and the mention list above it, are never clipped. */
+.composer-wrap.sketching, .composer-wrap.sketching > .col { min-height: 0; display: flex; flex-direction: column; }
+.composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
+main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
