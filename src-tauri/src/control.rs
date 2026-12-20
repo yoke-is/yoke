@@ -1427,9 +1427,9 @@ impl Host for AppHost {
 /// The organization the signed-in person picked at sign-in: a room belongs to one.
 fn signed_in_org() -> Result<String, String> {
     match crate::auth::person().map_err(|e| e.to_string())? {
-        None => Err("Sign in first to pair a phone.".into()),
+        None => Err("Sign up or log in first to pair a phone.".into()),
         Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
-            "Your sign-in has no organization. Sign out, sign in again and pick your team's organization.".into()
+            "Your sign-in has no organization. Sign out, log in again and pick your team's organization.".into()
         }),
     }
 }

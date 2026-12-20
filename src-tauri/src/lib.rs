@@ -2298,7 +2298,7 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
         preview_project(b.store(), &id)?;
         let fail = || UiError {
             kind: "failed".into(),
-            message: "Couldn't open the preview. Sign in and try again.".into(),
+            message: "Couldn't open the preview. Log in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
         let (base, token) = (relay::base(), relay::clerk_token());
@@ -9232,7 +9232,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, "sharing_throttled");
         assert!(!error.message.contains("429"));
-        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        let other = crate::from_room::<()>(Err("Log in again.".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 
