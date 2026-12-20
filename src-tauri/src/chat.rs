@@ -1366,12 +1366,10 @@ impl Threads {
         } else {
             None
         };
-        // While the lead is busy, a message that names no agent goes to an idle researcher, so
-        // a person isn't left waiting behind the lead's queue.
-        let researcher = if intake
-            && desk.is_none()
-            && cook.is_none()
-            && matches!(author.role, Role::Host | Role::Guest)
+        // While the lead is busy, the host's message that names no agent goes to an idle
+        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
+        // message was admitted by the lead's autonomy, so it stays with the lead.
+        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
         {
             front_desk::idle_researcher(bridge, to)
         } else {
@@ -1379,7 +1377,7 @@ impl Threads {
         };
         let desk = desk.or_else(|| researcher.clone());
         let label = if let Some(researcher) = researcher.as_deref() {
-            crate::agents::cook_label(bridge, to, researcher)?
+            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
         } else if desk.is_some() {
             desk_label(to)
         } else if let Some(cook) = cook {
@@ -2336,7 +2334,7 @@ impl Threads {
             let note = format!(
                 "While you were busy, {shown} answered msg-{id} in the project chat. Nothing is needed from you unless you want to add to it."
             );
-            if let Err(error) = bridge.send_notice(&project, "sous", &note) {
+            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
                 eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
             }
         }

@@ -95,22 +95,49 @@ pub(super) fn researcher_of(b: &KitchenBridge, id: &str) -> Option<String> {
     route.researcher.then_some(route.cook)
 }
 
+/// How long a researcher counts as taken after Yoke gives it a message: the roster can still
+/// show it idle before its ticket reaches its queue.
+const JUST_GIVEN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Researchers given a message in the last [`JUST_GIVEN`].
+fn recently_given(b: &KitchenBridge) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(b.store().dir().join("front-desk")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".route.json"))
+        .filter(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < JUST_GIVEN)
+        })
+        .filter_map(|e| read_json::<Route>(&e.path()).ok().flatten())
+        .filter(|route| route.researcher)
+        .map(|route| route.cook)
+        .collect()
+}
+
 /// The idle researcher a person's message goes to while the project's lead is busy (working, held
 /// or with tickets waiting), the lowest numbered first; None when the lead is free, no researcher
 /// is idle, or the roster can't be read, so the lead takes it as usual.
 pub(super) fn idle_researcher(b: &KitchenBridge, project: &Project) -> Option<String> {
     let roster = b.status(project).ok()?;
-    let lead_busy = roster.agents.iter().any(|a| {
-        a.role == "sous" && (a.state != "idle" || a.queued.unwrap_or(0) > 0 || a.blocked.is_some())
-    });
+    let lead_busy = roster
+        .sous()
+        .is_some_and(|a| a.state != "idle" || a.queued.unwrap_or(0) > 0 || a.blocked.is_some());
     if !lead_busy {
         return None;
     }
+    let taken = recently_given(b);
     roster
         .agents
         .iter()
         .filter(|a| {
             a.role == "researcher"
+                && !taken.contains(&a.name)
                 && a.state == "idle"
                 && a.active.is_none()
                 && a.queued.unwrap_or(0) == 0
@@ -1054,9 +1081,29 @@ mod tests {
         assert!(sent[0].1.contains("When did the last release ship?"));
         assert!(!sent[0].1.to_lowercase().contains("front desk"));
 
-        // Its answer shows in the thread.
+        // Its first line, what it is looking into, shows while it works; the lead hears nothing yet.
         let replies = r.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
+        fs::write(
+            replies.join(format!("{id}.1.md")),
+            "Checking the release notes.",
+        )
+        .unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let first = t.load(&p.id).unwrap().into_iter().find_map(|e| match e {
+            Event::Reply {
+                id: original,
+                is_final: false,
+                text,
+                ..
+            } if original == id => Some(text),
+            _ => None,
+        });
+        assert_eq!(first.as_deref(), Some("Checking the release notes."));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(ticketed(&r).len(), 1);
+
+        // Its answer shows in the thread.
         fs::write(
             replies.join(format!("{id}.md")),
             "It shipped on 18 December.",
@@ -1087,6 +1134,70 @@ mod tests {
         assert!(sent[1].1.contains(&format!("msg-{id}")), "{}", sent[1].1);
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(ticketed(&r).len(), 2);
+    }
+
+    #[test]
+    fn an_invited_persons_message_stays_with_the_busy_lead_that_admitted_it() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":40}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { cook, .. } = t
+            .send_from_room(
+                &r.bridge,
+                &p.id,
+                &p,
+                None,
+                "When did the last release ship?",
+                None,
+                &Author::guest("m_7f3a", "Sam"),
+                true,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected a recorded guest ask");
+        };
+        assert_eq!(cook, None);
+        assert_eq!(ticketed(&r)[0].0, "sous");
+    }
+
+    #[test]
+    fn a_route_saved_before_researchers_is_not_a_researchers() {
+        let r = rig();
+        let id = crate::store::new_id();
+        let path = record_path(&r.bridge, &id, "route").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"thread":"t","project":"p","cook":"desk"}"#).unwrap();
+        let route = read_json::<Route>(&path)
+            .unwrap()
+            .expect("an older route still reads");
+        assert_eq!(route.cook, "desk");
+        assert_eq!(researcher_of(&r.bridge, &id), None);
+    }
+
+    #[test]
+    fn a_second_quick_message_goes_to_the_next_idle_researcher_not_the_one_just_given_one() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":40},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0},
+            {"name":"researcher-2","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        t.send(&r.bridge, &p.id, &p, "When did the last release ship?")
+            .unwrap();
+        t.send(&r.bridge, &p.id, &p, "Which PRs are queued?")
+            .unwrap();
+        // The roster still says both are idle; the second goes to the one not just given one.
+        let to: Vec<String> = ticketed(&r).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["researcher-1", "researcher-2"]);
+        // With both just given one, a third waits for the lead.
+        t.send(&r.bridge, &p.id, &p, "Is CI green?").unwrap();
+        assert_eq!(ticketed(&r)[2].0, "sous");
     }
 
     #[test]
