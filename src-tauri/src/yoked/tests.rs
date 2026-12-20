@@ -687,6 +687,7 @@ const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
 printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+# fake_claude_args_are_never_read_half_written relies on this branch ending when the socket isn't there.
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
     print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
@@ -763,12 +764,18 @@ fn fake_claude_args_are_never_read_half_written() {
             .spawn()
             .unwrap();
         let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
         while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("the fake claude didn't exit");
+            }
             if let Ok(s) = fs::read_to_string(dir.path().join("args.txt")) {
                 if s.ends_with('\n') {
                     seen.push(s);
                 }
             }
+            std::thread::yield_now();
         }
         let all = fs::read_to_string(dir.path().join("args.txt")).unwrap();
         assert_eq!(all.lines().count(), args.len());
