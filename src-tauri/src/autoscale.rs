@@ -356,7 +356,7 @@ fn lead_running(agents: &[AgentState]) -> bool {
 /// at a dialog is not, and while there is one no other is hired: a paused one would otherwise
 /// bring in another on the same limited account each cooldown.
 fn researcher_busy(a: &AgentState) -> bool {
-    a.state != "starting"
+    !matches!(a.state.as_str(), "starting" | "paused")
         && a.paused.is_none()
         && a.blocked.is_none()
         && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0)
@@ -2855,6 +2855,7 @@ mod tests {
         let mut paused = researcher("researcher-1", "codex");
         paused.state = "paused".into();
         paused.paused = Some("rate_limit: weekly".into());
+        paused.queued = Some(1);
         h.pools[0].agents = vec![lead(), paused];
         h.pools[0].reserved.insert("researcher-1".into());
         let researchers =
@@ -2863,6 +2864,9 @@ mod tests {
         for n in 0..4 {
             assert!(researchers(&mut state, &h, n * COOLDOWN).is_none());
         }
+        assert!(!needs_researcher(&h.pools[0].agents));
+        // Plain kitchen status gives no reason for a pause that isn't a usage limit.
+        h.pools[0].agents[1].paused = None;
         assert!(!needs_researcher(&h.pools[0].agents));
         // Nor beside a busy one.
         let mut busy = researcher("researcher-2", "codex");
