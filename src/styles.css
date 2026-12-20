@@ -445,15 +445,16 @@ input, select { font: inherit; color: inherit; }
 .compact-guest .channels ul { display: flex; gap: 4px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 /* A chat too narrow for the channels list and a 400px thread side by side (the Agents panel or a
-   direct message open in a 900px window): the list runs above the thread, full width with all its
-   rows, so the thread keeps a readable column. 568px is --channels-w (168px) plus 400px, written out
-   because a container query can't read a custom property: change both together. */
+   direct message open in a 900px window): the list runs above the thread, full width and at most
+   30vh tall (it scrolls past that), so the thread keeps a readable column. 568px is --channels-w
+   (168px) plus 400px, written out because a container query can't read a custom property: change
+   both together. */
 .window > main.chat { container: chat / inline-size; }
 @container chat (max-width: 567.98px) {
   .window:not(.compact-guest) .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
   .window:not(.compact-guest) .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
   .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
-  .window:not(.compact-guest) .chat .col { width: min(680px, 100% - 24px); }
+  .window:not(.compact-guest) .thread-box:has(> .channels) .col { width: min(680px, 100% - 24px); }
 }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
