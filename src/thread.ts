@@ -676,12 +676,24 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
+/** What the ids of Yoke's three lines on whether an agent picked up a message start with; the
+ *  message's id follows. src-tauri/src/chat/pickup.rs writes them (NOT_PICKED_UP, CUT_SHORT,
+ *  PICKED_UP) and says what each means; pickupNotes.test.ts fails if the two sides differ. */
+export const PICKUP_NOTE = {
+  /** Nothing shows its agent has the message yet. A later picked-up line takes it back. */
+  notPickedUp: "not-picked-up-",
+  /** Its ticket is over with nothing to show the agent on it: the agent may have started on it. */
+  cutShort: "cut-short-",
+  /** Its agent has now picked it up. */
+  pickedUp: "picked-up-",
+} as const;
+
 /** Whether its agent is known to be on message `id`: the latest word on it (read as
  *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith(PICKUP_NOTE.pickedUp));
   return said && !movedPast(turns(events), id);
 }
 
@@ -689,7 +701,7 @@ export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
  *  have started on it before the ticket ended, so it is neither known to be on it nor still to pick it up. */
 export function pickupUnsure(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
+  return last?.type === "agent_chat" && !last.file && last.id.startsWith(PICKUP_NOTE.cutShort) && !movedPast(turns(events), id);
 }
 
 /** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */

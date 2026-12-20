@@ -200,7 +200,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
-import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
+import { NEEDS_ANSWER_MARKER, PICKUP_NOTE, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -1046,7 +1046,7 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
 if (params.has("notpickedup") && !thread(seed[0].id).some((e) => e.id === "01NOTPICKEDUP")) {
   const project = seed[0].id;
   const at = Date.now() - 6 * 60_000;
-  const note = (about: string, to: string, text: string): ChatEvent => ({ type: "agent_chat", id: `not-picked-up-${about}`, at: at + 5 * 60_000, from: { name: "Yoke", project }, to: { name: to, project }, reply_to: about, is_final: false, text: `<!-- yoke:needs-answer -->\n${text}` });
+  const note = (about: string, to: string, text: string): ChatEvent => ({ type: "agent_chat", id: `${PICKUP_NOTE.notPickedUp}${about}`, at: at + 5 * 60_000, from: { name: "Yoke", project }, to: { name: to, project }, reply_to: about, is_final: false, text: `<!-- yoke:needs-answer -->\n${text}` });
   const events: ChatEvent[] = [
     { type: "agent_chat", id: "01NOTPICKEDUPASK", at, from: { name: "AD", project }, to: { name: "AP", project: seed[1].id }, text: "@AP Review the relay change before it merges", file: "ask.md", request_hash: "mock-request" },
     { type: "sent", id: "01NOTPICKEDUP", at, to: project, label: "AD", text: "Fix the login page, then list what changed" },
