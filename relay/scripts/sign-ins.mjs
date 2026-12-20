@@ -6,9 +6,14 @@
 //
 // The token needs Account Analytics read. CLOUDFLARE_ACCOUNT_ID names the account; without it the
 // token's only account is used. Each row counts tokens the relay accepted (one per authenticated
-// request or socket), not people. Analytics Engine samples heavy days, so a count is an estimate;
-// a day with none at all reads 0 exactly. No data point in the whole window, or an instance other
-// than primary and alt, exits 3: a wrong dataset name would otherwise read as zero alt sign-ins.
+// request or socket), not people. Analytics Engine samples heavy days, so a count is an estimate.
+// A day with sign-ins shows both counts, and "alt 0" there means no sign-in through the second
+// instance was counted. A day with no data point at all reads "no data", never 0: nothing was
+// written, which a relay that wasn't counting (unbound, not yet deployed) looks the same as. No
+// data point in the whole window, or an instance other than primary and alt, exits 3, since a
+// wrong dataset name would otherwise look like a quiet window (sign-ins-table.mjs).
+import { dayStart, signInsTable } from "./sign-ins-table.mjs";
+
 const [dataset, daysArg = "30"] = process.argv.slice(2);
 const days = Number(daysArg);
 if (!/^[a-z0-9_]+$/.test(dataset ?? "") || !Number.isInteger(days) || days < 1 || days > 90) {
@@ -37,8 +42,7 @@ async function account() {
 
 // Whole UTC days: the window starts at midnight UTC, DAYS - 1 days before today.
 const today = new Date();
-const dayStart = (back) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - back));
-const since = dayStart(days - 1).toISOString().replace("T", " ").slice(0, 19);
+const since = dayStart(today, days - 1).toISOString().replace("T", " ").slice(0, 19);
 const sql = `SELECT formatDateTime(timestamp, '%Y-%m-%d') AS day, blob1 AS instance,
   SUM(_sample_interval * double1) AS sign_ins
   FROM ${dataset} WHERE timestamp >= toDateTime('${since}')
@@ -56,29 +60,9 @@ try {
   console.error(`sign-ins: Analytics Engine's answer isn't JSON: ${text.slice(0, 300)}`);
   process.exit(1);
 }
-const perDay = new Map();
-const unknown = new Set();
-for (const row of rows) {
-  if (row.instance !== "primary" && row.instance !== "alt") {
-    unknown.add(String(row.instance));
-    continue;
-  }
-  const counts = perDay.get(row.day) ?? { primary: 0, alt: 0 };
-  counts[row.instance] = Math.round(Number(row.sign_ins));
-  perDay.set(row.day, counts);
-}
-if (unknown.size) {
-  console.error(`sign-ins: rows for instances this table doesn't show: ${[...unknown].join(", ")}`);
+const table = signInsTable(rows, days, today, dataset);
+if ("error" in table) {
+  console.error(`sign-ins: ${table.error}`);
   process.exit(3);
 }
-if (!rows.length) {
-  console.error(`sign-ins: no data points at all in ${dataset} for ${days} days: check the dataset name and that the relay was deployed with SIGN_INS bound`);
-  process.exit(3);
-}
-// Every day in the window gets a line, so a day with no sign-ins reads 0 rather than going missing.
-console.log("day         primary  alt");
-for (let i = days - 1; i >= 0; i--) {
-  const day = dayStart(i).toISOString().slice(0, 10);
-  const c = perDay.get(day) ?? { primary: 0, alt: 0 };
-  console.log(`${day}  ${String(c.primary).padStart(7)}  ${String(c.alt).padStart(3)}`);
-}
+for (const line of table.lines) console.log(line);

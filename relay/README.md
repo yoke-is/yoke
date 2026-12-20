@@ -168,8 +168,10 @@ request or socket), not people, so it answers "does anyone still sign in with th
 instance?", which retiring that instance waits on. Read the last 30 days per day with
 `CLOUDFLARE_API_TOKEN=… npm run sign-ins:production` (or `sign-ins:staging`; a token with
 Account Analytics read, and `CLOUDFLARE_ACCOUNT_ID` when it reaches more than one account).
-Analytics Engine keeps 3 months and samples busy days, so a count is an estimate, but a day with
-no alt sign-ins reads exactly 0.
+Analytics Engine keeps 3 months and samples busy days, so a count is an estimate. A day with
+sign-ins shows both counts, and `alt 0` there means no sign-in through the second instance was counted. A
+day with no data point at all reads `no data`, not 0, since a relay that wasn't counting (not yet
+deployed with `SIGN_INS`) writes nothing either.
 
 ## HTTP
 
