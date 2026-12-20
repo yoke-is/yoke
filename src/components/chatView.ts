@@ -1,4 +1,5 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
@@ -19,20 +20,19 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
+import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
-import { personKey } from "../directoryLogic";
-import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
-import { isPersonMention, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -48,6 +48,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill, repaintPersonPills } from "./personPill";
+import { togglePersonPanel } from "./personPanel";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -59,6 +60,7 @@ import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
@@ -119,6 +121,8 @@ const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
 const AT_END_PX = 1;
+/** How long the thread is still before the reader's place is read again after a scroll. */
+const SETTLED_MS = 150;
 
 /** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
@@ -192,12 +196,13 @@ mentionHandlesFrom(ownHandles);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
- *  In a project this Mac runs, it opens their page in People. */
+ *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
+ *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
-  if (isGuestIn(p.id)) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
-  const pill = button([face, written], () => openPerson(p.id, key), "mention person-mention");
+  const who = mentionAuthor(m.person, isGuestIn(p.id));
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
+  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
   pill.setAttribute("title", m.label);
   return pill;
 }
@@ -250,11 +255,25 @@ function groupTurns(turns: Turn[]) {
   return { groups, firstId };
 }
 
-/** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
-const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+/** Questions asked about a selection, which stay in their Ask window: all but one the person may
+ *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
+ *  wait, which the chat offers to ask again). */
+function askWindowOnly(p: Project, now = Date.now()): Set<string> {
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
+  if (!asked.length) return new Set();
+  const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
+  return new Set(asked.filter((id) => !waiting.has(id)));
+}
+
+/** The thread the chat shows: everything but what was said inside an Inbox card and not moved
+ *  here, and what stays in an Ask window. */
+const chatTurns = (p: Project) => {
+  const askOnly = askWindowOnly(p);
+  return threadTurns(p.id).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
+};
 
 /** What the chat shows: the channel on screen. */
-const mainTurns = (id: string) => channelTurns(id, chatTurns(id));
+const mainTurns = (p: Project) => channelTurns(p.id, chatTurns(p));
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -273,7 +292,7 @@ export function chatView(p: Project): HTMLElement {
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
-  const turns = mainTurns(p.id);
+  const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
@@ -300,7 +319,7 @@ export function chatView(p: Project): HTMLElement {
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    showLater(s.win, groupTurns(mainTurns(p.id)).groups.map(([first]) => first.id));
+    showLater(s.win, groupTurns(mainTurns(p)).groups.map(([first]) => first.id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
@@ -335,6 +354,14 @@ export function chatView(p: Project): HTMLElement {
   }
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
+  // Reading a mention clears it, as opening its mark does.
+  watchMentionsRead(s.el, mentioned.flatMap((t) => {
+    const el = msg(t.id);
+    return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+      markOpened(browserStore(), p.id, mentionKey(t));
+      render();
+    } }] : [];
+  }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
@@ -401,9 +428,11 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
-  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el, s.pill]);
+  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el, s.pill]);
   const main = (s.main ??= h("main", {}));
   for (const name of main.getAttributeNames()) main.removeAttribute(name);
   main.className = "chat";
@@ -415,7 +444,7 @@ export function chatView(p: Project): HTMLElement {
  *  rail's gray dot marks where they were. */
 function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
   const pill = button([icon(ArrowDown, 14), "New messages"], () => {
-    const place = topVisible(s.el);
+    const place = topVisible(s.el, true);
     if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
     s.unseen = false;
     s.anchor = null;
@@ -627,10 +656,16 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       const mark = settledNote(p, settledBy, "span", "agent-chat-settled", (id) => {
         const line = row!.parentElement?.querySelector<HTMLElement>(`:scope > [data-msg="${CSS.escape(id)}"]`);
         if (!line) return;
-        // A settling line that asks something new is drawn open, as a "Needs you" row.
-        if (line instanceof HTMLDetailsElement) line.open = true;
         line.scrollIntoView({ block: "nearest" });
-        (line.querySelector<HTMLElement>("summary") ?? line).focus();
+        if (line instanceof HTMLDetailsElement) {
+          line.open = true;
+          line.querySelector<HTMLElement>(":scope > summary")!.focus();
+        } else {
+          // A settling line that asks something new is a "Needs you" row, which holds controls
+          // of its own: the keyboard goes to the row itself.
+          line.tabIndex = -1;
+          line.focus();
+        }
       });
       mark.dataset.by = settledBy;
       summary.append(mark);
@@ -666,15 +701,27 @@ function keepFromBottom(el: HTMLElement, fromBottom: number) {
   }
 }
 
-/** The first message whose bottom is below the view's top, while the thread is laid out. */
-function topVisible(el: HTMLElement): Anchor | null {
+/** What the reader is reading, while the thread is laid out: the first message that starts in the
+ *  upper half of the view, else the one the view starts inside. A message cut off at the top can
+ *  still change height (a picture there loads only once it shows), which would move the one being
+ *  read below it; one that fills most of the view is where the reader is reading, so it holds.
+ *  With `cutOnly`, the message the view starts inside, which the rail's gray dot marks. */
+function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   if (!el.isConnected || !el.clientHeight) return null;
-  const top = el.getBoundingClientRect().top;
+  const view = el.getBoundingClientRect();
+  let cut: Anchor | null = null;
   for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
     const r = m.getBoundingClientRect();
-    if (r.bottom > top) return { id: anchorId(m), key: m.dataset.msg!, offset: r.top - top };
+    if (r.bottom <= view.top) continue;
+    const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
+    if (!cutOnly && r.top >= view.top - 0.5) {
+      if (r.top >= view.bottom) return cut;
+      return r.top < view.top + view.height / 2 || !cut ? at : cut;
+    }
+    cut ??= at;
+    if (cutOnly) return cut;
   }
-  return null;
+  return cut;
 }
 
 /** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
@@ -765,11 +812,20 @@ function scroller(id: string): Scroller {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null, unseen: false };
+    let still: ReturnType<typeof setTimeout> | undefined;
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
       if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
+      // Once they stop, their new place is kept too, so what grows above it without a redraw (a
+      // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
+      // view right then would stop a glide.
+      clearTimeout(still);
+      still = setTimeout(() => {
+        if (made.restore || made.pinned !== null || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
+        made.anchor = steadyAnchor(made);
+      }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
@@ -818,7 +874,14 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
+  const f = turnNodes(p, t, known, after, group);
+  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  return f;
+}
+
+function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
     f.append(interruptedNote(p, t));
@@ -958,8 +1021,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    // A second bot line with the same event key is numbered `key#n` in its turn.
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key.replace(/#\d+$/, "")) : undefined;
+    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) f.append(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
@@ -1253,7 +1315,11 @@ export function memoryChip(key: string, project: string): HTMLElement {
 
 /** A new project's empty chat: what to ask, and the host's ways to bring in agents and people. */
 function startHere(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || chat.threads.get(p.id)?.length !== 0) return null;
+  const events = chat.threads.get(p.id);
+  if (isGuestIn(p.id) || !events) return null;
+  // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
+  const asked = askWindowOnly(p);
+  if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
   return h(
     "div",
     { class: "chat-start" },
@@ -1283,6 +1349,9 @@ function sendProblem(p: Project): HTMLElement | null {
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-held-at]")) {
+    el.textContent = heldAgo(Number(el.dataset.heldAt));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());

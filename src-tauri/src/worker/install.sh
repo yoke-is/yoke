@@ -59,6 +59,6 @@ for tool in node npm rustc cargo codex claude kitchen tmux; do
     chmod 700 "$dest"
   fi
 done
-for tool in codex node rustc claude; do "$tool" --version >/dev/null 2>&1 || exit 23; done
-for tool in kitchen tmux; do command -v "$tool" >/dev/null 2>&1 || exit 23; done
+for tool in codex node rustc claude kitchen; do "$tool" --version >/dev/null 2>&1 || exit 23; done
+tmux -V >/dev/null 2>&1 || exit 23
 printf 'Tools installed\n'
