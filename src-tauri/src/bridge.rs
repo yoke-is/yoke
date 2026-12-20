@@ -1150,7 +1150,7 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
-    fn kitchen_call_within(
+    pub(crate) fn kitchen_call_within(
         &self,
         host: &str,
         kitchen: &str,
@@ -1345,7 +1345,11 @@ impl KitchenBridge {
 
     /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
     /// aren't known yet, and then the listing, in whatever time is left.
-    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+    pub(crate) fn list_kitchens_by(
+        &self,
+        host: &str,
+        budget: Duration,
+    ) -> Result<Vec<KitchenInfo>> {
         let deadline = Instant::now() + budget;
         let left = || deadline.saturating_duration_since(Instant::now());
         let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
@@ -3084,7 +3088,7 @@ pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
 
 /// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
 /// of it, else that name.
-fn parse_usage(
+pub(crate) fn parse_usage(
     stdout: &str,
     saved: &BTreeMap<String, String>,
 ) -> Vec<(Option<String>, serde_json::Value)> {
@@ -4157,6 +4161,11 @@ case "$1" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
+  # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
+  move) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-move-fails ]; then exit 1; fi
+        if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
+    esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
   ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
@@ -4936,6 +4945,33 @@ esac
         assert_eq!(rig.calls().len(), before, "nothing reached the swarm");
     }
 
+    /// `ticket` with the minute it was rendered in (`said::stamp`, in the memory trailer) blanked,
+    /// so two tickets sent on either side of a minute boundary compare equal.
+    fn without_minute(ticket: &str) -> String {
+        regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+            .unwrap()
+            .replace_all(ticket, "MINUTE")
+            .into_owned()
+    }
+
+    #[test]
+    fn without_minute_blanks_only_the_rendered_minute() {
+        let at = |ms| {
+            format!(
+                "(said by Pat, {}, yoke message 01JOBS) on 2026-12-19",
+                crate::said::stamp(ms)
+            )
+        };
+        // 2026-12-19 21:13:59 and 21:14:00 UTC: the two sides of the boundary the queue run hit.
+        let (before, after) = (at(1_797_714_839_000), at(1_797_714_840_000));
+        assert_ne!(before, after);
+        assert_eq!(without_minute(&before), without_minute(&after));
+        assert_eq!(
+            without_minute(&before),
+            "(said by Pat, MINUTE, yoke message 01JOBS) on 2026-12-19"
+        );
+    }
+
     #[test]
     fn a_project_without_jobs_sends_the_same_ticket_as_before() {
         let rig = Rig::new();
@@ -4945,7 +4981,8 @@ esac
             rig.bridge
                 .send_ticket_with_id(&p, agent, "hi", None, &rig.bridge.host_author(), "01JOBS")
                 .unwrap();
-            rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+            let ticket = rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone();
+            without_minute(&ticket)
         };
         let none = [send("sous"), send("ash")];
         // A job that's off here, and one that's on in another project, change nothing.

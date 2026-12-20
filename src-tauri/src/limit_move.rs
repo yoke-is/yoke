@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
+mod remote;
+pub use remote::{remote_accounts, remote_hosts, Remote};
+
 const LOG: &str = "limit-moves.jsonl";
 const TICKET_ROUTES: &str = "limit-move-tickets.json";
 /// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents
@@ -236,9 +239,24 @@ fn room_below(switch_at: Option<f64>) -> f64 {
 }
 
 /// The accounts with an agent paused on a limit.
-fn paused_accounts(cooks: &[Cook]) -> BTreeSet<String> {
+fn paused_accounts(cooks: &[Cook], accts: &[Listed]) -> BTreeSet<String> {
     let hit = |c: &&Cook| c.paused.as_deref().is_some_and(is_limit_pause);
-    cooks.iter().filter(hit).map(account_of).collect()
+    let mut full: BTreeSet<String> = cooks.iter().filter(hit).map(account_of).collect();
+    // This Mac's own login on a saved account is that account: one limit, never room for the other.
+    let twins: Vec<String> = full.iter().filter_map(|id| twin(accts, id)).collect();
+    full.extend(twins);
+    full
+}
+
+/// The other name of account `id`'s login: this Mac's own login and the saved account it is
+/// signed in to ([`crate::accounts::AccountView::same_login_as`]).
+fn twin(accts: &[Listed], id: &str) -> Option<String> {
+    let mac = accts.iter().find(|a| a.view.same_login_as.is_some())?;
+    let saved = accts.iter().find(|a| a.view.mac_login)?;
+    let (m, s) = (&mac.view.account.id, &saved.view.account.id);
+    (id == m)
+        .then(|| s.clone())
+        .or_else(|| (id == s).then(|| m.clone()))
 }
 
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
@@ -264,7 +282,7 @@ pub fn pick_at(
         .iter()
         .filter(|c| c.paused.as_deref().is_some_and(is_limit_pause))
         .collect();
-    let full = paused_accounts(cooks);
+    let full = paused_accounts(cooks, accts);
     let fullness_of = |c: &Cook| {
         let id = account_of(c);
         accts
@@ -287,7 +305,7 @@ pub fn pick_at(
         .map(|a| (&a.view, used(&a.view, now).unwrap_or(f64::INFINITY)))
         .collect();
     targets.sort_by(|x, y| x.1.total_cmp(&y.1));
-    let to = targets.first()?.0;
+    targets.first()?;
     let movable = |c: &Cook| {
         !c.kept
             && c.backend.as_deref().unwrap_or("claude") == "claude"
@@ -302,6 +320,12 @@ pub fn pick_at(
             .map(|(c, f)| (c, Some(f.round().clamp(0.0, 100.0) as u8)))?,
     };
     let from = account_of(cook);
+    // Never its own login under the other name: the two can read different spend caps.
+    let other = twin(accts, &from);
+    let to = targets
+        .iter()
+        .find(|(v, _)| v.account.id != from && Some(&v.account.id) != other.as_ref())?
+        .0;
     let from_label = accts
         .iter()
         .find(|a| a.view.account.id == from)
@@ -345,6 +369,8 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
+    /// The swarm runtime on this other Mac can't switch an agent's account.
+    CantSwitch(String),
 }
 
 impl StayWhy {
@@ -358,6 +384,7 @@ impl StayWhy {
             StayWhy::Unsaved => "unsaved",
             StayWhy::NoRoom(_) => "no_room",
             StayWhy::ResetsSoon(_) => "resets_soon",
+            StayWhy::CantSwitch(_) => "cant_switch",
         }
     }
 
@@ -390,6 +417,9 @@ impl StayWhy {
                 "Yoke has no other Claude account saved".into()
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
+            StayWhy::CantSwitch(host) => format!(
+                "the swarm runtime on {host} can't switch an agent's account yet. Updating it there lets Yoke move it"
+            ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
                 let when = if minutes == 1 {
@@ -430,9 +460,12 @@ fn no_room_words(
     now: i64,
     checks: &BTreeMap<String, SignIn>,
 ) -> Vec<String> {
+    let other = twin(accts, from);
     accts
         .iter()
         .filter(|a| a.view.account.provider == "claude" && a.view.account.id != from)
+        // The same login under its other name is no other account.
+        .filter(|a| other.as_deref() != Some(a.view.account.id.as_str()))
         .filter_map(|a| {
             let label = &a.view.account.label;
             Some(match no_room(a, full, room, now)? {
@@ -502,6 +535,11 @@ pub trait Mover {
     /// Record why the watcher left an agent paused on a limit where it is.
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
+    }
+    /// Why `c` can't move however much room another account has: its swarm runtime can't
+    /// switch its account. Such an agent stays where it is, and its account still counts as full.
+    fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
+        None
     }
     /// Resume `c` where it is, on its own account, whose limit has reset ([`has_reset`]), and log it.
     fn release(&self, _c: &Cook) -> Result<()> {
@@ -582,6 +620,13 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
         .cloned()
         .collect();
+    // After `paused` is taken: its copies keep why each was kept, so one held only by its runtime
+    // still says so below.
+    for c in &mut cooks {
+        if m.cant_switch(c).is_some() {
+            c.kept = true;
+        }
+    }
     cooks.retain(|c| !c.lead_stays);
     let mut held = BTreeSet::new();
     // A person's Move back stands: only their own press of the button moves that agent again.
@@ -641,7 +686,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    let full = paused_accounts(&cooks);
+    let full = paused_accounts(&cooks, &accts);
     let room = room_below(switch_at);
     for c in &paused {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
@@ -661,6 +706,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             StayWhy::Lead
         } else if let Some(secs) = waits {
             StayWhy::ResetsSoon(*secs)
+        } else if let Some(why) = m.cant_switch(c) {
+            why
         } else if mv.is_none() {
             let from = account_of(c);
             StayWhy::NoRoom(no_room_words(&accts, &from, &full, room, now, &checks))
@@ -1369,6 +1416,49 @@ fn release_in_place(
     Ok((!problem.is_empty()).then(|| problem.join(" ")))
 }
 
+/// Log that `c` was resumed on its own account. When the release couldn't give it back the
+/// message it was on (`problem`), the project's thread says so too, as Yoke's, since the host
+/// is the one to send it again. It was released either way: a record that can't be written
+/// doesn't undo that.
+fn record_release(
+    store: &Store,
+    threads: Option<&crate::chat::Threads>,
+    c: &Cook,
+    problem: Option<String>,
+) {
+    let mut outcome = format!(
+        "{}'s limit reset, so Yoke resumed it on the same account.",
+        c.name
+    );
+    if let Some(problem) = &problem {
+        outcome = format!("{outcome} {problem}");
+    }
+    let line = serde_json::json!({
+        "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
+        "from": account_of(c), "why": "released", "outcome": outcome,
+    });
+    if let Err(e) = append(store, &line) {
+        eprintln!("yoke: couldn't log resuming {}: {e}", c.name);
+    }
+    let (Some(threads), Some(_)) = (threads, &problem) else {
+        return;
+    };
+    let said = store
+        .get_project(&c.project)
+        .map_err(|e| e.to_string())
+        .and_then(|p| {
+            threads
+                .record_notice(&p, None, None, &outcome)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = said {
+        eprintln!(
+            "yoke: couldn't say in the thread what resuming {} left undone: {e}",
+            c.name
+        );
+    }
+}
+
 /// Kitchen keeps ticket text and appends an interruption report even after removing the cook.
 /// The tickets are returned in queue order. Completed work and other interruptions stay behind.
 /// A ticket a usage limit stopped stays `paused` through the retirement; it is returned when
@@ -1926,6 +2016,9 @@ fn plan_input(
 pub struct Live<'a> {
     pub b: &'a KitchenBridge,
     pub stop: &'a crate::stop::Stop,
+    /// Where a release that couldn't give an agent back its message says so to the host; none
+    /// in tests that don't look.
+    pub threads: Option<&'a crate::chat::Threads>,
 }
 
 impl Mover for Live<'_> {
@@ -2184,21 +2277,7 @@ impl Mover for Live<'_> {
             &link,
             &c.name,
         )?;
-        let mut outcome = format!(
-            "{}'s limit reset, so Yoke resumed it on the same account.",
-            c.name
-        );
-        if let Some(problem) = problem {
-            outcome = format!("{outcome} {problem}");
-        }
-        let line = serde_json::json!({
-            "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
-            "from": account_of(c), "why": "released", "outcome": outcome,
-        });
-        // It was released either way: a log that can't be written doesn't undo that.
-        if let Err(e) = append(store, &line) {
-            eprintln!("yoke: couldn't log resuming {}: {e}", c.name);
-        }
+        record_release(store, self.threads, c, problem);
         Ok(())
     }
 
@@ -2545,6 +2624,8 @@ mod tests {
             tap: true,
             pending: false,
             duplicate_of: None,
+            same_login_as: None,
+            mac_login: false,
             sign_in: None,
             token_ends: None,
         }
@@ -2992,6 +3073,92 @@ mod tests {
         assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
     }
 
+    #[test]
+    fn never_moves_an_agent_onto_its_own_login_under_the_other_name() {
+        // This Mac's own login is signed in to Personal: one account under two names. The Mac's
+        // view has an older, emptier reading than Personal's, as a stale tap could leave it.
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(5.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        for (from, accts) in [
+            ("personal", vec![mac.clone(), personal.clone()]),
+            ("claude-default", vec![personal.clone(), mac.clone()]),
+        ] {
+            let cooks = [cook("iris", Some(from), Some(WINDOW), Some(me()))];
+            let from = if from == "claude-default" {
+                None
+            } else {
+                Some(from)
+            };
+            let cooks = [Cook {
+                account: from.map(str::to_string),
+                ..cooks[0].clone()
+            }];
+            assert_eq!(
+                pick_at(&cooks, &accts, Some(&me()), NOW, None),
+                None,
+                "{from:?}"
+            );
+            // Another account with room still takes it.
+            let mut more = accts.clone();
+            more.push(acct("team", "Team", Some(10.0)));
+            let to = pick_at(&cooks, &more, Some(&me()), NOW, None).map(|m| m.to);
+            assert_eq!(to.as_deref(), Some("team"), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_agent_over_the_threshold_isnt_moved_to_its_own_login() {
+        // list_with gives both views of one login the same reading.
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(92.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(92.0));
+        personal.view.mac_login = true;
+        let cooks = [cook("iris", Some("personal"), None, Some(me()))];
+        let accts = [personal, mac];
+        assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+        let mut more = accts.to_vec();
+        more.push(acct("team", "Team", Some(10.0)));
+        let to = pick_at(&cooks, &more, Some(&me()), NOW, Some(90.0)).map(|m| m.to);
+        assert_eq!(to.as_deref(), Some("team"));
+    }
+
+    #[test]
+    fn a_running_agent_isnt_moved_to_its_own_login_when_the_spend_caps_read_differently() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(40.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(40.0));
+        personal.view.mac_login = true;
+        personal.spend = Some(crate::spend::Spend {
+            used_percent: Some(95.0),
+            as_of: NOW,
+        });
+        let cooks = [cook("iris", Some("personal"), None, Some(me()))];
+        let accts = [personal, mac];
+        assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn why_an_agent_stays_doesnt_count_its_own_login_twice() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(100.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        let accts = [personal, mac, acct("team", "Team", Some(99.0))];
+        let cooks = [cook("iris", Some("personal"), Some(WINDOW), Some(me()))];
+        let full = paused_accounts(&cooks, &accts);
+        assert!(full.contains("claude-default"));
+        let words = no_room_words(&accts, "personal", &full, 80.0, NOW, &BTreeMap::new());
+        assert_eq!(words.len(), 1, "{words:?}");
+        assert!(words[0].starts_with("Team"), "{words:?}");
+        let words = no_room_words(&accts, "claude-default", &full, 80.0, NOW, &BTreeMap::new());
+        assert!(
+            !words.iter().any(|w| w.starts_with("Personal")),
+            "{words:?}"
+        );
+    }
+
     struct Fake {
         held: BTreeSet<(String, String)>,
         /// Accounts whose sign-in has expired.
@@ -3223,6 +3390,52 @@ mod tests {
         f.move_paused = false;
         assert_eq!(move_next(&f, later, "auto").unwrap(), Outcome::Nothing);
         assert!(f.released.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_a_release_couldnt_give_back_is_said_in_the_projects_thread_too() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let cook = Cook {
+            project: p.id.clone(),
+            name: "eng".into(),
+            backend: None,
+            account: None,
+            paused: Some("rate_limit".into()),
+            active: None,
+            running: false,
+            owner: None,
+            lead_stays: false,
+            kept: false,
+        };
+        let problem = "Yoke couldn't confirm it sent the message it was on again: check its queue before sending it again.";
+        record_release(
+            rig.bridge.store(),
+            Some(&threads),
+            &cook,
+            Some(problem.into()),
+        );
+        let said: Vec<String> = (threads.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                crate::chat::Event::Sent { text, author, .. } if author.name == "Yoke" => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [format!(
+                "eng's limit reset, so Yoke resumed it on the same account. {problem}"
+            )]
+        );
+        let log = move_log(rig.bridge.store()).unwrap();
+        assert!(log.contains(problem), "{log}");
+        // A release that gave everything back says nothing in the thread.
+        record_release(rig.bridge.store(), Some(&threads), &cook, None);
+        assert_eq!(threads.load(&p.id).unwrap().len(), 1);
     }
 
     #[test]
@@ -4162,6 +4375,7 @@ mod tests {
             let live = Live {
                 b: &rig.bridge,
                 stop: &stop,
+                threads: None,
             };
             let m = Move {
                 project: project.clone(),
@@ -4600,6 +4814,7 @@ mod tests {
         let live = Live {
             b: &rig.bridge,
             stop: &stop,
+            threads: None,
         };
         let eng = eng_to_work();
         let qa = Move {

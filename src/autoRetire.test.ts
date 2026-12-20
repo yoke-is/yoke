@@ -7,9 +7,9 @@ const M = 60_000;
 const fresh = (): AutoRetire => ({ on: true, delayMs: 2 * H, idleSince: new Map(), kept: new Set() });
 const agent = (name: string, extra: Partial<AgentState> = {}): AgentState => ({ name, role: "eng", state: "idle", active: null, ...extra });
 /** Read the kitchen every minute from `from` to `to`, as the sweep does; what came due at the last reading. */
-function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p") {
+function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p", improving = false) {
   let due: string[] = [];
-  for (let t = from; t <= to; t += M) due = observe(s, project, list, t);
+  for (let t = from; t <= to; t += M) due = observe(s, project, list, t, improving);
   return due;
 }
 
@@ -109,4 +109,18 @@ describe("automatic staffing owns its own retirement clocks", () => {
     expect(watch(s, [agent("Atlas"), agent("manual")], 0, 2 * H)).toEqual(["manual"]);
     expect(retiresIn(s, "p", "Atlas", 2 * H)).toBeNull();
   });
+
+  it("passes over a project's improver while Keep improving is on, and only then", () => {
+    const s = fresh();
+    expect(watch(s, [agent("improver")], 0, 3 * H, "p", true)).toEqual([]);
+    expect(retiresIn(s, "p", "improver", 3 * H, true)).toBeNull();
+    // Another idle agent in the same project still goes.
+    expect(watch(s, [agent("improver"), agent("rev")], 3 * H + M, 5 * H + M, "p", true)).toEqual(["rev"]);
+    // Switched off, its clock runs the whole delay from its last reading while spared, as a kept agent's does.
+    expect(watch(s, [agent("improver")], 5 * H + 2 * M, 7 * H)).toEqual([]);
+    expect(observe(s, "p", [agent("improver")], 7 * H + M)).toEqual(["improver"]);
+    // Only the cook kitchen's improve check looks for, by its exact name.
+    expect(watch(fresh(), [agent("Improver")], 0, 2 * H, "p", true)).toEqual(["Improver"]);
+  });
 });
+

@@ -42,7 +42,7 @@ export function isEmail(s: string): boolean {
  *  The field lengths match the app's limits, including the canvas id in src-tauri/src/canvas.rs.
  *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
 const FRAGMENT =
-  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|lead|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
 
 /** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
  *  says; else null. The link goes into the email exactly as given. */
@@ -66,7 +66,7 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
   return day;
 }
 
-const ROLE_LABELS: Record<string, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_LABELS: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
 /** The email: plain text, naming who invited them, to what, as which role. */
 export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {

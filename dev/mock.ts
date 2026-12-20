@@ -42,7 +42,7 @@
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
-//   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
+//   dup                 a second sign-in to the work account's login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
@@ -73,9 +73,11 @@
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
+//   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
+//   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -110,6 +112,8 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
+//                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
@@ -122,6 +126,7 @@
 //   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
@@ -136,6 +141,7 @@
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -170,6 +176,7 @@
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
+//   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
@@ -192,7 +199,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
-import type { ChatEvent } from "../src/thread";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -369,11 +376,13 @@ const limitPct = Number(params.get("limit") ?? 62);
 const spendOf = params.has("spend") ? { used_percent: Number(params.get("spend")) || 0, as_of: Math.floor(Date.now() / 1000) } : null;
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf, same_login_as: params.has("maclogin") ? "Personal" : null }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
-      // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
-      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
+      // `&dup`: a second sign-in to the work account's login, flagged as a likely duplicate.
+      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "work@example.com", duplicate_of: "work@example.com" })] : []),
+      // `&maclogin`: this Mac's own Claude login is signed in to a saved account, listed once as that account.
+      ...(params.has("maclogin") ? [mockAccount("01jpersonal", "claude", "Personal", { email: "me@example.com", mac_login: true, meter: meterOf(limitPct, 81) })] : []),
       // `&folder`: a Claude login in its own folder, which trusts your projects.
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false, trust_projects: true })] : []),
       // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
@@ -882,6 +891,14 @@ const record = (id: string, e: ChatEvent) => {
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
+// window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
+// `text`, which can @-mention the host, as a check of mention banners needs.
+(window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {
+  const id = `01MENTION${Date.now()}`;
+  record(project, { type: "sent", id, at: Date.now(), text: "Who should check the launch copy?", to: project, label: "Dragon", cook: "Dragon", author: { id: "user_sam", name: "Sam", role: "guest" } });
+  record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
+  return id;
+};
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
 // Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
 if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
@@ -904,6 +921,11 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
 }
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
+if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGPANEL1", at: Date.now() - 20 * 60_000, text: "Draft the welcome email for new teams.", to: "AP", label: "AP", author: priya } as ChatEvent);
+  record("01SEEDLOCAL", { type: "reply", id: "01MSGPANEL1", at: Date.now() - 15 * 60_000, file: "01MSGPANEL1.md", seq: null, is_final: true, text: `Should it go out from your address or the team's?\n${NEEDS_ANSWER_MARKER}` } as ChatEvent);
+}
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
@@ -1127,6 +1149,17 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
+// `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
+if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
+  const now = Date.now();
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
+  // The same in the agents' own thread: AP asks AD, then settles it itself.
+  const ap = { name: "AP", project: seed[0].id }, ad = { name: "AD", project: seed[0].id };
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3C", at: now - 90_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nShould I rebase the relay branch before review?" });
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3D", at: now - 30_000, from: ap, to: ad, text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3C -->\nNo need: it merged cleanly." });
+}
+
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
 // under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
 const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
@@ -1171,6 +1204,20 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
 }
 
+// `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
+if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
+}
+
+// `?replymentions` (with `members=N`): an agent writes people's names as it reads them.
+if (params.has("replymentions") && !thread(seed[0].id).some((e) => e.id === "01REPLYMENTIONS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01REPLYMENTIONS", at, text: "Who can check the launch copy?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01REPLYMENTIONS", at: at + 1000, file: "replymentions.md", seq: null, is_final: true, text: "@Sam Ortiz can check the copy, and @Priya has the screenshots. I asked @reviewer to run the tests." });
+}
+
 // `?arci`: a reply that addresses people with all four ARCI letters.
 if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   const at = Date.now() - 60_000;
@@ -1187,6 +1234,10 @@ if (params.has("mentioned") && !thread(seed[0].id).some((e) => e.id === "01MENTI
   record(seed[0].id, { type: "sent", id: "01MENTION0", at: at + 30_000, text: "The onboarding screens look good to me.", to: seed[0].id, label: "AD", author: priya });
   record(seed[0].id, { type: "sent", id: "01MENTION2", at: at + 60_000, text: "@Ana the launch date moved, see the new plan.", to: seed[0].id, label: "AD", author: priya });
 }
+// `__mentionNow(text)`, with `?mentioned`: Priya sends another message now, for a check to see it arrive.
+if (params.has("mentioned")) (window as unknown as { __mentionNow: (text: string) => void }).__mentionNow = (text) => {
+  record(seed[0].id, { type: "sent", id: `01MENTIONNOW${Date.now()}`, at: Date.now(), text, to: seed[0].id, label: "AD", author: { id: "m0", name: "Priya Nair", role: "guest" } });
+};
 
 // `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
 // "asked in chat".
@@ -1262,7 +1313,9 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
-const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
+// The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
+// added there never join this Mac's own swarm.
+const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
@@ -1448,7 +1501,7 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest };
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -1511,7 +1564,7 @@ mockIPC(async (cmd, args) => {
       ] : [];
     case "auth_project_read":
       await new Promise((r) => setTimeout(r, 200));
-      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [] };
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [], memories: [] };
     case "auth_save_export":
       return `${a.name}.json`;
     case "auth_photo":
@@ -1658,10 +1711,6 @@ mockIPC(async (cmd, args) => {
     case "set_improving": {
       save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
       return load().find((p) => p.id === a.id);
-    }
-    case "set_remote_agent": {
-      save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
-      return find(a.id);
     }
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
@@ -1832,12 +1881,12 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
-    case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"}];
+    case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
-    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true},{id:"Session host",ready:true},{id:"Supervisor",ready:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
@@ -2036,7 +2085,7 @@ mockIPC(async (cmd, args) => {
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => void emit("attention://open", { thread: (w.__banners![i] as { thread: string }).thread });
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
       return null;
     }
     case "beads_list": {
@@ -2477,6 +2526,11 @@ mockIPC(async (cmd, args) => {
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
       return false;
+    case "room_links_revoke_all": {
+      const n = (mockLinks.get(a.id) ?? []).length;
+      mockLinks.delete(a.id);
+      return { links: n, invites: 0 };
+    }
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

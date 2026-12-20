@@ -22,12 +22,15 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-/** `literal` restores source text in links and captions that bypass inline decoration. */
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t): HTMLElement[] {
+/** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
+ *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
+ *  and in list items too, even where nothing says "PR". */
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
-    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), project, literal));
+    const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
+    return xs.flatMap(x => inline(x, pr, project, literal));
   };
   let images = 0;
   let pastes = 0;

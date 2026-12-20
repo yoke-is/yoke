@@ -11,13 +11,16 @@
 pub mod agents;
 pub mod budget;
 pub mod call;
+pub mod confirm;
 pub mod contract;
 pub mod done;
 pub mod key;
 pub mod kitchen;
 pub mod log;
+pub mod pairing;
 pub mod server;
 pub mod tree;
+pub mod uplink;
 pub mod watch;
 pub mod wip;
 
@@ -38,6 +41,9 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(60);
 /// How often `kitchen status` is read.
 pub const STATUS_EVERY: Duration = Duration::from_secs(10);
 
+/// How often the node tries its locked Keychain again.
+pub const KEY_RETRY: Duration = Duration::from_secs(15);
+
 pub use contract::Machine;
 
 /// What every connection to `yoked` shares.
@@ -48,6 +54,10 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
+    /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
+    pub confirm: Arc<dyn confirm::Confirm>,
+    /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
+    pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.
     pub budget: Mutex<budget::Budget>,
 }
@@ -131,6 +141,12 @@ pub fn run(
 ) -> (State, String) {
     match method {
         "agent.start" => start_agent(shared, id, params),
+        "node.pair" | "node.paired" | "node.unpaired" => {
+            match node_pairing(shared, method, params) {
+                Ok(text) => (State::Done, text),
+                Err(e) => (State::Failed, e),
+            }
+        }
         "agent.stop" => {
             let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
             stop_agent(shared, agent)
@@ -170,6 +186,87 @@ pub fn run(
             }
         }
         other => server::run(other, shared.kitchen.as_ref()),
+    }
+}
+
+/// `node.pair`, `node.paired` and `node.unpaired`, with the server unlocked while the person
+/// answers the confirm.
+fn node_pairing(
+    shared: &Arc<Shared>,
+    method: &str,
+    params: &Map<String, Value>,
+) -> Result<String, String> {
+    let (key, dir) = {
+        let s = shared.lock();
+        (s.signer(), s.dir().to_path_buf())
+    };
+    match method {
+        "node.pair" => {
+            let key = key?;
+            let (signed, pending) = pairing::pair(
+                &key,
+                shared.confirm.as_ref(),
+                &pairing::hardware_uuid,
+                params,
+            )?;
+            shared.lock().pending_pair = Some(pending);
+            Ok(signed)
+        }
+        "node.paired" => {
+            let key = key?;
+            // Each confirmed pairing is saved at most once, whatever the answer.
+            let pending = shared.lock().pending_pair.take();
+            pairing::paired(&key, &dir, pending, params).map(|p| p.node)
+        }
+        _ => {
+            // The server revoked the old key, and never takes it again: pairing again needs a
+            // new one. It is made first, outside the lock, as the Keychain can be slow: if that
+            // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
+            // old key meanwhile is one the server already refuses. Once the key is swapped, a
+            // server.json left behind is one the new key didn't sign, which counts as none.
+            let new = (shared.new_key)().map_err(|e| e.to_string())?;
+            let mut s = shared.lock();
+            s.set_key(new.public().to_string());
+            s.node_key = server::KeyState::Ready(Arc::new(new));
+            // A confirm given for the old key pairs nothing now.
+            s.pending_pair = None;
+            pairing::unpaired(&dir)?;
+            Ok(String::new())
+        }
+    }
+}
+
+/// Read the node's key from the login Keychain, never asking the person: while it is locked,
+/// wait and say so, and try again every `every`. Any other failure (a Keychain not yet ready
+/// at boot) is tried again too, less often.
+pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
+    let mut said = false;
+    let mut last_failure = String::new();
+    while !quit.load(Ordering::SeqCst) {
+        match key::NodeKey::load() {
+            Ok(k) => {
+                let mut s = shared.lock();
+                s.set_key(k.public().to_string());
+                s.node_key = server::KeyState::Ready(Arc::new(k));
+                return;
+            }
+            Err(key::KeyError::Locked) => {
+                if !said {
+                    eprintln!("yoked: {}", server::LOCKED);
+                    said = true;
+                }
+                shared.lock().node_key = server::KeyState::Locked;
+                std::thread::sleep(every);
+            }
+            Err(key::KeyError::Failed(e)) => {
+                if e != last_failure {
+                    eprintln!("yoked: {e}");
+                    last_failure = e.clone();
+                }
+                shared.lock().node_key = server::KeyState::Failed(e);
+                std::thread::sleep(every * 4);
+            }
+        }
     }
 }
 
@@ -230,12 +327,13 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }
-    let output = {
+    let (output, tag) = {
         let mut s = shared.lock();
-        if let Err(e) = s.agents.begin(id, &start) {
-            return (State::Failed, format!("couldn't save the agent: {e}"));
-        }
-        s.agents.output(id)
+        let tag = match s.agents.begin(id, &start) {
+            Ok(tag) => tag,
+            Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
+        };
+        (s.agents.output(id), tag)
     };
     let want = start.want(id);
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
@@ -245,7 +343,13 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             return (State::Failed, e);
         }
     };
-    let spawned = agents::spawn(&launch, Path::new(&start.folder), &output, &shared.path, id);
+    let spawned = agents::spawn(
+        &launch,
+        Path::new(&start.folder),
+        &output,
+        &shared.path,
+        &tag,
+    );
     let mut s = shared.lock();
     let mut sp = match spawned {
         Ok(sp) => sp,
@@ -364,6 +468,8 @@ impl agents::Tools for NodeTools {
             "folder": by.folder,
             "runtime": by.runtime,
             "prompt": prompt,
+            // At the Concierge's own level, so its agent can do no more than it.
+            "autonomy": by.autonomy,
         });
         let Value::Object(params) = params else {
             unreachable!()

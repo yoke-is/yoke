@@ -164,7 +164,10 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             let (role, room) = rest.split_once('/').ok_or_else(bad)?;
             if slug.len() > 480
                 || !slug.is_ascii()
-                || !matches!(role, "owner" | "editor" | "collaborator" | "viewer")
+                || !matches!(
+                    role,
+                    "owner" | "lead" | "editor" | "collaborator" | "viewer"
+                )
             {
                 return Err(bad());
             }
@@ -954,10 +957,10 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
-        use crate::room::RoomRole::{Collaborator, Owner};
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
             OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
-                matches!(self.j.access, Owner | Collaborator)
+                matches!(self.j.access, Owner | Lead | Collaborator)
             }
             _ => self.j.access == Owner,
         };
@@ -2831,6 +2834,25 @@ impl Guest {
         }
         *self.mode.lock().unwrap() = launch_mode(&self.dir);
         Ok(())
+    }
+
+    /// Tell the joined room this person changed their name or photo, unless everything is stopped,
+    /// and wait for its answer: a message they send after then reaches the host behind the new
+    /// name. A room that can't be told finds it out by itself within minutes.
+    pub fn profile_changed(&self) {
+        self.profile_changed_with(crate::relay::clerk_token())
+    }
+
+    fn profile_changed_with(&self, token: crate::relay::Token) {
+        if self.halted.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok((relay, id)) = self.with("", |r| (r.j.relay.clone(), r.j.room.clone())) else {
+            return;
+        };
+        if let Err(e) = crate::relay::profile_changed(&relay, &token, &id) {
+            eprintln!("yoke: telling the room a profile changed: {e}");
+        }
     }
 
     /// Run `f` on the joined room, if `id` names it.
@@ -7270,6 +7292,43 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_changed_profile_is_told_to_the_joined_room_as_the_signed_in_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(204, "");
+        room.j.relay = base;
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        let req = t.join().unwrap();
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/profile-changed ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+    }
+
+    #[test]
+    fn a_changed_profile_tells_no_one_while_everything_is_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        room.j.relay = format!("http://{}", listener.local_addr().unwrap());
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.halted.store(true, Ordering::SeqCst);
+        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        let asked = listener.accept();
+        assert!(
+            matches!(&asked, Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
     fn a_room_is_created_for_the_signed_in_org() {
         let (base, t) = http_once(
             201,
@@ -8221,7 +8280,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let cancel = || OwnerAsk::Cancel {
             message: "01MSG".into(),
         };
-        for role in [Owner, Collaborator] {
+        for role in [Owner, crate::room::RoomRole::Lead, Collaborator] {
             let relay = people(role, Collaborator);
             h.refresh(&relay).unwrap();
             h.admit("m1", &sous, &relay).1.unwrap();
@@ -8232,7 +8291,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // The host's app is told who asked, from its own member list, and checks the message is theirs.
         assert_eq!(
             sous.cancelled.borrow().clone(),
-            vec![("01MSG".to_string(), "m1".to_string()); 2]
+            vec![("01MSG".to_string(), "m1".to_string()); 3]
         );
         let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
         assert!(log.contains(r#""do":"cancel""#), "{log}");
@@ -8251,7 +8310,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.answer(&id),
             Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
         );
-        assert_eq!(sous.cancelled.borrow().len(), 2);
+        assert_eq!(sous.cancelled.borrow().len(), 3);
         // One still waiting for the host's Approve is dropped on the host by its id here, then
         // goes from this window; one that isn't here is the thread's to show.
         let relay = people(Collaborator, Collaborator);
@@ -8274,7 +8333,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
         assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)));
         assert!(h.room.held.is_empty());
-        assert_eq!(sous.cancelled.borrow().len(), 2, "no agent had it");
+        assert_eq!(sous.cancelled.borrow().len(), 3, "no agent had it");
         assert!(!g.withdraw("01MSG"));
         assert!(g.withdraw(&waiting) && g.j.outbox.is_empty());
         // A cancel the host's app confirmed shows at once, and once its own line comes, only that.
@@ -8531,8 +8590,19 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(saved.jobs["marketing"].lead.as_deref(), Some("vale"));
         assert_eq!(saved.changes["marketing"], 1);
 
-        // A Collaborator's own window doesn't send it.
+        // A Team lead has a Collaborator's powers, not an Owner's: the host refuses it too.
+        let relay = people(crate::room::RoomRole::Lead, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask("pine", 1), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_JOBS)))
+        );
+
+        // A Collaborator's or Team lead's own window doesn't send it.
         g.hello(true, None, Some(Collaborator));
+        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
+        g.hello(true, None, Some(crate::room::RoomRole::Lead));
         assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
     }
 
@@ -8920,6 +8990,31 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             send(&mut h, &mut g),
             serde_json::json!({"name": "Sam", "id": "m1", "chosen": true})
         );
+    }
+
+    #[test]
+    fn an_admitted_owner_cant_make_a_team_lead_invite_or_link_yet() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 1;
+        for ask in [
+            OwnerAsk::Invite { role: Lead },
+            OwnerAsk::Link { role: Lead },
+        ] {
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+            assert_eq!(
+                g.answer(&id),
+                Some(Err("Pick Owner, Collaborator or Viewer.".into()))
+            );
+        }
+        assert!(h.room.invites.is_empty());
+        assert!(!d.path().join("host/room-links.jsonl").exists());
     }
 
     #[test]
