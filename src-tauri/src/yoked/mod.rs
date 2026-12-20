@@ -284,7 +284,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         }
         found
     };
-    let (outcome, ended) = agents::stop(found.as_ref(), shared.grace);
+    let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
+        Ok(stopped) => stopped,
+        Err(why) => return (State::Failed, why.into()),
+    };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
     if let Some(a) = found.filter(|_| outcome == Outcome::Cancelled) {
