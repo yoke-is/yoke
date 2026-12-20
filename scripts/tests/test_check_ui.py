@@ -120,7 +120,7 @@ server.serve_forever()
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
         vite.touch()
-        self.assertIn("has no .package-lock.json, which every npm install writes", self.refusal(self.repo))
+        self.assertIn("has Vite but no .package-lock.json, the record npm writes on install, so check-ui treats it as incomplete", self.refusal(self.repo))
 
     def test_names_the_link_script_above_the_checkout_instead_of_npm_ci(self):
         script = self.repo / ".build-cache/bin/node-modules"

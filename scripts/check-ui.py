@@ -127,9 +127,9 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         raise ValueError("a check command and positive timeouts are required")
     if server_command is None and not dependencies_ready(repo):
         modules = repo / "node_modules"
-        what = ("has no .package-lock.json, which every npm install writes"
-                if (modules / "vite/bin/vite.js").is_file() else "is missing or empty")
-        print(f"node_modules in {repo} {what}, so Vite can't start; {dependencies_fix(repo)}", file=sys.stderr)
+        what = ("has Vite but no .package-lock.json, the record npm writes on install, so check-ui treats it as incomplete"
+                if (modules / "vite/bin/vite.js").is_file() else "is missing or empty, so Vite can't start")
+        print(f"node_modules in {repo} {what}; {dependencies_fix(repo)}", file=sys.stderr)
         return 1
     if port is None:
         with socket.socket() as probe:
