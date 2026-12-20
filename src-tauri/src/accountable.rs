@@ -193,6 +193,48 @@ pub fn member_for_identity<'a>(
     (had.len() == 1).then_some(person)
 }
 
+/// One person, to tell people apart: the host, a member by room id, or a name only when no
+/// member id resolves from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonKey {
+    Host,
+    Member(String),
+    Name(String),
+}
+
+impl PersonKey {
+    /// Who wrote a message: the host, a member by room id, or a name when it came without one.
+    fn of_author(who: &Author) -> PersonKey {
+        match who.role {
+            Role::Host => PersonKey::Host,
+            _ if !who.id.is_empty() => PersonKey::Member(who.id.clone()),
+            _ => PersonKey::Name(name_key(&who.name)),
+        }
+    }
+}
+
+/// Whom `name` (with a room `id`, when known) means among those who may be Accountable.
+pub fn person_key(
+    host: &str,
+    members: &[Member],
+    prior_names: &MemberNames,
+    name: &str,
+    id: Option<&str>,
+) -> PersonKey {
+    if let Some(id) = id.filter(|id| !id.is_empty()) {
+        return PersonKey::Member(id.to_string());
+    }
+    if name_key(name) == name_key(host) {
+        return PersonKey::Host;
+    }
+    // A Viewer is never Accountable, so a name is matched among those who may be.
+    let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+    match member_for_identity(eligible, prior_names, name, None) {
+        Some(m) => PersonKey::Member(m.id.clone()),
+        None => PersonKey::Name(name_key(name)),
+    }
+}
+
 /// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
 /// does not identify a member to notify, nor does a pick of a current name that two members have
 /// had.
@@ -291,6 +333,10 @@ pub enum Source {
 pub struct DefaultPerson {
     pub name: String,
     pub from: Source,
+    /// Who that is, as it was resolved: a member found by room id keeps that id, so two
+    /// members who share the name stay apart. Stays on this Mac.
+    #[serde(skip)]
+    pub key: PersonKey,
 }
 
 /// Who would be Accountable for `bead` without its own pick, with the Board's precedence
@@ -305,14 +351,15 @@ pub fn default_for<'a>(
     prior_names: &MemberNames,
     author: impl Fn(&str) -> Option<&'a Author>,
 ) -> (DefaultPerson, bool) {
-    let owner = || host.to_string();
-    let person = |name: &str, id: Option<&str>| -> Option<String> {
+    let owner = || (host.to_string(), PersonKey::Host);
+    let person = |name: &str, id: Option<&str>| -> Option<Found> {
         if id.is_none() && !name_key(host).is_empty() && name_key(name) == name_key(host) {
             return Some(owner());
         }
         // A Viewer is never Accountable, so a name is matched among those who may be.
         let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
-        member_for_identity(eligible, prior_names, name, id).map(|m| m.name.clone())
+        member_for_identity(eligible, prior_names, name, id)
+            .map(|m| (m.name.clone(), PersonKey::Member(m.id.clone())))
     };
     let asked = |id: &str| {
         let by = author(id)?;
@@ -341,23 +388,26 @@ pub fn default_for<'a>(
     (found, cites)
 }
 
+/// A person `default_for` found: the name to show, and who it is.
+type Found = (String, PersonKey);
+
 /// What `default_for` looks a task up with.
 struct Walk<'w, 'b> {
     top: &'w str,
     by_id: &'w HashMap<&'b str, &'b Bead>,
     chosen: &'w BTreeMap<String, Entry>,
     members: &'w [Member],
-    person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
-    asked: &'w dyn Fn(&str) -> Option<String>,
-    owner: &'w dyn Fn() -> String,
-    project: Option<String>,
+    person: &'w dyn Fn(&str, Option<&str>) -> Option<Found>,
+    asked: &'w dyn Fn(&str) -> Option<Found>,
+    owner: &'w dyn Fn() -> Found,
+    project: Option<Found>,
 }
 
 impl<'b> Walk<'_, 'b> {
     fn of(&self, t: &'b Bead, seen: &mut Vec<&'b str>, cites: &mut bool) -> DefaultPerson {
         static CITED: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
-        let at = |name: String, from| DefaultPerson { name, from };
+        let at = |(name, key): Found, from| DefaultPerson { name, from, key };
         seen.push(t.id.as_str());
         let picked = (t.id != self.top).then(|| self.chosen.get(&t.id)).flatten();
         if let Some(name) = picked.and_then(|p| (self.person)(p.name(), p.id())) {
@@ -375,7 +425,10 @@ impl<'b> Walk<'_, 'b> {
                 && name_key(&m.name) == name_key(pick)
         });
         if let Some(m) = shared {
-            return at(m.name.clone(), Source::Chosen);
+            return at(
+                (m.name.clone(), PersonKey::Name(name_key(pick))),
+                Source::Chosen,
+            );
         }
         let epic = (t.parent.as_deref()).and_then(|id| self.by_id.get(id).copied());
         if let Some(epic) = epic.filter(|e| !seen.contains(&e.id.as_str())) {
@@ -383,7 +436,7 @@ impl<'b> Walk<'_, 'b> {
             // An epic that only falls back to the project's default leaves the task its own creator
             // or message.
             if !matches!(up.from, Source::Project | Source::Host) {
-                return at(up.name, Source::Epic);
+                return at((up.name, up.key), Source::Epic);
             }
         }
         // bd records the creator by name (its --actor), never by sign-in id.
@@ -398,7 +451,7 @@ impl<'b> Walk<'_, 'b> {
             }
         }
         match &self.project {
-            Some(name) => at(name.clone(), Source::Project),
+            Some(found) => at(found.clone(), Source::Project),
             None => at((self.owner)(), Source::Host),
         }
     }
@@ -415,16 +468,6 @@ pub fn names_a_bead(text: &str) -> bool {
 
 /// The most tasks one ticket says this of; the rest are listed by id in one more line.
 const MAX_ASKED: usize = 20;
-
-/// The person behind `who`, to tell one person from another: the host, a member by room id,
-/// or a name.
-fn identity(who: &Author) -> String {
-    match who.role {
-        Role::Host => "host".into(),
-        _ if !who.id.is_empty() => format!("id:{}", who.id),
-        _ => format!("name:{}", name_key(&who.name)),
-    }
-}
 
 /// For each task or epic `text` names that a person other than `asker` asked for or is
 /// Accountable for, one line saying who asked for it, in which message, and who is
@@ -448,25 +491,14 @@ pub fn asked_lines<'a>(
     if !matches!(asker.role, Role::Host | Role::Guest) {
         return Vec::new();
     }
-    let me = identity(asker);
-    // Who an Accountable person is, as `identity` has it: by room id where a member has it.
-    let whose = |name: &str, id: Option<&str>| match id.filter(|id| !id.is_empty()) {
-        Some(id) => format!("id:{id}"),
-        None if name_key(name) == name_key(host) => "host".into(),
-        None => {
-            let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
-            match member_for_identity(eligible, prior_names, name, None) {
-                Some(m) => format!("id:{}", m.id),
-                None => format!("name:{}", name_key(name)),
-            }
-        }
-    };
+    let me = PersonKey::of_author(asker);
     // A guest whose message came without a room id is matched to a member by name.
-    let same = |who: &str| {
-        who == me
+    let same = |who: &PersonKey| {
+        *who == me
             || (asker.role == Role::Guest && asker.id.is_empty())
                 && (members.iter()).any(|m| {
-                    who == format!("id:{}", m.id) && name_key(&m.name) == name_key(&asker.name)
+                    *who == PersonKey::Member(m.id.clone())
+                        && name_key(&m.name) == name_key(&asker.name)
                 })
     };
     let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
@@ -489,15 +521,18 @@ pub fn asked_lines<'a>(
             Some((by, c[0].to_string()))
         });
         let (accountable, who) = match chosen.get(&bead.id) {
-            Some(pick) => (pick.name().to_string(), whose(pick.name(), pick.id())),
+            Some(pick) => (
+                pick.name().to_string(),
+                person_key(host, members, prior_names, pick.name(), pick.id()),
+            ),
             None => {
                 let (found, _) =
                     default_for(bead, &by_id, chosen, host, members, prior_names, &author);
-                let who = whose(&found.name, None);
-                (found.name, who)
+                (found.name, found.key)
             }
         };
-        let asked_by_other = asked.as_ref().is_some_and(|(by, _)| !same(&identity(by)));
+        let asked_by_other =
+            (asked.as_ref()).is_some_and(|(by, _)| !same(&PersonKey::of_author(by)));
         if !asked_by_other && same(&who) {
             continue;
         }
@@ -1051,6 +1086,18 @@ mod tests {
             |id| { authors.get(id) }
         )
         .is_empty());
+        // With no pick, the default found by her message's room id is that Ana, not her name.
+        let ana2 = Author::guest("ana2", "Ana");
+        let default_lines = |by: &Author| {
+            asked_lines("task-ex1", by, &beads, &chosen, "Dan", &two, &none, |id| {
+                authors.get(id)
+            })
+        };
+        assert!(default_lines(&ana).is_empty());
+        assert_eq!(
+            default_lines(&ana2),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
         // An epic is written as one, whatever the message called it.
         let mut epic = bead("yoke-ep1", "From msg-01ANA: exports.");
         epic.issue_type = "epic".into();
