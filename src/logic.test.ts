@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  refusedWhilePreparing,
   agentRow,
   beadsLabel,
   problemDetail,
@@ -116,4 +117,9 @@ describe("errors", () => {
     expect(toUiError("boom")).toEqual({ kind: "failed", message: "boom" });
     expect(isUnreachable(toUiError("boom"))).toBe(false);
   });
+});
+
+it("only call's refusal while a swarm is being prepared counts as not read yet", () => {
+  expect(refusedWhilePreparing({ kind: "preparing", message: "This project's swarm is being prepared." })).toBe(true);
+  for (const e of [{ kind: "swarm_unresolved", message: "" }, new Error("preparing"), "preparing", null, undefined]) expect(refusedWhilePreparing(e)).toBe(false);
 });
