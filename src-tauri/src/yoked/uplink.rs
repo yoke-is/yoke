@@ -231,7 +231,7 @@ pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
 }
 
 /// Sleep `d`, waking early when the node quits.
-pub(super) fn nap(d: Duration, quit: &AtomicBool) {
+fn nap(d: Duration, quit: &AtomicBool) {
     let until = Instant::now() + d;
     while !quit.load(Ordering::SeqCst) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100).min(until - Instant::now()));
