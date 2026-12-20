@@ -61,16 +61,52 @@ fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
+/// Whether `pid` descends from an app in launchd's own session that was started with `tag`: one
+/// an agent opened with `open`, which hands the app the agent's environment. What that app starts
+/// is the person's, as the app is, even in a session of its own (an integrated terminal's shell).
+/// `parent` gives a process's parent and session; `tag_of` reads a process's tag.
+#[cfg(any(target_os = "macos", test))]
+fn opened_by_app(
+    pid: i32,
+    tag: &str,
+    parent: impl Fn(i32) -> Option<(i32, i32)>,
+    mut tag_of: impl FnMut(i32) -> Option<String>,
+) -> bool {
+    let mut at = pid;
+    // A bound, since a pid given out again mid-walk could make a loop.
+    for _ in 0..64 {
+        let Some((up, _)) = parent(at) else {
+            return false;
+        };
+        if up <= 1 {
+            return false;
+        }
+        if parent(up).is_some_and(|(_, sid)| sid == 1) && tag_of(up).as_deref() == Some(tag) {
+            return true;
+        }
+        at = up;
+    }
+    false
+}
+
 /// The tag `pid` was started with, from the environment it was started with, read into `buf`.
 /// None when it names none or can't be read (another account's process, or one gone), and for an
-/// app in launchd's own session: `open` hands the agent's environment to an app it starts, but the
-/// app is the person's.
+/// app in launchd's own session, or anything such an app started with the tag: `open` hands the
+/// agent's environment to an app it starts, but the app is the person's.
 #[cfg(target_os = "macos")]
 fn tag_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     // SAFETY: getsid has no preconditions.
     if unsafe { libc::getsid(pid) } == 1 {
         return None;
     }
+    let tag = env_tag(pid, buf)?;
+    let parent = |p| info(p).map(|i| (i.ppid, i.sid));
+    (!opened_by_app(pid, &tag, parent, |p| env_tag(p, buf))).then_some(tag)
+}
+
+/// The tag in `pid`'s environment, read into `buf`, wherever the process runs.
+#[cfg(target_os = "macos")]
+fn env_tag(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     if buf.is_empty() {
         let mut max: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>();
@@ -478,6 +514,33 @@ mod tests {
         let untagged = walk(&procs, 10, None, &BTreeSet::from([10]));
         assert_eq!(untagged, BTreeSet::from([10, 11, 12, 13, 14]));
         assert!(tagged_runs(&procs, "a1.t3") && !tagged_runs(&procs, "a1"));
+    }
+
+    #[test]
+    fn what_an_app_the_agent_opened_starts_is_not_the_agents() {
+        // pid -> (parent, session, tag)
+        let table = std::collections::BTreeMap::from([
+            (1, (0, 1, None)),             // launchd
+            (40, (1, 1, Some("a1.t1"))),   // an editor the agent opened with `open`
+            (41, (40, 41, Some("a1.t1"))), // its terminal's shell, in a session of its own
+            (42, (41, 41, Some("a1.t1"))), // a command the person runs there
+            (50, (1, 1, None)),            // Terminal, which the person opened
+            (51, (50, 51, Some("a1.t1"))), // a shell there that exported the tag
+            (60, (1, 1, Some("a2.t2"))),   // an app another agent opened
+            (61, (60, 61, Some("a1.t1"))), // something this agent started under it
+            (70, (1, 70, Some("a1.t1"))),  // the agent's double-forked child, adopted by launchd
+            (71, (70, 71, Some("a1.t1"))), // ...and its own child
+        ]);
+        let parent = |p: i32| table.get(&p).map(|&(up, sid, _)| (up, sid));
+        let tag_of = |p: i32| table.get(&p).and_then(|e| e.2.map(str::to_string));
+        let opened = |pid| opened_by_app(pid, "a1.t1", parent, tag_of);
+        assert!(opened(41));
+        assert!(opened(42));
+        assert!(!opened(51));
+        assert!(!opened(61));
+        assert!(!opened(70));
+        assert!(!opened(71));
+        assert!(!opened(99)); // gone
     }
 
     #[test]
