@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+/// The handle that reaches a project's Concierge from another project: its name as a slug.
+pub(crate) use agent::slug as project_handle;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
