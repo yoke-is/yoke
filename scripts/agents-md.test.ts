@@ -12,3 +12,12 @@ it("keeps a blank line between the 'What leaves the Mac' bullets, so edits to ne
   expect(bullets).toBeGreaterThan(10);
   expect(touching).toEqual([]);
 });
+
+it("keeps each 'What leaves the Mac' line short enough for edits to different sentences to merge", () => {
+  const text = readFileSync(fileURLToPath(new URL("../AGENTS.md", import.meta.url)), "utf8");
+  const section = text.split(/^## What leaves the Mac, and how$/m)[1]?.split(/^## /m)[0] ?? "";
+  // Git merges by line: two edits to different sentences of one line conflict. Put the next
+  // sentence on its own line, indented two spaces so it stays in the bullet.
+  const long = section.split("\n").filter((l) => l.length > 3000).map((l) => l.slice(0, 40));
+  expect(long).toEqual([]);
+});
