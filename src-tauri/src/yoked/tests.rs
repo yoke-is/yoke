@@ -103,6 +103,18 @@ fn node_keyed(
 struct Client {
     out: UnixStream,
     input: BufReader<UnixStream>,
+    /// Error responses read while waiting for something else: a request that failed at once
+    /// is otherwise seen only as a later assert, with nothing saying why.
+    skipped: Vec<Message>,
+}
+
+// With Drop, a test can't move `out` or `input` out of a client: it uses a clone.
+impl Drop for Client {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.skipped.is_empty() {
+            eprintln!("{}", self.skipped_errors());
+        }
+    }
 }
 
 impl Client {
@@ -113,6 +125,7 @@ impl Client {
         Client {
             out: s.try_clone().unwrap(),
             input: BufReader::new(s),
+            skipped: Vec::new(),
         }
     }
 
@@ -141,6 +154,15 @@ impl Client {
             .expect("no matching message")
     }
 
+    /// The error responses this client read past, one per line.
+    fn skipped_errors(&self) -> String {
+        let lines: Vec<String> = self.skipped.iter().map(|m| format!("  {m:?}")).collect();
+        format!(
+            "error responses read past while waiting:\n{}",
+            lines.join("\n")
+        )
+    }
+
     fn next_within(&mut self, want: &dyn Fn(&Message) -> bool, wait: Duration) -> Option<Message> {
         let until = Instant::now() + wait;
         let mut line = String::new();
@@ -152,6 +174,9 @@ impl Client {
                     line.clear();
                     if want(&m) {
                         return Some(m);
+                    }
+                    if matches!(m, Message::Response { ok: false, .. }) {
+                        self.skipped.push(m);
                     }
                 }
                 _ => {}
@@ -1306,6 +1331,32 @@ fn launched_at(level: &str) -> Vec<String> {
     let args = file_when_written(&work.join("args.txt"));
     c.ask("s", "stop", json!({}));
     args.lines().map(String::from).collect()
+}
+
+#[test]
+fn a_test_client_keeps_the_errors_it_reads_past_for_a_failing_test_to_show() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    // Sent without waiting, as a test does when the next request is the one it checks. Its
+    // refusal comes from Start::check, answered before the node reads the connection's next line.
+    let start = json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"});
+    c.send(&Message::request("a1", "agent.start", start));
+    let r = c.ask("s", "node.status", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let shown = c.skipped_errors();
+    assert!(
+        shown.starts_with("error responses read past while waiting:\n"),
+        "{shown}"
+    );
+    assert!(shown.contains(r#"id: "a1""#), "{shown}");
+    assert!(
+        shown.contains("an agent starts with the autonomy level of its project"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -2804,7 +2855,7 @@ fn a_client_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
     let n = node(d.path(), Arc::default(), Timing::default());
     let c = Client::connected(&n);
     assert!(
-        !wrote_all(c.out, 64 * super::contract::MAX_LINE),
+        !wrote_all(c.out.try_clone().unwrap(), 64 * super::contract::MAX_LINE),
         "the node read 64 MiB of one line"
     );
 }
