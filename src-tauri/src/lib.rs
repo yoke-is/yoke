@@ -114,6 +114,7 @@ pub mod setup;
 mod share_image;
 pub mod share_privacy;
 mod shared_item_link;
+mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
@@ -258,6 +259,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "screenshot_take",
+    "short_clip_record",
     "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
@@ -7816,6 +7818,53 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     }
 }
 
+/// Record a short vertical video of the middle of this window, `seconds` long, as an MP4 in a
+/// private temp folder; its path, or null when Stop ended it. Fails with kind "screen-denied"
+/// when Yoke lacks Screen Recording, which macOS needs before it records anything.
+#[tauri::command]
+async fn short_clip_record(
+    window: tauri::WebviewWindow,
+    s: State<'_, Arc<stop::Stop>>,
+    seconds: u32,
+) -> R<Option<String>> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a short.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let rect = short_clip::vertical(at.x, at.y, size.width, size.height)
+        .ok_or_else(|| BridgeError::Invalid("The window is too small to record.".into()))?;
+    let stop = s.inner().clone();
+    // one-shot: records one clip, which Stop ends early
+    let clip = tauri::async_runtime::spawn_blocking(move || {
+        short_clip::record(rect, seconds, &|| stop.is_stopped())
+    })
+    .await
+    .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())))?;
+    Ok(match clip {
+        short_clip::Clip::Made(p) => Some(p.to_string_lossy().into_owned()),
+        short_clip::Clip::Stopped => None,
+    })
+}
+
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
@@ -8906,6 +8955,7 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            short_clip_record,
             blog_list,
             blog_connect,
             blog_disconnect,
