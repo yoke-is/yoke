@@ -68,8 +68,9 @@ describe("a relay that accepts two Clerk instances", () => {
 
   it("still takes a sign-in when counting it fails", async () => {
     const failing = { ...settings, SIGN_INS: { writeDataPoint: () => { throw new Error("dataset down"); } } } as Env;
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await verifyToken(await altToken("user_next5"), failing)).toMatchObject({ user: "user_next5" });
+    expect(warned).toHaveBeenCalledWith("relay: couldn't count a sign-in (Error)");
   });
 
   it("refuses a token that names the second instance but was signed with another key", async () => {
