@@ -356,7 +356,8 @@ fn lead_running(agents: &[AgentState]) -> bool {
 /// at a dialog is not, and while there is one no other is hired: a paused one would otherwise
 /// bring in another on the same limited account each cooldown.
 fn researcher_busy(a: &AgentState) -> bool {
-    a.paused.is_none()
+    a.state != "starting"
+        && a.paused.is_none()
         && a.blocked.is_none()
         && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0)
 }
@@ -2863,7 +2864,14 @@ mod tests {
             assert!(researchers(&mut state, &h, n * COOLDOWN).is_none());
         }
         assert!(!needs_researcher(&h.pools[0].agents));
-        // Nor does one held at a dialog beside a busy one.
+        // Nor beside a busy one.
+        let mut busy = researcher("researcher-2", "codex");
+        busy.state = "busy".into();
+        busy.active = Some("question".into());
+        h.pools[0].agents.push(busy);
+        h.pools[0].reserved.insert("researcher-2".into());
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        // Nor does one held at a permission prompt, the reason kitchen reports.
         h.pools[0].agents[1].state = "busy".into();
         h.pools[0].agents[1].paused = None;
         h.pools[0].agents[1].blocked = Some(serde_json::json!({"reason": "permission prompt"}));
@@ -2872,8 +2880,16 @@ mod tests {
         h.pools[0].agents[1].blocked = None;
         let next = researchers(&mut state, &h, 6 * COOLDOWN).unwrap();
         assert!(next.hire && next.researcher);
-        assert_eq!(next.name, "researcher-2");
+        assert_eq!(next.name, "researcher-3");
         assert!(needs_researcher(&h.pools[0].agents));
+        // One still starting holds off the next, even with a ticket already queued to it.
+        let mut starting = researcher("researcher-3", "codex");
+        starting.state = "starting".into();
+        starting.queued = Some(1);
+        h.pools[0].agents.push(starting);
+        h.pools[0].reserved.insert("researcher-3".into());
+        assert!(researchers(&mut state, &h, 7 * COOLDOWN).is_none());
+        assert!(!needs_researcher(&h.pools[0].agents));
     }
 
     #[test]
