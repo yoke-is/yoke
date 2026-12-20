@@ -50,14 +50,16 @@ const START_AGENT: adapters::Tool = adapters::Tool {
     input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
 };
 
-/// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
-/// connection answers ([`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge).
-pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
+/// The tools an agent in `role` at `autonomy` is offered over its own stdin and stdout: those its
+/// per-agent connection answers ([`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge whose
+/// level lets it start agents), so it isn't shown a tool that is always refused.
+pub fn tools_for(role: Role, autonomy: Option<Autonomy>) -> &'static [adapters::Tool] {
     match role {
-        Role::Agent => &[WHOAMI, REPORT],
-        Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+        Role::Concierge if may_start(autonomy) => &[WHOAMI, REPORT, START_AGENT],
+        _ => &[WHOAMI, REPORT],
     }
 }
+
 /// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
 pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
 /// The most text one report carries into the node's log.
@@ -248,7 +250,7 @@ impl Start {
             effort: self.effort.as_deref(),
             resume: None,
             access: access(self.autonomy),
-            tools: tools_for(self.role),
+            tools: tools_for(self.role, self.autonomy),
         }
     }
 }
@@ -685,10 +687,12 @@ impl Served {
             );
             // one-shot: answers one start, then ends.
             std::thread::spawn(move || {
-                let reply = {
+                // Answered whatever happens: an agent waits on its call until it is.
+                let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _under_way = UnderWay(starting);
                     answer(&agent, &id, &method, &params, tools.as_ref())
-                };
+                }))
+                .unwrap_or_else(|_| Message::error(&id, "The agent couldn't be started."));
                 later(reply);
             });
             return None;

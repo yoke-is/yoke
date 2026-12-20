@@ -212,6 +212,12 @@ impl Talk {
                         reply(Ok(text_result(Err(format!("{tool:?} isn't a tool here."))))),
                     );
                 }
+                // Each call is answered once, by its own id: a second one under an id still in
+                // flight would take the first one's answer.
+                if self.calls.contains_key(&request) {
+                    let busy = reply(Err((-32600, "that request id is already in flight")));
+                    return (Vec::new(), busy);
+                }
                 let args = message["params"]["arguments"]
                     .as_object()
                     .cloned()
@@ -717,6 +723,26 @@ mod tests {
                 "c5",
                 json!({"jsonrpc": "2.0", "id": 3, "result": {
                 "content": [{"type": "text", "text": "\"rm\" isn't a tool here."}], "isError": true}})
+            )]
+        );
+        // A second call under an id still in flight is refused, and the first keeps its answer.
+        talk.read(&ask("c7", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 5})));
+        let again = talk.read(&ask("c7", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 6})));
+        assert!(again.events.is_empty());
+        assert_eq!(
+            parsed(&again.write),
+            [answered(
+                "c7",
+                json!({"jsonrpc": "2.0", "id": 6, "error": {
+                "code": -32600, "message": "that request id is already in flight"}})
+            )]
+        );
+        assert_eq!(
+            parsed(&talk.answer("c7", Ok("first".into()))),
+            [answered(
+                "c7",
+                json!({"jsonrpc": "2.0", "id": 5, "result": {
+                "content": [{"type": "text", "text": "first"}], "isError": false}})
             )]
         );
         // A failed call says why.
