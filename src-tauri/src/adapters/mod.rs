@@ -30,8 +30,21 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
-/// The agent to run. It works in `folder` and gets nothing beyond that: raising what an agent may
-/// do needs the person, so there is no way to ask for it here.
+/// What an agent may do without asking. No one is there to answer a permission prompt, so what
+/// would ask is refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// Read and run what needs no approval: no edits, and no command that would ask.
+    #[default]
+    Ask,
+    /// Edit files in its folder too.
+    Edit,
+    /// Everything: every permission prompt bypassed, and no sandbox.
+    Bypass,
+}
+
+/// The agent to run. It works in `folder` with the access the caller chose; nothing the runtime
+/// reads from the person's own settings chooses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Want<'a> {
     /// The agent's id, which is also its request id.
@@ -43,6 +56,7 @@ pub struct Want<'a> {
     pub effort: Option<&'a str>,
     /// The runtime's id of a saved conversation to go on with ([`Event::Session`]).
     pub resume: Option<&'a str>,
+    pub access: Access,
 }
 
 /// How to start a runtime, with its stdin and stdout piped: a program on the caller's PATH, its

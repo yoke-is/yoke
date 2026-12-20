@@ -35,6 +35,8 @@ export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
   WEB_STAGING_INVITES?: string;
+  /** The git commit this Worker was deployed from, set by `npm run deploy:*` with `--var`. */
+  BUILD_COMMIT?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -181,9 +183,10 @@ const handler = {
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
-    // The app shows room controls only when this names a protocol it speaks.
+    // The app shows room controls only when this names a protocol it speaks. `commit` answers
+    // 'does this deploy have PR #N?' in one request; null when it was deployed without the script.
     if (pathname === "/api/health") {
-      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL, commit: env.BUILD_COMMIT || null }) : json({ error: "method_not_allowed" }, 405);
     }
 
     if (pathname === "/api/rooms") {
@@ -239,6 +242,11 @@ const handler = {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
         const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
+      // Each one asks Clerk, so each address gets a budget of them too.
+      if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
+        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       const url = new URL(request.url);

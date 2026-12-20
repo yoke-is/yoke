@@ -372,7 +372,7 @@ export const SCENES = {
     alt: 'A task’s panel, with a picker for who it’s assigned to',
     query: 'relay=up',
     steps: [
-      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .muted' },
+      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .arci-row-label' },
       { text: 'Type a name to pick someone, or choose Invite people to add someone new.', at: '.drawer .task-assignee .assignee-pick' },
     ],
     run: async ({ page }) => {
@@ -826,15 +826,16 @@ export const SCENES = {
   'task-people': {
     alt: 'A task’s page, with who is Accountable, Responsible, Consulted and Informed',
     steps: [
-      { text: 'Accountable is always a person. Responsible is whoever is doing it.', at: '.drawer .accountable-pick' },
-      { text: 'Add people or agents to Consulted and Informed.', at: '.drawer .arci-consulted' },
+      { text: 'Accountable is always a person. Responsible is whoever is doing it.', at: '.drawer .accountable-label .arci-chip' },
+      { text: 'Add people or agents to Consult and Inform.', at: '.drawer .arci-consulted .arci-row-value' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-43"]').click();
-      await page.locator('.drawer .assignee-pick').waitFor();
+      await page.locator('.drawer .assignee-label .task-people-picker').waitFor();
       await page.locator('.drawer').getByRole('combobox', { name: 'Consulted', exact: true }).waitFor();
-      return { selector: '.drawer dl:has(.arci-list)', pad: 90 };
+      await settled(page, '.drawer .arci-rows');
+      return { selector: '.drawer .arci-rows', pad: 90 };
     },
   },
   'task-page': {
@@ -846,8 +847,8 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.arci-list) .risk-pill').waitFor();
-      return { selector: '.drawer dl:has(.arci-list)', pad: 110 };
+      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },
   'audit-log': {
@@ -1234,6 +1235,8 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      // Only you can do starts closed; its heading opens it.
+      await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
       return { selector: '.window', pad: 0 };
@@ -1349,7 +1352,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
+      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor({ state: 'attached' });
       await page.getByRole('searchbox', { name: 'Search the Inbox' }).fill('signing');
       await page.locator('.inbox-search-note').waitFor();
       return { selector: '.window', pad: 0 };

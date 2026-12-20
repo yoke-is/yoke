@@ -135,3 +135,49 @@ describe("the chat Markdown cases the shared item page draws too", () => {
     expect(chatMarkdownShape(markdown(c.text))).toEqual(c.shape);
   });
 });
+
+describe("pull requests an agent names by number alone", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const pr = (number: number) => ({ url: `https://github.com/yoke-is/yoke/pull/${number}`, repo: "yoke-is/yoke", state: "merged" });
+
+  it("become pills in bold and in list items, with no word saying PR", async () => {
+    call.mockImplementation(async (cmd: unknown, args: unknown) =>
+      cmd === "pull_request" ? pr((args as { number: number }).number) : null);
+    try {
+      const { markdown } = await import("./markdownView");
+      const root = document.createElement("div");
+      root.append(...markdown("Both landed:\n\n- **#1062** Someone who stopped waiting no longer shows as waiting\n- #1247 merged after review", undefined, undefined, "", undefined, "p1", undefined, true));
+      for (let i = 0; i < 5 && root.querySelectorAll(".pr-pill").length < 2; i++) await settle();
+      const pills = [...root.querySelectorAll<HTMLElement>(".pr-pill")];
+      expect(pills.map((p) => [p.querySelector(".pr-label")?.textContent, p.dataset.href])).toEqual([
+        ["#1062", "https://github.com/yoke-is/yoke/pull/1062"],
+        ["#1247", "https://github.com/yoke-is/yoke/pull/1247"],
+      ]);
+      expect(pills[0].closest("strong")).not.toBeNull();
+      expect(pills.every((p) => p.closest("li"))).toBe(true);
+      pills[1].click();
+      expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/1247" });
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
+
+  it("stay text in a person's message, and where GitHub has no such pull request", async () => {
+    call.mockImplementation(async (cmd: unknown, args: unknown) =>
+      cmd === "pull_request" && (args as { number: number }).number === 1062 ? pr(1062) : null);
+    try {
+      const { markdown } = await import("./markdownView");
+      const person = document.createElement("div");
+      person.append(...markdown("- **#1062** is mine", undefined, undefined, "", undefined, "p1"));
+      const agent = document.createElement("div");
+      agent.append(...markdown("Step #4040 of the plan", undefined, undefined, "", undefined, "p1", undefined, true));
+      for (let i = 0; i < 5; i++) await settle();
+      expect(person.querySelector(".pr-pill")).toBeNull();
+      expect(person.textContent).toContain("#1062");
+      expect(agent.querySelector(".pr-pill")).toBeNull();
+      expect(agent.textContent).toBe("Step #4040 of the plan");
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
+});

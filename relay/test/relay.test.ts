@@ -337,7 +337,7 @@ describe("health", () => {
   it("names the service and its room protocol, without sign-in", async () => {
     const res = await SELF.fetch(`${BASE}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: null });
     expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
   });
 });
@@ -670,14 +670,16 @@ describe("invites", () => {
     const plain = await made();
     const viewer = await made({ role: "viewer" });
     const owner = await made({ role: "owner" });
-    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
-    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    const lead = await made({ role: "lead" });
+    expect([plain.role, viewer.role, owner.role, lead.role]).toEqual(["collaborator", "viewer", "owner", "lead"]);
+    const [ada, bob, cy, dee] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy"), seat(r.org, "Dee")];
     expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
     expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
     // A redeemer can't pick their own role.
     expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    expect((await redeem(r.room, lead.secret, await token(dee), { role: "owner" })).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner", [dee]: "lead" });
   });
 
   it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
@@ -747,6 +749,13 @@ describe("invites", () => {
     expect(await (await redeem(r.room, await make("collaborator", false), tok)).json()).toMatchObject({ role: "collaborator", admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
+    // Team lead sits between Collaborator and Owner: up from Collaborator waits, down to it doesn't.
+    const bo = await token(seat(r.org, "Bo"));
+    expect(await (await redeem(r.room, await make("collaborator", true), bo)).json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), bo)).json()).toMatchObject({ role: "lead", admitted: false });
+    const cy = await token(seat(r.org, "Cy"));
+    expect(await (await redeem(r.room, await make("owner", true), cy)).json()).toMatchObject({ role: "owner", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), cy)).json()).toMatchObject({ role: "lead", admitted: true });
   });
 
   it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {
@@ -2242,6 +2251,32 @@ describe("sockets", () => {
     await recheck();
     await host.quiet();
     await ac.quiet();
+  });
+
+  it("asks Clerk again at once when a member says their profile changed, and tells the host before anything they send after", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    await host.quiet();
+    // Their name changes in Clerk while the room's copy is still fresh.
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    const told = await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    expect(told.status).toBe(204);
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
+    // Nothing changed since: nothing more to tell.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    await host.quiet();
+    // A second change straight after, as a photo saved after a name: told too.
+    clerk.orgs.get(r.org)!.get(ada.member)!.photo = "https://img.clerk.com/ada";
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
+    await ac.quiet();
+    // Only someone in the room can ask.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST" })).status).toBe(401);
+    const stranger = await token("user_stranger");
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: stranger })).status).toBe(403);
   });
 
   it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {

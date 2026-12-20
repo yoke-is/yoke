@@ -219,6 +219,7 @@ describe("on a real checkout", () => {
     const linked = run();
     expect(linked.stdout).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
     expect(linked.stdout).toContain("\nFailed: relay tests\n");
+    expect(linked.stdout.slice(linked.stdout.lastIndexOf("\nFailed:"))).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
     expect(linked.status).toBe(1);
   }, 60_000);
 
@@ -232,6 +233,8 @@ describe("on a real checkout", () => {
     expect(bare.stdout).toContain("run `npm ci` here, then this again");
     expect(bare.stdout).not.toContain("ln -s");
     expect(bare.stdout).toContain("\nFailed: UI tests\n");
+    // Repeated under the verdict, since Rust tests' output can push the first telling out of sight.
+    expect(bare.stdout.slice(bare.stdout.lastIndexOf("\nFailed:"))).toContain("run `npm ci` here, then this again");
     expect(bare.status).toBe(1);
 
     const twin = `${dir}-twin`, other = `${dir}-other`;

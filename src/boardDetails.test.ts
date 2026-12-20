@@ -191,6 +191,8 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock.needs-you")!;
+    // It starts open, and its heading closes it.
+    expect([section.classList.contains("collapsed"), section.querySelector("h3 > .needs-toggle")?.getAttribute("aria-expanded")]).toEqual([false, "true"]);
     expect(section.querySelector(".why")?.textContent).toBe("Staging still uses yesterday's build.");
     expect(section.querySelector(".proposal")?.textContent).toBe("Deploy the tested build.");
     expect(section.querySelector(".how")?.textContent).toBe("Approve the staging deploy.");

@@ -15,6 +15,7 @@ import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
+import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
@@ -508,7 +509,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
           end.disabled = true;
           try {
             const outcome = await call<string>("node_agent_stop", { id: p.id, agent });
-            say(outcome === "cancelled" ? `Stopped ${n} and everything it started.` : `${n} had already finished.`);
+            say(stopOutcome(n, outcome));
           } catch (e) {
             say(`${n} didn't stop: ${(e as UiError).message}`);
           }
