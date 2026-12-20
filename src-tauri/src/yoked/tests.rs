@@ -1040,6 +1040,95 @@ fn a_claude_code_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
     assert_eq!(report["text"], "hello over stdio");
 }
 
+/// A stand-in `codex app-server` that, in its turn, calls the node's whoami and report tools as
+/// Codex asks its client's own, and records each answer.
+const TOOL_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+call() {
+  printf '{"id":%s,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","callId":"c%s","namespace":null,"tool":"%s","arguments":%s}}\n' "$1" "$1" "$2" "$3"
+}
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*)
+      printf '%s\n' "$line" > thread.txt
+      echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      call 60 whoami '{}' ;;
+    *'"id":60'*) printf '%s\n' "$line" >> tools.txt; call 61 report '{"text":"hello from codex"}' ;;
+    *'"id":61'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn a_codex_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), TOOL_CODEX).unwrap();
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "t1",
+        "agent.start",
+        json!({"name": "Atlas", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex",
+               "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(file_when_written(&work.join("ended.txt")), "ended\n");
+    let thread: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("thread.txt")).unwrap()).unwrap();
+    let offered = thread["params"]["dynamicTools"].as_array().unwrap();
+    let names: Vec<&str> = offered
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["whoami", "report"]);
+    // Each call is answered on its stdin, as the agent the node started.
+    let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(
+        answers.iter().all(|a| a["result"]["success"] == true),
+        "{answers:?}"
+    );
+    let who = answers[0]["result"]["contentItems"][0]["text"].as_str();
+    let who: Value = serde_json::from_str(who.unwrap()).unwrap();
+    assert_eq!(
+        who,
+        json!({"agent": "t1", "name": "Atlas", "project": "p1"})
+    );
+    // Its report was logged before it was answered, as its own.
+    let events = n.shared.lock().events_after(0).unwrap();
+    let report = events
+        .iter()
+        .map(body)
+        .find(|e| e["kind"] == "agent.report")
+        .expect("a report");
+    assert_eq!(report["agent"], "t1");
+    assert_eq!(report["name"], "Atlas");
+    assert_eq!(report["text"], "hello from codex");
+}
+
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {
     use std::os::unix::fs::PermissionsExt;

@@ -4,12 +4,12 @@
 //
 // Changes from upstream: kept the sign-in check, the requests that open a thread and run a turn,
 // and how a turn's answer is read; one server per agent over stdio instead of Codex's shared
-// daemon, so everything an agent starts is in its own process tree; and every thread runs under a
-// permission profile limited to its folder.
+// daemon, so everything an agent starts is in its own process tree; every thread runs under a
+// permission profile limited to its folder; and the caller's own tools are declared on the thread.
 
 //! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
 
-use super::{status, Access, Adapter, Event, Launch, Outcome, Protocol, Ran, Step, Want};
+use super::{status, Access, Adapter, Event, Launch, Outcome, Protocol, Ran, Step, Tool, Want};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,6 +72,8 @@ impl Adapter for Codex {
             effort: want.effort.map(String::from),
             resume: want.resume.map(String::from),
             access: want.access,
+            tools: want.tools.to_vec(),
+            calls: Default::default(),
             thread: None,
             turn: None,
             said: Default::default(),
@@ -85,6 +87,9 @@ struct Talk {
     effort: Option<String>,
     resume: Option<String>,
     access: Access,
+    tools: Vec<Tool>,
+    /// The JSON-RPC id of each tool call not yet answered, a number or text, by its text.
+    calls: std::collections::HashMap<String, Value>,
     thread: Option<String>,
     turn: Option<String>,
     /// The last thing it said this turn, and whether that was marked as its answer.
@@ -136,9 +141,15 @@ impl Talk {
             Some(id) => {
                 params["threadId"] = json!(id);
                 params["excludeTurns"] = json!(true);
+                // Codex keeps a thread's tools with it, and takes none here.
                 request(THREAD, "thread/resume", params)
             }
-            None => request(THREAD, "thread/start", params),
+            None => {
+                if !self.tools.is_empty() {
+                    params["dynamicTools"] = self.tools.iter().map(declared).collect();
+                }
+                request(THREAD, "thread/start", params)
+            }
         }
     }
 
@@ -176,6 +187,28 @@ impl Talk {
             _ => {}
         }
         step
+    }
+
+    /// Codex asks its client to run one of the tools it declared; the caller answers.
+    fn called(&mut self, id: &Value, params: &Value) -> Step {
+        let tool = params["tool"].as_str().unwrap_or_default();
+        if !self.tools.iter().any(|t| t.name == tool) {
+            let why = Err(format!("{tool:?} isn't a tool here."));
+            return Step {
+                events: Vec::new(),
+                write: vec![tool_response(id, why)],
+            };
+        }
+        let call = id.as_str().map_or_else(|| id.to_string(), String::from);
+        self.calls.insert(call.clone(), id.clone());
+        Step {
+            events: vec![Event::Call {
+                id: call,
+                tool: tool.into(),
+                args: params["arguments"].as_object().cloned().unwrap_or_default(),
+            }],
+            write: Vec::new(),
+        }
     }
 
     /// Codex asks its client what to allow. No person is here to ask, so the answer is no.
@@ -237,6 +270,14 @@ impl Protocol for Talk {
         vec![request(INITIALIZE, "initialize", params)]
     }
 
+    fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
+        // Answered once: a second answer, or one to a call it never made, has nowhere to go.
+        let call = self.calls.remove(id);
+        call.map(|id| tool_response(&id, reply))
+            .into_iter()
+            .collect()
+    }
+
     fn turn(&mut self, text: &str) -> Vec<String> {
         let params = json!({
             "threadId": self.thread,
@@ -254,6 +295,7 @@ impl Protocol for Talk {
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         match (v.get("id"), v["method"].as_str()) {
+            (Some(id), Some("item/tool/call")) => self.called(id, &v["params"]),
             (Some(id), Some(method)) => self.asked(id, method, &v["params"]),
             (Some(id), None) => self.answered(id.as_u64().unwrap_or(0), &v),
             (None, Some(method)) => Step {
@@ -267,6 +309,20 @@ impl Protocol for Talk {
 
 fn request(id: u64, method: &str, params: Value) -> String {
     json!({"id": id, "method": method, "params": params}).to_string()
+}
+
+/// A caller's tool as `thread/start` takes it.
+fn declared(t: &Tool) -> Value {
+    let input: Value = serde_json::from_str(t.input).unwrap_or(json!({"type": "object"}));
+    json!({"type": "function", "name": t.name, "description": t.description, "inputSchema": input})
+}
+
+/// The answer to Codex's `item/tool/call` request `id`.
+fn tool_response(id: &Value, reply: Result<String, String>) -> String {
+    let success = reply.is_ok();
+    let text = reply.unwrap_or_else(|e| e);
+    json!({"id": id, "result": {"contentItems": [{"type": "inputText", "text": text}], "success": success}})
+        .to_string()
 }
 
 fn message(error: &Value) -> String {
