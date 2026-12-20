@@ -76,6 +76,15 @@ describe("agents panel", () => {
   });
   // A closed row on a task shows its task's pill, not its name; its caret still names it.
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
+  it("lists the lead's researchers right under it as researcher 1, researcher 2, before the other agents", async () => {
+    app.state.status.get("p").agents.push(
+      { name: "researcher-2", role: "researcher", state: "busy", active: "t2" },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null },
+    );
+    const tree = [...(await panel()).querySelectorAll<HTMLElement>("ul.agents > .agent")]
+      .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
+  });
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };

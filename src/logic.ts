@@ -112,9 +112,11 @@ export function projectLabel(p: Project, all: readonly Project[]): string {
 }
 
 /** Sous first, then busy agents, then the rest; alphabetical within each. */
+/** The lead first, then its researchers (busy or idle, so each keeps its place under the lead),
+ *  then busy agents, then the rest; by name within each, numbers in a name compared as numbers. */
 export function orderAgents(agents: AgentState[]): AgentState[] {
-  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.state === "busy" ? 1 : 2);
-  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.role === "researcher" ? 1 : a.state === "busy" ? 2 : 3);
+  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 export interface AgentRow {

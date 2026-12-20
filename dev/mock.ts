@@ -139,6 +139,7 @@
 //   remotecooks         the remote project shows AP and four agents
 //   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
+//   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   settled             a Concierge question its later post marks settled
@@ -1869,7 +1870,12 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
+      // `?researchers`: the lead's researchers, one on a person's question and one waiting.
+      const researchers = params.has("researchers") && !added(a.id) ? [
+        { name: "researcher-1", role: "researcher", state: "busy", active: "424d9c61", backend: "claude", owner: DROdio },
+        { name: "researcher-2", role: "researcher", state: "idle", active: null, backend: "codex", owner: DROdio },
+      ] : [];
+      const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : [...status.agents, ...researchers];
       const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
