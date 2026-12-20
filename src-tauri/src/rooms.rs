@@ -1486,7 +1486,7 @@ impl room::Members for JoinRooms {
     fn links(&self) -> Option<&dyn room::Links> {
         room::Members::links(&self.own)
     }
-    fn set_name(&self, name: &str) -> Result<(), String> {
+    fn set_name(&self, name: &str) -> Result<bool, String> {
         room::Members::set_name(&self.own, name)
     }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project

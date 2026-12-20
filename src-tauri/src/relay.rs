@@ -922,16 +922,20 @@ impl Members for Api {
     }
     /// `PATCH /api/projects/<room>/name`, which only the room's creator may make. Read from the
     /// room's connection loop: a short wait, so pings and presence keep going.
-    fn set_name(&self, name: &str) -> Result<(), String> {
+    fn set_name(&self, name: &str) -> Result<bool, String> {
         let url = self.url.replacen("/api/rooms/", "/api/projects/", 1);
-        ureq::AgentBuilder::new()
+        let r = ureq::AgentBuilder::new()
             .timeout(JOIN_REQUESTS_WAIT)
             .build()
             .request("PATCH", &format!("{url}/name"))
             .set("Authorization", &bearer(&self.token)?)
-            .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }))
-            .map(|_| ())
-            .map_err(identity)
+            .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }));
+        match r {
+            Ok(_) => Ok(true),
+            // Asking again can't change these: no such route, not the creator, a name it won't take.
+            Err(ureq::Error::Status(400 | 403 | 404 | 405, _)) => Ok(false),
+            Err(e) => Err(identity(e)),
+        }
     }
     fn set_join_request(
         &self,
@@ -1186,7 +1190,8 @@ pub(crate) fn send_name(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn M
         return;
     };
     match members.set_name(&name) {
-        Ok(()) => lock().name_kept(name),
+        Ok(true) => lock().name_kept(name),
+        Ok(false) => lock().name_refused(name),
         Err(e) => eprintln!("yoke: keeping the project's name on the relay: {e}"),
     }
 }
@@ -1591,17 +1596,47 @@ mod tests {
     }
 
     #[test]
-    fn the_projects_name_goes_to_its_project_route_as_its_creator() {
-        let (base, rx) = reply_each(vec![
-            json_reply("200 OK", r#"{"seq":1}"#),
-            json_reply("403 Forbidden", r#"{"error":"owner_only"}"#),
-        ]);
+    fn the_projects_name_goes_to_its_project_route_and_a_lasting_refusal_is_told_apart() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for three requests
+        std::thread::spawn(move || {
+            for status in ["200 OK", "403 Forbidden", "503 Service Unavailable"] {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let reply = json_reply(status, r#"{"seq":1}"#);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
         let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
         let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
         let api = Api::with_token(&room, token);
-        assert_eq!(api.set_name("Launch plan"), Ok(()));
-        assert_eq!(rx.recv().unwrap(), "PATCH /api/projects/r1/name HTTP/1.1");
-        assert!(api.set_name("Launch plan").is_err());
+        assert_eq!(api.set_name("Launch plan"), Ok(true));
+        let sent = rx.recv().unwrap();
+        assert!(
+            sent.starts_with("PATCH /api/projects/r1/name HTTP/1.1\r\n"),
+            "{sent}"
+        );
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("\r\nauthorization: bearer fake-clerk-token\r\n"),
+            "{sent}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["name"], "Launch plan");
+        assert_eq!(
+            body["id"].as_str().map(str::len),
+            Some(26),
+            "a request id the relay takes"
+        );
+        assert_eq!(
+            api.set_name("Launch plan"),
+            Ok(false),
+            "not the room's creator"
+        );
+        assert!(api.set_name("Launch plan").is_err(), "worth trying again");
     }
 
     #[test]
@@ -1642,6 +1677,21 @@ mod tests {
         assert_eq!(
             *relay.named.borrow(),
             ["Launch plan", "Launch plan v2", "Launch plan v2"]
+        );
+        // A relay that refuses a name for good isn't asked again for it, only for a new one.
+        let refusing = Asking {
+            refuse_names: true,
+            ..Default::default()
+        };
+        *sous.name.borrow_mut() = Some("Launch plan v3".into());
+        send_name(&room, &sous, &refusing);
+        send_name(&room, &sous, &refusing);
+        assert_eq!(*refusing.named.borrow(), ["Launch plan v3"]);
+        *sous.name.borrow_mut() = Some("Launch plan v4".into());
+        send_name(&room, &sous, &refusing);
+        assert_eq!(
+            *refusing.named.borrow(),
+            ["Launch plan v3", "Launch plan v4"]
         );
     }
 

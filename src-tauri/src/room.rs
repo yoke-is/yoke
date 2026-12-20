@@ -903,9 +903,11 @@ pub trait Members {
     fn links(&self) -> Option<&dyn Links> {
         None
     }
-    /// Have the relay keep `name` as the project's name, so the web app can list it by name.
-    fn set_name(&self, _name: &str) -> Result<(), String> {
-        Err("this relay can't keep the project's name".into())
+    /// Have the relay keep `name` as the project's name, so the web app can list it by name: true
+    /// once it does, false when it refused for good (a relay without the route, or not the room's
+    /// creator). An error is worth trying again.
+    fn set_name(&self, _name: &str) -> Result<bool, String> {
+        Ok(false)
     }
 }
 
@@ -1291,6 +1293,9 @@ pub struct HostRoom {
     answers: u64,
     /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
     hiring: Vec<Hiring>,
+    /// A name the relay refused to keep for good, not asked again until the name changes. Never
+    /// kept: the next launch asks once more, in case the relay has been updated.
+    name_refused: Option<String>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1355,6 +1360,7 @@ impl HostRoom {
             requests: Vec::new(),
             answers: 0,
             hiring: Vec::new(),
+            name_refused: None,
         })
     }
 
@@ -4512,7 +4518,14 @@ impl HostRoom {
     /// The project's name, as the relay should keep it, while that isn't the one last sent.
     pub fn name_due(&self, name: &str) -> Option<String> {
         let name = crate::chat::display_name(name);
-        (!name.is_empty() && self.room.name_sent.as_deref() != Some(name.as_str())).then_some(name)
+        let unsent = |n: &Option<String>| n.as_deref() != Some(name.as_str());
+        (!name.is_empty() && unsent(&self.room.name_sent) && unsent(&self.name_refused))
+            .then_some(name)
+    }
+
+    /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.
+    pub fn name_refused(&mut self, name: String) {
+        self.name_refused = Some(name);
     }
 
     /// Record that the relay keeps `name` as the project's name.
@@ -11488,6 +11501,8 @@ pub(crate) mod tests {
         pub refuse_marks: bool,
         /// Each name the host's app had it keep for the project.
         pub named: RefCell<Vec<String>>,
+        /// Set: it refuses for good to keep a name.
+        pub refuse_names: bool,
     }
 
     impl Members for Asking {
@@ -11517,12 +11532,12 @@ pub(crate) mod tests {
             self.marked.borrow_mut().push((member.into(), status));
             Ok(())
         }
-        fn set_name(&self, name: &str) -> Result<(), String> {
+        fn set_name(&self, name: &str) -> Result<bool, String> {
             if self.refuse_marks {
                 return Err("relay error".into());
             }
             self.named.borrow_mut().push(name.into());
-            Ok(())
+            Ok(!self.refuse_names)
         }
     }
 
