@@ -187,7 +187,7 @@ afterAll(async () => {
   expect(frame).not.toHaveBeenCalled();
 });
 
-it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
+it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
   press(".app-bar", "Add agents");
