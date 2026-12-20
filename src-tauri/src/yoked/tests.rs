@@ -2460,7 +2460,7 @@ fn a_project_unfollowed_in_its_wait_is_attached_at_once_when_followed_again() {
 fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at_once() {
     let home = tempfile::tempdir().unwrap();
     let a = "a".repeat(32);
-    let (_n, mut c, mut ws, quit, up) = following(
+    let (n, _c, mut ws, quit, up) = following(
         home.path(),
         &[&a],
         (Duration::from_secs(4), Duration::from_secs(60)),
@@ -2478,12 +2478,16 @@ fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at
         Instant::now() + Duration::from_millis(300),
         "`a` waits",
     );
-    // Both changes can reach the connection as one: it never sees `a` unfollowed.
+    // Both changes reach the connection as one, as two `node.follow` calls can between two of
+    // its looks: made under one lock, it never sees `a` unfollowed.
     let asked = Instant::now();
-    let r = c.ask("f2", "node.follow", json!({"projects": []}));
-    assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let r = c.ask("f3", "node.follow", json!({ "projects": [a] }));
-    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    {
+        let dir = home.path().join("yoked");
+        let mut s = n.shared.lock();
+        s.follow.set(&dir, &[]).unwrap();
+        s.follow.set(&dir, std::slice::from_ref(&a)).unwrap();
+        s.refollow = true;
+    }
     assert_eq!(
         answered(&mut ws),
         json!({"type": "attach", "project": a, "since": 0})
