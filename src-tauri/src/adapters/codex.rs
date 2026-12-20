@@ -9,7 +9,7 @@
 
 //! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
 
-use super::{status, Adapter, Event, Launch, Outcome, Protocol, Ran, Step, Want};
+use super::{status, Access, Adapter, Event, Launch, Outcome, Protocol, Ran, Step, Want};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,6 +71,7 @@ impl Adapter for Codex {
             model: want.model.map(String::from),
             effort: want.effort.map(String::from),
             resume: want.resume.map(String::from),
+            access: want.access,
             thread: None,
             turn: None,
             said: Default::default(),
@@ -83,6 +84,7 @@ struct Talk {
     model: Option<String>,
     effort: Option<String>,
     resume: Option<String>,
+    access: Access,
     thread: Option<String>,
     turn: Option<String>,
     /// The last thing it said this turn, and whether that was marked as its answer.
@@ -90,33 +92,43 @@ struct Talk {
 }
 
 impl Talk {
-    /// Open the thread, limited to its folder. `config` is the person's own: the sandbox covers
-    /// commands only, so each tool server in it is turned off, with apps and plugins, which add
-    /// more, and hooks, which an agent could write into its folder for a later one to run.
+    /// Open the thread, limited to its folder: read-only at [`Access::Ask`], writable at
+    /// [`Access::Edit`]; at [`Access::Bypass`], with no sandbox at all. `config` is the person's
+    /// own: the sandbox covers commands only, so each tool server in it is turned off, with apps
+    /// and plugins, which add more, and hooks, which an agent could write into its folder for a
+    /// later one to run.
     fn open_thread(&self, config: &Value) -> String {
         let servers = config["mcp_servers"].as_object().into_iter().flatten();
         let off: Map<String, Value> = servers
             .map(|(name, _)| (name.clone(), json!({"enabled": false})))
             .collect();
-        let mut params = json!({
-            "cwd": self.folder,
-            "approvalPolicy": "never",
-            "permissions": PROFILE,
-            "config": {
-                "default_permissions": PROFILE,
-                format!("permissions.{PROFILE}.filesystem"): {
-                    ":minimal": "read",
-                    ":slash_tmp": "deny",
-                    ":tmpdir": "deny",
-                    ":project_roots": {".": "write"},
-                },
-                format!("permissions.{PROFILE}.network"): {"enabled": false},
-                "mcp_servers": off,
-                "features.apps": false,
-                "features.plugins": false,
-                "features.hooks": false,
-            },
+        let mut config = json!({
+            "mcp_servers": off,
+            "features.apps": false,
+            "features.plugins": false,
+            "features.hooks": false,
         });
+        let mut params = json!({"cwd": self.folder, "approvalPolicy": "never"});
+        if self.access == Access::Bypass {
+            // Codex takes a sandbox or a profile: this one runs commands as the person does.
+            params["sandbox"] = json!("danger-full-access");
+        } else {
+            let roots = if self.access == Access::Ask {
+                "read"
+            } else {
+                "write"
+            };
+            params["permissions"] = json!(PROFILE);
+            config["default_permissions"] = json!(PROFILE);
+            config[format!("permissions.{PROFILE}.filesystem")] = json!({
+                ":minimal": "read",
+                ":slash_tmp": "deny",
+                ":tmpdir": "deny",
+                ":project_roots": {".": roots},
+            });
+            config[format!("permissions.{PROFILE}.network")] = json!({"enabled": false});
+        }
+        params["config"] = config;
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }

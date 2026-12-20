@@ -31,7 +31,7 @@ npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -183,6 +183,7 @@ reads no body; the error itself goes only to the Worker's log.
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/profile-changed` | a member, signed in | 204 once Clerk has been asked for the caller's name and photo again, whatever the cache holds; the host gets a `member` frame if either changed, before anything the caller sends after this answers. 401 without a sign-in, 403 `not_member` for someone not in the room, 503 `identity_unavailable` when Clerk can't answer. Rate-limited per address |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
@@ -621,8 +622,9 @@ Agent output and file transfers go on a connection of their own, served by a Dur
 (`NodeData`), so a large transfer can't hold up a message or a Stop on the control connection. It signs in the same
 way, signing `yoke-node-data/1\n<server>\n<user>\n<node>\n<nonce>`, `<server>` as there; then `{"type":"hello","node","part_bytes"}`. Send a
 transfer in parts of at most `part_bytes` (1 MiB); each is answered `{"type":"ack","bytes"}`, and a larger one
-closes the socket with 1009. Nothing on the server reads the parts yet. Revoking the node closes it with 4003;
-a new one closes the one before with 4009.
+closes the socket with 1009, as does a frame over 1 KB, or a binary one, before it signs in. Nothing on the server
+reads the parts yet. Revoking the node closes it with 4003, and so does the check of the node's key it makes every
+minute; a new one closes the one before with 4009.
 
 ## Agent mail (not deployed)
 
@@ -671,8 +673,8 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/projects`
-and the project server routes under `/api/projects/<room>/`.
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
+`GET /api/projects` and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
@@ -921,7 +923,7 @@ or body is ignored. Reads and edits are each rate-limited per person. 422
 `identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
 What Clerk said is never passed on. Browser pages get no CORS access to these.
 
-Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`.
+Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects` to the relay beside `/api/account`.
 
 ### Account deletion
 
@@ -937,6 +939,15 @@ requires a valid Clerk OAuth bearer token; the verified subject is the account,
 and any id in the URL or body is ignored. Requests are rate-limited per person.
 Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
 without either the route answers 503 `account_deletion_unavailable` and calls no one.
+
+Deleting an account erases the [project log](#project-server) of every project the person created, for
+everyone in it, so the app warns first. `GET /api/account/projects` answers `{projects: [{project, name,
+people}]}`: each project that would go and how many other people are let in. The deletion's body names
+the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
+`projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
+warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502

@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { browserAccess } from "../src/browser";
 const room = "0123456789abcdef0123456789abcdef";
 const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
-const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], ["/api/account", "DELETE"], ["/api/projects", "GET"]];
+const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], ["/api/account", "DELETE"], ["/api/projects", "GET"], ["/api/account/projects", "GET"]];
 for (const origin of origins) it(`limits browser preflight to its routes for ${origin}`, async () => {
   for (const [path, method] of routes) {
     const r = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: {
@@ -18,7 +18,7 @@ for (const origin of origins) it(`limits browser preflight to its routes for ${o
   }
 });
 /** Each route's answer to a request with no sign-in, in this fixture with no rooms. */
-const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, "/api/projects": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404 };
+const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, "/api/projects": 401, "/api/account/projects": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404 };
 it("adds CORS to actual responses, including authentication failures", async () => {
   for (const [path, method] of routes) {
     const plain = await SELF.fetch(`https://relay.test${path}`, { method });

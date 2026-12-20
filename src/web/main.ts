@@ -110,6 +110,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         const count = Number(args.count);
         document.title = count > 0 ? `(${count}) Yoke` : "Yoke";

@@ -277,6 +277,19 @@ pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
         .map_err(why)
 }
 
+/// Tell a room the signed-in person just changed their name or photo, so it asks Clerk at once
+/// and its host hears of it before anything they send after this answers.
+pub fn profile_changed(base: &str, token: &Token, room: &str) -> Result<(), String> {
+    agent()
+        .post(&format!("{base}/api/rooms/{room}/profile-changed"))
+        // The save it follows has already worked: a slow room keeps it waiting no longer.
+        .timeout(Duration::from_secs(5))
+        .set("Authorization", &bearer(token)?)
+        .call()
+        .map(drop)
+        .map_err(why)
+}
+
 /// The close code of every socket in a room its host deleted: final, never reconnected.
 pub const CLOSE_DELETED: u16 = 4005;
 
