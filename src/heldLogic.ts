@@ -1,4 +1,5 @@
 /** How a held request to the host's agents reads in Share and the Inbox. */
+import { ago } from "./agoLogic";
 import type { Held } from "./room";
 
 /** Where a held request goes once approved, as its row names it. */
@@ -10,6 +11,11 @@ export function heldTo(x: Held): string {
 /** What Approve on a held request does, in its tooltip. */
 export function approveTip(x: Held): string {
   return x.hire ? `Start ${x.hire.name} on your Mac and your agent login now` : `Send it to ${heldTo(x)} now`;
+}
+
+/** How long ago it was held, or null for one an older Yoke held without a time. */
+export function heldSince(x: Held, now = Date.now()): string | null {
+  return x.held_at === undefined ? null : `held ${ago(now - x.held_at)}`;
 }
 
 /** What Deny on a held request does, in its tooltip, for `who` sent it. */
