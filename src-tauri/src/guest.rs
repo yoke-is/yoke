@@ -1076,7 +1076,7 @@ impl GuestRoom {
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
             // Kept for the host's Approve: the answer comes when they give it.
-            Ack::Held => {
+            Ack::Held { .. } => {
                 a.held = true;
                 return;
             }
@@ -1092,9 +1092,9 @@ impl GuestRoom {
 
     /// Forget a message the host refused or that failed.
     pub fn dismiss(&mut self, id: &str) {
-        self.j
-            .outbox
-            .retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
+        self.j.outbox.retain(|p| {
+            p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held { .. }))
+        });
         // A held new agent the host has answered, once its outcome has been seen.
         self.asks
             .retain(|a| a.id != id || !a.held || a.answer.is_none());
@@ -6423,7 +6423,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // A frame the connection read just before it stopped writes nothing back.
         let mut seq = 0;
         g.on_frame(
-            relayed(vec![h.ack("x", &Ack::Held)], HOST, &mut seq)[0].clone(),
+            relayed(vec![h.ack("x", &Ack::Held { error: None })], HOST, &mut seq)[0].clone(),
             Instant::now(),
         );
         assert!(!d.path().join("guest").join(FILE).exists());
@@ -8345,7 +8345,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 g.on_frame(back, Instant::now());
             }
         }
-        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held));
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held { error: None }));
         assert_eq!(h.room.held.len(), 1);
         let ask = OwnerAsk::Cancel {
             message: waiting.clone(),

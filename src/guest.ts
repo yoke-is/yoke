@@ -756,7 +756,7 @@ function ackLine(p: Pending, v: GuestView): string {
     case "waiting":
       return "Waiting for the host to let you in";
     case "held":
-      return "Waiting for the host's approval";
+      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the host's approval";
     case "refused":
       return `Not sent: ${p.ack.error ?? "the host refused it"}`;
     case "failed":

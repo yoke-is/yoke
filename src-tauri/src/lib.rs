@@ -96,6 +96,7 @@ mod remote_recovery_tests;
 pub mod replacements;
 pub mod reply_review;
 pub mod report;
+pub mod request_cap;
 pub mod risk;
 pub mod room;
 pub mod rooms;
@@ -362,6 +363,9 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "rename_bot_alias",
     "rename_project",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_act",
     "room_create",
     "room_delete",
@@ -7696,6 +7700,43 @@ async fn agent_autonomy_undo(
     .await
 }
 
+/// The limit on requests from other people each agent on the host's own subscription takes a
+/// day, for Settings → Autonomy.
+#[tauri::command]
+async fn request_cap(b: State<'_, Bridge>) -> R<request_cap::View> {
+    blocking(&b, move |b| {
+        Ok(request_cap::view(b.store().dir()).map_err(bridge::BridgeError::from)?)
+    })
+    .await
+}
+
+/// Save that limit (`None`: Off), if it has had `expect` changes.
+#[tauri::command]
+async fn request_cap_set(
+    b: State<'_, Bridge>,
+    per_day: Option<u32>,
+    expect: usize,
+) -> R<request_cap::View> {
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        let limit = request_cap::Limit { per_day };
+        request_cap::set(b.store().dir(), limit, &by, expect)
+            .map_err(|e| bridge::BridgeError::Refused(e).into())
+    })
+    .await
+}
+
+/// Put that limit back as it was before its last change, if it has had `expect` changes.
+#[tauri::command]
+async fn request_cap_undo(b: State<'_, Bridge>, expect: usize) -> R<request_cap::View> {
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        request_cap::undo(b.store().dir(), &by, expect)
+            .map_err(|e| bridge::BridgeError::Refused(e).into())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_instructions_set(
     b: State<'_, Bridge>,
@@ -8817,6 +8858,9 @@ pub fn run() {
             agent_autonomy,
             agent_autonomy_set,
             agent_autonomy_undo,
+            request_cap,
+            request_cap_set,
+            request_cap_undo,
             agent_instructions_reset,
             set_default_instructions,
             instruction_scan_status,
