@@ -52,8 +52,8 @@ const relay = (speech: Answer, after = 990) => (method: string, url: string, n: 
 
 test("a read whose clips match their words and take credits passes", async () => {
   const run = await smoke(relay([200, stream(), "application/x-ndjson"]));
-  expect(run.stderr).toBe("");
   expect(run.code).toBe(0);
+  expect(run.stdout).toContain("Speech smoke passed.");
   expect(run.stdout).toContain(`ok   clip 1 is a ${silence.duration_ms} ms MP3 and its last word ends at ${silence.duration_ms} ms`);
   expect(run.stdout).toContain("ok   the read took credits (10 units)");
   expect(run.seen).toEqual(["GET /api/credits", "POST /api/speech", "GET /api/credits"]);
@@ -63,6 +63,20 @@ test("a last word that ends after its clip's audio fails the run", async () => {
   const run = await smoke(relay([200, stream(50), "application/x-ndjson"]));
   expect(run.code).not.toBe(0);
   expect(run.stderr).toContain(`FAIL: clip 1 is a ${silence.duration_ms} ms MP3 and its last word ends at ${silence.duration_ms + 50} ms`);
+}, 20_000);
+
+test("a stream that stops before done says how it ended", async () => {
+  const cut = stream().split("\n").slice(0, 2).join("\n") + "\n" + JSON.stringify({ type: "error", error: "speech_unavailable" }) + "\n";
+  const run = await smoke(relay([200, cut, "application/x-ndjson"]));
+  expect(run.code).not.toBe(0);
+  expect(run.stderr).toContain('FAIL: the stream ends with done (it ended with {"type":"error","error":"speech_unavailable"})');
+}, 20_000);
+
+test("an audio clip without its words fails the run", async () => {
+  const unpaired = stream().split("\n").filter((l) => !l.includes('"words"')).join("\n");
+  const run = await smoke(relay([200, unpaired, "application/x-ndjson"]));
+  expect(run.code).not.toBe(0);
+  expect(run.stderr).toContain("FAIL: audio and words come in pairs (0.5 clip(s))");
 }, 20_000);
 
 test("a refused read names the relay's answer", async () => {
