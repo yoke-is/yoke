@@ -1053,9 +1053,11 @@ mod tests {
 
     #[test]
     fn a_long_name_gets_a_folder_name_the_disk_takes() {
-        // 4-byte letters (CJK Extension B): 50 fit in 200 bytes.
+        // 3-byte letters: 66 fit in 200 bytes, so the cut falls inside the 67th and drops it.
+        // 4-byte letters (CJK Extension B): 50 fit.
         for (name, kept) in [
             ("é".repeat(300), "é".repeat(100)),
+            ("字".repeat(100), "字".repeat(66)),
             ("𠀀".repeat(80), "𠀀".repeat(50)),
         ] {
             let home = tempfile::tempdir().unwrap();
