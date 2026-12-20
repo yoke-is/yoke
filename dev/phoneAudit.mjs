@@ -72,9 +72,8 @@ const measure = () => {
     const r = el.getBoundingClientRect();
     return `${name(el)} ${Math.round(r.width)}x${Math.round(r.height)}`;
   });
-  // Whether a tap at x, y can be judged: in the window, and not where a box around the control cuts it off.
+  // Whether a tap at x, y can be judged: not where a box around the control cuts it off.
   const inView = (el, x, y) => {
-    if (x < 0 || y < 0 || x >= vw || y >= window.innerHeight) return false;
     for (let c = el; c.parentElement && getComputedStyle(c).position !== 'fixed'; c = c.parentElement) {
       const r = c.parentElement.getBoundingClientRect(), s = getComputedStyle(c.parentElement);
       if (c.parentElement !== document.body && s.overflow !== 'visible' && (x < r.left || x >= r.right || y < r.top || y >= r.bottom)) return false;
@@ -83,11 +82,11 @@ const measure = () => {
   };
   const taker = (el, x, y) => {
     const hit = inView(el, x, y) ? document.elementFromPoint(x, y) : null;
-    if (!hit || hit.contains(el) || el.contains(hit) || [...(el.labels ?? [])].some((l) => l.contains(hit))) return null;
+    if (!hit || el.contains(hit) || [...(el.labels ?? [])].some((l) => l.contains(hit))) return null;
     for (let p = hit; p && !p.contains(el); p = p.parentElement) if (p.matches('dialog, [role=dialog], [aria-modal=true]') || /fixed|sticky/.test(getComputedStyle(p).position)) return null;
     return hit;
   };
-  const coveredTaps = controls.filter((el) => !inlineLink(el) && !el.matches(':disabled, [aria-disabled=true], [inert] *') && el.checkVisibility({ opacityProperty: true }) && getComputedStyle(el).pointerEvents !== 'none').flatMap((el) => {
+  const coveredTaps = controls.filter((el) => !inlineLink(el) && !el.matches(':disabled, [aria-disabled=true], [inert], [inert] *') && el.checkVisibility({ opacityProperty: true }) && getComputedStyle(el).pointerEvents !== 'none').flatMap((el) => {
     const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
     if (Math.round(r.width) < 44 || Math.round(r.height) < 44) return [];
     const taken = Object.entries({ centre: [0, 0], top: [0, -21], right: [21, 0], bottom: [0, 21], left: [-21, 0] })
