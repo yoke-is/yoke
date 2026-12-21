@@ -84,7 +84,9 @@ sleep 0.1; echo error > "$d/fingerprint/output-lib-app"; echo dep > "$d/fingerpr
 out=$(prune)
 expect "the objects stay while the newest build didn't finish" "2|yes" "$(objects)|$(echo "$out" | grep -q 'is still over its 0.01 GiB limit' && echo yes)"
 
-touch "$d/fingerprint/lib-app"
+: > "$d/fingerprint/lib-app" # cargo empties it before it compiles anything, and stops there if what the unit needs fails
+expect "and while cargo has only emptied its fingerprint" 2 "$(prune >/dev/null; objects)"
+echo done > "$d/fingerprint/lib-app"
 expect "a full pass that could remove nothing holds off the next, though it left that output out" "|2" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune)|$(objects)"
 expect "and then they go, the build having finished" "0" "$(prune >/dev/null; objects)"
 
@@ -311,6 +313,11 @@ echo '#[test] fn waits() { nope }' > tests/slow.rs; cargo test --no-run >/dev/nu
 YOKE_CARGO="$only_prune" YOKE_CARGO_MAX_GIB=0.00001 bash "$script" build >/dev/null 2>&1
 missing=$(nm -ap "$binary" | awk '$5 == "OSO" {print $6}' | sed 's/(.*//' | grep 'rcgu.o$' | while IFS= read -r o; do [ -e "$o" ] || echo "$o"; done)
 expect "after a failed build, the last good binary's objects are all there" "" "$missing"
+# Then the library fails too. Cargo had emptied the test's fingerprint by then, though it never compiled the test.
+echo 'pub fn one() -> u8 { nope }' > src/lib.rs; cargo test --no-run >/dev/null 2>&1
+YOKE_CARGO="$only_prune" YOKE_CARGO_MAX_GIB=0.00001 bash "$script" build >/dev/null 2>&1
+missing=$(nm -ap "$binary" | awk '$5 == "OSO" {print $6}' | sed 's/(.*//' | grep 'rcgu.o$' | while IFS= read -r o; do [ -e "$o" ] || echo "$o"; done)
+expect "and after a second one, in what it depends on" "" "$missing"
 
 # The folder cleared is the one the build used, not the one it was started in.
 unset CARGO_TARGET_DIR; for c in here there; do

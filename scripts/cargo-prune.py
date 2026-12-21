@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep a shared Rust build folder under a size limit by removing the object files no build needs.
+r"""Keep a shared Rust build folder under a size limit by removing the object files no build needs.
 
 scripts/cargo-slot.sh runs `cargo-prune.py CARGO BUILD_ARGS...` after a build, while it still holds
 its slot. Cargo never deletes old output, and with many checkouts sharing one folder that output is
@@ -9,6 +9,17 @@ nearly all of it.
 
 prints each file a pass would remove now, then how much that is, and changes nothing. It takes no
 slot or lock, so a build that is running can change the answer.
+
+To clear a folder by hand, look first and then run a pass, in src-tauri/ with the CARGO_TARGET_DIR
+the builds use:
+
+  YOKE_CARGO_MAX_GIB=1 python3 ../scripts/cargo-prune.py --dry-run
+  YOKE_CARGO_WARM_DIR="" YOKE_CARGO_MAX_GIB=1 YOKE_CARGO_PRUNE_EVERY=0 \
+    YOKE_CARGO_PRUNE_WAIT_EVERY=0 ../scripts/cargo-slot.sh check -h
+
+`check -h` builds nothing, and cargo-slot.sh takes the slots the builds use. Without these settings
+a pass can end without a word: the folder is under its limit, or another build tried a little while
+ago. Run it again for as long as it says it stopped when its time was up.
 
 It removes, under <build folder>/debug/build/<package>/<hash>/out for the workspace's own packages,
 the object files (*.rcgu.o) of builds since replaced. rustc gives every build's objects new names
@@ -133,11 +144,11 @@ class Output:
     def superseded(self):
         """The objects that were there before the latest build of this output began, once that build
         finished; None when there are such objects but it isn't known to have. Cargo writes the
-        unit's fingerprint (fingerprint/<kind>-<name> and its .json) after a build that succeeded;
-        one that fails or still runs leaves it older than invoked.timestamp
-        (a failed one rewrites it just before), and then the objects of the binary before it, which
-        that binary names for its debug info, all stay. dep-* and output-* don't count: cargo writes
-        output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as
+        unit's fingerprint (fingerprint/<kind>-<name> and its .json) after a build that succeeded.
+        Until then the objects of the binary before it, which that binary names for its debug info,
+        all stay. An empty file doesn't count: cargo empties the fingerprint before it compiles
+        anything, and never gets to this unit if one it needs fails. Nor do dep-* and output-*:
+        cargo writes output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as
         does removing another of its names, so one can look newer than it is and stay a build longer,
         and none can look older."""
         fingerprint = self.path / "fingerprint"
@@ -146,7 +157,7 @@ class Output:
             with os.scandir(fingerprint) as entries:
                 finished = max((e.stat(follow_symlinks=False).st_mtime_ns for e in entries
                                 if e.name != "invoked.timestamp" and not e.name.startswith(("dep-", "output-"))
-                                and e.is_file(follow_symlinks=False)), default=0)
+                                and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_size), default=0)
         except FileNotFoundError:
             return None if self.objects else []
         replaced = [(name, inode) for name, inode, changed in self.objects if changed < began]
