@@ -14,8 +14,10 @@ import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
-import { dmLists, dmName, openDm, refreshDms } from "../dm";
+import { closeDm, dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
+import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import type { SupportInboxItem } from "../supportDmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
@@ -228,7 +230,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
@@ -392,6 +394,37 @@ function openConversation(i: DmInboxItem) {
   setMode({ kind: "view" });
   select(i.project);
   openDm(i.project, i.with);
+}
+
+/** Messages from the Yoke team, or to it for a member of the group, this person hasn't read. They
+ *  belong to no project, so a filter for one project leaves them out. */
+const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.project === null ? unreadSupportMessages() : []);
+
+function openSupport(i: SupportInboxItem) {
+  setMode({ kind: "view" });
+  closeDm();
+  openSupportConversation(i.conversation);
+  render();
+}
+
+function supportSection(items: SupportInboxItem[], now: number): HTMLElement | null {
+  if (!items.length) return null;
+  const title = "Yoke team messages";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("ul", { class: "inbox-items" }, ...items.map((i) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, i.who),
+        h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
+        h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
+      ], () => openSupport(i), "inbox-item support-inbox-item");
+      row.setAttribute("title", `Open your conversation with ${i.who}`);
+      return h("li", {}, row);
+    })),
+  );
 }
 
 function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement | null {
@@ -644,8 +677,9 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
+  const support = supportMessages(f);
   const held = requests();
-  const unread = inboxUnread(inbox) + news.length + dms.length;
+  const unread = inboxUnread(inbox) + news.length + dms.length + support.length;
   // It reads every item, so under a filter it says it reaches the hidden ones too.
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
     markSeen(savedThreads());
@@ -653,6 +687,7 @@ export function inboxView(): HTMLElement {
     // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
     seenTaskNews(newsHere());
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
+    for (const m of support) markSupportRead(m.conversation);
     render();
   }, "link");
   markRead.disabled = !unread;
@@ -679,6 +714,7 @@ export function inboxView(): HTMLElement {
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     requestsSection(held, f),
     dmSection(dms, now, f),
+    supportSection(support, now),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);
@@ -687,7 +723,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() + orphans.length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

@@ -1,5 +1,5 @@
-// Headless check: Help's greeting lists what to try. With no piece behind an offer it shows only the chat
-// box line; once the DM, ticket and logs pieces are ready, each bullet gets its button, and pressing
+// Headless check: Help's greeting lists what to try. An offer with no piece behind it shows no button
+// (Send DM is ready from the start); once the DM, ticket and logs pieces are ready, each bullet gets its button, and pressing
 // one opens that piece in the project on screen with the box's first words, sending nothing to the chat.
 //   python3 scripts/check-ui.py -- node dev/helpOffers.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
@@ -22,9 +22,9 @@ try {
   });
   const offers = page.locator('.help-offers').last();
   await offers.waitFor();
-  assert.equal(await offers.innerText(), 'Try:\n\nAsking me anything in the chat box below');
-  assert.equal(await offers.locator('button').count(), 0, 'no button while no piece is ready');
-  await offers.locator('xpath=ancestor::*[contains(@class,"msg")][1]').screenshot({ path: `${out}/help-offers-1-none-ready${tag}.png` });
+  // Messages to the Yoke team are ready from the start (src/supportDm.ts); the ticket and logs aren't yet.
+  assert.deepEqual(await offers.locator('button').allInnerTexts(), ['Send DM'], 'only the ready piece has a button');
+  await offers.locator('xpath=ancestor::*[contains(@class,"msg")][1]').screenshot({ path: `${out}/help-offers-1-dm-ready${tag}.png` });
 
   const sent = await page.evaluate(async () => {
     const help = await import('/src/help.ts');

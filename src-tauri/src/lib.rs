@@ -136,6 +136,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 mod streams;
+pub mod support_dm;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -495,6 +496,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // Messages with Yoke's customer success group: the person's own account, in no project.
+    "support_dm_block",
+    "support_dm_list",
+    "support_dm_send",
+    "support_dm_team",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -1177,6 +1183,56 @@ async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user)?;
         yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// The signed-in person's messages with Yoke's customer success group after message `after`.
+#[tauri::command]
+async fn support_dm_list(after: u64) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::access_token()?;
+        support_dm::list(support_dm::SITE, &token, after).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// Who is in Yoke's customer success group, by handle and name.
+#[tauri::command]
+async fn support_dm_team() -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::access_token()?;
+        support_dm::team(support_dm::SITE, &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// Write to a member of the group (`to`, a handle), or answer in conversation `conversation`.
+#[tauri::command]
+async fn support_dm_send(
+    to: Option<String>,
+    conversation: Option<u64>,
+    message: String,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::access_token()?;
+        match (conversation, to) {
+            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
+            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
+            (None, None) => Err("Pick who to write to.".into()),
+        }
+        .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// As the member in `conversation`, stop or allow again the other person's messages.
+#[tauri::command]
+async fn support_dm_block(conversation: u64, on: bool) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::access_token()?;
+        support_dm::block(support_dm::SITE, &token, conversation, on)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -8960,6 +9016,10 @@ pub fn run() {
             dm_conversation,
             dm_read,
             dm_send,
+            support_dm_block,
+            support_dm_list,
+            support_dm_send,
+            support_dm_team,
             dm_resend,
             dm_forget,
             dm_unforget,

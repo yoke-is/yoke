@@ -6,6 +6,7 @@ import { sameList, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
+import { closeSupport } from "./supportDm";
 
 const POLL_MS = 5000;
 
@@ -37,6 +38,8 @@ export function dmDeleted(project: string, other: string): boolean {
 }
 
 export function openDm(project: string, other: string): void {
+  // One conversation beside the view at a time: a Yoke team one would otherwise stay in front.
+  closeSupport();
   open = { project, with: other };
   void readThread();
   render();

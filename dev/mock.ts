@@ -187,6 +187,7 @@
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
+//   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
@@ -272,6 +273,19 @@ const mockLinks = new Map<string, { id: string; role: string; url: string; creat
 // (as a Viewer with `&waiting=viewer`, or let in before and asking again with `&waiting=again`).
 // The app reads the room only while the relay is up, so add `&relay=up` to see them.
 // `?photos`: every other person has a photo.
+/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+const mockSupport: {
+  ids: number;
+  members: { handle: string; name: string }[];
+  conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
+} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
+if (params.has("supportdm")) {
+  mockSupport.ids = 2;
+  mockSupport.conversations.push({ id: 1, as: "user", with: mockSupport.members[0], messages: [
+    { id: 1, from: "me", body: "Hey @DROdio, I wanted to share this with you: the Board feels great.", created_at: new Date(Date.now() - 3600e3).toISOString() },
+    { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
+  ] });
+}
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -2557,6 +2571,32 @@ mockIPC(async (cmd, args) => {
       return r ? { ...r, requests: r.requests?.filter((q) => q.status !== "dismissed") } : null;
     }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
+    case "support_dm_team":
+      return { ok: true, members: mockSupport.members };
+    case "support_dm_list": {
+      const after = Number(a?.after ?? 0);
+      const conversations = mockSupport.conversations
+        .map((c) => ({ ...c, messages: c.messages.filter((m) => m.id > after) }))
+        .filter((c) => c.messages.length);
+      const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
+      return { ok: true, member: null, conversations, last, next: null };
+    }
+    case "support_dm_send": {
+      const message = String(a?.message ?? "").trim();
+      if (!message) throw { kind: "invalid", message: "Write a message first." };
+      let c = a?.conversation != null ? mockSupport.conversations.find((x) => x.id === Number(a.conversation)) : mockSupport.conversations.find((x) => x.with.handle === a?.to);
+      if (!c) {
+        const to = mockSupport.members.find((m) => m.handle === a?.to);
+        if (!to) throw { kind: "invalid", message: "That person can't be reached here any more." };
+        c = { id: mockSupport.conversations.length + 1, as: "user", with: to, messages: [] };
+        mockSupport.conversations.push(c);
+      }
+      const id = ++mockSupport.ids;
+      c.messages.push({ id, from: "me", body: message, created_at: new Date().toISOString() });
+      return { ok: true, conversation: c.id, message: id };
+    }
+    case "support_dm_block":
+      return { ok: true, blocked: Boolean(a?.on) };
     case "dm_conversations":
     case "dm_conversation":
     case "dm_read":
