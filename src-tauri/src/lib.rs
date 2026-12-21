@@ -259,9 +259,6 @@ const HOST_ONLY: &[&str] = &[
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
-    "sketch_history",
-    "sketch_history_keep",
-    "sketch_history_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -477,6 +474,10 @@ const GUEST_SAFE: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "sketch_draft",
+    // Kept and attached sketches: this Mac's own copies, in its app folder, as a draft is.
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_scene",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",
@@ -10363,6 +10364,26 @@ mod tests {
         assert!(!super::own_image(&g, "mine", &image("other")));
         assert!(!super::own_image(&g, "", &image("mine")));
         assert!(!super::own_image(&g, "mine", "mine.0.0.100"));
+    }
+
+    #[test]
+    fn an_invited_person_keeps_and_lists_their_own_sketches_as_they_draft_them() {
+        use serde_json::json;
+        let d = tempfile::tempdir().unwrap();
+        let (hosts_too, _) = crate::guest::tests::host_that_joined(d.path());
+        let only_joined = crate::guest::Guest::new(d.path().join("fresh"));
+        let room = crate::guest::tests::ROOM;
+        for g in [&hosts_too, &only_joined] {
+            for cmd in [
+                "sketch_draft",
+                "sketch_history",
+                "sketch_history_keep",
+                "sketch_history_scene",
+            ] {
+                let args = tauri::ipc::InvokeBody::Json(json!({ "id": room, "entry": "e" }));
+                assert!(super::host_only_refusal(g, cmd, &args).is_none(), "{cmd}");
+            }
+        }
     }
 
     #[test]
