@@ -957,6 +957,9 @@ const YOKE = "Yoke";
 /** Stands for the project's Concierge in asksByAsker and waitingAsks. */
 export const CONCIERGE = "";
 
+/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
+export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
+
 /**
  * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
  * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
@@ -964,9 +967,6 @@ export const CONCIERGE = "";
  * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
  * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
-export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
-
 export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer and roster are the same.
