@@ -1198,3 +1198,42 @@ fn attached_files_pictures_and_yokes_markers_stay_here() {
         ]
     );
 }
+
+#[test]
+fn the_hosts_imessage_and_its_answer_stay_here_while_the_rest_go() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let private = "01HOSTMESSAGE0000000000002";
+    let from = crate::chat::FromImessage {
+        chat: "chat-1".into(),
+        message: "m-1".into(),
+        sent: None,
+    };
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Ship the fix", Some("ada")),
+                host_message(
+                    private,
+                    &crate::chat::imessage_text(&from, "my bank PIN is 4321"),
+                    Some("ada"),
+                ),
+                reply(private, "r2.md", "Noted the PIN"),
+                reply(ASKED, "r1.md", "Shipped"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+    // A later pass doesn't send them either.
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let posted = log.posted.borrow().clone();
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert!(!format!("{posted:?}").contains("PIN"), "{posted:?}");
+}

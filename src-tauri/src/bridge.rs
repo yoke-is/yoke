@@ -884,6 +884,18 @@ impl KitchenBridge {
         Ok(true)
     }
 
+    /// Keep `project`'s agents' terminal sessions out of Memory for good, before its lead is
+    /// handed the host's iMessage: saved first, so a mark that couldn't be kept stops the send.
+    pub fn hold_imessage_session(&self, project: &str) -> Result<()> {
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        if next.hold_imessage_session(project) {
+            self.save_config(&next)?;
+            *c = next;
+        }
+        Ok(())
+    }
+
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
     /// looked up again. The path must be an executable file.
     pub fn set_tool(&self, name: &str, path: Option<&str>) -> Result<ToolPaths> {
@@ -3469,6 +3481,25 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn an_imessage_session_is_saved_before_it_counts_and_a_mark_not_kept_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let store = Store::new(dir.path().to_owned());
+        bridge.set_sparkle("p1", true).unwrap();
+        assert!(bridge.config().sparkle_transcripts_allowed("p1"));
+        bridge.hold_imessage_session("p1").unwrap();
+        assert!(!bridge.config().sparkle_transcripts_allowed("p1"));
+        assert_eq!(store.load_config().unwrap().imessage_sessions, ["p1"]);
+
+        // The config can't be written: the send must not go, so the mark is an error.
+        bridge.set_sparkle("p2", true).unwrap();
+        let file = dir.path().join("config.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(bridge.hold_imessage_session("p2").is_err());
+    }
 
     #[test]
     fn preview_writes_only_wait_for_their_own_project() {

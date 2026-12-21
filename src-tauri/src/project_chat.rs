@@ -177,7 +177,8 @@ impl<'a> Outgoing<'a> {
                 let goes = i >= start
                     && author.role == Role::Host
                     && !from_server(id)
-                    && !deleted.contains(id.as_str());
+                    && !deleted.contains(id.as_str())
+                    && !crate::chat::private_to_host(e);
                 if !goes {
                     continue;
                 }
