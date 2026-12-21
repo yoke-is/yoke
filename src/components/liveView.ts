@@ -83,7 +83,7 @@ export function openLive(p: Project, cook: string) {
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
-  const paused = h("p", { class: "live-paused", hidden: "" });
+  const paused = h("p", { class: "live-paused", id: "live-paused", hidden: "" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
@@ -176,7 +176,8 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
-  const box = resumeBox(live.project);
+  const opened = live.project;
+  const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);
   live.paused.hidden = !box;
   live.paused.textContent = box ? `Agents' thread paused. Typing here goes to ${shown}'s terminal and doesn't resume it. Write in ${box}.` : "";
   const guest = isGuestIn(live.project.id);
@@ -269,7 +270,7 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
  * button when the Enter after typing failed. One action at a time.
  */
 function typeBox(p: Project, cook: string, who: string): HTMLElement {
-  const input = h("input", { class: "live-input", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
+  const input = h("input", { class: "live-input", "aria-describedby": "live-paused", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
   const send = h("button", { type: "submit", class: "btn" }, "Send");
   const form = h("form", { class: "live-type" }, input, send);
   const text = h("span", {});

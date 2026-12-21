@@ -1,6 +1,7 @@
 // Headless check: after six agent thread posts with no word from the person, the project chat
 // shows that the agents are paused and waiting for them, and the Concierge's row says so without
-// turning red, until the person writes.
+// turning red, until the person writes. The Concierge's live view says that its own box doesn't
+// resume them.
 //   python3 scripts/check-ui.py -- node dev/agentThreadPaused.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -50,7 +51,7 @@ try {
   await page.keyboard.press('Enter');
   await paused.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log('ok: the paused line shows in the chat and on the Concierge row, and writing clears the row');
+  console.log('ok: the paused line shows in the chat and on the Concierge row, the live view points to the chat box, and writing clears the row');
 } finally {
   await browser.close();
 }

@@ -211,7 +211,9 @@ describe("live view", () => {
       chat.threads.set("p", [paused] as never);
       const words = "Agents' thread paused. Typing here goes to app's terminal and doesn't resume it. Write in the message box at the bottom of Chat.";
       expect([said().hidden, said().textContent]).toEqual([false, words]);
-      // Typing there leaves it: only the host's own message in the chat ends the pause.
+      expect(el.querySelector(".live-input")!.getAttribute("aria-describedby")).toBe(said().id);
+      expect(said().id).not.toBe("");
+      // Sending a line there doesn't take the words away.
       const input = el.querySelector<HTMLInputElement>(".live-input")!;
       input.value = "Testing";
       input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -236,6 +238,9 @@ describe("live view", () => {
     try {
       lv.openLive(ph as never, "sous");
       expect(lv.liveOverlay()!.querySelector(".live-paused")!.textContent).toBe("Agents' thread paused. Typing here goes to AP's terminal and doesn't resume it. Write in the message box at the bottom of Pool House iMac's Chat.");
+      // Renamed while the view is open: a refresh replaces the project, and the line follows it.
+      app.state.projects = [p, { ...ph, name: "Garage iMac" }];
+      expect(lv.liveOverlay()!.querySelector(".live-paused")!.textContent).toContain("at the bottom of Garage iMac's Chat.");
     } finally {
       chat.threads.delete("ph");
       app.state.projects = [];
