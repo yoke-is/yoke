@@ -22,7 +22,7 @@ const COMMENT_MAX: usize = 1024 * 1024;
 /// What stands in for a picture in a comment too long to send.
 const PICTURE_NOTE: &str = "[picture: kept in bd on the Mac this project came from]";
 /// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
-pub(crate) const LOCK: &str =
+const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 type Row = Map<String, Value>;
@@ -231,7 +231,7 @@ impl Bd {
     }
 
     /// Makes bd refuse writes, and checks that it does.
-    fn lock(&self) -> Result<(), String> {
+    pub(crate) fn lock(&self) -> Result<(), String> {
         let config = self.config()?;
         let now = std::fs::read_to_string(&config).unwrap_or_default();
         if let Some(locked) = locked(&now)? {
@@ -244,7 +244,7 @@ impl Bd {
         }
     }
 
-    fn unlock(&self) -> Result<(), String> {
+    pub(crate) fn unlock(&self) -> Result<(), String> {
         let config = self.config()?;
         let now =
             std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
@@ -965,49 +965,19 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
-/// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
-pub fn moved(folder: &Path) -> bool {
-    let mut beads = folder.join(".beads");
-    if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
-        let to = Path::new(to.trim());
-        beads = if to.is_absolute() {
-            to.to_path_buf()
-        } else {
-            folder.join(to)
-        };
-    }
-    std::fs::read_to_string(beads.join("config.yaml"))
-        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
-}
-
-#[derive(serde::Deserialize)]
-struct SavedRoom {
-    relay: String,
-    room: String,
-}
-
-fn saved_room(dir: &Path, project: &str) -> Option<SavedRoom> {
-    crate::store::read_json::<SavedRoom>(&crate::room::path(dir, project))
-        .ok()
-        .flatten()
-}
-
-/// The id of the room this Mac keeps for `project`, whose log its server is.
+/// The id of the room that is `project`'s server, once it has moved there.
 pub fn room_of(dir: &Path, project: &str) -> Option<String> {
-    saved_room(dir, project).map(|s| s.room)
+    crate::server_move::moved(dir, project).map(|b| b.room)
 }
 
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+/// The server `project` moved to, asked with the signed-in person's token.
 pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    let saved = saved_room(dir, project)
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
-    if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
+    let b =
+        crate::server_move::moved(dir, project).ok_or("This project isn't on a project server.")?;
+    if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(Project::new(&saved.relay, &saved.room, token))
+    Ok(Project::new(&b.relay, &b.room, crate::relay::clerk_token()))
 }
 
 /// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or

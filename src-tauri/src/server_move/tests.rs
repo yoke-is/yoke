@@ -1,0 +1,422 @@
+use super::*;
+use crate::chat::Threads;
+use crate::project_tasks::tests::{tracker, Fake};
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+
+const ID: &str = "p1";
+
+/// What the server does with one ask, before or instead of the stand-in's own answer.
+type Meddle<'a> = dyn Fn(&str, &Fake) -> Option<Result<Value, Refusal>> + 'a;
+
+/// The stand-in server, with what it was asked and a way to get between.
+struct Seen<'a> {
+    fake: &'a Fake,
+    asked: RefCell<Vec<String>>,
+    meddle: Box<Meddle<'a>>,
+}
+
+impl<'a> Seen<'a> {
+    fn new(
+        fake: &'a Fake,
+        meddle: impl Fn(&str, &Fake) -> Option<Result<Value, Refusal>> + 'a,
+    ) -> Self {
+        Seen {
+            fake,
+            asked: RefCell::default(),
+            meddle: Box::new(meddle),
+        }
+    }
+
+    fn finished(&self) -> bool {
+        let asked = self.asked.borrow();
+        asked.iter().any(|a| a == "POST /import/finish")
+    }
+}
+
+impl Server for Seen<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let what = format!("{method} {path}");
+        self.asked.borrow_mut().push(what.clone());
+        match (self.meddle)(&what, self.fake) {
+            Some(answer) => answer,
+            None => self.fake.ask(method, path, body),
+        }
+    }
+}
+
+fn refusal(code: Option<&str>, why: &str) -> Refusal {
+    Refusal {
+        code: code.map(str::to_string),
+        why: why.into(),
+    }
+}
+
+/// A stand-in project on this Mac with its tasks in a real bd, and Yoke's own folder.
+struct Rig {
+    app: tempfile::TempDir,
+    _folder: tempfile::TempDir,
+    bd: Bd,
+    project: Project,
+    threads: Threads,
+    running: Cell<bool>,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Held by each test that moves: a move that finds another under way is refused.
+static MOVES: Mutex<()> = Mutex::new(());
+
+fn room() -> Room {
+    Room {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        on_test_server: false,
+        people: 2,
+    }
+}
+
+impl Rig {
+    fn new() -> Option<Rig> {
+        let (folder, bd) = tracker()?;
+        let app = tempfile::tempdir().unwrap();
+        let project = serde_json::from_value(json!({ "id": ID, "name": "Site",
+            "folder": folder.path(), "kitchen": { "host": "local", "name": "k" } }))
+        .unwrap();
+        Some(Rig {
+            threads: Threads::new(app.path()),
+            app,
+            _folder: folder,
+            bd,
+            project,
+            running: Cell::new(true),
+            _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
+        })
+    }
+
+    fn dir(&self) -> &Path {
+        self.app.path()
+    }
+
+    fn run(&self, server: &dyn Server) -> Result<Binding, String> {
+        Move {
+            dir: self.dir(),
+            project: &self.project,
+            bd: &self.bd,
+            server,
+            room: &room(),
+            by: Actor {
+                name: "Ada".into(),
+                kind: "person".into(),
+                id: None,
+            },
+            running: &|| self.running.get(),
+            now: &|| 1_800_000_000_000,
+            start_chat: &|| crate::project_chat::start(self.dir(), &self.threads, ID),
+        }
+        .run()
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(self._folder.path().join(".beads/config.yaml")).unwrap()
+    }
+
+    /// Whether bd takes a write, asked with one that changes nothing.
+    fn bd_takes_writes(&self) -> bool {
+        let out = std::process::Command::new("bd")
+            .args(["update", "tt-3", "--title", "Other"])
+            .env("PATH", &self.bd.path)
+            .env_remove("BEADS_DIR")
+            .env_remove("BEADS_DB")
+            .current_dir(self._folder.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success() || said.contains("read-only"), "{said}");
+        out.status.success()
+    }
+
+    fn log(&self) -> Vec<(u64, String, String)> {
+        let log = audit::read(self.dir(), ID).unwrap();
+        let line = |e: audit::Entry| (e.at, e.actor.name, e.action);
+        let moves = log.entries.into_iter().filter(|e| e.kind == "server_move");
+        moves.map(line).collect()
+    }
+
+    fn say(&self, text: &str) {
+        let said = json!({ "type": "sent", "id": format!("s-{text}"), "at": 1, "text": text,
+            "to": ID, "label": "k" });
+        let event = serde_json::from_value(said).unwrap();
+        self.threads.add_from_server(ID, &[event]).unwrap();
+    }
+
+    /// Everything is as it was before the move was asked for.
+    fn unmoved(&self, config: &str) {
+        assert_eq!(self.config(), config, "bd's settings");
+        assert!(self.bd_takes_writes());
+        assert_eq!(read(self.dir(), ID).unwrap(), None);
+        assert!(!crate::bd_mirror::kept_here(self.dir(), &self.project));
+        assert!(!crate::project_chat::synced(self.dir(), ID));
+        assert!(keep_room(self.dir(), ID).is_ok());
+        let end = self.log().pop().unwrap().2;
+        assert_eq!(
+            end,
+            "The move to the project server didn't go through, and nothing was moved"
+        );
+    }
+}
+
+#[test]
+fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        // While it moves, the project doesn't count as moved, so its chat and copy wait.
+        if what == "POST /import" {
+            assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+            assert!(keep_room(rig.dir(), ID).is_err());
+        }
+        None
+    });
+    rig.run(&server).unwrap();
+
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(fake.task("tt-2")["title"], "Task");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir().join("project-server/p1.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved,
+        json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
+            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64 })
+    );
+    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(project_tasks::room_of(rig.dir(), ID).as_deref(), Some("r1"));
+    assert_eq!(
+        rig.log(),
+        [
+            (1_800_000_000_000, "Ada".into(), "Asked to move the project's tasks and memories to its project server".into()),
+            (1_800_000_000_000, "Ada".into(), "Moved the project to its project server: 3 tasks, 1 comments, 0 memories. This can't be undone".to_string()),
+        ]
+    );
+    // The chat starts from here: what was said before stays on this Mac.
+    let place = crate::project_chat::read(rig.dir(), ID).unwrap();
+    assert_eq!((place.start, place.posted), (1, 1));
+    // The room now holds the only live copy, and the project doesn't move twice.
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+    let again = rig.run(&server).unwrap_err();
+    assert_eq!(again, "This project is already on its server.");
+}
+
+#[test]
+fn a_refused_or_failed_move_leaves_everything_as_it_was() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    // Refused at once, refused part way, and cut off while it is compared.
+    for (at, code) in [
+        ("GET /import?after=0", Some("host_only")),
+        ("POST /import", Some("bad_title")),
+        ("GET /import?after=1", None),
+    ] {
+        let fake = Fake::default();
+        let server = Seen::new(&fake, |what, _| {
+            (what == at).then(|| Err(refusal(code, "the server said no")))
+        });
+        assert_eq!(rig.run(&server).unwrap_err(), "the server said no", "{at}");
+        // Only the finish deletes the room's sealed copy, and it was never asked for.
+        assert!(!server.finished(), "{at}");
+        rig.unmoved(&config);
+    }
+    // The finish itself refused: the server says the tasks are still bd's.
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        (what == "POST /import/finish").then(|| Err(refusal(Some("import_differs"), "differs")))
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), "differs");
+    rig.unmoved(&config);
+}
+
+#[test]
+fn what_was_said_before_a_later_move_stays_here_after_an_earlier_one_failed() {
+    let Some(rig) = Rig::new() else { return };
+    let fake = Fake::default();
+    let fails = Seen::new(&fake, |what, _| {
+        (what == "GET /import?after=1").then(|| Err(refusal(None, "offline")))
+    });
+    rig.run(&fails).unwrap_err();
+    // Even a place kept from some earlier try doesn't count.
+    crate::project_chat::start(rig.dir(), &rig.threads, ID).unwrap();
+    rig.say("only on this Mac");
+    rig.run(&fake).unwrap();
+    let place = crate::project_chat::read(rig.dir(), ID).unwrap();
+    assert_eq!((place.start, place.posted), (1, 1));
+}
+
+#[test]
+fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
+    let Some(rig) = Rig::new() else { return };
+    let fake = Fake::default();
+    let lost = Cell::new(false);
+    let server = Seen::new(&fake, |what, fake| {
+        if what == "POST /import/finish" {
+            lost.set(true);
+            // It reached the server, whose answer didn't come back.
+            let held = json!({ "import": "run-1", "tasks": 3, "comments": 1, "memories": 0 });
+            fake.ask("POST", "/import/finish", Some(held)).unwrap();
+        }
+        lost.get().then(|| Err(refusal(None, "offline")))
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), UNSURE);
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap().unwrap().moved, None);
+    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+    let look = |s: &dyn Fn(&Room) -> Box<dyn Server>| {
+        look(rig.dir(), &rig.project, true, Some(&room()), s)
+    };
+    let away = Says(Err(refusal(None, "offline")));
+    assert_eq!(look(&|_| Box::new(away.clone())), Ok(State::Unfinished));
+    let there = Says(Err(refusal(Some("tasks_on_server"), "there")));
+    assert_eq!(look(&|_| Box::new(there.clone())), Ok(State::Unfinished));
+
+    // Reached again, it says the project is there.
+    rig.run(&fake).unwrap();
+    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(
+        rig.log().pop().unwrap().2,
+        "Moved the project to its project server. This can't be undone"
+    );
+}
+
+#[test]
+fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let binding = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+    };
+    write(rig.dir(), ID, &binding).unwrap();
+    rig.bd.lock().unwrap();
+    let fake = Fake::default();
+    let tries = Cell::new(0);
+    let server = Seen::new(&fake, |_, _| {
+        tries.set(tries.get() + 1);
+        (tries.get() == 1).then(|| Err(refusal(None, "offline")))
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), "offline");
+    rig.unmoved(&config);
+}
+
+#[test]
+fn stop_ends_a_move_before_its_finish_and_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import" {
+            rig.running.set(false);
+        }
+        None
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), STOPPED);
+    assert!(!server.finished());
+    rig.unmoved(&config);
+    let asked = server.asked.borrow().len();
+    assert_eq!(rig.run(&server).unwrap_err(), STOPPED);
+    assert_eq!(
+        server.asked.borrow().len(),
+        asked,
+        "nothing goes out while stopped"
+    );
+}
+
+#[test]
+fn a_move_that_cant_be_logged_doesnt_start() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    std::fs::write(rig.dir().join("audit"), "in the way").unwrap();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    let why = rig.run(&server).unwrap_err();
+    assert!(why.starts_with("Nothing was moved: the audit log"), "{why}");
+    assert!(server.asked.borrow().is_empty());
+    assert_eq!(rig.config(), config);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+}
+
+/// Answers every ask the same.
+#[derive(Clone)]
+struct Says(Result<Value, Refusal>);
+
+impl Server for Says {
+    fn ask(&self, _: &str, _: &str, _: Option<Value>) -> Result<Value, Refusal> {
+        self.0.clone()
+    }
+}
+
+#[test]
+fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() {
+    let app = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join(".beads")).unwrap();
+    let on = |host: &str, folder: &Path| -> Project {
+        serde_json::from_value(json!({ "id": ID, "name": "Site", "folder": folder,
+            "kitchen": { "host": host, "name": "k" } }))
+        .unwrap()
+    };
+    let here = on("local", folder.path());
+    let says = |answer: Result<Value, Refusal>| {
+        move |_: &Room| -> Box<dyn Server> { Box::new(Says(answer.clone())) }
+    };
+    let yes = says(Ok(json!({})));
+    let see = |p: &Project, in_bd, room: Option<&Room>, s: &dyn Fn(&Room) -> Box<dyn Server>| {
+        look(app.path(), p, in_bd, room, s)
+    };
+
+    assert_eq!(
+        see(&here, true, Some(&room()), &yes),
+        Ok(State::Ready { people: 2 })
+    );
+    let not_theirs = says(Err(refusal(Some("host_only"), "no")));
+    assert_eq!(
+        see(&here, true, Some(&room()), &not_theirs),
+        Ok(State::Hidden)
+    );
+    assert_eq!(
+        see(&on("mini", folder.path()), true, Some(&room()), &yes),
+        Ok(State::Hidden)
+    );
+    assert_eq!(
+        see(&on("local", app.path()), true, Some(&room()), &yes),
+        Ok(State::Hidden)
+    );
+    assert_eq!(see(&here, false, Some(&room()), &yes), Ok(State::Hidden));
+    assert_eq!(see(&here, true, None, &yes), Ok(State::ShareFirst));
+    let staging = Room {
+        on_test_server: true,
+        ..room()
+    };
+    assert_eq!(
+        see(&here, true, Some(&staging), &yes),
+        Ok(State::LiveServerFirst)
+    );
+    // Not knowing who made it isn't an offer.
+    let away = says(Err(refusal(None, "Yoke can't reach the project server.")));
+    assert_eq!(
+        see(&here, true, Some(&room()), &away).unwrap_err(),
+        "Yoke can't reach the project server."
+    );
+    keep_moved(app.path(), ID);
+    assert_eq!(
+        see(&here, true, Some(&room()), &away),
+        Ok(State::Moved {
+            by: "Ada".into(),
+            at: 2
+        })
+    );
+}

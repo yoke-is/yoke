@@ -1038,33 +1038,6 @@ fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
 }
 
 #[test]
-fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("p");
-    std::fs::create_dir_all(project.join(".beads")).unwrap();
-    assert!(!moved(&project), "no config: not moved");
-    std::fs::write(project.join(".beads/config.yaml"), "readonly: true\n").unwrap();
-    assert!(
-        !moved(&project),
-        "someone else's read-only line isn't a move"
-    );
-    std::fs::write(
-        project.join(".beads/config.yaml"),
-        format!("issue-prefix: p\n{LOCK}\n"),
-    )
-    .unwrap();
-    assert!(moved(&project));
-
-    let elsewhere = dir.path().join("shared/.beads");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::write(elsewhere.join("config.yaml"), format!("{LOCK}\n")).unwrap();
-    let other = dir.path().join("q");
-    std::fs::create_dir_all(other.join(".beads")).unwrap();
-    std::fs::write(other.join(".beads/redirect"), "../shared/.beads\n").unwrap();
-    assert!(moved(&other));
-}
-
-#[test]
 fn a_status_bd_lacks_is_named_and_every_other_task_still_follows_the_server() {
     let Some((_dir, bd)) = tracker() else { return };
     let server = Fake::default();

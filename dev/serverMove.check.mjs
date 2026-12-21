@@ -1,0 +1,56 @@
+// Headless check: Project details offers the move to a project server, asks first naming what can't be
+// undone, says when it failed, and shows nothing when the project can't move.
+//   python3 scripts/check-ui.py -- node dev/serverMove.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const errors = [];
+const open = async (query) => {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 })).newPage();
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin${query}`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('summary', { hasText: 'Project details' }).click();
+  return { page, row: page.locator('.facts dt:has-text("Project server") + dd') };
+};
+try {
+  const plain = await open('');
+  await plain.page.waitForTimeout(500);
+  assert.equal(await plain.row.count(), 0, 'nothing shows when the project can\'t move');
+
+  const { page, row } = await open('&servermove');
+  await row.waitFor();
+  await page.locator('.project-facts').screenshot({ path: `${out}/move-offered.png` });
+  const press = page.locator('button.server-move');
+  await press.click();
+  const dialog = page.locator('dialog.confirm-dialog');
+  await dialog.waitFor();
+  await page.screenshot({ path: `${out}/move-asks.png` });
+  assert.match(await dialog.textContent(), /This can't be undone\./);
+  assert.match(await dialog.textContent(), /The 2 people you let in stop seeing/);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Cancel', 'Cancel has the focus');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await press.textContent(), 'Move to a project server', 'Cancel moves nothing');
+  await press.click();
+  await dialog.getByRole('button', { name: 'Move it for good' }).click();
+  await page.locator('button.server-move:disabled', { hasText: 'Moving…' }).waitFor();
+  await page.locator('dd', { hasText: 'DROdio moved it on' }).waitFor();
+  assert.equal(await press.count(), 0, 'a moved project has nothing to press');
+  await page.locator('.project-facts').screenshot({ path: `${out}/moved.png` });
+
+  const fails = await open('&servermove=fails');
+  await fails.page.locator('button.server-move').click();
+  await fails.page.getByRole('button', { name: 'Move it for good' }).click();
+  await fails.row.locator('[role=alert]').waitFor();
+  assert.match(await fails.row.textContent(), /can't reach the project server/);
+  await fails.page.locator('.project-facts').screenshot({ path: `${out}/move-failed.png` });
+
+  const unsure = await open('&servermove=unfinished');
+  await unsure.page.locator('button.server-move', { hasText: 'Finish the move' }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('server move check: ok');
+} finally {
+  await browser.close();
+}

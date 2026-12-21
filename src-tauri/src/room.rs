@@ -5358,7 +5358,7 @@ impl Sous for AppSous<'_> {
     }
     fn on_server(&self) -> bool {
         self.project()
-            .is_ok_and(|p| crate::bd_mirror::kept_here(&p))
+            .is_ok_and(|p| crate::bd_mirror::kept_here(self.bridge.store().dir(), &p))
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;

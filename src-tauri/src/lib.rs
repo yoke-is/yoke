@@ -107,6 +107,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 mod selection_image;
+pub mod server_move;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
@@ -379,6 +380,8 @@ const HOST_ONLY: &[&str] = &[
     "room_old_links",
     "room_owned",
     "room_view",
+    "server_move",
+    "server_move_state",
     "session_connect",
     "session_disconnect",
     "session_launch",
@@ -1657,6 +1660,7 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
+        server_move::keep_room(b.store().dir(), &id).map_err(BridgeError::Refused)?;
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
@@ -6343,6 +6347,93 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.move_room(&id)).await
 }
 
+/// Whether project `id` can move to its project server, and what the person should know first.
+#[tauri::command]
+async fn server_move_state(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<server_move::State> {
+    if !g.hosts(&id) {
+        return Ok(server_move::State::Hidden);
+    }
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id).map_err(BridgeError::from)?;
+        let plan = b.store().storage(&id).map_err(BridgeError::from)?;
+        let in_bd = plan.tasks == storage::Tasks::Beads;
+        let look = server_move::look(
+            b.store().dir(),
+            &project,
+            in_bd,
+            r.as_server(&id).as_ref(),
+            &|room| Box::new(r.server(room)),
+        );
+        Ok(look.map_err(BridgeError::Refused)?)
+    })
+    .await
+}
+
+/// Move project `id`'s tasks and memories to its project server, for good. The window asks first.
+#[tauri::command]
+async fn server_move(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<server_move::State> {
+    if !g.hosts(&id) {
+        return Err(BridgeError::Refused("Only the project's creator can move it.".into()).into());
+    }
+    let (r, t, s) = (
+        Arc::clone(r.inner()),
+        Arc::clone(t.inner()),
+        Arc::clone(s.inner()),
+    );
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let project = b.store().get_project(&id).map_err(BridgeError::from)?;
+        let plan = b.store().storage(&id).map_err(BridgeError::from)?;
+        if !project.is_local() || plan.tasks != storage::Tasks::Beads {
+            return Err(BridgeError::Refused(
+                "Only a project on this Mac with its tasks in bd can move.".into(),
+            )
+            .into());
+        }
+        let room = r
+            .as_server(&id)
+            .filter(|room| !room.on_test_server)
+            .ok_or_else(|| {
+                BridgeError::Refused("Share this project on Yoke's live server first.".into())
+            })?;
+        let bd = project_tasks::Bd {
+            folder: project.folder.clone().into(),
+            path: b.local_search_path()?,
+        };
+        let done = server_move::Move {
+            dir,
+            project: &project,
+            bd: &bd,
+            server: &r.server(&room),
+            room: &room,
+            by: audit::Actor::person(&b.host_author()),
+            running: &|| !s.is_stopped(),
+            now: &chat::now_ms,
+            start_chat: &|| project_chat::start(dir, &t, &id),
+        }
+        .run()
+        .map_err(BridgeError::Refused)?;
+        Ok(server_move::State::Moved {
+            by: done.by,
+            at: done.moved.unwrap_or(done.asked),
+        })
+    })
+    .await
+}
+
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
@@ -7116,6 +7207,7 @@ async fn room_act(
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            r.keep_server(&id)?;
             end_streams(&streams, &stop, streams.end_project(&id));
             r.close(&id, false, &shares)?;
             return Ok(None);
@@ -7500,10 +7592,10 @@ async fn bd_mirror_now(
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
-        if !bd_mirror::kept_here(&project) {
+        let dir = b.store().dir();
+        if !bd_mirror::kept_here(dir, &project) {
             return Ok(None);
         }
-        let dir = b.store().dir();
         let path = b.local_search_path()?;
         let running = || !s.is_stopped();
         Ok(Some(bd_mirror::for_board(
@@ -8868,6 +8960,8 @@ pub fn run() {
             room_canvas_cursor,
             room_create,
             room_move,
+            server_move,
+            server_move_state,
             item_share_get,
             item_share_members_apart,
             item_share_create,

@@ -65,6 +65,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { readServerMove, serverMoveFact } from "../serverMove";
 import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
@@ -1390,12 +1391,17 @@ function facts(p: Project): HTMLElement {
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
+      ...serverMoveFact(p),
     ),
     factsContext(p, label),
   );
   const saved = scroller(p.id);
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
-  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  details.addEventListener("toggle", () => {
+    if (!details.isConnected) return;
+    if (details.open && !saved.factsOpen) readServerMove(p);
+    saved.factsOpen = details.open;
+  });
   return details;
 }

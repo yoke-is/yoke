@@ -1202,7 +1202,15 @@ fn catch_up(b: &KitchenBridge, project: &Project) {
     let running = || !dir.join(crate::stop::FILE).exists();
     let server = crate::bd_mirror::server_of(dir);
     let pass = b.local_search_path().and_then(|path| {
-        crate::bd_mirror::mirror_project(dir, project, path, &server, &running, true)
+        crate::bd_mirror::mirror_project(
+            dir,
+            project,
+            path,
+            &server,
+            &running,
+            true,
+            &crate::chat::now_ms,
+        )
     });
     if let Err(e) = pass {
         crate::applog::write(&format!("bd copy of {}: {e}", project.name));
@@ -1220,7 +1228,7 @@ fn moved_to(
     project: &Project,
     servers: &Servers,
 ) -> Result<Option<Box<dyn project_tasks::Server>>> {
-    if !crate::bd_mirror::kept_here(project) {
+    if !crate::bd_mirror::kept_here(b.store().dir(), project) {
         return Ok(None);
     }
     if b.store().dir().join(crate::stop::FILE).try_exists()? {
@@ -3345,14 +3353,10 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let folder = rig.dir.path().join("project");
         std::fs::create_dir_all(folder.join(".beads")).unwrap();
-        if moved {
-            std::fs::write(
-                folder.join(".beads/config.yaml"),
-                format!("{}\n", project_tasks::LOCK),
-            )
-            .unwrap();
-        }
         let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        if moved {
+            crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
+        }
         let server = std::rc::Rc::new(project_tasks::tests::Fake::default());
         server.change(
             "p-1",

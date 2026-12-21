@@ -396,11 +396,7 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
         )
         .unwrap();
     assert!(!brief(&store, &p).unwrap().server_memory);
-    std::fs::write(
-        folder.join(".beads/config.yaml"),
-        format!("{}\n", crate::project_tasks::LOCK),
-    )
-    .unwrap();
+    crate::server_move::keep_moved(store.dir(), &p.id);
     let moved = brief(&store, &p).unwrap();
     assert!(moved.server_memory);
     assert_eq!(moved.memories, None);

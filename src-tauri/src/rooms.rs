@@ -138,6 +138,9 @@ fn saved(
                     eprintln!("yoke: the room for {project} is on a relay this app no longer uses; not connecting")
                 }
             }
+            // A room that is a project's server holds the only live copy of it: never closed for
+            // want of the project here.
+            Ok(Some(_)) if crate::server_move::keep_room(dir, project).is_err() => {}
             Ok(Some(h)) => close.push(h),
             Ok(None) => {}
             Err(e) => eprintln!("yoke: room for {project}: {e}"),
@@ -479,6 +482,7 @@ impl Rooms {
         if self.halted.load(Ordering::SeqCst) {
             return Err("Everything is stopped. Resume to move this project.".into());
         }
+        crate::server_move::keep_room(&self.dir, project)?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project has no room")?;
         let (old, me) = {
@@ -748,6 +752,9 @@ impl Rooms {
     /// Delete one of the host's rooms on the relay for good (its guests are cut off and its
     /// links stop working), then forget it here: its project can open a new room.
     pub fn delete(&self, room: &str) -> Result<(), String> {
+        if let Some(project) = self.here().get(room) {
+            crate::server_move::keep_room(&self.dir, project)?;
+        }
         relay::delete_room(&self.relay, &relay::clerk_token(), room)?;
         self.forget(room);
         Ok(())
@@ -909,6 +916,31 @@ impl Rooms {
                 })
                 .collect(),
         })
+    }
+
+    /// Refuses when `project`'s room is its server, which stopping sharing would erase.
+    pub fn keep_server(&self, project: &str) -> Result<(), String> {
+        crate::server_move::keep_room(&self.dir, project)
+    }
+
+    /// `project`'s room as a server it can move to: none while it isn't shared.
+    pub fn as_server(&self, project: &str) -> Option<crate::server_move::Room> {
+        let (room, _, _) = self.live(project)?;
+        let h = room.lock().unwrap_or_else(|e| e.into_inner());
+        if h.is_closed() || h.is_cut_off() {
+            return None;
+        }
+        Some(crate::server_move::Room {
+            relay: h.room.relay.clone(),
+            room: h.room.room.clone(),
+            on_test_server: movable(&h.room, &self.relay),
+            people: h.room.members.iter().filter(|m| m.admitted).count(),
+        })
+    }
+
+    /// The API of the project server in `room`, asked with this app's sign-in.
+    pub fn server(&self, room: &crate::server_move::Room) -> crate::project_tasks::Project {
+        crate::project_tasks::Project::new(&room.relay, &room.room, self.token.clone())
     }
 
     /// Send `text` from the host to `to`, an invited person let in to `project`.
@@ -1295,6 +1327,7 @@ impl Rooms {
         removed: bool,
         shares: &crate::item_shares::Shares,
     ) -> Result<(), String> {
+        crate::server_move::keep_room(&self.dir, project)?;
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -3486,5 +3519,25 @@ mod tests {
             assert!(start.is_empty() && close.is_empty());
         }
         assert!(room::path(d.path(), "GONE").exists());
+    }
+
+    #[test]
+    fn a_room_that_is_a_projects_server_is_never_deleted_or_left() {
+        let d = tempfile::tempdir().unwrap();
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, ROOM, "t", 0)).unwrap();
+        crate::server_move::keep_moved(d.path(), "P");
+        let r = rooms(d.path());
+        let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
+        let kept = Err(crate::server_move::KEPT.to_string());
+        assert_eq!(r.close("P", false, &shares), kept);
+        assert_eq!(r.close("P", true, &shares), kept);
+        assert_eq!(r.delete(ROOM), kept);
+        assert_eq!(r.move_room("P").map(|_| ()), kept);
+        assert_eq!(r.keep_server("P"), kept);
+        assert_eq!(r.keep_server("Q"), Ok(()));
+        // Nor closed at launch when the project isn't on this Mac's list.
+        let (start, close) = saved(d.path(), Ok(Some(Vec::new())), NOWHERE);
+        assert!(start.is_empty() && close.is_empty());
+        assert!(room::path(d.path(), "P").exists());
     }
 }

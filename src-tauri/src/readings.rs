@@ -400,7 +400,7 @@ impl Desk<'_> {
     /// The next step of `answer`; false when it waits for Resume.
     fn step(&self, project: &Project, answer: &mut Answer, again: bool) -> Result<bool> {
         // A moved project's every step goes to its server, which Stop doesn't reach.
-        if (self.stopped)() && crate::bd_mirror::kept_here(project) {
+        if (self.stopped)() && crate::bd_mirror::kept_here(self.bridge.store().dir(), project) {
             return Ok(false);
         }
         let (bead, held) = (answer.card.bead.clone(), answer.held.clone());
@@ -928,11 +928,7 @@ mod tests {
     #[test]
     fn under_stop_a_moved_projects_answer_waits_for_resume_without_reaching_its_server() {
         let t = Table::new();
-        std::fs::write(
-            t.rig.dir.path().join("project/.beads/config.yaml"),
-            format!("{}\n", crate::project_tasks::LOCK),
-        )
-        .unwrap();
+        crate::server_move::keep_moved(t.rig.bridge.store().dir(), &t.project.id);
         t.stopped.store(true, Ordering::SeqCst);
         let views = t.answer(Choice::PickA).unwrap();
         assert_eq!(views[0].waits, Some(Waits::Comment));

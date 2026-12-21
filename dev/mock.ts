@@ -159,6 +159,8 @@
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   servermove[=share_first|live_server_first|unfinished|fails]  Project details offers the first project's
+//                       move to a project server; fails: the move is refused
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -378,6 +380,10 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
 const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] = [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
+const serverMoveMode = params.get("servermove");
+let mockServerMove: Record<string, unknown> = serverMoveMode === null ? { state: "hidden" }
+  : ["share_first", "live_server_first", "unfinished"].includes(serverMoveMode) ? { state: serverMoveMode }
+  : { state: "ready", people: 2 };
 const mockCopy = params.has("bdcopy")
   ? { seq: 12, matched: Date.now(), put_back: ["yoke-a1"], only_in_bd: ["yoke-b2", "yoke-b3"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
   : null;
@@ -2560,6 +2566,14 @@ mockIPC(async (cmd, args) => {
       const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
+    }
+    // ?servermove: where Project details says the first project stands; pressing the move moves it.
+    case "server_move_state":
+      return a.id === "01SEEDLOCAL" ? mockServerMove : { state: "hidden" };
+    case "server_move": {
+      await new Promise((r) => setTimeout(r, 400));
+      if (params.get("servermove") === "fails") throw { kind: "failed", message: "Yoke can't reach the project server: it answered 503." };
+      return (mockServerMove = { state: "moved", by: "DROdio", at: Date.UTC(2026, 11, 20, 12) });
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;

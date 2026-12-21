@@ -65,6 +65,17 @@ pub struct Place {
     pub asked_of: BTreeMap<String, String>,
 }
 
+impl Place {
+    /// For a thread that held `held` events when the project moved.
+    fn from_here(held: usize) -> Place {
+        Place {
+            posted: held,
+            start: held,
+            ..Place::default()
+        }
+    }
+}
+
 fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join(DIR).join(format!("{project}.json"))
 }
@@ -75,6 +86,13 @@ pub fn read(dir: &Path, project: &str) -> crate::bridge::Result<Place> {
 
 fn save(dir: &Path, project: &str, place: &Place) -> Result<(), String> {
     write_json(&path(dir, project), place).map_err(|e| e.to_string())
+}
+
+/// Starts `project`'s chat on its server from here: what its thread holds now stays on this Mac, and
+/// nothing an earlier try at moving it left counts.
+pub fn start(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
+    let held = threads.load(project).map_err(|e| e.to_string())?.len();
+    save(dir, project, &Place::from_here(held))
 }
 
 /// Whether `project`'s chat has been brought up to date with its server at least once, so its
@@ -115,14 +133,7 @@ pub fn sync(
         Some(place) => place,
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
-        None => {
-            let held = threads.load(project).map_err(|e| e.to_string())?.len();
-            Place {
-                posted: held,
-                start: held,
-                ..Place::default()
-            }
-        }
+        None => Place::from_here(threads.load(project).map_err(|e| e.to_string())?.len()),
     };
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
@@ -631,7 +642,7 @@ pub(crate) fn tick_with(
         if !running() {
             break;
         }
-        if !hosts(&project.id) || !crate::bd_mirror::kept_here(project) {
+        if !hosts(&project.id) || !crate::bd_mirror::kept_here(dir, project) {
             continue;
         }
         let done =

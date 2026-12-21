@@ -182,11 +182,11 @@ pub(crate) fn mirror_project(
 }
 
 /// Whether `project` is one whose bd is a copy this Mac keeps from the server.
-pub(crate) fn kept_here(project: &Project) -> bool {
-    project.is_local() && project_tasks::moved(Path::new(&project.folder))
+pub(crate) fn kept_here(dir: &Path, project: &Project) -> bool {
+    project.is_local() && crate::server_move::moved(dir, &project.id).is_some()
 }
 
-/// The server of a moved project whose room this Mac keeps.
+/// The server of a moved project.
 pub(crate) fn server_of(
     dir: &Path,
 ) -> impl Fn(&str) -> std::result::Result<Box<dyn project_tasks::Server>, String> + '_ {
@@ -224,7 +224,7 @@ pub(crate) fn tick_with(
         if !running() {
             break;
         }
-        if !hosts(&project.id) || !kept_here(project) {
+        if !hosts(&project.id) || !kept_here(dir, project) {
             continue;
         }
         let path = match &path {
@@ -327,6 +327,9 @@ mod tests {
             project("p-joined", folder.path(), "local"),
         ];
         let dir = tempfile::tempdir().unwrap();
+        for id in ["p-moved", "p-remote", "p-joined"] {
+            crate::server_move::keep_moved(dir.path(), id);
+        }
         let asked = RefCell::new(Vec::new());
         let server = |id: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
             asked.borrow_mut().push(id.to_string());
