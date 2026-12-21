@@ -62,7 +62,7 @@ pub fn start(bridge: Bridge, stop: Arc<stop::Stop>) {
                 if !belongs_to(entry, &user) {
                     return Some(Outcome::Refused {
                         reason:
-                            "Sign in with the account that deployed this preview to take it down."
+                            "Log in with the account that deployed this preview to take it down."
                                 .into(),
                     });
                 }
