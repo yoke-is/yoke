@@ -210,11 +210,12 @@ it("reads again for a node that reconnected while a read for its old connection 
   const m = await mac(p.host);
   const first = await m.open();
   await first.attach(p.room);
-  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
-  let reading = false, fail = false;
+  // The read waits for `fail`, then fails.
+  let reading = false, fail!: () => void;
+  const failing = new Promise<void>((r) => (fail = r));
   vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
     reading = true;
-    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    await failing;
     throw new Error("read failed");
   });
   const { body: { id } } = await p.api(p.host, "POST", "/messages", { text: "build it", to: { member: p.host.user, agent: "app" } });
@@ -225,7 +226,7 @@ it("reads again for a node that reconnected while a read for its old connection 
   const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
   const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
   await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
-  fail = true;
+  fail();
   await second.until("live", (x) => x.project === p.room);
   await p.api(p.host, "POST", "/requests/stop", {});
   await vi.waitFor(() => expect(second.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" }), { timeout: 3000 });
@@ -238,11 +239,12 @@ it("reads again when the node attaches again from another number while a read fa
   await conn.attach(p.room);
   await task(p, p.host, "first");
   await vi.waitFor(() => expect(titles(conn.events(p.room))).toEqual(["first"]), { timeout: 3000 });
-  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
-  let reading = false, fail = false;
+  // The read waits for `fail`, then fails.
+  let reading = false, fail!: () => void;
+  const failing = new Promise<void>((r) => (fail = r));
   vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
     reading = true;
-    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    await failing;
     throw new Error("read failed");
   });
   await task(p, p.host, "second");
@@ -254,7 +256,7 @@ it("reads again when the node attaches again from another number while a read fa
   const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
   const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
   await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
-  fail = true;
+  fail();
   await vi.waitFor(() => expect(lives()).toBe(before + 1), { timeout: 3000 });
   expect(conn.got.filter((x) => x.type === "detached")).toEqual([]);
   expect(titles(conn.events(p.room))).toEqual(["first", "first", "second"]);
