@@ -3385,7 +3385,9 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
         .agents
         .set("a1", Life::Running, None, code)
         .unwrap();
-    assert!(n.shared.lock().agents.live().is_empty());
+    let live = |procs: &[super::tree::Proc]| n.shared.lock().agents.live(procs).len();
+    assert_eq!(live(&super::tree::snapshot()), 0);
+    assert_eq!(live(&[]), 1, "a failed listing must not make room");
     let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
@@ -3437,6 +3439,43 @@ fn an_agent_found_to_have_started_is_known_by_its_session_from_then_on() {
     drop(guard);
     assert!(!survived, "Stop lost what was left, and answered {r:?}");
     assert_eq!(life_of(&mut c, id), "stopped");
+}
+
+#[test]
+fn the_first_started_leader_with_its_tag_is_the_agent() {
+    use super::{agents, tree::Proc};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-first";
+    let tag = Some("t-unconfirmed-first.1");
+    unconfirmed(home.path(), id, tag);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let a = n.shared.lock().agents.get(id).cloned().unwrap();
+    // No process has pids this high. Listed newest first, as macOS does.
+    let p = |i, sid, start, tag| Proc::tagged(99_999_900 + i, 1, 99_999_900 + sid, start, tag);
+    let child = p(1, 2, 5, tag);
+    let apart = p(4, 4, 40, tag);
+    let agent = p(3, 3, 30, tag);
+    let other = p(5, 5, 1, Some("someone-else.1"));
+    let procs = [child.clone(), apart, agent.clone(), other.clone()];
+    assert_eq!(agents::leader_of(&a, &procs), Some(&agent));
+    assert_eq!(agents::leader_of(&a, &[child, other]), None);
+}
+
+#[test]
+fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
+    use super::agents::Life;
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-meanwhile";
+    let tag = format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(&tag));
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let read = n.shared.lock().agents.get(id).cloned().unwrap();
+    assert_eq!(read.life, Life::Unconfirmed);
+    // The other Stop found its leader and ended it, so nothing carries the tag any more.
+    let leader = super::tree::Proc::new(99_999_999, 1, 99_999_999, 7);
+    n.shared.lock().agents.found(id, &leader).unwrap();
+    let now = super::confirmed(&n.shared, read);
+    assert_eq!((now.life, now.pid), (Life::Running, Some(leader.pid)));
 }
 
 #[test]

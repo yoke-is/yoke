@@ -320,11 +320,16 @@ impl Agents {
             .collect()
     }
 
-    /// Every agent starting or running.
-    pub fn live(&self) -> Vec<Agent> {
-        self.list()
-            .into_iter()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+    /// Every agent starting or running, by `procs`. When nothing could be listed, `procs` is empty
+    /// and every one saved as running counts: a start budget must not grow because of it.
+    pub fn live(&self, procs: &[tree::Proc]) -> Vec<&Agent> {
+        self.by_id
+            .values()
+            .filter(|a| match a.life {
+                Life::Starting => true,
+                Life::Running => procs.is_empty() || a.runs(procs),
+                _ => false,
+            })
             .collect()
     }
 
@@ -795,6 +800,7 @@ pub fn leader_of<'a>(a: &Agent, procs: &'a [tree::Proc]) -> Option<&'a tree::Pro
 /// The process to end what carries `tag` from, in `procs`, if any runs: the first started of those
 /// that carry it and lead a session, as the agent's own process does, so what is still in its session
 /// goes with it, as for a running agent. One it started may lead a session of its own too, later.
+/// Once the agent's own process has ended, what it left without the tag can't be found from here.
 fn tagged_root<'a>(procs: &'a [tree::Proc], tag: &str) -> Option<&'a tree::Proc> {
     procs
         .iter()

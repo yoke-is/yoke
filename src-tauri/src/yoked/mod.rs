@@ -525,13 +525,15 @@ impl agents::Tools for NodeTools {
     /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
+        // Read before the lock, which every request waits on.
+        let procs = tree::snapshot();
         let taken = {
             let s = self.0.lock();
             if s.agents.get(&id).is_some() {
                 // Sent again: answered as before, below, without spending the budget again.
                 None
             } else {
-                let live = s.agents.live();
+                let live = s.agents.live(&procs);
                 let here = live.iter().filter(|a| a.project == by.project).count();
                 Some(budget::Taken::take(
                     &self.0.budget,
