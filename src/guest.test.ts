@@ -99,6 +99,57 @@ describe("the web app's start page", () => {
     expect(choices()).toEqual(["Create project", "Join project"]);
   });
 
+  const INVITE = "https://yoke.is/join/abc#k=key&i=secret";
+  /** The page opened by an invite link. */
+  const openInvite = async () => {
+    const answers = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => cmd === "take_join_link" ? INVITE : answers(cmd, ...rest));
+    await (await import("./guest")).takeJoinLink();
+    app.call.mockImplementation(answers);
+  };
+  const box = () => welcome(start).querySelector<HTMLTextAreaElement>("textarea[name=link]");
+
+  it.each([null, "Sam Rivera"])("opens an invite link on Join with the link filled in (signed in as %s)", async (name) => {
+    // An earlier sign-up to create a project, never finished, doesn't take the page from the invite.
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    await signIn(name);
+    await openInvite();
+    expect(box()?.value).toBe(INVITE);
+    if (!name) await signIn("Sam Rivera");
+    expect(box()?.value).toBe(INVITE);
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    // Only the room's first characters are logged.
+    const logged = JSON.stringify(app.call.mock.calls.filter((c) => c[0] === "log_ui"));
+    expect(logged).toContain("invite link for room");
+    expect(logged).not.toMatch(/key|secret/);
+    press("Back");
+    expect(choices()).toEqual(["Create project", "Join project"]);
+  });
+
+  it("keeps the link in the box through either sign-in button, without joining", async () => {
+    await signIn(null);
+    await openInvite();
+    for (const pick of [".web-invited button", ".web-welcome > button"]) {
+      app.call.mockClear();
+      const page = document.createElement("div");
+      page.append(welcome(start));
+      [...page.querySelectorAll<HTMLButtonElement>(pick)].find((b) => b.textContent === "Sign up or log in")!.click();
+      expect(app.call.mock.calls[0]).toEqual(["web_prepare_invite", { link: INVITE, join: false }]);
+      expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    }
+  });
+
+  it("goes back to the two choices, with an empty box, once the invite is used", async () => {
+    await signIn("Sam Rivera");
+    await openInvite();
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_join" ? view({ room: "abc", admitted: true }) : true);
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(choices()).toEqual(["Create project", "Join project"]);
+    press("Join project");
+    expect(box()?.value).toBe("");
+  });
+
   it("asks On my Mac or Hosted; On my Mac ends at the download", async () => {
     await signIn(null);
     press("Create project");

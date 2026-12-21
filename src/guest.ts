@@ -142,6 +142,11 @@ export async function takeJoinLink() {
   linkField().value = link;
   invited = true;
   joinError = null;
+  if (browserGuest) {
+    // The invite comes before a project they once left to sign up for.
+    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+    webStep = "join";
+  }
   // The first launch's screen has the form; on a Mac that hosts it is on the Add project screen.
   if (state.role === "host") setMode({ kind: "add" });
   else render();
@@ -274,6 +279,9 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
       leaving = false;
       state.selected = room.room;
       state.mode = { kind: "view" };
+      // The invite is used: the start page, if they come back to it, starts over.
+      webStep = "choose";
+      linkField().value = "";
     }
     const card = cardOf(invite);
     if (card) {
@@ -365,7 +373,7 @@ export function welcome(start: () => void): HTMLElement {
       webStartView(enter, !!person),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign up or log in", startSignIn, "link"),
+        : button("Sign up or log in", () => void signInKeepingLink(), "link"),
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
@@ -396,6 +404,13 @@ function toStep(step: WebStart) {
 const choice = (label: string, note: string, step: WebStart, cls: string) =>
   button([h("strong", {}, label), h("span", { class: "note" }, note)], () => toStep(step), `btn web-choice ${cls}`);
 const back = (step: WebStart) => button("Back", () => toStep(step), "link web-back");
+
+/** Sign in without joining. A link in the invite box is there again after the sign-in page. */
+async function signInKeepingLink() {
+  // Refused when the box holds no readable invite: then there is nothing to keep.
+  await call("web_prepare_invite", { link: linkField().value, join: false }).catch(() => {});
+  startSignIn();
+}
 
 function signUpForCreate() {
   sessionStorage.setItem(CREATE_AFTER_SIGN_IN, String(Date.now()));
@@ -446,7 +461,7 @@ function webStartView(enter: () => void, person: boolean): HTMLElement {
         person
           ? h("p", { class: "note" }, "Projects you're invited to by the address you signed in with show above, ready to join.")
           : h("p", { class: "note" }, "Sign up or log in with the address you were invited at to see the project."),
-        person ? null : h("div", { class: "actions" }, button("Sign up or log in", startSignIn, "btn web-sign-up"))),
+        person ? null : h("div", { class: "actions" }, button("Sign up or log in", () => void signInKeepingLink(), "btn web-sign-up"))),
       back("choose"));
   }
 }
