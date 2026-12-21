@@ -34,6 +34,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
@@ -323,6 +324,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
+  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
+  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -385,6 +388,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     autonomy,
     peek,
     paused,
+    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,

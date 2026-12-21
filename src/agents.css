@@ -57,6 +57,7 @@
 .agent .mark .count { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; font: 600 8px/1 var(--display, inherit); font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark .count { display: flex; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark:has(.count) .kind { visibility: hidden; }
+.agent .agent-asks { grid-column: 2 / 4; justify-self: start; text-align: left; color: var(--danger); font-size: 12px; }
 .agent .retire-line { grid-column: 2 / 4; display: none; font-size: 11px; color: var(--muted); }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .retire-line { display: block; }
 .agent .retire-line .link { font-size: inherit; }

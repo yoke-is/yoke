@@ -483,6 +483,71 @@ describe("agents panel", () => {
     }
   });
 
+  it("says a red agent waits on your answer, opens the chat at the oldest question, and says so where the person types to it", async () => {
+    const { chat } = await import("../chat");
+    const ask = (q: string) => `<!-- yoke:needs-answer -->\n${q}`;
+    const longAgo = new Date(2025, 5, 1, 3, 45).getTime();
+    chat.threads.set("p", [
+      { type: "posted", id: "o1", at: longAgo, file: "o1.md", text: ask("Which account should I bill?") },
+      { type: "posted", id: "o2", at: longAgo + 3_600_000, file: "o2.md", text: ask("Which repo goes first?") },
+    ]);
+    try {
+      const el = await panel();
+      const line = row(el, "Concierge").querySelector<HTMLButtonElement>(".agent-asks")!;
+      expect(line.textContent).toBe(`Waiting on your answer · 2 questions since ${new Date(longAgo).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+      // Only the agent it's red for says so.
+      expect(row(el, "app").querySelector(".agent-asks")).toBeNull();
+      app.select.mockClear();
+      app.setMode.mockClear();
+      app.setView.mockClear();
+      line.click();
+      expect(app.select).toHaveBeenCalledWith("p");
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Typing in the agent's own session view answers nothing: once the person types, it says where the questions are.
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "sous");
+      const live = lv.liveOverlay()!;
+      const note = live.querySelector<HTMLElement>(".live-asks-row")!;
+      expect(note.hidden).toBe(true);
+      const input = live.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(false);
+      expect(note.querySelector(".live-asks")!.textContent).toMatch(/^Waiting on your answer · 2 questions since /);
+      // More typing keeps the same link, so a press or focus on it isn't lost.
+      const link = note.querySelector(".live-asks");
+      input.value = "testing again";
+      input.dispatchEvent(new Event("input"));
+      expect(note.querySelector(".live-asks")).toBe(link);
+      // Cleared, the box says nothing more; typed again, it is back.
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(true);
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      // Its link closes the live view, so the chat it opens shows.
+      app.setView.mockClear();
+      note.querySelector<HTMLButtonElement>(".live-asks")!.click();
+      expect(lv.liveOverlay()).toBeNull();
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Answered meanwhile, the line goes at the next keystroke.
+      lv.openLive(p as never, "sous");
+      const again = lv.liveOverlay()!;
+      const box = again.querySelector<HTMLInputElement>(".live-input")!;
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m8", at: longAgo + 5_400_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      box.value = "testing";
+      box.dispatchEvent(new Event("input"));
+      expect(again.querySelector<HTMLElement>(".live-asks-row")!.hidden).toBe(true);
+      lv.closeLive();
+      // A word from the person in the chat answers them: the row goes back to saying nothing more.
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m9", at: longAgo + 7_200_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      expect(row(await panel(), "Concierge").querySelector(".agent-asks")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
+    }
+  });
+
   it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
     const { chat } = await import("../chat");
     const { observeStop } = await import("../stopSignal");
