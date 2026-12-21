@@ -399,7 +399,7 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
-    /// The swarm runtime on this other Mac can't switch an agent's account.
+    /// The swarm runtime on this other Mac can't start an agent on another account.
     CantSwitch(String),
 }
 
@@ -448,7 +448,7 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "the swarm runtime on {host} can't switch an agent's account yet. Updating it there lets Yoke move it"
+                "the swarm runtime on {host} can't start an agent on another account yet. Updating it there lets Yoke move it"
             ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
@@ -1909,12 +1909,6 @@ pub fn free_name(cook: &str, taken: &[String]) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Whether this kitchen has `kitchen move`.
-pub fn has_kitchen_move(b: &KitchenBridge, host: &str, kitchen: &str) -> bool {
-    b.kitchen_call(host, kitchen, &["move", "--help"])
-        .is_ok_and(|h| h.contains("--account"))
-}
-
 /// The error a failed step gives the banner, without raw output.
 pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
@@ -2244,36 +2238,7 @@ impl Mover for Live<'_> {
         // one login: `pick_at` never picks the source's other name ([`twin`]).
         // A busy agent finishes its turn first, unless that turn could run its account out:
         // replaced mid-turn, its half-done work (tickets sent, a push) could be done twice.
-        let busy = source.state == "busy" || source.active.is_some();
-        if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
-            return Ok(Applied::Waits);
-        }
-        let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
-        let before = interrupted_tickets(&full, &m.cook, &[])?;
-        let pending = pending_tickets(&full, &m.cook, &handed_over(store, &m.project)?)?;
-        let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
-        // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
-        if profile.role.is_none() {
-            profile.instructions = crate::instructions::get(b, &p, &m.cook)
-                .ok()
-                .filter(|i| i.own)
-                .map(|i| i.text);
-        }
-        let hands = LiveHands {
-            b,
-            cook: &m.cook,
-            project: &p,
-            kitchen: &k,
-            folder,
-            profile,
-            to: &m.to,
-            owner: Some(owner),
-            stop: self.stop,
-        };
-        rehire(&hands, m, &before, &pending).map(|name| match name {
-            Some(name) => Applied::Moved(Some(name)),
-            None => Applied::Waits,
-        })
+        replace(b, self.stop, &p, &k, m, source, owner, None)
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -2348,6 +2313,54 @@ impl Mover for Live<'_> {
     }
 }
 
+/// Replace `source`, the agent `m` moves, with a new agent on `m.to` in the same folder and with
+/// the same role, model and instructions, then hand it the old one's work ([`rehire`]). A busy
+/// agent below [`REPLACE_BUSY_AT`] finishes its turn first. `remote` names the other Mac whose
+/// swarm runs the project, where `m.to` is an account that swarm names itself; `None` is this Mac.
+#[allow(clippy::too_many_arguments)]
+fn replace(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    p: &crate::store::Project,
+    k: &crate::store::KitchenRef,
+    m: &Move,
+    source: &crate::bridge::AgentState,
+    owner: Who,
+    remote: Option<&str>,
+) -> Result<Applied> {
+    let busy = source.state == "busy" || source.active.is_some();
+    if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
+        return Ok(Applied::Waits);
+    }
+    let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+    let before = interrupted_tickets(&full, &m.cook, &[])?;
+    let pending = pending_tickets(&full, &m.cook, &handed_over(b.store(), &m.project)?)?;
+    let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
+    // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
+    if profile.role.is_none() {
+        profile.instructions = crate::instructions::get(b, p, &m.cook)
+            .ok()
+            .filter(|i| i.own)
+            .map(|i| i.text);
+    }
+    let hands = LiveHands {
+        b,
+        cook: &m.cook,
+        project: p,
+        kitchen: k,
+        folder,
+        profile,
+        to: &m.to,
+        owner: Some(owner),
+        stop,
+        remote,
+    };
+    rehire(&hands, m, &before, &pending).map(|name| match name {
+        Some(name) => Applied::Moved(Some(name)),
+        None => Applied::Waits,
+    })
+}
+
 /// Log a move that `error` ended, with the name of the new agent it tried to hire, if any. A failed
 /// handover holds the agent for the person; anything else is marked to be tried again
 /// ([`held_agents`]). A retry is safe: an agent moved in place, or a lead whose change went
@@ -2397,6 +2410,8 @@ struct LiveHands<'a> {
     to: &'a str,
     owner: Option<Who>,
     stop: &'a crate::stop::Stop,
+    /// The other Mac whose swarm the project runs on, which names `to` itself; `None` is this Mac.
+    remote: Option<&'a str>,
 }
 
 impl Hands for LiveHands<'_> {
@@ -2425,6 +2440,11 @@ impl Hands for LiveHands<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((id.clone(), self.cook.to_string()), name.to_string());
+        if self.remote.is_some() {
+            remote::hire_there(b, self.kitchen, name, &self.folder, self.to, &self.profile)?;
+            crate::owners::hired(store, id, name, self.owner.clone())?;
+            return Ok(None);
+        }
         match crate::agents::hire_as(b, self.project, name, &self.folder, account, &self.profile)? {
             crate::agents::Hire::Problem { message, .. } => Ok(Some(message)),
             crate::agents::Hire::Hired => {
@@ -2552,24 +2572,6 @@ impl Hands for LiveHands<'_> {
         }
         Ok(())
     }
-}
-
-/// `kitchen move` for `cook` onto saved account `to`, or onto this Mac's own login when `to`
-/// is `None`, which kitchen takes as no `--account` at all. A saved account is named in
-/// kitchen's own config first (`register`), as Add agent does, so kitchen can launch it.
-fn kitchen_move(
-    to: Option<&str>,
-    cook: &str,
-    register: impl FnOnce(&str) -> Result<()>,
-    call: impl FnOnce(&[&str]) -> Result<()>,
-) -> Result<()> {
-    let mut args = vec!["move"];
-    if let Some(id) = to {
-        register(id)?;
-        args.extend(["--account", id]);
-    }
-    args.extend(["--", cook]);
-    call(&args)
 }
 
 /// How a replacement starts like the agent it takes over from, read from `kitchen status
@@ -4295,44 +4297,6 @@ mod tests {
     }
 
     #[test]
-    fn kitchen_move_names_a_saved_account_first_and_sends_none_for_this_macs_login() {
-        let run = |to: Option<&str>, cook: &str| {
-            let log = RefCell::new(Vec::<String>::new());
-            kitchen_move(
-                to,
-                cook,
-                |id| {
-                    log.borrow_mut().push(format!("register {id}"));
-                    Ok(())
-                },
-                |args| {
-                    log.borrow_mut().push(args.join(" "));
-                    Ok(())
-                },
-            )
-            .unwrap();
-            log.into_inner()
-        };
-        assert_eq!(run(None, "eng"), ["move -- eng"]);
-        assert_eq!(
-            run(Some("01jwork"), "eng"),
-            ["register 01jwork", "move --account 01jwork -- eng"]
-        );
-        // An account kitchen can't be told about isn't moved onto.
-        let called = Cell::new(false);
-        let r = kitchen_move(
-            Some("01jwork"),
-            "eng",
-            |_| Err(failed("no launcher")),
-            |_| {
-                called.set(true);
-                Ok(())
-            },
-        );
-        assert!(r.is_err() && !called.get());
-    }
-
-    #[test]
     fn a_lead_its_kitchen_could_cut_over_is_left_running_on_its_account() {
         use crate::bridge::tests::Rig;
         use crate::store::LOCAL;
@@ -4641,6 +4605,7 @@ mod tests {
                 to: "work",
                 owner: None,
                 stop: &stop,
+                remote: None,
             };
             assert_eq!(hands.checked_in("eng-moved").unwrap(), ready, "{state}");
         }
