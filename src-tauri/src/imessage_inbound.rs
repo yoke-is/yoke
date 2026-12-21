@@ -9,8 +9,9 @@
 //! chat is left out. Each counted message goes into the thread as the host's, marked with where it
 //! came from and when Plow says it was sent (delivery can be late and out of order), and is never
 //! handed to the Concierge twice: its uid is recorded as taken before it goes, and a send that
-//! fails before anything was queued is untaken to go next pass. History from before reading
-//! began isn't brought in, even from a chat Plow lists later.
+//! fails before anything was queued is untaken to go next pass, holding the rest of its chat so
+//! the lead gets them in order, for at most three passes, after which Yoke gives up on it (in the
+//! app log). History, a message sent before reading began, isn't brought in from any chat.
 //!
 //! Every such message stays with the host: never shared with a room's guests or the paired phone,
 //! never sent to Memory or to chat-log storage (`chat::private_to_host`). A group chat's message
@@ -29,6 +30,9 @@ pub const STATE: &str = "imessage-inbound-state.json";
 
 /// How many message uids each chat remembers as taken or seen.
 const REMEMBER: usize = 400;
+
+/// How many passes a failed hand-off holds its chat before Yoke gives up on it.
+const TRIES: u32 = 3;
 
 /// How often the background loop reads the chats.
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(20);
@@ -83,6 +87,9 @@ struct State {
     /// messages sent since then, so a new chat's first message isn't lost.
     #[serde(default)]
     since: Option<String>,
+    /// Failed hand-offs so far, by message uid.
+    #[serde(default)]
+    failed: BTreeMap<String, u32>,
     /// Per chat, the uids already seen (taken or not counted), newest last.
     #[serde(default)]
     chats: BTreeMap<String, VecDeque<String>>,
@@ -172,7 +179,6 @@ fn tick_at(
                 continue;
             }
         };
-        let first_time = !state.chats.contains_key(&chat.uid);
         let seen = state.chats.entry(chat.uid.clone()).or_default();
         let mut new: Vec<Message> = page
             .into_iter()
@@ -188,8 +194,8 @@ fn tick_at(
             while seen.len() > REMEMBER {
                 seen.pop_front();
             }
-            // A chat first seen now brings in only what was sent since reading began.
-            let old = first_time && m.sent.as_deref().is_none_or(|s| s < since.as_str());
+            // History: sent before reading began, or when Plow gives no time, in any chat.
+            let old = m.sent.as_deref().is_none_or(|s| s < since.as_str());
             if old || !is_owner(&m.sender, owner) || m.body.trim().is_empty() {
                 continue;
             }
@@ -201,9 +207,27 @@ fn tick_at(
                 sent: m.sent.clone(),
             };
             match deliver(&from, &m.body) {
-                Ok(()) => sent += 1,
+                Ok(()) => {
+                    sent += 1;
+                    state.failed.remove(&m.uid);
+                }
                 Err(e) => {
-                    eprintln!("yoke: couldn't hand the host's iMessage to the lead: {e}");
+                    let tries = state.failed.entry(m.uid.clone()).or_default();
+                    *tries += 1;
+                    if *tries >= TRIES {
+                        // Given up, so one that never goes doesn't hold the chat for good.
+                        crate::applog::write(&format!(
+                            "The host's iMessage {} couldn't reach the lead after {TRIES} tries; Yoke gave up on it: {e}",
+                            m.uid
+                        ));
+                        state.failed.remove(&m.uid);
+                        crate::store::write_json(&path, &state)?;
+                        continue;
+                    }
+                    crate::applog::write(&format!(
+                        "The host's iMessage {} couldn't reach the lead; trying again: {e}",
+                        m.uid
+                    ));
                     if let Some(seen) = state.chats.get_mut(&chat.uid) {
                         seen.retain(|u| u != &m.uid);
                     }
@@ -535,6 +559,43 @@ mod tests {
             "the failed one goes next pass, once, before the later one"
         );
         assert!(run(d.path(), &f).is_empty());
+    }
+
+    #[test]
+    fn a_hand_off_that_never_goes_holds_its_chat_three_passes_then_lets_it_go() {
+        let d = tempfile::tempdir().unwrap();
+        let f = fake(&["cht_a"]);
+        run(d.path(), &f);
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "never goes", "2026-12-21T02:00:00Z"),
+        );
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a2", "after it", "2026-12-21T02:01:00Z"),
+        );
+        let mut tried = 0;
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            tick_at(
+                d.path(),
+                &f,
+                &mut |from, body| {
+                    if from.message == "a1" {
+                        tried += 1;
+                        return Err(BridgeError::Failed("rejected".into()));
+                    }
+                    got.push(body.to_string());
+                    Ok(())
+                },
+                "2026-12-21T02:10:00Z",
+            )
+            .unwrap();
+        }
+        assert_eq!(tried, 3, "three tries, then given up");
+        assert_eq!(got, ["after it"], "the chat moves on, once");
     }
 
     #[test]
