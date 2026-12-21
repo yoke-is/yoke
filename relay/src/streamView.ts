@@ -64,11 +64,11 @@ const clean = (name: string) => hidden(name);
 /** A name as names are compared: the Mac's `same_name` in src-tauri/src/redact.rs. */
 const bare = (name: string) => name.trim().replace(/^@+/, "").trim().toLowerCase();
 
-/** Statuses, kinds and link types the task trackers use, sent as they are: a member's name can be
- *  one of these words, and hiding it would hide every task's. */
 /** The ids this server makes for tasks and channels: hex alone, which can't spell a name or a key. */
 const MINTED = /^[tc]-[0-9a-f]{10}$/;
 
+/** Statuses, kinds and link types the task trackers use, sent as they are: a member's name can be
+ *  one of these words, and hiding it would hide every task's. */
 const VOCABULARY = new Set([
   "open", "in_progress", "blocked", "deferred", "closed", "pinned", "hooked",
   "task", "bug", "feature", "epic", "chore", "decision", "message",
@@ -421,13 +421,16 @@ export class StreamView {
   private events = new Map<number, StreamEvent | null>();
   private tasksSeen = new Map<string, { seq: number; task: Fields }>();
 
-  /** The key of this stream's aliases, from its id, which no viewer is sent: the same for every
-   *  read of the stream, and another stream's differ. */
+  /** The key of this stream's aliases: from the log's own secret, which no viewer is sent, and the
+   *  stream's id, which every viewer has. The same for every read of the stream, also after a
+   *  restart, and another stream's differ. */
   private aliasKey: readonly [bigint, bigint];
 
   constructor(private log: ProjectLog, readonly stream: string) {
     this.user = `stream:${stream}`;
-    const from = (n: string) => sipHash([0n, 0n], new TextEncoder().encode(`${n}:${stream}`));
+    const s = new DataView(log.secret("stream-alias").buffer);
+    const root = [s.getBigUint64(0, true), s.getBigUint64(8, true)] as const;
+    const from = (n: string) => sipHash(root, new TextEncoder().encode(`${n}:${stream}`));
     this.aliasKey = [from("k0"), from("k1")];
   }
 

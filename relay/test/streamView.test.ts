@@ -91,7 +91,16 @@ it("hides every corpus positive at full, nor sends any six characters of a secre
   withLog((log) => {
     seed(log);
     const view = new StreamView(log, "s1");
-    const sent = everything(view, ctx("full")) + positives.map((c) => view.project(ctx("full", { project: c.input })).name).join("\u0001");
+    // A message's alias is 16 random hex digits, which can hold a short corpus value by chance.
+    const aliases: string[] = [];
+    for (let since = 0; ;) {
+      const page = view.since(ctx("full"), since);
+      for (const e of page.events) if (e.kind === "message" || e.kind === "request") aliases.push(...[e.data?.id, e.data?.re].filter((v): v is string => typeof v === "string"));
+      if (!page.more) break;
+      since = page.seq;
+    }
+    expect(aliases.length).toBeGreaterThan(0);
+    const sent = aliases.reduce((s, a) => s.replaceAll(a, ""), everything(view, ctx("full"))) + positives.map((c) => view.project(ctx("full", { project: c.input })).name).join("\u0001");
     expect(leaked(sent, allHidden, "full")).toEqual([]);
     const secrets = positives.flatMap((c) => c.hidden.filter(([kind]) => kind === "s").map(([, h]) => h));
     expect(leaked(sent, secrets.flatMap(pieces), "full")).toEqual([]);

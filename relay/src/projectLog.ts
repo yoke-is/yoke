@@ -176,6 +176,7 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
+    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -212,6 +213,16 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
+   *  until the log is erased. Never sent to anyone. */
+  secret(name: string): Uint8Array {
+    const had = this.sql.exec<{ value: ArrayBuffer }>("SELECT value FROM secrets WHERE name = ?", name).toArray()[0];
+    if (had) return new Uint8Array(had.value);
+    const made = crypto.getRandomValues(new Uint8Array(16));
+    this.sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?)", name, made.buffer);
+    return made;
   }
 
   /** The number of the newest event. */

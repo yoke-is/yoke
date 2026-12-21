@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectLog } from "../src/projectLog";
 import type { Level } from "../src/redact";
 import { type Context, hidden, type Person, sipHash, StreamView } from "../src/streamView";
+import { call, mockClerk, named, person, project } from "./projectFixture";
 
 // Values of known shape (ids, a tracker's words), names the log learns, and markers, under Hide.
 const HOST = "user_hollis";
@@ -46,19 +47,20 @@ it("withholds a task whose id, parent, link, status or kind would be hidden, and
       { id: "yoke-26fvy.5", title: "Linked", dependencies: [{ depends_on_id: "4155550134", type: "blocks" }] },
       { id: "yoke-26fvy.6", title: "Stated", status: "dana_example" },
       { id: "yoke-26fvy.7", title: "Kinded", issue_type: "rowan" },
+      { id: "yoke-26fvy.9", title: "Typed", dependencies: [{ depends_on_id: "yoke-26fvy.8", type: "dana_example" }] },
       { id: "yoke-26fvy.8", title: "Plain", status: "in_progress", issue_type: "bug", dependencies: [{ depends_on_id: "yoke-26fvy.7", type: "discovered-from" }] },
     ]);
     const made = (log.createTask({ user: HOST }, { title: "Made here" }).body as { id: string }).id;
     const view = new StreamView(log, "s1");
     const sent = everything(view, ctx("full"));
     for (const never of [key, "ghp_", "dana", "Dana", "4155550134", "rowan"]) expect(sent, never).not.toContain(never);
-    expect(titles(view, ctx("full"))).toEqual(["Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Plain", "Made here"]);
+    expect(titles(view, ctx("full"))).toEqual(["Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Not shown in the live stream", "Plain", "Made here"]);
     const shown = view.tasks(ctx("full")).tasks;
     // A withheld task keeps its id when that is fine to send, so the board still holds its place.
-    expect(shown.map((t) => t.id)).toEqual([undefined, undefined, "yoke-26fvy.4", "yoke-26fvy.5", "yoke-26fvy.6", "yoke-26fvy.7", "yoke-26fvy.8", made]);
-    expect(shown[6]).toMatchObject({ status: "in_progress", issue_type: "bug", dependencies: [{ depends_on_id: "yoke-26fvy.7", type: "discovered-from" }] });
+    expect(shown.map((t) => t.id)).toEqual([undefined, undefined, "yoke-26fvy.4", "yoke-26fvy.5", "yoke-26fvy.6", "yoke-26fvy.7", "yoke-26fvy.9", "yoke-26fvy.8", made]);
+    expect(shown[7]).toMatchObject({ status: "in_progress", issue_type: "bug", dependencies: [{ depends_on_id: "yoke-26fvy.7", type: "discovered-from" }] });
     // Nothing is hidden at `none`.
-    expect(titles(view, ctx("none"))).toEqual(["Keyed", "Named", "Child", "Linked", "Stated", "Kinded", "Plain", "Made here"]);
+    expect(titles(view, ctx("none"))).toEqual(["Keyed", "Named", "Child", "Linked", "Stated", "Kinded", "Typed", "Plain", "Made here"]);
   }));
 
 it("sends a tracker's own words as they are, whatever the people are called", () =>
@@ -94,7 +96,20 @@ it("sends a message's and a request's id under Hide only as this stream's alias 
     // Another stream's aliases are its own; at `none` ids are as they are.
     expect(at(new StreamView(log, "fedcba9876543210fedcba9876543210"), "full").find((e) => e.kind === "message")!.data.id).not.toBe(first.data.id);
     expect(at(one, "none").find((e) => e.kind === "message")!.data.id).toBe(phone);
+    // A view made after a restart gives the same aliases.
+    expect(at(new StreamView(log, "0123456789abcdef0123456789abcdef"), "full").find((e) => e.kind === "message")!.data.id).toBe(first.data.id);
   }));
+
+it("keys a stream's aliases with a secret of the log's, not with the stream id every viewer has", async () => {
+  const alias = () =>
+    withLog((log) => {
+      log.post({ user: HOST }, "dd5885fb899748f2ba17a9314630f8a8", { text: "Hi" }, () => true);
+      return new StreamView(log, "0123456789abcdef0123456789abcdef").since(ctx("full"), 0).events.find((e) => e.kind === "message")!.data.id;
+    });
+  const [one, two] = [await alias(), await alias()];
+  expect(one).toMatch(/^[0-9a-f]{16}$/);
+  expect(two).not.toBe(one);
+});
 
 it("computes SipHash-2-4 as its paper does", () => {
   const key: [bigint, bigint] = [0x0706050403020100n, 0x0f0e0d0c0b0a0908n];
@@ -169,3 +184,24 @@ it("takes a task's creator and assignee as names only from an import, not from t
     const said = new StreamView(log, "s1").messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text;
     expect(said).toBe("board review launch: \uE000n8\uE001 and \uE000n12\uE001");
   }));
+
+describe("a member's new name from Clerk", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    named.clear();
+  });
+
+  it("goes in the project log with the old one, so a stream started later hides both", async () => {
+    mockClerk();
+    const p = await project();
+    const dana = await person("dana");
+    named.set(dana.user, { first_name: "Dana", last_name: "Example" });
+    await p.join(dana, "collaborator");
+    named.set(dana.user, { first_name: "Dana", last_name: "Married" });
+    expect((await call(dana, "POST", `/api/rooms/${p.room}/profile-changed`)).status).toBe(204);
+    const names = await runInDurableObject(p.stub, (_, state) =>
+      state.storage.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq", dana.user).toArray().map((r) => r.name),
+    );
+    expect(names).toEqual(["Dana Example", "Dana Married"]);
+  });
+});
