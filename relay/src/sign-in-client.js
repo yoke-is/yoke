@@ -209,6 +209,47 @@ async function pickTeam(clerk, root, proceed) {
   return true;
 }
 
+/** Whether others can see anything in `name`: the same rule as `personName` in text.ts, which this
+ *  page can't import. An email address isn't a name. */
+export function usableName(name) {
+  if (/[^\s@]+@[^\s@]+/.test(name)) return false;
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, ''));
+}
+
+/** Ask someone whose account has no name for one, save it, then `proceed`. A name that can't be saved
+ *  never keeps them out: they go on without it. Says whether it asked. */
+function askName(clerk, root, proceed) {
+  const { firstName, lastName, username } = clerk.user;
+  if ([firstName, lastName, username].some((n) => n && usableName(n))) return false;
+  const previous = root.querySelector('form'), form = previous.cloneNode(false);
+  previous.replaceWith(form);
+  root.querySelector('h1').textContent = 'What should we call you?';
+  const error = root.querySelector('[role="alert"]');
+  const label = root.createElement('label'), input = root.createElement('input');
+  label.textContent = 'Your name, as others will see it';
+  input.name = 'name'; input.required = true; input.setAttribute('autocomplete', 'name');
+  label.append(input);
+  const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue';
+  form.append(label, button);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const name = input.value.trim().replace(/\s+/g, ' ');
+    error.textContent = name.includes('@') && !usableName(name) ? 'Type a name rather than an email address.'
+      : !usableName(name) ? 'Type a name people can see.' : [...name].length > 40 ? 'Use at most 40 characters.' : '';
+    if (error.textContent) { input.focus(); return; }
+    button.disabled = true;
+    const [first, ...rest] = name.split(' ');
+    try { await clerk.user.update({ firstName: first, lastName: rest.join(' ') }); }
+    catch (failure) { console.warn('Yoke sign-in:', errorCode(failure)); }
+    try { await proceed(); }
+    catch { error.textContent = 'Could not continue. Try again.'; }
+    finally { button.disabled = false; }
+  });
+  settle(root); input.focus();
+  return true;
+}
+
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
@@ -232,9 +273,13 @@ export function mountExistingSession(clerk, config, root = document) {
         if (pressed) rememberContinue(clerk);
         await clerk.redirectWithAuth(next ?? config.home);
       };
-      // An automatic continue comes straight back from a pick already made, so only a press asks.
-      if (pressed && forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
-      await proceed();
+      // An automatic continue comes straight back from answers already given, so only a press asks.
+      const onward = async () => {
+        if (pressed && forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+        await proceed();
+      };
+      if (pressed && askName(clerk, root, onward)) return;
+      await onward();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
@@ -272,9 +317,11 @@ export function mountEmailPage(clerk, config, root = document) {
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
       const proceed = async () => { rememberContinue(clerk); await clerk.redirectWithAuth(next ?? config.home); };
+      const picking = () => forMacApp(next, config) && pickTeam(clerk, root, proceed);
       try {
         await ensureOrganization(clerk);
-        if (forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+        if (askName(clerk, root, async () => { if (!await picking()) await proceed(); })) return;
+        if (await picking()) return;
       }
       catch {
         mountExistingSession(clerk, config, root);
