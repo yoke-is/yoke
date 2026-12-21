@@ -142,11 +142,12 @@ pub struct Config {
     /// list until the host allows it in Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_transcript_projects: Vec<String>,
-    /// Projects whose lead was handed the host's iMessage: its terminal session holds it, so
-    /// none of the project's sessions go to Sparkle, whatever the lists above say. Never cleared,
-    /// since nothing here tells when that session is gone.
+    /// Swarms whose lead was handed the host's iMessage: its terminal session holds it, so no
+    /// session of theirs goes to Sparkle for any project in them, one that joins later included,
+    /// whatever the lists above say. Never cleared, since nothing here tells when that session
+    /// is gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub imessage_sessions: Vec<String>,
+    pub imessage_swarms: Vec<KitchenRef>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
@@ -201,36 +202,37 @@ impl Config {
         }
     }
 
-    /// Whether a ticked project still waits for the host to allow its agents' terminal-session
-    /// transcripts: never one whose sessions can't go.
-    pub fn sparkle_transcripts_pending(&self, project: &str) -> bool {
+    /// Whether a ticked project, in `swarm`, still waits for the host to allow its agents'
+    /// terminal-session transcripts: never one whose sessions can't go.
+    pub fn sparkle_transcripts_pending(&self, project: &str, swarm: &KitchenRef) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
-            && !self.imessage_sessions.iter().any(|p| p == project)
+            && !self.imessage_swarms.contains(swarm)
             && !self
                 .sparkle_transcript_projects
                 .iter()
                 .any(|p| p == project)
     }
 
-    /// Whether a project's agents' terminal-session transcripts may go to Sparkle: ticked, and
-    /// allowed by ticking or by the host's yes in Memory, and no session of its agents was handed
-    /// the host's iMessage.
-    pub fn sparkle_transcripts_allowed(&self, project: &str) -> bool {
+    /// Whether the terminal-session transcripts of a project's agents, in `swarm`, may go to
+    /// Sparkle: ticked, allowed by ticking or by the host's yes in Memory, and no lead of that
+    /// swarm was handed the host's iMessage. `KitchenBridge::sparkle_transcripts_allowed` finds
+    /// the swarm.
+    pub fn sparkle_transcripts_allowed(&self, project: &str, swarm: &KitchenRef) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
             && self
                 .sparkle_transcript_projects
                 .iter()
                 .any(|p| p == project)
-            && !self.imessage_sessions.iter().any(|p| p == project)
+            && !self.imessage_swarms.contains(swarm)
     }
 
-    /// Note that `project`'s lead is about to be handed the host's iMessage. False when it
+    /// Note that the lead of `swarm` is about to be handed the host's iMessage. False when one
     /// already was.
-    pub fn hold_imessage_session(&mut self, project: &str) -> bool {
-        if self.imessage_sessions.iter().any(|p| p == project) {
+    pub fn hold_imessage_swarm(&mut self, swarm: &KitchenRef) -> bool {
+        if self.imessage_swarms.contains(swarm) {
             return false;
         }
-        self.imessage_sessions.push(project.to_string());
+        self.imessage_swarms.push(swarm.clone());
         true
     }
 
@@ -1392,52 +1394,75 @@ mod tests {
         )
         .unwrap();
         assert!(!c.sparkle_agents_pending("old"));
-        assert!(c.sparkle_transcripts_pending("old"));
-        assert!(!c.sparkle_transcripts_allowed("old"));
-        assert!(!c.sparkle_transcripts_pending("never"));
-        assert!(!c.sparkle_transcripts_allowed("never"));
+        assert!(c.sparkle_transcripts_pending("old", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("old", &chef()));
+        assert!(!c.sparkle_transcripts_pending("never", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("never", &chef()));
         // Ticking in Settings names transcripts, so it allows them at once.
         c.set_sparkle("new", true);
-        assert!(c.sparkle_transcripts_allowed("new"));
-        assert!(!c.sparkle_transcripts_pending("new"));
+        assert!(c.sparkle_transcripts_allowed("new", &chef()));
+        assert!(!c.sparkle_transcripts_pending("new", &chef()));
         // Memory's yes allows them, and is kept.
         assert!(c.allow_sparkle_agents("old"));
-        assert!(c.sparkle_transcripts_allowed("old"));
+        assert!(c.sparkle_transcripts_allowed("old", &chef()));
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert!(back.sparkle_transcripts_allowed("old"));
+        assert!(back.sparkle_transcripts_allowed("old", &chef()));
         // Unticking forgets it.
         c.set_sparkle("old", false);
-        assert!(!c.sparkle_transcripts_allowed("old"));
+        assert!(!c.sparkle_transcripts_allowed("old", &chef()));
         assert!(c.sparkle_transcript_projects.iter().all(|p| p != "old"));
     }
 
+    fn chef() -> KitchenRef {
+        KitchenRef {
+            host: LOCAL.into(),
+            name: "chef".into(),
+        }
+    }
+
     #[test]
-    fn a_project_whose_lead_was_handed_an_imessage_sends_no_session_to_memory() {
+    fn a_swarm_whose_lead_was_handed_an_imessage_sends_no_session_to_memory() {
+        let other = KitchenRef {
+            host: LOCAL.into(),
+            name: "other".into(),
+        };
         let mut c = Config::default();
         c.set_sparkle("p1", true);
         c.set_sparkle("p2", true);
-        assert!(c.sparkle_transcripts_allowed("p1"));
-        assert!(c.hold_imessage_session("p1"));
-        assert!(!c.hold_imessage_session("p1"), "noted once");
-        assert!(!c.sparkle_transcripts_allowed("p1"));
+        assert!(c.sparkle_transcripts_allowed("p1", &chef()));
+        assert!(c.hold_imessage_swarm(&chef()));
+        assert!(!c.hold_imessage_swarm(&chef()), "noted once");
+        // Every project in that swarm, not only the one whose lead was handed it.
+        assert!(!c.sparkle_transcripts_allowed("p1", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("p2", &chef()));
         assert!(
-            c.sparkle_transcripts_allowed("p2"),
-            "another project's still go"
+            c.sparkle_transcripts_allowed("p2", &other),
+            "another swarm's still go"
+        );
+        assert!(
+            c.sparkle_transcripts_allowed(
+                "p1",
+                &KitchenRef {
+                    host: "studio".into(),
+                    name: "other".into(),
+                }
+            ),
+            "a swarm is its Mac and its name"
         );
         // Memory doesn't ask for them, and neither ticking again nor its yes lets them go.
         let mut old: Config =
             serde_json::from_str(r#"{"sparkle_projects":["p3"],"sparkle_agent_projects":["p3"]}"#)
                 .unwrap();
-        assert!(old.sparkle_transcripts_pending("p3"));
-        old.hold_imessage_session("p3");
-        assert!(!old.sparkle_transcripts_pending("p3"));
+        assert!(old.sparkle_transcripts_pending("p3", &chef()));
+        old.hold_imessage_swarm(&chef());
+        assert!(!old.sparkle_transcripts_pending("p3", &chef()));
         c.set_sparkle("p1", false);
         c.set_sparkle("p1", true);
         c.allow_sparkle_agents("p1");
-        assert!(!c.sparkle_transcripts_allowed("p1"));
+        assert!(!c.sparkle_transcripts_allowed("p1", &chef()));
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.imessage_sessions, ["p1"]);
-        assert!(!back.sparkle_transcripts_allowed("p1"));
+        assert_eq!(back.imessage_swarms, [chef()]);
+        assert!(!back.sparkle_transcripts_allowed("p1", &chef()));
     }
 
     #[test]

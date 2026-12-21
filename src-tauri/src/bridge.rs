@@ -890,16 +890,38 @@ impl KitchenBridge {
         Ok(true)
     }
 
-    /// Keep `project`'s agents' terminal sessions out of Memory for good, before its lead is
-    /// handed the host's iMessage: saved first, so a mark that couldn't be kept stops the send.
-    pub fn hold_imessage_session(&self, project: &str) -> Result<()> {
+    /// Keep the terminal sessions of `project`'s swarm out of Memory for good, for every project
+    /// in it, before its lead is handed the host's iMessage: saved first, so a mark that couldn't
+    /// be kept, or a swarm that can't be found, stops the send.
+    pub fn hold_imessage_session(&self, project: &Project) -> Result<()> {
+        let swarm = self.kitchen_of(project)?;
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
-        if next.hold_imessage_session(project) {
+        if next.hold_imessage_swarm(&swarm) {
             self.save_config(&next)?;
             *c = next;
         }
         Ok(())
+    }
+
+    /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm it is in
+    /// now. False when the project or its swarm can't be found.
+    pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+        self.store
+            .get_project(id)
+            .ok()
+            .and_then(|p| self.kitchen_of(&p).ok())
+            .is_some_and(|swarm| self.config().sparkle_transcripts_allowed(id, &swarm))
+    }
+
+    /// Whether Memory still asks the host to allow project `id`'s agents' terminal sessions:
+    /// never when they couldn't go. False when the project or its swarm can't be found.
+    pub fn sparkle_transcripts_pending(&self, id: &str) -> bool {
+        self.store
+            .get_project(id)
+            .ok()
+            .and_then(|p| self.kitchen_of(&p).ok())
+            .is_some_and(|swarm| self.config().sparkle_transcripts_pending(id, &swarm))
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -3547,23 +3569,86 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 pub(crate) mod tests {
     use super::*;
 
+    fn in_swarm(id: &str, swarm: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: id.into(),
+            folder: format!("/work/{id}"),
+            kitchen: KitchenRef {
+                host: LOCAL.into(),
+                name: swarm.into(),
+            },
+            chief: "Lead".into(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        }
+    }
+
+    #[test]
+    fn an_imessage_keeps_every_session_of_its_swarm_out_of_memory_even_a_later_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let store = Store::new(dir.path().to_owned());
+        // Two projects share the swarm "chef" (as after undoing automatic separation).
+        let (first, second, apart) = (
+            in_swarm("first", "chef"),
+            in_swarm("second", "chef"),
+            in_swarm("apart", "own"),
+        );
+        store
+            .save_projects(&[first.clone(), second.clone(), apart.clone()])
+            .unwrap();
+        for id in ["first", "second", "apart", "later", "gone"] {
+            bridge.set_sparkle(id, true).unwrap();
+        }
+        assert!(bridge.sparkle_transcripts_allowed("second"));
+        assert!(!bridge.sparkle_transcripts_pending("second"));
+
+        bridge.hold_imessage_session(&first).unwrap();
+        assert!(!bridge.sparkle_transcripts_allowed("first"));
+        assert!(
+            !bridge.sparkle_transcripts_allowed("second"),
+            "the other project reads the same lead's screen"
+        );
+        assert!(bridge.sparkle_transcripts_allowed("apart"));
+        assert_eq!(
+            store.load_config().unwrap().imessage_swarms,
+            [first.kitchen.clone()]
+        );
+
+        // A project that joins that swarm later is kept out too, and one that leaves it isn't.
+        let mut moved = apart.clone();
+        moved.kitchen = first.kitchen.clone();
+        store
+            .save_projects(&[first, second, moved, in_swarm("later", "chef")])
+            .unwrap();
+        assert!(!bridge.sparkle_transcripts_allowed("later"));
+        assert!(!bridge.sparkle_transcripts_allowed("apart"));
+        // A project that can't be found never sends.
+        assert!(!bridge.sparkle_transcripts_allowed("gone"));
+    }
+
     #[test]
     fn an_imessage_session_is_saved_before_it_counts_and_a_mark_not_kept_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
         let store = Store::new(dir.path().to_owned());
+        let (p1, p2) = (in_swarm("p1", "chef"), in_swarm("p2", "own"));
+        store.save_projects(&[p1.clone(), p2.clone()]).unwrap();
         bridge.set_sparkle("p1", true).unwrap();
-        assert!(bridge.config().sparkle_transcripts_allowed("p1"));
-        bridge.hold_imessage_session("p1").unwrap();
-        assert!(!bridge.config().sparkle_transcripts_allowed("p1"));
-        assert_eq!(store.load_config().unwrap().imessage_sessions, ["p1"]);
+        bridge.hold_imessage_session(&p1).unwrap();
+        assert_eq!(
+            store.load_config().unwrap().imessage_swarms,
+            [p1.kitchen.clone()]
+        );
 
         // The config can't be written: the send must not go, so the mark is an error.
         bridge.set_sparkle("p2", true).unwrap();
         let file = dir.path().join("config.json");
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.join("in-the-way")).unwrap();
-        assert!(bridge.hold_imessage_session("p2").is_err());
+        assert!(bridge.hold_imessage_session(&p2).is_err());
     }
 
     #[test]

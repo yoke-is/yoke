@@ -8305,7 +8305,7 @@ pub fn run() {
             };
             let source = imessage_inbound::PlowSource { b: &b };
             let mut deliver = |from: &chat::FromImessage, body: &str| {
-                b.hold_imessage_session(&project.id)?;
+                b.hold_imessage_session(&project)?;
                 t.send_from_host(
                     &b,
                     &project.id,
