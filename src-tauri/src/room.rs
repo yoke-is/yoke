@@ -4776,10 +4776,14 @@ impl HostRoom {
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, undelivered(e.clone())));
                     if result.is_ok() {
-                        result = Err(format!(
-                            "{}'s message may not have gone ({e}); they can send it again",
-                            m.name
-                        ));
+                        // The move can finish between the check above and this.
+                        result = Err(match e == CHAT_MOVED {
+                            true => HELD_MOVED.into(),
+                            false => format!(
+                                "{}'s message may not have gone ({e}); they can send it again",
+                                m.name
+                            ),
+                        });
                     }
                 }
             }
@@ -7092,7 +7096,7 @@ pub(crate) mod tests {
             offer: Some(HeldOffer {
                 name: "theirs".into(),
                 runtime: "claude".into(),
-                reply: String::new(),
+                reply: RoomKey::random().encode(),
             }),
             ..said
         });
@@ -7105,6 +7109,8 @@ pub(crate) mod tests {
         // And the host's Approve of an offer isn't answered as if it were a message.
         h.approve("m1", "o1", &sous).1.unwrap();
         assert_eq!(waiting(&h), ["h1"]);
+        assert_eq!(h.room.owner_agents.len(), 1);
+        assert_eq!(h.room.owner_agents[0].name, "theirs");
     }
 
     #[test]
@@ -11781,6 +11787,24 @@ pub(crate) mod tests {
             matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == "there's nothing on it")
         );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_canvas_the_window_answers_after_the_move_is_refused_and_the_host_told() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        assert!(h
+            .on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam())
+            .is_empty());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        sous.moved.set(true);
+        let (out, r) = h.canvas_answered("m1", "a1", Ok(("sends/S-1".into(), false)), &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == CHAT_MOVED));
+        assert!(sous.sent.borrow().is_empty());
+        let told = r.unwrap_err();
+        assert!(told.contains("the Concierge wasn't told"), "{told}");
+        assert!(told.contains("moved to its server"), "{told}");
     }
 
     #[test]
