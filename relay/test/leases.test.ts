@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { LOG_SCHEMA } from "../src/projectLog";
 import { Leases, LEASE_MINUTES, OUTCOMES, type LeaseEnv } from "../src/leases";
 
 const MINUTE = 60_000;
@@ -10,6 +11,7 @@ function within(run: (t: { leases: Leases; clock: { now: number }; log: unknown[
   return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => {
     const clock = { now: 1_000_000 };
     const log: unknown[][] = [];
+    state.storage.sql.exec(LOG_SCHEMA);
     const again = () => new Leases(state.storage, setting, (...event) => void log.push(event), () => clock.now);
     run({ leases: again(), clock, log, again });
   });
@@ -42,7 +44,7 @@ describe("leases", () => {
         clock.now += 1;
         leases.sweep();
         leases.sweep();
-        expect(log.slice(1)).toEqual([["ana", "lease.ended", "t-1", { node: "ana-mac", agent: "app" }]]);
+        expect(log.slice(1)).toEqual([["server", "lease.ended", "t-1", { user: "ana", node: "ana-mac", agent: "app" }]]);
         expect(leases.next()).toBeNull();
       }, { LEASE_MINUTES: setting });
     }
@@ -149,7 +151,7 @@ describe("Stop", () => {
     leases.removed(ana);
     expect(leases.stop("ana", "t-1").outcome).toBe("unconfirmed");
     expect(thrown(() => leases.take(ben, "t-1", "web", "ben"))).toEqual(refused("stopped"));
-    expect(log.at(-1)).toEqual(["ana", "lease.ended", "t-2", { node: "ana-mac", agent: "app" }]);
+    expect(log.at(-1)).toEqual(["server", "lease.ended", "t-2", { user: "ana", node: "ana-mac", agent: "app" }]);
     leases.take(ben, "t-2", "web", "ben");
     expect(leases.renew(ben, [{ task: "t-3", fence }]).lost).toEqual([]);
   }));

@@ -262,6 +262,4 @@ else
     "YOKE_SITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
   echo "Publish. This does nothing until yoke.is serves the export made from this commit:"
   echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false"
-  echo "Publishing makes the tag, which starts a release.yml build this release doesn't need. Once"
-  echo "'gh run list --workflow release.yml --branch $tag' shows it, cancel it with 'gh run cancel ID'."
 fi
