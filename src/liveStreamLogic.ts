@@ -12,6 +12,8 @@ export type StreamView = {
   hide: boolean;
   /** Paused while everything is stopped: its viewers get nothing new until Resume. */
   state: "live" | "paused" | "stopping";
+  /** Paused by something newer than this Mac's last Stop, so Resume alone doesn't set it live. */
+  held?: boolean;
   /** When the server ends it by itself, in ms since the epoch. */
   ends_at: number | null;
   /** How many watch it, as the server last said; null until it has. */
@@ -60,6 +62,6 @@ export function openingStream(streams: readonly StreamView[]): StreamView | unde
 /** A stream as the secret-link dialog shows a link. */
 export function streamLink(stream: StreamView): SecretShareLink {
   return stream.url
-    ? { url: stream.visibility_unconfirmed ? "" : stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }), ...(stream.visibility_unconfirmed && { pending: "visibility" as const }) }
+    ? { url: stream.visibility_unconfirmed ? "" : stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: stream.held ? "held" as const : true }), ...(stream.visibility_unconfirmed && { pending: "visibility" as const }) }
     : { url: "", visibility: stream.visibility, hide: stream.hide, pending: "revoke" };
 }

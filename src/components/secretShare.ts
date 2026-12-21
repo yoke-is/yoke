@@ -19,8 +19,9 @@ export type SecretShareLink = Readonly<{
   made_before?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
   ends_at?: number;
-  /** A live stream its server holds paused while everything is stopped. */
-  paused?: boolean;
+  /** A live stream its server holds paused: while everything is stopped, or `held` by something a
+   *  Resume here doesn't undo. */
+  paused?: boolean | "held";
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -289,7 +290,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
       opens.textContent = link?.paused && pending !== "revoke"
-        ? `Paused: viewers get nothing new. Yoke sets it live again once everything is resumed${ends}`
+        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "To set it live again, stop everything, then resume" : "Yoke sets it live again once everything is resumed"}${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
