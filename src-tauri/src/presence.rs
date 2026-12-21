@@ -1701,6 +1701,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 at: 1,
                 file: "p1.md".into(),
                 text: case.text,
+                by_concierge: true,
             };
             let copied = feedback("p", &[], &post).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
