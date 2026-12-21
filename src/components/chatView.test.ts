@@ -741,7 +741,7 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
 });
 
 describe("a project with an empty chat", () => {
-  it("offers Add agents, and Invite people while the relay is up, to the host only", async () => {
+  it("offers the host only Invite people, and says why it is missing while the relay is down", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -750,11 +750,12 @@ describe("a project with an empty chat", () => {
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
-    expect(labels()).toEqual(["Add agents"]);
-    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
+    expect(labels()).toEqual([]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects.");
     (app.state as { relayUp?: boolean }).relayUp = true;
-    expect(labels()).toEqual(["Add agents", "Invite people"]);
-    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
+    expect(labels()).toEqual(["Invite people"]);
+    expect(start()!.querySelector("button")!.classList.contains("primary")).toBe(true);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or invite people.");
     Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
     expect(start()).toBeNull();
     Object.assign(app.state, { role: "host", joined: undefined });
@@ -860,7 +861,7 @@ describe("a question asked about a selection", () => {
     expect(text).not.toContain("Tell me about this.");
   });
 
-  it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
+  it("leaves an otherwise empty chat its start: what to ask", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     const { contextBlock } = await import("../drag/selection");
