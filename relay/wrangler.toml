@@ -36,6 +36,7 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # waits before it expires, and how long one taken has to be done before it ends unconfirmed,
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
 # as a request can last, waiting then taken: one set under twice the wait becomes twice the wait.
+# LEASE_MINUTES (default 10) is how long a task a Mac took stays its own without being renewed.
 # A person's Macs (optional vars): NODE_PING_SECONDS (default 15) is how often a node pings,
 # NODE_OFFLINE_SECONDS (default 45) the silence after which it is offline. One shorter than two pings
 # becomes three.
