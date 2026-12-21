@@ -894,9 +894,31 @@ type SettledKey = (std::path::PathBuf, String, String);
 /// A task's settled review: what its list entry and the policy were, and what the review found.
 #[derive(Clone)]
 struct Settled {
-    seen: (String, u64, String),
+    seen: (String, u64, Vec<String>, String),
     hash: String,
     urgent: bool,
+}
+
+/// Whether the Board files a comment in the audit log, by the same rule (`splitComments` in
+/// `src/boardLogic.ts`): it starts with "Log:" and asks nothing.
+fn is_log_note(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static LOG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*log[ \t]*:").expect("valid"));
+    static ASKS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)unblock\s*:|\?").expect("valid"));
+    LOG.is_match(text) && !ASKS.is_match(text)
+}
+
+/// What a task's review reads, and so what asks for a new one when it changes. Audit-log notes
+/// and `updated_at`, which moves with a claim or a status, leave the ask as it was.
+fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
+    let comments: Vec<_> = (detail.comments.iter())
+        .filter(|c| !is_log_note(&c.text))
+        .collect();
+    let labels: BTreeSet<_> = detail.bead.labels.iter().collect();
+    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"labels":labels,"comments":comments}).to_string()
 }
 
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
@@ -989,9 +1011,17 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
-            let seen = (task.updated_at.as_ref())
-                .zip(task.comment_count)
-                .map(|(updated, comments)| (updated.clone(), comments, policy.clone()));
+            let seen =
+                (task.updated_at.as_ref())
+                    .zip(task.comment_count)
+                    .map(|(updated, comments)| {
+                        (
+                            updated.clone(),
+                            comments,
+                            task.labels.clone(),
+                            policy.clone(),
+                        )
+                    });
             let remembered = (path(bridge), project.id.clone(), task.id.clone());
             let kept = settled_tasks
                 .lock()
@@ -1036,7 +1066,7 @@ fn sync_tasks_at(
                     continue;
                 }
             };
-            let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
+            let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             // Asked before the review is read: a verdict, once written, stays, so this outcome
             // is the verdict's even if a late one lands while the review is read.
@@ -1324,14 +1354,16 @@ mod task_intake_tests {
     }
 
     fn answer_task_review(rig: &crate::bridge::tests::Rig, mut verdict: serde_json::Value) {
-        let file = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
+        let (file, meta) = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
             .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let meta: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            .map(|entry| {
+                let file = entry.unwrap().path();
+                let meta: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                (file, meta)
+            })
+            .find(|(_, meta)| meta["verdict"].is_null())
+            .expect("a review waiting for its answer");
         verdict["review_id"] = meta["id"].clone();
         verdict["candidate_hash"] = file.file_stem().unwrap().to_str().unwrap().into();
         let replies = rig.dir.path().join(".yoke/replies");
@@ -1547,6 +1579,143 @@ mod task_intake_tests {
         list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
         assert_eq!(reads(), 6, "a changed task is read");
+    }
+
+    const ASK: &str = "Unblock: Open Accounts and finish browser sign-in.";
+    const NOTE: &str = "Log: stale-claim triage, released the claim.";
+
+    /// What bd answers about the one labelled task.
+    fn set_task(
+        rig: &crate::bridge::tests::Rig,
+        (title, description, updated): (&str, &str, &str),
+        labels: &[&str],
+        comments: &[&str],
+    ) {
+        let task = serde_json::json!([{"id":"yoke-human","title":title,"description":description,"status":"blocked","issue_type":"task","labels":labels,"updated_at":updated,"comment_count":comments.len()}]);
+        let comments: Vec<_> = (comments.iter())
+            .map(|text| serde_json::json!({"author":"cook","text":text}))
+            .collect();
+        for (file, body) in [
+            ("list.json", task.clone()),
+            ("bead.json", task),
+            ("comments.json", comments.into()),
+        ] {
+            fs::write(rig.dir.path().join(file), body.to_string()).unwrap();
+        }
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) cat \"$(dirname \"$0\")/comments.json\" ;;");
+    }
+
+    fn reviews_sent(rig: &crate::bridge::tests::Rig) -> usize {
+        (rig.calls().iter().flatten())
+            .filter(|arg| arg.contains("Automatic adversarial quality review"))
+            .count()
+    }
+
+    #[test]
+    fn only_a_changed_ask_sends_a_reviewed_task_for_review_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let start = Instant::now();
+        let mut minute = 0;
+        let mut sweep = || {
+            minute += 1;
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        let first = ("Finish sign-in", "Sign in.", "2026-12-16T00:00:00Z");
+        let later = ("Finish sign-in", "Sign in.", "2026-12-17T00:00:00Z");
+        let retitled = ("Finish the sign-in", "Sign in.", "2026-12-18T00:00:00Z");
+        let described = (retitled.0, "Sign in today.", "2026-12-19T00:00:00Z");
+        let only = ["needs-you"].as_slice();
+        let held = ["needs-you", "discussion"].as_slice();
+        let other = "Unblock: Approve the sign-in on your phone.";
+        let question = "Log: tried again. Is the account still open?";
+        let inline = "Log: tried again. Unblock: Open Settings instead.";
+        let mut sent = 0;
+        for (what, task, labels, comments, reviewed) in [
+            ("a first ask", first, only, vec![ASK], true),
+            (
+                "a log note and a released claim",
+                later,
+                only,
+                vec![ASK, NOTE],
+                false,
+            ),
+            ("a title", retitled, only, vec![ASK, NOTE], true),
+            ("a description", described, only, vec![ASK, NOTE], true),
+            ("a hold label", described, held, vec![ASK, NOTE], true),
+            (
+                "another Unblock",
+                described,
+                held,
+                vec![ASK, NOTE, other],
+                true,
+            ),
+            (
+                "the first Unblock's words, posted again after another",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK],
+                true,
+            ),
+            (
+                "a log note that asks a question",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK, question],
+                true,
+            ),
+            (
+                "a log note with an Unblock",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK, question, inline],
+                true,
+            ),
+        ] {
+            set_task(&rig, task, labels, &comments);
+            let swept = sweep();
+            sent += usize::from(reviewed);
+            assert_eq!(reviews_sent(&rig), sent, "{what}");
+            if reviewed {
+                answer_task_review(
+                    &rig,
+                    serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+                );
+                // Read at the first sweep, and kept from the second.
+                sweep();
+                sweep();
+            } else {
+                assert!(swept.problem.is_none(), "{what}");
+                assert_eq!(swept.items.iter().filter(|i| i.active).count(), 1, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_log_note_never_turns_a_rejected_ask_into_a_passed_one() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let start = Instant::now();
+        let sweep = |minute: u64| {
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        let task = ("Finish sign-in", "Sign in.", "2026-12-16T00:00:00Z");
+        let corrected = "Unblock: Press Sign in under Accounts.";
+        set_task(&rig, task, &["needs-you"], &[ASK]);
+        sweep(0);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":corrected}),
+        );
+        sweep(1);
+        set_task(&rig, task, &["needs-you"], &[ASK, NOTE]);
+        assert!(sweep(2).items.is_empty(), "still rejected");
+        assert_eq!(reviews_sent(&rig), 1);
+        set_task(&rig, task, &["needs-you"], &[ASK, NOTE, corrected]);
+        sweep(3);
+        assert_eq!(reviews_sent(&rig), 2, "the posted correction is reviewed");
     }
 
     #[test]
