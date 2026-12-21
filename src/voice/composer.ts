@@ -45,6 +45,9 @@ export interface VoiceComposerOptions {
   canSendEmpty?: () => boolean;
   /** Whether Send waits for the person to choose where the words go. */
   waits?: () => boolean;
+  /** Where words are being said, and told when words said there reach the draft. */
+  place?: () => string | undefined;
+  onWords?: (place: string) => void;
   /** Where the talk key's hold is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -231,6 +234,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     waits: opts.waits,
+    place: opts.place,
+    onWords: opts.onWords,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {

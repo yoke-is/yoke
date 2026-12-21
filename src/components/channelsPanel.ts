@@ -13,12 +13,13 @@ const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
 /** Each channel's name as last read, by project, so one that is gone can still be named. */
 const names = new Map<string, Map<string, string>>();
-/** The channel the words in a project's message box were written for, once the chat shows another
- *  that the person didn't choose for them. */
-const written = new Map<string, string>();
-/** Whether a project's message box holds anything unsent; the composer says. */
-let boxHolds: (project: string) => boolean = () => false;
-export const setBoxHolds = (holds: (project: string) => boolean) => void (boxHolds = holds);
+/** The channels what a project's message box holds was written in: noted as each piece is written,
+ *  said or attached, never worked out later from the channel on screen. */
+const written = new Map<string, string[]>();
+/** Told before the chat shows another channel, or the person says where their words go: a send
+ *  asked for but not started stops, so only a new press sends. */
+let leaving: (project: string) => void = () => {};
+export const onLeaving = (f: (project: string) => void) => void (leaving = f);
 const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
@@ -135,22 +136,27 @@ export const channelName = (project: string, channel: string): string =>
  *  where they go: that channel is gone, or the chat moved to another without them choosing it. */
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
   const now = currentChannel(project);
-  const channel = boxHolds(project) ? written.get(project) ?? now : now;
+  const all = written.get(project) ?? [];
+  const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
   return gone || channel !== now ? { channel, gone } : null;
 }
 
-/** Words that came back unsent were written for `channel`. */
-export function writtenFor(project: string, channel: string) {
-  if (channel !== currentChannel(project)) written.set(project, channel);
+/** Something in the message box was written in `channel`. */
+export function wroteIn(project: string, channel = currentChannel(project)) {
+  const all = written.get(project) ?? [];
+  if (!all.includes(channel)) written.set(project, [...all, channel]);
 }
 
-/** The message box is empty: what is written next is for the channel on screen. */
+/** Whether what the message box holds is noted as written in some channel. */
+export const isWritten = (project: string) => written.has(project);
+
+/** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
 
 /** Show `channel` where the person did something else than choose it for their words. */
 function moveTo(project: string, channel: string) {
-  if (!written.has(project) && boxHolds(project)) written.set(project, currentChannel(project));
+  if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
 }
 
@@ -241,8 +247,9 @@ export function showChannel(project: string, channel: string) {
 
 /** The person chose `channel`: the chat shows it, and what they are writing goes there. */
 export function choose(project: string, channel: string) {
+  if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
-  written.delete(project);
+  if (written.has(project)) written.set(project, [channel]);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   render();

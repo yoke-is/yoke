@@ -90,6 +90,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     where.dataset.key = was ?? "";
     where.replaceChildren(...(was ? [whereLine(p.id, { channel: was, gone: true }, true, (to) => {
       channel = to;
+      // Choosing sends nothing: not the opening question still waiting, nor a pause or a press before it.
+      window.clearTimeout(openingTimer);
+      vc?.controller.holdSend();
       showWhere();
       vc?.focus();
     })] : []));
@@ -100,14 +103,15 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   closeBtn.addEventListener("click", () => void close());
 
-  async function ask(text: string) {
+  /** Asks in `to`, the channel this was for when the person pressed Send or opened it. */
+  async function ask(text: string, to: string | false) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-    const was = gone();
+    const was = to && (to !== channel || gone()) ? to : null;
     if (was) {
       showWhere();
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
-    if (await sendMessage(p, text, block, true, undefined, [], channel)) {
+    if (await sendMessage(p, text, block, true, undefined, [], to)) {
       refresh();
       return;
     }
@@ -136,8 +140,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   }
 
   async function sendOpening() {
+    const to = channel;
     const text = prepareOpening ? await prepareOpening(OPENING_QUESTION) : OPENING_QUESTION;
-    if (!closed) await ask(text);
+    if (!closed) await ask(text, to);
   }
 
   void (async () => {
@@ -150,9 +155,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       thread: () => p.id,
       waits: () => gone() !== null,
       send: async (text) => {
+        const to = channel;
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
-        if (!closed) return ask(text);
+        if (!closed) return ask(text, to);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.

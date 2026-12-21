@@ -17,7 +17,7 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {} },
+    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
   }),
 }));
 
@@ -198,6 +198,30 @@ describe("selection popover", () => {
       expect(pop.el.querySelector(".words-for")).toBeNull();
       await composerSend!("What is this?");
       expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+    }
+  });
+
+  it("choosing another channel doesn't send the opening question there", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    choose(p.id, "c1");
+    sent.mockClear();
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
+      Object.assign(app.state, { joined: joined([general]) });
+      await vi.advanceTimersByTimeAsync(600);
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
+      expect(sent).not.toHaveBeenCalled();
       await pop.close();
     } finally {
       choose(p.id, "general");
