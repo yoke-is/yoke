@@ -214,10 +214,11 @@ impl Sender {
         .unwrap();
         let mut s = self.n.shared.lock();
         let out = s.agents.output(id);
-        let _ = fs::remove_file(&out);
         s.agents.begin(id, &start).unwrap();
         fs::create_dir_all(out.parent().unwrap()).unwrap();
-        fs::write(out, "").unwrap();
+        // As a start opens it: what is there stays.
+        let mut f = fs::OpenOptions::new();
+        f.create(true).append(true).open(out).unwrap();
     }
 
     fn write(&self, id: &str, text: &str) {
@@ -237,6 +238,14 @@ impl Sender {
                 self.relay.of("z").len() > had
             });
         }
+    }
+
+    /// Everything the server had of `id`, each part's room, offset and text.
+    fn sent(&self, id: &str, all: &[(&str, u64, &str)]) {
+        let all: Vec<_> = (all.iter())
+            .map(|(room, offset, text)| (room.to_string(), *offset, text.to_string()))
+            .collect();
+        assert_eq!(self.relay.of(id), all);
     }
 
     fn arrives(&self, id: &str, room: &str, offset: u64, text: &str) {
@@ -286,23 +295,37 @@ fn only_what_is_written_since_the_node_began_to_follow_goes() {
     // A restarted node starts from what is saved.
     let saved = super::super::uplink::Follow::read(&d.n.dir);
     assert_eq!(saved, d.n.shared.lock().follow);
-    // Another agent that comes to have its id has none of its own from before.
+}
+
+#[test]
+fn an_agent_with_an_earlier_ones_id_sends_none_of_the_earlier_ones_output() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
     d.agent("b", "01APP");
-    d.relay.got.lock().unwrap().clear();
-    let _ = fs::remove_file(d.n.dir.join(super::super::data::SENT_FILE));
+    d.write("b", "the earlier one's");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
     d.write("b", "new");
-    d.quit.store(true, Ordering::SeqCst);
+    d.arrives("b", &a, 0, "new");
+    d.sent("b", &[(&a, 0, "new")]);
+}
+
+#[test]
+fn what_the_server_said_in_another_pairing_sends_nothing() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
     let mut s = d.n.shared.lock();
     let b = s.agents.get("b").unwrap().clone();
-    let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
-    let on = |paired: &super::super::pairing::Paired| Some((paired.clone(), [a.clone()].into()));
-    s.live = on(&p);
-    assert_eq!(s.sends(&p, &b), Some((a.clone(), 0)));
-    // What the server said on another pairing's connection counts for nothing on this one's.
-    let mut other = p.clone();
+    let now = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let mut other = now.clone();
     other.user = "user_other".into();
-    s.live = on(&other);
-    assert_eq!(s.sends(&p, &b), None);
+    s.live = Some((other, [a.clone()].into()));
+    assert_eq!(s.sends(&now, &b), None);
+    s.live = Some((now.clone(), [a.clone()].into()));
+    assert_eq!(s.sends(&now, &b), Some((a, 0)));
 }
 
 #[test]
@@ -330,7 +353,7 @@ fn nothing_goes_until_the_server_has_the_project() {
     d.looked();
     d.write("b", "goes");
     d.arrives("b", &b, 6, "goes");
-    assert_eq!(d.relay.of("b").len(), 1);
+    d.sent("b", &[(&b, 6, "goes")]);
 }
 
 #[test]
@@ -370,6 +393,7 @@ fn nothing_goes_once_the_server_takes_the_project_away_or_cant_be_asked() {
     assert_eq!(d.relay.of("b").len(), 2);
     d.write("b", "four");
     d.arrives("b", &a, 14, "four");
+    d.sent("b", &[(&a, 0, "one,"), (&a, 4, "two,"), (&a, 14, "four")]);
 }
 
 #[test]
@@ -389,6 +413,7 @@ fn what_is_written_while_a_project_isnt_followed_never_goes() {
     assert_eq!(d.relay.of("b").len(), 1, "nor once it is followed again");
     d.write("b", "three");
     d.arrives("b", &a, 8, "three");
+    d.sent("b", &[(&a, 0, "one,"), (&a, 8, "three")]);
 }
 
 #[test]
@@ -410,7 +435,7 @@ fn a_project_that_moves_sends_its_new_room_only_what_is_written_since() {
     d.follow(&[("01OTHER", &b)]);
     d.write("b", ",later");
     d.looked();
-    assert_eq!(d.relay.of("b").len(), 1);
+    d.sent("b", &[(&b, 4, "new")]);
 }
 
 #[test]
@@ -450,4 +475,5 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
     assert_eq!(d.relay.of("b"), []);
     d.write("b", "the second's");
     d.arrives("b", &a, 27, "the second's");
+    d.sent("b", &[(&a, 27, "the second's")]);
 }
