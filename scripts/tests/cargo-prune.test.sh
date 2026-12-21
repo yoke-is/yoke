@@ -12,6 +12,8 @@ unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SL
 export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_LOAD=0 YOKE_CARGO_MIN_FREE_GIB=0 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 # Other builds on this Mac don't count, except in the test that looks for them.
 export YOKE_CARGO_PS="" YOKE_CARGO_PRUNE_WAIT=1 YOKE_CARGO_PRUNE_EVERY=0 YOKE_CARGO_PRUNE_WAIT_EVERY=0
+# The real builds below leave objects behind only when they are incremental, which CI's Rust cache turns off.
+export CARGO_INCREMENTAL=1
 # Room for three of the 3 MiB files made below.
 export YOKE_CARGO_MAX_GIB=0.01
 
