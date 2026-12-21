@@ -730,3 +730,76 @@ fn a_newer_change_read_back_first_isnt_written_over() {
         (None, some(&["user_web"]))
     );
 }
+
+/// The next change never reaches the server, which then answers again; `meanwhile` is what someone
+/// else had done there.
+struct NeverReached<'a>(&'a Log, &'a dyn Fn(), std::cell::Cell<bool>);
+
+impl Server for NeverReached<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        if method != "GET" && !self.2.replace(true) {
+            (self.1)();
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        self.0.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_change_that_never_reached_the_server_isnt_said_to_be_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let both = some(&["user_web", "user_eve"]);
+    let agents = some(&["ada", "bo"]);
+    let (c, _) = add(d, PROJECT, Some(&log), "Secret", agents, both, "Hana").unwrap();
+    let web = |method: &str, path: &str, body: Value| {
+        log.ask(method, path, Some(body)).unwrap();
+    };
+    let nothing = || {};
+    // Someone else's channel of the same name, open to everyone, isn't the one asked for.
+    let open = || web("POST", "/channels", json!({"name": "Plans"}));
+    // Nor is someone else's change this one: who was to be taken out is still in.
+    let more = || {
+        web(
+            "PATCH",
+            "/channels/c-0",
+            json!({"agents": ["ada", "bo", "cy"]}),
+        )
+    };
+    let server = |meanwhile| NeverReached(&log, meanwhile, std::cell::Cell::new(false));
+    add(
+        d,
+        PROJECT,
+        Some(&server(&open)),
+        "Plans",
+        None,
+        some(&["user_web"]),
+        "Hana",
+    )
+    .unwrap_err();
+    set_agents(
+        d,
+        PROJECT,
+        Some(&server(&more)),
+        &c.id,
+        some(&["ada"]),
+        "Hana",
+    )
+    .unwrap_err();
+    let only = some(&["user_web"]);
+    set_people(d, PROJECT, Some(&server(&nothing)), &c.id, only, "Hana").unwrap_err();
+    remove(d, PROJECT, Some(&server(&nothing)), &c.id, "Hana").unwrap_err();
+    assert_eq!(done(d), ["\"channel_add\""]);
+    assert_eq!(here(d)[0].agents, some(&["ada", "bo", "cy"]));
+    assert_eq!(here(d)[0].people, some(&["user_web", "user_eve"]));
+}
