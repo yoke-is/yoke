@@ -1,5 +1,5 @@
-// The board view: epics down the left, Backlog · Blocked · In progress · Done
-// to their right, and a card panel. Cards drag between columns; a move, a
+// The board view: Backlog · Blocked · In progress · Done, each epic in the lane its
+// tasks put it in, and a card panel. Cards drag between columns; a move, a
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
@@ -80,7 +80,6 @@ import {
   readBeadsAnswer,
   plainLabels,
   sizeOf,
-  toggleFilter,
   type Bead,
   type BeadsAnswer,
   type BeadDetail,
@@ -224,7 +223,8 @@ class Board {
   private landingCanvas: string | null = null;
   /** The last read failed. Over a list already shown it is a notice; with none, the page. */
   private error: UiError | null = null;
-  private filter: string | null = null;
+  /** Open epics in rank order as the lanes were last drawn: an epic card's #N is its place here. */
+  private ranks: string[] = [];
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
@@ -1425,8 +1425,7 @@ class Board {
     if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
     if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
     const known = this.beads ?? [];
-    const model = buildBoard(known, this.filter, this.labelFilter);
-    this.filter = model.filter;
+    const model = buildBoard(known, this.labelFilter);
     const now = Date.now();
     const working = model.columns.in_progress;
     // Until the comment times arrive, an age is a guess: the filter waits for them. An epic is
@@ -1434,9 +1433,8 @@ class Board {
     if (!this.readingAges()) model.columns.in_progress = working.filter((b) => isEpic(b) || keptByStale(this.moved(b), now, this.staleFilter));
     this.staleHidden = working.length - model.columns.in_progress.length;
     this.drawnStale = this.staleKey(known, now);
-    // #N is a place in the stored rank among open epics: a closed epic shown as the filter
-    // isn't counted, and an epic shown first for its P0 keeps its own number.
-    const open = epicRankOrder(known);
+    // #N is a place in the stored rank among open epics: an epic shown first for its P0 keeps its own number.
+    this.ranks = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
@@ -1452,9 +1450,6 @@ class Board {
       h(
         "div",
         { class: "board-main" },
-        model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id), byId)))
-          : null,
         h(
           "div",
           { class: "lanes" },
@@ -1856,40 +1851,6 @@ class Board {
     return form;
   }
 
-  private epicCard(s: EpicSummary, index: number, byId: Map<string, Bead>): HTMLElement {
-    const on = this.filter === s.epic.id;
-    // A closed epic shows only while it is the filter: it has no place in the order.
-    const ranked = s.epic.status !== "closed";
-    const movable = ranked && !this.room;
-    const b = h(
-      "button",
-      {
-        type: "button",
-        class: `epic${on ? " on" : ""}`,
-        "aria-pressed": String(on),
-        "data-epic": s.epic.id,
-        ...(movable ? { "data-drag": "" } : {}),
-        ...(s.p0 ? { "data-p0": "" } : {}),
-        title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
-        [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
-      },
-      ranked ? this.rankBadge(s.epic, index + 1) : null,
-      h("div", { class: "head" }, this.identityPill(s.epic, byId, { passive: true }), this.riskPill(s.epic)),
-      h("p", { class: "t" }, s.epic.title),
-      epicBoard(s.strip, (id) => void this.open(id)),
-      h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
-    );
-    b.addEventListener("click", () => {
-      this.filter = toggleFilter(this.filter, s.epic.id);
-      // Filtering to an epic opens its panel too; clearing the filter closes it.
-      if (this.filter) void this.open(s.epic.id);
-      else if (this.detail?.id === s.epic.id) this.close();
-      else this.render();
-    });
-    if (movable) b.addEventListener("pointerdown", (e) => this.pressEpic(e, s.epic, b));
-    return b;
-  }
-
   /** "#N" in the epic's corner; on the host's board it opens the menu that changes it. */
   private rankBadge(epic: Bead, n: number): HTMLElement {
     const badge = h("span", { class: "rank" }, `#${n}`);
@@ -1943,7 +1904,7 @@ class Board {
     );
   }
 
-  /** Open epics in rank order (the column shows those holding a P0 above the rest). */
+  /** Open epics in rank order (the lanes show those holding a P0 above the rest). */
   private epicOrder(): string[] {
     return epicRankOrder(this.beads ?? []);
   }
@@ -2016,67 +1977,6 @@ class Board {
     return result;
   }
 
-  /** Press on an epic: past a few pixels it is lifted and dropped between the others. */
-  private pressEpic(down: PointerEvent, epic: Bead, card: HTMLElement) {
-    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey) return;
-    const start = { x: down.clientX, y: down.clientY };
-    let ghost: HTMLElement | null = null;
-    let to = -1;
-    const others = () => [...this.el.querySelectorAll<HTMLElement>(".epics .epic[data-drag]")].filter((e) => e.dataset.epic !== epic.id);
-    /** Marks where the drop lands: above `below`, or after the last epic when it's null. */
-    const mark = (below: HTMLElement | null | undefined) => {
-      const list = others();
-      list.forEach((e, i) => {
-        e.classList.toggle("drop-before", e === below);
-        e.classList.toggle("drop-after", below === null && i === list.length - 1);
-      });
-    };
-    const moveAt = (e: PointerEvent) => {
-      if (!ghost) {
-        if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
-        ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "epic epic-ghost";
-        ghost.style.width = `${card.offsetWidth}px`;
-        document.body.append(ghost);
-        card.classList.add("lifted");
-        document.documentElement.classList.add("yk-card-drag");
-      }
-      ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
-      // The epic it lands above sets the place. The column shows epics holding a P0 first, out
-      // of rank order, so landing among them means the top; among the rest, the rank order.
-      const below =
-        others().find((o) => {
-          const r = o.getBoundingClientRect();
-          return r.top + r.height / 2 >= e.clientY;
-        }) ?? null;
-      const rest = this.epicOrder().filter((id) => id !== epic.id);
-      to = below === null ? rest.length : below.hasAttribute("data-p0") ? 0 : rest.indexOf(below.dataset.epic!);
-      mark(below);
-    };
-    /** Ends the drag either way; only a drop (not a cancelled gesture) moves the epic. */
-    const end = (drop: boolean) => {
-      window.removeEventListener("pointermove", moveAt, true);
-      window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", cancel, true);
-      if (!ghost) return;
-      ghost.remove();
-      card.classList.remove("lifted");
-      document.documentElement.classList.remove("yk-card-drag");
-      mark(undefined);
-      if (!drop) return;
-      // The click this drag ends in would toggle the filter.
-      const stop = (c: Event) => c.stopPropagation();
-      window.addEventListener("click", stop, { capture: true, once: true });
-      setTimeout(() => window.removeEventListener("click", stop, true), 0);
-      if (to >= 0) void this.rerank(epic.id, to);
-    };
-    const up = () => end(true);
-    const cancel = () => end(false);
-    window.addEventListener("pointermove", moveAt, true);
-    window.addEventListener("pointerup", up, true);
-    window.addEventListener("pointercancel", cancel, true);
-  }
-
   /** Reference controls stop at their own action, even inside a clickable card. */
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
@@ -2133,25 +2033,30 @@ class Board {
     return el;
   }
 
-  /** An epic in the lane its tasks put it in. It drags only between Backlog and In progress (epicDrop). */
+  /** An epic in the lane its tasks put it in: a stack of cards with its #N and its tasks' mini
+   *  board. It drags only between Backlog and In progress (epicDrop); the #N opens the rank menu. */
   private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const s = summarizeEpic(b, this.beads ?? [], byId);
     const column = statusColumn(b, this.beads ?? [], byId);
+    const rank = this.ranks.indexOf(b.id);
     const el = h(
       "article",
       {
         class: "card epic-card",
         "data-bead": b.id,
         "data-bead-id": b.id,
+        "data-epic": b.id,
         "data-status": column,
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
+      rank >= 0 ? this.rankBadge(b, rank + 1) : null,
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      h("p", { class: "line" }, s.line),
+      epicBoard(s.strip, (id) => void this.open(id)),
+      h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));

@@ -69,7 +69,7 @@ try {
 
   await page.getByText('Board', { exact: true }).first().click();
   const drawer = page.locator('.drawer');
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await share(drawer).click();
   await dialog.waitFor();
   assert.equal(await dialog.locator('details').count(), 0, 'An epic has no copy previews');

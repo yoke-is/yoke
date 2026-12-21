@@ -1242,10 +1242,10 @@ export const SCENES = {
     },
   },
   'board-kinds': {
-    alt: 'The Board’s Show filter, with epics on dark cards among the tasks',
+    alt: 'The Board’s Show filter, with each epic as a stack of cards in its lane among the tasks',
     steps: [
       { text: 'Show epics, tasks or both.', at: 'main.board button[name="filter-show"]' },
-      { text: 'Epics are dark cards, so they stand apart from their tasks.', at: 'main.board .lane .card.epic-card' },
+      { text: 'Each epic sits in its lane as a stack of cards, with a bar for each of its tasks.', at: 'main.board .lane .card.epic-card' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
