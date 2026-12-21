@@ -235,5 +235,5 @@ For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
 
-A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
 Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.
