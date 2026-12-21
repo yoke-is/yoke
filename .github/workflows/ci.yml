@@ -25,8 +25,10 @@ jobs:
   # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
   # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
   # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
-  # app-bar-fit. On a PR, Rust is checked on Linux only: formatting (rust-fmt) and clippy outside
-  # macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
+  # the app-bar fit check, which the default build-and-test leg runs when it runs and the
+  # app-bar-fit job runs only otherwise, so an entry waits for one Mac fewer. On a PR, Rust is
+  # checked on Linux only: formatting (rust-fmt) and clippy outside macOS-only code
+  # (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
   # first shows when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
@@ -54,6 +56,7 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/health-notice.test.sh
+          bash scripts/tests/app-bar-fit-gate.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
       - name: No forbidden name in this pull request's commits
@@ -329,10 +332,11 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
 
-  # System font metrics affect toolbar geometry, so measure on the app's target OS.
+  # System font metrics affect toolbar geometry, so measure on the app's target OS. When the macOS
+  # legs run, the default one runs this check itself, so the entry waits for one Mac fewer.
   app-bar-fit:
     needs: changes
-    if: needs.changes.outputs.app_bar_fit == 'true'
+    if: needs.changes.outputs.app_bar_fit == 'true' && needs.changes.outputs.macos != 'true'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -446,6 +450,13 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           npx vitest run scripts/
+      # ci-gate reads this step's conclusion by its name (scripts/ci/app-bar-fit-gate.sh).
+      - name: Install Chromium for layout checks
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: npx playwright-core install --with-deps chromium
+      - name: App bar fits with the relay down and up
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
       - name: Restore bundled tmux
         if: matrix.ui
         id: tmux-cache
@@ -512,8 +523,13 @@ jobs:
     needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture, web-project]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@v4
       - env:
+          GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
@@ -539,11 +555,14 @@ jobs:
           else
             [ "$MACOS" = skipped ] || { echo "the macOS legs should have been skipped"; exit 1; }
           fi
-          if [ "$WANT_APP_BAR_FIT" = true ]; then
-            [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
+          # The latest run of each job, so a leg that was run again counts by its rerun.
+          if [ "$WANT_APP_BAR_FIT" = true ] && [ "$WANT_MACOS" = true ]; then
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") ||
+              { echo "couldn't read this run's jobs"; exit 1; }
           else
-            [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
+            jobs='{"jobs":[]}'
           fi
+          printf '%s' "$jobs" | bash scripts/ci/app-bar-fit-gate.sh "$WANT_APP_BAR_FIT" "$WANT_MACOS" "$APP_BAR_FIT" || exit 1
           if [ "$WANT_CAPTURE" = true ]; then
             [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
           else
