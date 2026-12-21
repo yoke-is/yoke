@@ -399,7 +399,7 @@ function webStartView(enter: () => void, person: boolean): HTMLElement {
     case "mac": return section("Create it on your Mac",
       h("p", { class: "note" }, "Yoke for Mac keeps the project and runs its agents on your Mac."), downloadMac(), back("create"));
     case "hosted": return section("Hosted", h("div", { class: "web-choices" },
-      choice("On yoke.is", "The simplest: Yoke runs the server.", "yoke", "web-on-yoke"),
+      choice("On yoke.is", "The simplest: Yoke runs the server.", "own", "web-on-yoke"),
       choice("On my own Yoke server", "A Yoke server you run yourself.", "own", "web-on-own")), back("create"));
     case "own": return section("On your own Yoke server",
       h("p", { class: "note" }, "This web app makes projects on yoke.is only. Make one on your own Yoke server from Yoke for Mac, connected to that server."), downloadMac(), back("hosted"));
