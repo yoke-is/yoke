@@ -28,7 +28,7 @@ import { ALL_AGENTS } from "./groupMentionLogic";
 import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
-import { currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
 export const chat = {
@@ -458,6 +458,8 @@ function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget
  */
 export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
+  // Now, before anything is waited for: the chat can show another channel by then.
+  inChannel = saidIn(p, inChannel);
   // `messageId` names a send to one recipient, so a retry of the same press reuses it.
   const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId);
   if (isGuestIn(p.id)) {
@@ -483,6 +485,8 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     chat.sendError.delete(p.id);
     if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
     else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+    // Its lines are kept in General, for everyone in the project.
+    else if (inChannel !== GENERAL) chat.sendError.set(p.id, `@${t.alias} answers in General, where everyone in the project reads it. To ask it, choose General first; this was written for ${channelName(p.id, inChannel)}.`);
     else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
     else return sendBot(p, t.alias, t.body, text);
     render();
@@ -756,9 +760,11 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
 
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
 export async function askAgain(p: Project, t: Turn) {
+  // The channel it is shown in when pressed, not the one on screen once its pictures are read.
+  const channel = currentChannel(p.id);
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook);
+    await sendTo(p, t.to, text, context, t.cook, false, [], false, channel);
   } catch (e) {
     chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
     render();

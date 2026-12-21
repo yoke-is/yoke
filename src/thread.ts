@@ -752,7 +752,9 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
- * the viewer hasn't written since the reply or since the edit.
+ * the viewer hasn't written since the reply or since the edit. Lines Yoke sends under the host's name
+ * ([`yokeSentAsHost`]) are not the host writing, so they answer nothing. Yoke's note that the agents'
+ * thread is paused waits, for every viewer, until the host's own word, which is what lets them go on.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
@@ -787,8 +789,13 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
+  let hostWrote = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
+    // Yoke's setup message and the Concierge's handoff to Plow go as the host's, but answer nothing.
+    if (yokeSentAsHost(e)) continue;
+    // Only the host's word lets paused agents go on, whoever is looking ([`agentsPaused`]).
+    if (hostSpoke(e)) hostWrote = true;
     // The host's own post into the agents' thread is the host writing, to the agent it went to.
     if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
       wrote = true;
@@ -801,7 +808,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
       else wroteToNoAgent = true;
       continue;
     }
-    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
+    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : isPauseNote(e) ? !hostWrote : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (cleared.has(i) || movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
@@ -1046,8 +1053,15 @@ const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && /^agent-th
  *  Concierge and guests' messages don't. */
 function hostSpoke(e: ChatEvent): boolean {
   if (e.type === "agent_chat") return !!e.from.person && !e.reply_to;
-  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me" && !e.id.startsWith("plow-outbox-"))) return false;
-  return (e.author ?? HOST).role === "host" && !(e.type === "sent" && e.unwatched);
+  if (yokeSentAsHost(e) || (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me"))) return false;
+  return (e.author ?? HOST).role === "host";
+}
+
+/** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
+ *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
+ *  (`plow-outbox-` in src-tauri/src/chat.rs). */
+function yokeSentAsHost(e: ChatEvent): boolean {
+  return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
@@ -1066,43 +1080,48 @@ const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
 
-/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
+/** Stands for the project's Concierge in asksByAsker and waitingAsks. */
 export const CONCIERGE = "";
 
+/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
+export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
+
 /**
- * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
- * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts, but not for
- * Yoke's own note that the agents' thread is paused (`agentsPaused`). A bot's
- * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
- * placed, so neither names anyone.
+ * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
+ * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
+ * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
+ * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer and roster are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.length === events.length) return last.who;
-  const who = scanAskers(events, viewer, reachable);
-  askedOf.set(events, { asked, length: events.length, who });
-  return who;
+  if (last?.asked === asked && last.length === events.length) return last.by;
+  const by = scanAskers(events, viewer, reachable);
+  askedOf.set(events, { asked, length: events.length, by });
+  return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, AgentAsk[]> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
-  const who = new Set<string>();
+  const by = new Map<string, AgentAsk[]>();
+  const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
+  // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") {
-      if (!isPauseNote(e)) who.add(CONCIERGE);
+      if (!isPauseNote(e)) add(CONCIERGE, e);
     }
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
       const asked = to.get(e.id);
-      if (asked !== undefined) who.add(asked);
+      if (asked !== undefined) add(asked, e);
     }
   }
-  return who;
+  return by;
 }
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
@@ -1206,52 +1225,21 @@ export function notFiled(t: Turn, known: Iterable<string>, filed: readonly strin
   return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
 }
 
-/** A chat message that names a bead: where it is in the thread, who said it, and the words around the id. */
+/** A chat message that names a bead. */
 export interface BeadMention {
   /** The turn's id for the message sent, `turn#n` for its nth reply. */
   key: string;
-  who: string;
   at: number;
-  /** The whole message, with protocol markers removed, for expansion. */
+  /** The whole message, with protocol markers removed. */
   text: string;
-  /** The words around the id as they read, Markdown markers gone. */
-  snippet: string;
-  /** The same words with their Markdown (bold, code, links), to draw. */
-  parts: Inline[];
 }
 
-const SNIPPET = 110;
-
-/** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
- *  a code block as inline code, runs of whitespace as one space. */
-function oneLine(text: string): Inline[] {
+/** The message as it reads, on one line: blocks and list items joined by a space, Markdown markers and
+ *  link addresses gone. */
+function asRead(text: string): string {
   const blockRuns = (b: Block): Inline[][] =>
     b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
-  const runs: Inline[][] = parseMarkdown(text).flatMap(blockRuns);
-  let space = true;
-  const squash = (x: Inline): Inline | null => {
-    if (x.kind === "text" || x.kind === "code") {
-      let t = x.text.replace(/\s+/g, " ");
-      if (space && t.startsWith(" ")) t = t.slice(1);
-      if (!t) return null;
-      space = t.endsWith(" ");
-      return { ...x, text: t };
-    }
-    const children = x.children.map(squash).filter((c): c is Inline => c !== null);
-    return children.length ? { ...x, children } : null;
-  };
-  const out: Inline[] = [];
-  runs.forEach((run, n) => {
-    if (n > 0 && !space) {
-      out.push({ kind: "text", text: " " });
-      space = true;
-    }
-    for (const x of run) {
-      const y = squash(x);
-      if (y) out.push(y);
-    }
-  });
-  return out;
+  return parseMarkdown(text).flatMap(blockRuns).map(inlineText).join(" ");
 }
 
 /** The text `xs` reads as. */
@@ -1259,70 +1247,22 @@ export function inlineText(xs: Inline[]): string {
   return xs.map((x) => (x.kind === "text" || x.kind === "code" ? x.text : inlineText(x.children))).join("");
 }
 
-/** The part of `xs` between plain-text offsets `from` and `to`, its formatting kept. */
-function sliceInline(xs: Inline[], from: number, to: number): Inline[] {
-  let at = 0;
-  const cut = (x: Inline): Inline | null => {
-    if (x.kind === "text" || x.kind === "code") {
-      const start = at;
-      at += x.text.length;
-      const a = Math.max(from, start);
-      const b = Math.min(to, at);
-      return b > a ? { ...x, text: x.text.slice(a - start, b - start) } : null;
-    }
-    const children = x.children.map(cut).filter((c): c is Inline => c !== null);
-    return children.length ? { ...x, children } : null;
-  };
-  return xs.map(cut).filter((c): c is Inline => c !== null);
-}
-
-/** The words around the first whole `id` in `text` as it reads, on one line: up to SNIPPET
- *  characters, the id near the front. Null when the id isn't in the words (only in a link's address). */
-function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | "parts"> | null {
-  const line = oneLine(text);
-  const flat = inlineText(line).trimEnd();
-  const runs = splitBeadIds(flat, new Set([id]));
-  const first = runs.findIndex((r) => r.bead);
-  if (first < 0) return null;
-  const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const after = at + runs[first].text.length;
-  // Cut between words, so a word at either end (another id, say) is whole or left out.
-  let start = Math.max(0, at - 40);
-  if (start > 0 && flat[start - 1] !== " ") {
-    const space = flat.indexOf(" ", start);
-    start = space >= 0 && space < at ? space + 1 : start;
-  }
-  let end = Math.min(flat.length, start + SNIPPET);
-  if (end < flat.length && flat[end] !== " ") {
-    const space = flat.lastIndexOf(" ", end);
-    end = space >= after ? space : end;
-  }
-  const parts: Inline[] = [
-    ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
-    ...sliceInline(line, start, end),
-    ...(end < flat.length ? [{ kind: "text", text: "…" } as Inline] : []),
-  ];
-  return { snippet: inlineText(parts), parts };
-}
-
-/** Whether `text`'s words name `id` as a whole bead id (as `beadMentions` counts one). */
+/** Whether `text`'s words name `id` as a whole bead id. One only in a link's address doesn't count. */
 export function namesBead(text: string, id: string): boolean {
-  return text.includes(id.slice(id.lastIndexOf("-") + 1)) && snippetAround(text, id) !== null;
+  // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
+  // matches the kind aliases agents write (task-7k2 for yoke-7k2), which splitBeadIds resolves.
+  return text.includes(id.slice(id.lastIndexOf("-") + 1)) && splitBeadIds(asRead(text), new Set([id])).some((r) => r.bead);
 }
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
-  // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
-  // matches the kind aliases agents write (task-7k2 for yoke-7k2), which snippetAround resolves.
-  const tail = id.slice(id.lastIndexOf("-") + 1);
-  const around = (text: string) => (text.includes(tail) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
-    const sent = t.posted ? null : around(t.text);
-    if (sent) out.push({ key: t.id, who: authorName(t.author), at: t.at, text: t.text, ...sent });
+    if (!t.posted && namesBead(t.text, id)) out.push({ key: t.id, at: t.at, text: t.text });
     t.replies.forEach((r, n) => {
-      const reply = r.note ? null : around(stripMarkers(r.text));
-      if (reply) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), ...reply });
+      if (r.note) return;
+      const text = stripMarkers(r.text);
+      if (namesBead(text, id)) out.push({ key: `${t.id}#${n}`, at: r.at, text });
     });
   }
   return out.sort((a, b) => b.at - a.at);

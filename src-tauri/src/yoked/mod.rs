@@ -495,6 +495,9 @@ fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (
 
 /// Why a start fails whose agent was stopped while it started.
 const CANCELLED: &str = "It was stopped while it was starting.";
+/// Why a start fails when everything was stopped after it was asked for, resumed since or not.
+const ALL_STOPPED: &str =
+    "Everything was stopped while this agent was starting, so it isn't running.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
@@ -529,6 +532,10 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     }
     let (output, tag) = {
         let mut s = shared.lock();
+        // The sign-in check can take long enough for a Stop and a Resume.
+        if s.start_stopped(id) {
+            return (State::Failed, ALL_STOPPED.into());
+        }
         let tag = match s.agents.begin(id, &start) {
             Ok(tag) => tag,
             Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
@@ -571,30 +578,47 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         json!({"kind": "agent.started", "agent": id, "name": agent.name, "project": agent.project}),
     );
     // A Stop that came while it was being spawned didn't see it running: it ends now.
-    let late = s.stopped();
+    let late = s.start_stopped(id);
     drop(s);
     if late || cancelled {
-        stop_agent(shared, id);
+        let (ended, left) = stop_agent(shared, id);
         // No thread waits for this one: reaped here, so it isn't left a zombie.
         let _ = sp.child.kill();
         let _ = sp.child.wait();
-        let why = if late { server::STOPPED } else { CANCELLED };
+        let why = match ended {
+            State::Failed => return (State::Failed, left),
+            _ if late => ALL_STOPPED,
+            _ => CANCELLED,
+        };
         return (State::Failed, why.into());
     }
+    // Its tools answer the same, asked on its connection or over its own stdin and stdout.
+    let served = agents::Served::new(agent.clone(), Arc::new(NodeTools(shared.clone())));
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
+        let live = Arc::new(live);
         let _ = live.send(&start.prompt);
         let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
+        let served = served.clone();
         // one-shot: reads one agent's output until its last process closes it.
         std::thread::spawn(move || {
-            let _ = live.pump(stdout, |event| heard(&sh, &who, &stdin, event));
+            let _ = live.pump(stdout, |event| match event {
+                Event::Call { id, tool, args } => {
+                    let (to, call) = (live.clone(), id.clone());
+                    let later = move |m: Message| {
+                        let _ = to.answer(&call, agents::as_tool_result(&m));
+                    };
+                    if let Some(m) = served.handle(id.clone(), tool, args, later) {
+                        let _ = live.answer(&id, agents::as_tool_result(&m));
+                    }
+                }
+                event => heard(&sh, &who, &stdin, event),
+            });
         });
     }
-    let sh = shared.clone();
     let conn = sp.conn;
-    let who = agent.clone();
     // one-shot: serves one agent's connection until the agent closes it.
-    std::thread::spawn(move || agents::serve_agent(conn, who, Arc::new(NodeTools(sh))));
+    std::thread::spawn(move || agents::serve_agent(conn, served));
     let sh = shared.clone();
     let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
@@ -622,7 +646,12 @@ fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
-        Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
+        // A tool call is answered where it is read, not logged.
+        Event::Session(_)
+        | Event::Ready
+        | Event::TurnStarted
+        | Event::Text(_)
+        | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();
