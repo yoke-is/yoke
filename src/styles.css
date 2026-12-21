@@ -467,6 +467,15 @@ input, select { font: inherit; color: inherit; }
   .window:not(.compact-guest) .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
   .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
   .window:not(.compact-guest) .thread-box:has(> .channels) .col { width: min(680px, 100% - 24px); }
+  /* While sketching, the thread keeps its 64px floor below the list, which would otherwise take it and
+     push the thread down over the sketch: the box is at least the list's height plus 64px. The
+     thread's messages don't count toward that (`contain: size`); it scrolls them as before. The
+     sketch keeps its full height first: the list gets what a window taller than 810px has beyond
+     that, at most 30vh, and scrolls; below 810px it has no height (nor padding or rule) until the
+     sketch closes. */
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { box-sizing: border-box; max-height: clamp(0px, 100vh - 810px, 30vh); padding-block: clamp(0px, (100vh - 810px) / 4, 10px); border-bottom-width: clamp(0px, 100vh - 810px, 1px); }
 }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
