@@ -50,4 +50,8 @@ it("names the server for a joined project on the server, and the host for one on
   expect(subtitles()[0]).toBe("Hosted on yoke.is");
   app.state.joined = { room: "m", host: { name: "Mark" } };
   expect(subtitles()[1]).toBe("Shared by Mark");
+  // A host who never named themselves: where their swarm runs.
+  app.state.projects = [{ id: "m", name: "Their app", folder: "", kitchen: { host: "local", name: "theirs" } }];
+  app.state.joined = { room: "m", host: null };
+  expect(subtitles()).toEqual(["theirs on this Mac"]);
 });
