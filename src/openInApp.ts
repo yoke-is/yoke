@@ -1,5 +1,6 @@
 // "Open in Grok" and "Open in Codex": the desktop app with a message in its composer, or, when
 // its link can't carry the text, the app alone and the text on the clipboard.
+import { plainWords } from "./logic";
 
 export type DesktopApp = "grok" | "codex";
 
@@ -10,11 +11,6 @@ export interface OpenDeps {
   call: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>;
   copy: (text: Promise<string>) => Promise<void>;
   toast: (text: string) => void;
-}
-
-function errText(e: unknown): string {
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
 }
 
 type Draft = string | Promise<string> | null;
@@ -31,7 +27,7 @@ async function launch(app: DesktopApp, text: Draft, deps: OpenDeps): Promise<str
     const { prefilled } = await deps.call<{ prefilled: boolean }>("open_in_app", body ? { app, text: body } : { app });
     return prefilled ? null : body;
   } catch (e) {
-    deps.toast(errText(e));
+    deps.toast(plainWords(deps.call, e, { from: APP_NAME[app], failed: `Couldn't open ${APP_NAME[app]}.` }));
     return null;
   }
 }
