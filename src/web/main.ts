@@ -61,6 +61,10 @@ async function bootWeb() {
     location.replace("/");
   });
 
+  // Taken at every start: a sign-in page left by Back or by the address bar would leave them for
+  // whoever signs in next in this tab.
+  const invite = takeSignInInvite(env.session);
+  const link = takeSignInLink(env.session);
   if (startsOnArrival(arrival)) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
@@ -68,8 +72,6 @@ async function bootWeb() {
 
   let resumeJoin: string | null = null;
   if (callback) {
-    const invite = takeSignInInvite(env.session);
-    const link = takeSignInLink(env.session);
     const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
@@ -80,7 +82,7 @@ async function bootWeb() {
       notice("Sign-in didn't finish. Try signing in again.");
       client.restoreInvite(invite ?? link);
     }
-  }
+  } else if (!initialInvite && !initialSharedItem) client.restoreInvite(invite ?? link);
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
     switch (cmd) {

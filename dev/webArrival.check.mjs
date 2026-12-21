@@ -231,6 +231,30 @@ async function check(name, browser, viewport) {
       kept(seen, when);
       await done();
     }
+    // Leaving the sign-in page, whichever button led there: Back brings the link back to the box,
+    // and whoever signs in next in this tab gets nothing of it.
+    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) for (const back of [true, false]) {
+      const when = `invite, ${pick}, ${back ? 'Back' : 'left'}`;
+      const { open, seen, done } = await profile(browser, viewport, 1797500000);
+      const page = await open();
+      await page.goto(invite);
+      await holds(page, when);
+      await page.locator(pick).click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      if (back) {
+        await page.goBack();
+        await holds(page, `${when}, on the page again`);
+      } else {
+        await page.goto(app);
+        await pressContinue(page);
+        await signedIn(page);
+        assert.equal(await box(page).count(), 0, `${when}: the next sign-in shows no invite`);
+      }
+      assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
+      kept(seen, when);
+      await done();
+    }
   }
   console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
 }

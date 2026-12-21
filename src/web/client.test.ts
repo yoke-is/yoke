@@ -115,6 +115,14 @@ it('carries a link nobody pressed Join on apart from one to join, and reads it o
   await expect(s.client.invoke('web_prepare_invite', { link: 'hello', join: false })).rejects.toThrow();
   await signIn();
   expect(takeSignInLink(s.env.session)).toBeNull();
+  // Nor does a sign-in that can't start, or Forget this browser's projects.
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  s.env.navigate = () => { throw new Error('blocked'); };
+  await expect(s.client.invoke('auth_sign_in')).rejects.toBeTruthy();
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  await signIn();
+  await s.client.invoke('web_forget');
+  expect(takeSignInLink(s.env.session)).toBeNull();
   s.client.dispose();
 });
 
