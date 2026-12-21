@@ -647,12 +647,13 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
 }
 
 /// This Mac's own agents that may still run, across its projects: each one's name and kind,
-/// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
-/// answer, runs none that can be offered.
-pub fn own_agents(home: &Path) -> Vec<(String, String)> {
+/// once per name. A Concierge stays with its own project. A node that isn't running runs none;
+/// one that doesn't answer gives None, so nothing is offered or said of how its agents stand.
+pub fn read_own_agents(home: &Path) -> Option<Vec<(String, String)>> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
-        Ok(body) => own_of(&body["agents"]),
-        Err(_) => Vec::new(),
+        Ok(body) => Some(own_of(&body["agents"])),
+        Err(e) if e == NOT_RUNNING => Some(Vec::new()),
+        Err(_) => None,
     }
 }
 

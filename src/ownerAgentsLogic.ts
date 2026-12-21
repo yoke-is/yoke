@@ -37,11 +37,55 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
   return all.sort((x, y) => x.name.localeCompare(y.name));
 }
 
-/** The line under an Owner's agent. Its person's Yoke doesn't say yet what it is doing, so the
- *  line never claims it is working or idle. */
-export function ownerAgentLine(a: SharedOwnerAgent): string {
+/** How an Owner's agent stands on their Mac, as their Yoke says: its node doesn't say yet
+ *  whether one is working or idle. */
+export type OwnerAgentLife = "running" | "ended";
+
+/** One person's latest word on their own agents, as this window heard it (`Heard` in
+ *  src-tauri/src/owner_status.rs): kept in memory only. `at` is in ms since the epoch. */
+export interface OwnerHeard {
+  member: string;
+  at: number;
+  agents: { name: string; state: OwnerAgentLife }[];
+}
+
+/** A person's word older than this says nothing any more. */
+export const OWNER_SILENT_MS = 120_000;
+
+/** The most agents one report names, as `MOST` in owner_status.rs. */
+const MOST = 64;
+
+/** The line under an Owner's agent, from its person's latest word on it in `heard`. It says the
+ *  agent runs or ended, never that it is working or idle; with no word for two minutes, it says
+ *  so. */
+export function ownerAgentLine(a: SharedOwnerAgent, heard: readonly OwnerHeard[] = [], now = Date.now()): string {
   if (a.waiting) return "Waiting for your Approve in Share";
-  return `On ${a.owner.trim() || NO_NAME}'s Mac. Yoke can't see what it's doing yet.`;
+  const mac = `${a.owner.trim() || NO_NAME}'s Mac`;
+  const word = heard.find((h) => h.member === a.member);
+  const it = word?.agents.find((x) => x.name.toLowerCase() === a.name.toLowerCase());
+  if (!word || !it) return `No word from ${mac} yet`;
+  const age = now - word.at;
+  if (age >= OWNER_SILENT_MS) return `No word from ${mac} for ${Math.floor(age / 60_000)} min`;
+  return it.state === "running" ? `Running on ${mac}` : `Ended on ${mac}`;
+}
+
+/** The agents an opened report names, or null when it isn't a whole one. */
+export function readOwnerReport(value: unknown): OwnerHeard["agents"] | null {
+  const r = value as { v?: unknown; agents?: unknown } | null;
+  if (!r || r.v !== 1 || !Array.isArray(r.agents) || r.agents.length > MOST) return null;
+  const ok = r.agents.every((x) => x && typeof x.name === "string" && (x.state === "running" || x.state === "ended"));
+  return ok ? r.agents.map((x) => ({ name: x.name, state: x.state })) : null;
+}
+
+/** Each person's latest report, keeping only the agents `listed` (the host's approved Owners'
+ *  agents) puts under that person: a report neither adds an agent nor speaks for another's. */
+export function heardFrom(reports: ReadonlyMap<string, { at: number; agents: OwnerHeard["agents"] }>, listed: readonly SharedOwnerAgent[]): OwnerHeard[] {
+  const out: OwnerHeard[] = [];
+  for (const [member, r] of reports) {
+    const agents = r.agents.filter((x) => listed.some((a) => a.member === member && !a.waiting && a.name.toLowerCase() === x.name.toLowerCase()));
+    if (agents.length) out.push({ member, at: r.at, agents });
+  }
+  return out.sort((x, y) => x.member.localeCompare(y.member));
 }
 
 /** One of this Mac's own agents offered to a joined project, and how it stands

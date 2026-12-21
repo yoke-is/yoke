@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
+import { heardFrom, offerActions, offerLine, ownerAgentGroups, ownerAgentLine, readOwnerReport, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -17,8 +17,57 @@ describe("Owners' agents", () => {
   });
 
   it("never say an agent is working or idle, and say which wait for the host's Approve", () => {
-    expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "scout", runtime: "gemini" })).toBe("On Sam's Mac. Yoke can't see what it's doing yet.");
+    expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "scout", runtime: "gemini" })).toBe("No word from Sam's Mac yet");
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "probe", runtime: "codex", waiting: true })).toBe("Waiting for your Approve in Share");
+  });
+
+  describe("with their person's word on them", () => {
+    const scout: SharedOwnerAgent = { member: "m1", owner: "Sam", name: "scout", runtime: "claude" };
+    const at = 1_000_000;
+    const heard = (state: "running" | "ended", member = "m1", name = "Scout"): OwnerHeard[] => [{ member, at, agents: [{ name, state }] }];
+
+    it("say it runs or ended on their Mac while the word is under two minutes old", () => {
+      expect(ownerAgentLine(scout, heard("running"), at)).toBe("Running on Sam's Mac");
+      expect(ownerAgentLine(scout, heard("ended"), at + 119_999)).toBe("Ended on Sam's Mac");
+    });
+
+    it("say there's been no word once two minutes pass, counting the minutes", () => {
+      expect(ownerAgentLine(scout, heard("running"), at + 120_000)).toBe("No word from Sam's Mac for 2 min");
+      expect(ownerAgentLine(scout, heard("running"), at + 3 * 60_000 + 59_000)).toBe("No word from Sam's Mac for 3 min");
+      expect(ownerAgentLine({ ...scout, owner: " " }, heard("ended"), at + 60 * 60_000)).toBe("No word from Someone who joined's Mac for 60 min");
+    });
+
+    it("take only their own person's word about it", () => {
+      expect(ownerAgentLine(scout, heard("running", "m2"), at)).toBe("No word from Sam's Mac yet");
+      expect(ownerAgentLine(scout, heard("running", "m1", "wren"), at)).toBe("No word from Sam's Mac yet");
+      expect(ownerAgentLine({ ...scout, waiting: true }, heard("running"), at)).toBe("Waiting for your Approve in Share");
+    });
+  });
+});
+
+describe("An Owner's report on their agents, as the browser takes it", () => {
+  const listed: SharedOwnerAgent[] = [
+    { member: "m1", owner: "Sam", name: "scout", runtime: "claude" },
+    { member: "m2", owner: "Kim", name: "wren", runtime: "codex" },
+  ];
+
+  it("reads only a whole report of names and states", () => {
+    expect(readOwnerReport({ v: 1, agents: [{ name: "scout", state: "running" }, { name: "zed", state: "ended" }] })).toEqual([
+      { name: "scout", state: "running" },
+      { name: "zed", state: "ended" },
+    ]);
+    for (const bad of [null, {}, { v: 2, agents: [] }, { v: 1, agents: [{ name: "scout", state: "working" }] }, { v: 1, agents: [{ name: 3, state: "running" }] }, { v: 1, agents: Array.from({ length: 65 }, (_, i) => ({ name: `a${i}`, state: "running" })) }]) {
+      expect(readOwnerReport(bad)).toBeNull();
+    }
+  });
+
+  it("counts a report only for the agents the host lists under the member who sent it", () => {
+    const reports = new Map([
+      ["m1", { at: 5, agents: [{ name: "Scout", state: "running" as const }, { name: "ghost", state: "running" as const }] }],
+      ["m2", { at: 6, agents: [{ name: "scout", state: "ended" as const }] }],
+      ["m3", { at: 7, agents: [{ name: "wren", state: "running" as const }] }],
+    ]);
+    expect(heardFrom(reports, listed)).toEqual([{ member: "m1", at: 5, agents: [{ name: "Scout", state: "running" }] }]);
   });
 });
 

@@ -6,6 +6,7 @@ import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './libr
 import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import type { Member } from '../room';
+import { heardFrom, readOwnerReport, type OwnerHeard, type SharedOwnerAgent } from '../ownerAgentsLogic';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
 import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/wire';
@@ -59,6 +60,9 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   return { room, relay, key, secret, ...(keyless ? { key_token: token } : {}), ...(projectName ? { projectName } : {}) };
 }
 const ASK_EVERY = 2 * 60 * 60 * 1000;
+/** An Owner's report on their own agents: its part id, and how close two from one person may be. */
+const OWNER_PART = 'owner-agents';
+const OWNER_GAP = 5_000;
 export function takeFragment(location: Pick<Location, 'href' | 'hash'>, history: Pick<History, 'replaceState'>) {
   if (!location.hash) return null;
   const link = location.href; history.replaceState(null, '', link.split('#')[0]); return link;
@@ -85,6 +89,9 @@ export class GuestRoom {
   private canvasResync = false;
   // The chat checkpoint is shared across tabs, but each tab has its own Yjs documents.
   private canvasSeq = 0;
+  // Each Owner's latest report on their agents, in memory only: never written to storage.
+  private ownerReports = new Map<string, { at: number; agents: OwnerHeard['agents'] }>();
+  private ownerOpened = new Map<string, number>();
   constructor(readonly store: BrowserStore, readonly sub: string, public record: RoomRecord, readonly env: GuestEnv) {}
   private stoppedWriting(error: unknown) {
     const { room, join_id } = this.record;
@@ -191,6 +198,9 @@ export class GuestRoom {
       if (finishedJoin) this.recovered = true;
       this.settle();
       return;
+    }
+    if (f.type === 'presence' && typeof f.from === 'string' && f.from !== this.host && String(f.body).startsWith(`${OWNER_PART}.`)) {
+      this.onOwnerReport(f.from, String(f.body)); return;
     }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
@@ -387,6 +397,31 @@ export class GuestRoom {
       } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
     }
   }
+
+  /** The Owners' agents the host's latest snapshot lists. */
+  private listedOwnerAgents(): SharedOwnerAgent[] {
+    const listed = (this.record.agents as { owner_agents?: unknown } | undefined)?.owner_agents;
+    return Array.isArray(listed) ? listed as SharedOwnerAgent[] : [];
+  }
+
+  /** Another person's word on their own agents, as the relay says `from` sent it: opened only
+   *  once this browser is let in, and only when the host lists an approved agent of theirs. */
+  private onOwnerReport(from: string, body: string) {
+    if (!this.record.admitted || this.removed || this.waiting() || !this.listedOwnerAgents().some(a => a.member === from && !a.waiting)) return;
+    const now = this.env.now(), last = this.ownerOpened.get(from);
+    if (last !== undefined && now - last >= 0 && now - last < OWNER_GAP) return;
+    this.ownerOpened.set(from, now);
+    try {
+      const opened = open(parseKey(this.record.key)!, 'guest', 'presence', this.record.room, body);
+      const agents = opened.id === OWNER_PART ? readOwnerReport(decode(opened.plain)) : null;
+      if (!agents) return;
+      this.ownerReports.set(from, { at: now, agents });
+      this.env.changed();
+    } catch { /* not one this browser can read */ }
+  }
+
+  /** What each Owner's Yoke last said of their agents the host lists. */
+  ownerHeard(): OwnerHeard[] { return heardFrom(this.ownerReports, this.listedOwnerAgents()); }
 
   private cancelMemberRequests() {
     for (const request of this.memberRequests.values()) request.finish(new Error(MEMBER_NO_ANSWER));

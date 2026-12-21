@@ -338,7 +338,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? (room.record.beads as any).changes ?? [] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
+      case 'kitchen_status': {
+        const agents = need<Record<string, unknown>>(requested?.agents as Record<string, unknown> | undefined, 'agent activity');
+        const heard = room && requested === room.record ? room.ownerHeard() : [];
+        result = heard.length ? { ...agents, owner_heard: heard } : agents;
+        break;
+      }
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);

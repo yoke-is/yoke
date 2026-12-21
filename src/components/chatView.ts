@@ -58,6 +58,7 @@ import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { tickOwnerLines } from "./ownerAgents";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
@@ -1411,6 +1412,7 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
   }
+  tickOwnerLines();
 }
 
 function facts(p: Project): HTMLElement {

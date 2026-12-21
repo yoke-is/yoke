@@ -1395,6 +1395,10 @@ pub struct HostRoom {
     cursors: Vec<Seen>,
     /// When each guest's last cursor was taken in, and whether it was on a canvas.
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
+    /// What each Owner's Yoke last said of their own agents, in memory only.
+    owner_heard: crate::owner_status::Reports,
+    /// An Owner's report came in since the window last looked: it should read the room again.
+    heard_new: bool,
     /// The room's newest `seq` when this connection's `hello` came: frames up to it are the
     /// backlog of what was sent while the host's app wasn't reading.
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
@@ -1567,6 +1571,8 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
+            owner_heard: Default::default(),
+            heard_new: false,
             backlog_until: None,
             removals: 0,
             unchecked_leaves: Vec::new(),
@@ -1808,6 +1814,10 @@ impl HostRoom {
                 let body = f.body.as_deref().unwrap_or("");
                 if let Some(answer) = self.old_epoch(from, body) {
                     return answer;
+                }
+                if crate::owner_status::is_report(body) {
+                    self.on_owner_status(from, body, std::time::Instant::now());
+                    return Vec::new();
                 }
                 if crate::library_room::is_library(body) {
                     return self.on_library(from, body, members);
@@ -2907,6 +2917,41 @@ impl HostRoom {
                     .as_ref()
                     .is_some_and(|x| x.name.eq_ignore_ascii_case(name))
         })
+    }
+
+    /// An Owner's word on how their own agents stand ([`crate::owner_status`]): taken only from
+    /// an admitted Owner the host hasn't removed, and at most every few seconds. Nothing of it is
+    /// saved.
+    fn on_owner_status(&mut self, member: &str, body: &str, now: std::time::Instant) {
+        if !self.is_owner(member) || !self.owner_heard.may_open(member, now) {
+            return;
+        }
+        let at = crate::chat::now_ms();
+        if (self.owner_heard).take(&self.key, &self.room.room, member, body, at) {
+            self.heard_new = true;
+        }
+    }
+
+    /// An admitted Owner the host hasn't removed.
+    fn is_owner(&self, member: &str) -> bool {
+        self.member(member)
+            .is_some_and(|m| m.admitted && m.role == RoomRole::Owner)
+            && !self.room.revoked.iter().any(|r| r == member)
+    }
+
+    /// Whether an Owner's report came in since the last call.
+    pub fn took_report(&mut self) -> bool {
+        std::mem::take(&mut self.heard_new)
+    }
+
+    /// What each Owner's Yoke last said of their approved agents, for the host's window. An
+    /// Owner who is no longer one, or was removed, has nothing shown.
+    pub fn owner_heard(&self) -> Vec<crate::owner_status::Heard> {
+        let approved: Vec<(String, String)> = (self.room.owner_agents.iter())
+            .filter(|a| self.is_owner(&a.member))
+            .map(|a| (a.member.clone(), a.name.clone()))
+            .collect();
+        self.owner_heard.heard(&approved)
     }
 
     /// Owners' own agents the host approved to join.

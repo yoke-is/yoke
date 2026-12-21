@@ -1,16 +1,17 @@
 // Owners' own agents in a shared project, near the foot of the agents panel: each under its
 // person, as the host approved them. They run on their person's Mac, so none of the host's own
-// controls (live view, ⋯ menu) apply, and their state isn't known yet. An Owner's own window
+// controls (live view, ⋯ menu) apply. Their person's Yoke says whether each runs or ended, and
+// nothing more. An Owner's own window
 // lists their agents from this Mac's offers instead, each with where it stands and Withdraw.
 import { call, render, showNotice, state } from "../app";
 import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { isGuestIn } from "../role";
-import { hostOwnerAgents, removeOwnerAgent } from "../room";
+import { hostOwnerAgents, hostOwnerHeard, removeOwnerAgent } from "../room";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -18,6 +19,13 @@ function listed(p: Project): SharedOwnerAgent[] {
   if (!isGuestIn(p.id)) return hostOwnerAgents(p);
   const st = state.status.get(p.id);
   return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
+}
+
+/** What each Owner's Yoke last said of their agents, as this Mac heard it. */
+function heard(p: Project): OwnerHeard[] {
+  if (!isGuestIn(p.id)) return hostOwnerHeard(p);
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "agents" in st ? (st.owner_heard ?? []) : [];
 }
 
 /** This Mac's own agents offered to joined project `p`, and who this person is there; null
@@ -35,6 +43,7 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   const groups = ownerAgentGroups(listed(p).filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
   const host = !isGuestIn(p.id);
+  const said = heard(p);
   return h(
     "section",
     { class: "owner-agents-group" },
@@ -50,13 +59,13 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
         : []),
       ...groups.flatMap((g) => [
         h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, g.name)),
-        ...g.agents.map((a) => row(p, a, host)),
+        ...g.agents.map((a) => row(p, a, host, said)),
       ]),
     ),
   );
 }
 
-function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
+function row(p: Project, a: SharedOwnerAgent, host: boolean, said: readonly OwnerHeard[]): HTMLElement {
   const kind = kindOf(a.runtime);
   const remove = host && !a.waiting
     ? withContext(
@@ -68,8 +77,18 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), remove),
-    h("span", { class: "note" }, ownerAgentLine(a)),
+    // The line ages to "No word" between redraws (`tickOwnerLines`).
+    h("span", { class: "note", "data-owner-line": JSON.stringify({ a, said: said.filter((x) => x.member === a.member) }) }, ownerAgentLine(a, said)),
   );
+}
+
+/** Says each Owner's agent's line again as time passes, so word that has gone two minutes
+ *  without news reads as none without waiting for a redraw. */
+export function tickOwnerLines(now = Date.now()) {
+  for (const el of document.querySelectorAll<HTMLElement>("[data-owner-line]")) {
+    const { a, said } = JSON.parse(el.dataset.ownerLine!) as { a: SharedOwnerAgent; said: OwnerHeard[] };
+    el.textContent = ownerAgentLine(a, said, now);
+  }
 }
 
 /** One of the person's own agents: where it stands with the project, with Withdraw or Offer again. */

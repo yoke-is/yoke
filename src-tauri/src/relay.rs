@@ -1527,7 +1527,9 @@ fn session(
                             // it now waits for one.
                             let sent = f.kind == "send" || f.kind == crate::dm::KIND;
                             let replies = lock().on_frame(f, sous, members);
-                            if sent || !replies.is_empty() {
+                            // An Owner's report on their agents changes only the window's view.
+                            let heard = lock().took_report();
+                            if sent || heard || !replies.is_empty() {
                                 changed();
                             }
                             out.add(replies);

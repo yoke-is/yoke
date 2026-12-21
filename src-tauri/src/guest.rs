@@ -487,6 +487,12 @@ pub struct GuestRoom {
     path: PathBuf,
     connected: bool,
     host_seen: Option<Instant>,
+    /// What each other Owner's Yoke last said of their own agents, in memory only.
+    owner_heard: crate::owner_status::Reports,
+    /// Another Owner's report came in since the loop last looked.
+    heard_new: bool,
+    /// This Yoke's own report on its agents, waiting to go.
+    status_out: Option<Frame>,
     problem: Option<String>,
     /// A host frame came under an epoch newer than this guest's key, at this seq: it sends
     /// nothing until it has that epoch's key (K6a). The label and the seq are the relay's to
@@ -871,6 +877,9 @@ impl GuestRoom {
             path: dir.join(FILE),
             connected: false,
             host_seen: None,
+            owner_heard: Default::default(),
+            heard_new: false,
+            status_out: None,
             problem: None,
             newer: None,
             closed: false,
@@ -1149,6 +1158,55 @@ impl GuestRoom {
                 runtime: o.runtime.clone(),
                 state: o.state.clone(),
             })
+            .collect()
+    }
+
+    /// Says how this Mac's agents that the host approved stand: running when `running` (this
+    /// Mac's own agents that may still run) names them, else ended. Only from an admitted Owner
+    /// with an approved agent; the report goes with the next frames out and is never saved.
+    pub fn report_lives(&mut self, running: &[String]) {
+        if !self.may_offer() {
+            return;
+        }
+        let approved: Vec<String> = (self.j.offers.iter())
+            .filter(|o| o.state == OfferState::Approved)
+            .map(|o| o.name.clone())
+            .collect();
+        if approved.is_empty() {
+            return;
+        }
+        let room = self.j.room.clone();
+        let report = crate::owner_status::report(&self.key, &room, &approved, running);
+        self.status_out = Some(report);
+    }
+
+    /// Another person's report on their own agents, as the relay says `from` sent it. Opened
+    /// only once this guest is let in, and only when the host lists an approved agent of theirs.
+    fn on_owner_status(&mut self, from: &str, body: &str, now: Instant) -> bool {
+        if self.let_in().is_err() || self.j.removed {
+            return false;
+        }
+        if !self.listed_owner_agents().iter().any(|(m, _)| m == from) {
+            return false;
+        }
+        if !self.owner_heard.may_open(from, now) {
+            return false;
+        }
+        let at = crate::chat::now_ms();
+        let room = self.j.room.clone();
+        self.owner_heard.take(&self.key, &room, from, body, at)
+    }
+
+    /// Whether another Owner's report came in since the last call.
+    pub fn took_report(&mut self) -> bool {
+        std::mem::take(&mut self.heard_new)
+    }
+
+    /// The Owners' agents the host's latest snapshot lists: each one's member id and name.
+    fn listed_owner_agents(&self) -> Vec<(String, String)> {
+        let listed = self.j.agents.as_ref().map(|a| &a["owner_agents"]);
+        (listed.and_then(|l| l.as_array()).into_iter().flatten())
+            .filter_map(|a| Some((a["member"].as_str()?.into(), a["name"].as_str()?.into())))
             .collect()
     }
 
@@ -1879,8 +1937,14 @@ impl GuestRoom {
             self.on_dm(&f);
             return;
         }
-        // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
+        // Only the host speaks to guests; another guest's presence or canvas isn't ours to read,
+        // except an Owner's word on how their own agents stand.
         if !self.is_host(f.from.as_deref()) {
+            if let (Some(from), Some(body)) = (f.from.as_deref(), f.body.as_deref()) {
+                if f.kind == "presence" && crate::owner_status::is_report(body) {
+                    self.heard_new |= self.on_owner_status(from, body, now);
+                }
+            }
             if f.kind == "error" {
                 eprintln!(
                     "yoke: the relay refused a frame: {}",
@@ -2415,6 +2479,7 @@ impl GuestRoom {
         if self.let_in().is_ok() {
             out.extend(self.say_reads().map(|f| (None, f)));
             out.extend(self.dm_out.drain(..).map(|f| (None, f)));
+            out.extend(self.status_out.take().map(|f| (None, f)));
         }
         out.extend(
             self.unacked()
@@ -2626,7 +2691,12 @@ impl GuestRoom {
     }
 
     pub fn agents(&self) -> Option<serde_json::Value> {
-        self.j.agents.clone()
+        let mut agents = self.j.agents.clone()?;
+        let heard = self.owner_heard.heard(&self.listed_owner_agents());
+        if let (false, Some(a)) = (heard.is_empty(), agents.as_object_mut()) {
+            a.insert("owner_heard".into(), serde_json::json!(heard));
+        }
+        Some(agents)
     }
 
     /// The project's jobs, as the host sent them with the agents (`jobs::View`); None when it
@@ -2897,7 +2967,9 @@ fn session(
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
                             let quiet = matches!(f.kind.as_str(), "presence" | "yjs");
                             lock().on_frame(f, Instant::now());
-                            if !quiet {
+                            // Except another Owner's word on their agents, which the panel shows.
+                            let heard = lock().took_report();
+                            if !quiet || heard {
                                 changed();
                             }
                         }
@@ -2953,9 +3025,14 @@ fn session(
         if greeted && offered.is_none_or(|t| t.elapsed() >= OFFER_EVERY) {
             offered = Some(Instant::now());
             if lock().may_offer() {
-                let mine = crate::node_local::own_agents(&crate::store::home());
-                if lock().offer_mine(&mine) {
+                // The same read says how the approved ones stand, as often (`owner_status::EVERY`).
+                let mine = crate::node_local::read_own_agents(&crate::store::home());
+                if lock().offer_mine(mine.as_deref().unwrap_or_default()) {
                     changed();
+                }
+                if let Some(mine) = mine {
+                    let running: Vec<String> = mine.into_iter().map(|(name, _)| name).collect();
+                    lock().report_lives(&running);
                 }
             }
         }
@@ -8756,6 +8833,179 @@ pub(crate) mod tests {
                 g.on_frame(back, Instant::now());
             }
         }
+    }
+
+    #[test]
+    fn an_owners_report_on_their_agents_counts_only_for_their_own_approved_ones_and_is_never_kept()
+    {
+        use crate::owner_status::{report, AgentLife, Life};
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Owner);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        let is_report = |f: &Frame| {
+            f.kind == "presence"
+                && f.body
+                    .as_deref()
+                    .is_some_and(crate::owner_status::is_report)
+        };
+        let reports = |g: &mut GuestRoom| -> Vec<Frame> {
+            (g.outgoing(&HashSet::new()).into_iter())
+                .map(|(_, f)| f)
+                .filter(is_report)
+                .collect()
+        };
+        // Nothing is said before the host lets Sam in as an Owner.
+        g.report_lives(&["scout".into()]);
+        assert!(reports(&mut g).is_empty());
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mine = [
+            ("scout".to_string(), "claude".to_string()),
+            ("probe".to_string(), "codex".to_string()),
+        ];
+        assert!(g.offer_mine(&mine));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        // Nothing is said of agents still waiting for the host's Approve.
+        g.report_lives(&["scout".into(), "probe".into()]);
+        assert!(reports(&mut g).is_empty());
+        let held_id = |h: &HostRoom, name: &str| {
+            (h.room.held.iter())
+                .find(|x| x.offer.as_ref().is_some_and(|o| o.name == name))
+                .map(|x| x.id.clone())
+                .unwrap()
+        };
+        let (out, done) = h.approve("m1", &held_id(&h, "scout"), &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let (out, done) = h.discard("m1", &held_id(&h, "probe"), &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+
+        // Sam's report names only the approved agent, as running or ended, in a frame the
+        // relay never stores.
+        g.report_lives(&[]);
+        let out = reports(&mut g);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].seq, None);
+        let (_, plain) = (g.key)
+            .open(
+                Sender::Guest,
+                "presence",
+                ROOM,
+                out[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
+            serde_json::json!({"v": 1, "agents": [{"name": "scout", "state": "ended"}]})
+        );
+        let running = |name: &str| AgentLife {
+            name: name.into(),
+            state: Life::Running,
+        };
+        // Kim isn't an Owner yet: their report isn't opened at all.
+        let kim = h.room.members.iter_mut().find(|m| m.id == "m2").unwrap();
+        kim.role = Collaborator;
+        let kims = report(&g.key, ROOM, &["scout".into()], &["scout".into()]);
+        for f in relayed(vec![kims.clone()], "m2", &mut seq) {
+            assert!(h.on_frame(f, &sous, &relay).is_empty());
+        }
+        assert!(!h.took_report(), "a Collaborator's report is never opened");
+        assert!(h.owner_heard().is_empty());
+        // As an Owner, Kim can't speak for Sam's agent: their word about it counts for nothing.
+        let kim = h.room.members.iter_mut().find(|m| m.id == "m2").unwrap();
+        kim.role = Owner;
+        for f in relayed(vec![kims], "m2", &mut seq) {
+            h.on_frame(f, &sous, &relay);
+        }
+        assert!(h.took_report());
+        assert!(h.owner_heard().is_empty());
+        // Sam's report can't add an agent: one the host never approved is left out.
+        let sams = report(
+            &g.key,
+            ROOM,
+            &["scout".into(), "ghost".into()],
+            &["scout".into(), "ghost".into()],
+        );
+        for f in relayed(vec![sams], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &relay).is_empty(), "nothing goes back");
+        }
+        assert!(h.took_report());
+        let heard = h.owner_heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            (heard[0].member.as_str(), &heard[0].agents),
+            ("m1", &vec![running("scout")])
+        );
+        // An Owner the host made something else stops showing.
+        let sam = h.room.members.iter_mut().find(|m| m.id == "m1").unwrap();
+        sam.role = Collaborator;
+        assert!(h.owner_heard().is_empty());
+
+        // Sam's Yoke hears Kim's report as the relay names its sender, only for the agents the
+        // host's snapshot lists under Kim: not Sam's, and a report from anyone else counts for nothing.
+        g.j.agents = Some(
+            serde_json::json!({"kitchen_id": "k", "agents": [], "owner_agents": [
+                {"member": "m1", "owner": "Sam", "name": "scout", "runtime": "claude"},
+                {"member": "m2", "owner": "Kim", "name": "wren", "runtime": "codex"},
+            ]}),
+        );
+        let kim_says = report(
+            &g.key,
+            ROOM,
+            &["wren".into(), "scout".into()],
+            &["wren".into()],
+        );
+        for f in relayed(vec![kim_says.clone()], "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.took_report());
+        let heard = &g.agents().unwrap()["owner_heard"];
+        assert_eq!(heard.as_array().map(Vec::len), Some(1));
+        assert_eq!(heard[0]["member"], "m2");
+        assert_eq!(
+            heard[0]["agents"],
+            serde_json::json!([{"name": "wren", "state": "running"}])
+        );
+        for f in relayed(vec![kim_says], "m3", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(
+            !g.took_report(),
+            "m3 has no agent listed, so its report isn't opened"
+        );
+
+        // Nothing of any report is written to disk on either side.
+        for entry in walk(d.path()) {
+            let text = std::fs::read_to_string(&entry).unwrap_or_default();
+            assert!(
+                !text.contains("owner_heard") && !text.contains(r#""state":"running""#),
+                "{entry:?}"
+            );
+        }
+    }
+
+    /// Every file under `dir`.
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
     }
 
     #[test]

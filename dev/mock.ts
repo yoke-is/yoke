@@ -69,6 +69,8 @@
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
+//   ownerword=STATE     with owneragent: that Owner's Yoke last said finch is `running` or `ended` (just now), or
+//                       `silent`: said it runs, 3 minutes ago, so the row reads as no word
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout waiting, probe approved and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
@@ -320,6 +322,12 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
     ...(params.has("owneragent") ? [{ member: "m0", owner, name: "finch", runtime: "codex" }] : []),
     ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
   ];
+  // `&ownerword=running|ended|silent`: what that Owner's Yoke last said of finch, and when.
+  const word = params.get("ownerword");
+  if (params.has("owneragent") && word)
+    (r as { owner_heard?: unknown[] }).owner_heard = [
+      { member: "m0", at: Date.now() - (word === "silent" ? 3 * 60_000 : 0), agents: [{ name: "finch", state: word === "ended" ? "ended" : "running" }] },
+    ];
 }
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
