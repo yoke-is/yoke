@@ -38,7 +38,9 @@ pub struct Binding {
     /// When the server had it all, in ms. None while a move is under way or its end isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<u64>,
-    /// The account that moved it. Deleting that account erases the project's server copy.
+    /// The account that moved it. Deleting that account erases the project's server copy. While
+    /// `moved` is none it is only who tried first; once it is set, the server confirmed them, or
+    /// this is none until `confirm_owners` can ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The server holds nothing of the project, and the record is kept only until bd here takes
@@ -262,7 +264,7 @@ pub struct Move<'a> {
     /// The project's, taken before anything about it was looked at.
     pub hold: &'a Hold,
     /// The account signed in, when known.
-    pub owner: Option<String>,
+    pub user: &'a dyn Fn() -> Option<String>,
     pub bd: &'a Bd,
     pub server: &'a dyn Server,
     pub room: &'a Room,
@@ -366,7 +368,9 @@ impl Deleted<'_> {
     /// Whether what `binding` moved went with the account.
     fn erased(&self, binding: &Binding) -> bool {
         let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
-        let theirs = binding.owner.as_deref() == Some(self.user);
+        // Who only tried a move may not be the one whose copy is there.
+        let known = binding.moved.is_some() || binding.nothing_there;
+        let theirs = known && binding.owner.as_deref() == Some(self.user);
         (theirs || self.rooms.contains(&binding.room)) && same(&binding.relay, self.relay)
     }
 
@@ -537,6 +541,60 @@ pub fn with_account(
     Err(AuthError::Account(format!("{said} {}", left.join(" "))))
 }
 
+/// Records whose each finished move without an owner is, once the person signed in is known and its
+/// server says it is theirs. `refused` holds who a server said no to, so each is asked once.
+pub fn confirm_owners(
+    dir: &Path,
+    user: &dyn Fn() -> Option<String>,
+    server: crate::bd_mirror::ServerOf,
+    refused: &mut BTreeSet<(String, String)>,
+) -> Result<(), String> {
+    let unowned = |id: &str| {
+        let b = read(dir, id).ok().flatten();
+        b.filter(|b| b.moved.is_some() && b.owner.is_none())
+    };
+    let mut end = Ok(());
+    for id in recorded(dir)? {
+        let Some(asked) = unowned(&id) else { continue };
+        let Some(who) = user() else { return end };
+        let pair = (id.clone(), who.clone());
+        if refused.contains(&pair) {
+            continue;
+        }
+        // Only the project's creator is told that it moved.
+        let said = match server(&id) {
+            Ok(server) => server.ask("GET", IMPORT, None),
+            Err(e) => {
+                end = Err(e);
+                continue;
+            }
+        };
+        match said {
+            Err(r) if r.code.as_deref() == Some("tasks_on_server") => {}
+            Err(r) if r.code.as_deref() == Some("host_only") => {
+                refused.insert(pair);
+                continue;
+            }
+            // The others may still be reached.
+            Err(r) => {
+                end = Err(r.why);
+                continue;
+            }
+            Ok(_) => continue,
+        }
+        // No account is deleted while this is held, and one deleted meanwhile isn't signed in.
+        let _still = no_moves()?;
+        let Some(mut now) = unowned(&id).filter(|now| *now == asked) else {
+            continue;
+        };
+        if user().as_ref() == Some(&who) {
+            now.owner = Some(who);
+            write(dir, &id, &now)?;
+        }
+    }
+    end
+}
+
 impl Move<'_> {
     fn log(&self, action: &str) -> io::Result<()> {
         let fact = Fact::new((self.now)(), "server_move", action.into(), self.by.clone());
@@ -575,6 +633,7 @@ impl Move<'_> {
         }
         self.log("Asked to move the project's tasks and memories to its project server")
             .map_err(|e| format!("Nothing was moved: the audit log couldn't be written ({e})."))?;
+        let who = (self.user)();
         let binding = Binding {
             relay: self.room.relay.clone(),
             room: self.room.room.clone(),
@@ -584,7 +643,7 @@ impl Move<'_> {
             // Someone else may be the one trying again, and what is there isn't theirs.
             owner: match &before {
                 Some(earlier) => earlier.owner.clone(),
-                None => self.owner.clone(),
+                None => who.clone(),
             },
             nothing_there: false,
             // An earlier finish may turn out to have gone through.
@@ -610,12 +669,13 @@ impl Move<'_> {
         match end {
             Ok(m) => self.done(
                 binding,
+                who,
                 &format!(
                     "Moved the project to its project server: {} tasks, {} comments, {} memories. This can't be undone",
                     m.tasks, m.comments, m.memories
                 ),
             ),
-            Err(Failed::OnServer) => self.done(binding, FOUND),
+            Err(Failed::OnServer) => self.done(binding, who, FOUND),
             Err(Failed::Unknown(why)) => {
                 self.log_end("Couldn't confirm whether the move to the project server finished");
                 Err(match why == STOPPED {
@@ -630,7 +690,12 @@ impl Move<'_> {
     }
 
     /// The server has it all: from here the project counts as moved.
-    fn done(&self, mut binding: Binding, said: &str) -> Result<Binding, String> {
+    fn done(
+        &self,
+        mut binding: Binding,
+        who: Option<String>,
+        said: &str,
+    ) -> Result<Binding, String> {
         // A bd that can't be locked is said by every pass of its mirror, which locks it first too.
         if let Err(e) = self.bd.lock() {
             crate::applog::write(&format!("bd of {}: {e}", self.project.name));
@@ -641,8 +706,9 @@ impl Move<'_> {
         }
         binding.moved = Some((self.now)());
         // The server finishes a move, or says it did, to the project's creator only: whoever tried
-        // before, it is theirs.
-        binding.owner = self.owner.clone().or(binding.owner);
+        // before, it is theirs. Not known for sure, it is nobody's until `confirm_owners`: a wrong
+        // one would open bd when that account is deleted.
+        binding.owner = who.filter(|w| (self.user)().as_ref() == Some(w));
         write(self.dir, &self.project.id, &binding).map_err(|e| {
             format!("The project is on its project server, but not everything here knows yet. Press Finish the move. {e}")
         })?;

@@ -67,7 +67,7 @@ struct Rig {
     project: Project,
     threads: Threads,
     running: Cell<bool>,
-    /// The account signed in.
+    /// The account signed in: none known when empty.
     owner: Cell<&'static str>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
@@ -112,7 +112,7 @@ impl Rig {
             dir: self.dir(),
             project: &self.project,
             hold: &hold(self.dir(), ID).unwrap(),
-            owner: Some(self.owner.get().into()),
+            user: &|| self.user(),
             bd: &self.bd,
             server,
             room: &room(),
@@ -132,6 +132,10 @@ impl Rig {
             start_chat: &|from| crate::project_chat::start(self.dir(), &self.threads, ID, from),
         }
         .run()
+    }
+
+    fn user(&self) -> Option<String> {
+        Some(self.owner.get().to_string()).filter(|o| !o.is_empty())
     }
 
     fn config(&self) -> String {
@@ -1120,4 +1124,76 @@ fn a_record_from_before_owners_and_chat_starts_still_counts() {
         (b.owner.as_deref(), b.chat_from),
         (Some("user_ada"), Some(1))
     );
+}
+
+#[test]
+fn an_owner_the_server_hasnt_confirmed_never_opens_bd() {
+    let Some(rig) = Rig::new() else { return };
+    let shut = |who: &str| {
+        assert!(rig.deleted(who, "https://yoke.is", &[]).is_empty());
+        assert!(!rig.bd_takes_writes(), "opened for {who}");
+        assert!(keep_room(rig.dir(), ID).is_err());
+    };
+    let owner = || read(rig.dir(), ID).unwrap().unwrap().owner;
+    // Bo only tried, before the project's creator did.
+    let tried = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Bo".into(),
+        asked: 1,
+        moved: None,
+        owner: Some("user_bo".into()),
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &tried).unwrap();
+    rig.bd.lock().unwrap();
+    shut("user_bo");
+
+    // It finishes before this Mac knows who is signed in.
+    rig.owner.set("");
+    let fake = Fake::default();
+    assert_eq!(rig.run(&fake).unwrap().owner, None);
+    shut("user_bo");
+    shut("user_ada");
+
+    // Or while someone else signs in.
+    write(rig.dir(), ID, &tried).unwrap();
+    rig.owner.set("user_ada");
+    let switching = Seen::new(&fake, |_, _| {
+        rig.owner.set("user_bo");
+        None
+    });
+    assert_eq!(rig.run(&switching).unwrap().owner, None);
+    shut("user_bo");
+
+    let mut refused = BTreeSet::new();
+    let mut confirm = |who: &'static str, says: &dyn Fn() -> Refusal| {
+        rig.owner.set(who);
+        let server = |_: &str| Ok(Box::new(Says(Err(says()))) as Box<dyn Server>);
+        confirm_owners(rig.dir(), &|| rig.user(), &server, &mut refused)
+    };
+    let not_asked = || -> Refusal { unreachable!("its server was asked") };
+    let theirs = || refusal(Some("tasks_on_server"), "it moved");
+    // Not known yet, not the creator (asked once), and out of reach: still nobody's.
+    confirm("", &not_asked).unwrap();
+    confirm("user_bo", &|| refusal(Some("host_only"), "not yours")).unwrap();
+    confirm("user_bo", &not_asked).unwrap();
+    let offline = confirm("user_ada", &|| refusal(None, "offline"));
+    assert_eq!(offline.unwrap_err(), "offline");
+    // Nor when someone else signs in while the server answers.
+    confirm("user_ada", &|| {
+        rig.owner.set("user_bo");
+        theirs()
+    })
+    .unwrap();
+    assert_eq!(owner(), None);
+    shut("user_ada");
+
+    confirm("user_ada", &theirs).unwrap();
+    assert_eq!(owner().as_deref(), Some("user_ada"));
+    confirm("user_bo", &not_asked).unwrap();
+    shut("user_bo");
+    assert!(rig.deleted("user_ada", "https://yoke.is", &[]).is_empty());
+    assert!(rig.bd_takes_writes());
 }

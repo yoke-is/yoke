@@ -1135,6 +1135,14 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
         .await
 }
 
+/// The account signed in, when this launch knows it.
+fn signed_in() -> Option<String> {
+    match auth::local_user() {
+        auth::LocalUser::Known(user) => Some(user),
+        _ => None,
+    }
+}
+
 /// What `server_move::settle` works with on this Mac.
 fn for_settling(b: &KitchenBridge) -> server_move::Here {
     server_move::Here {
@@ -6449,10 +6457,7 @@ async fn server_move(
             dir,
             project: &project,
             hold: &hold,
-            owner: match auth::local_user() {
-                auth::LocalUser::Known(user) => Some(user),
-                _ => None,
-            },
+            user: &signed_in,
             bd: &bd,
             server: &r.server(&room),
             room: &room,
@@ -8406,6 +8411,7 @@ pub fn run() {
         let b = Arc::clone(&bridge);
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let said = std::sync::Mutex::new(Vec::<String>::new());
+        let refused = std::sync::Mutex::new(std::collections::BTreeSet::new());
         presence::PresenceLoop::new(bd_mirror::EVERY, move || {
             let running = || !s.is_stopped();
             if !running() {
@@ -8424,6 +8430,14 @@ pub fn run() {
                     *said = now;
                 }
             }
+            // Not said when it can't: it is asked again next time, and the copy says it if its server
+            // is out of reach.
+            let _ = server_move::confirm_owners(
+                dir,
+                &signed_in,
+                &bd_mirror::server_of(dir),
+                &mut refused.lock().unwrap_or_else(|e| e.into_inner()),
+            );
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("bd copies: {e}"));
             }
