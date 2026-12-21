@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, namesBead, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -714,9 +714,11 @@ describe("beadMentions", () => {
     ["in a table", "| Task |\n| --- |\n| yoke-7k2 |", true],
     ["in a link's words", "see [the PR for yoke-7k2](https://x.y/pull/9) now", true],
     ["at the end of a list item, whatever the next starts with", "- yoke-7k2\n- .4 of the way", true],
+    ["after a longer id that starts the same", "yoke-7k2.4 first, then yoke-7k2 itself", true],
     ["only as the start of a longer id", "1. first\n2. then yoke-7k2.4", false],
   ])("counts an id %s", (_, text, named) => {
-    expect(namesBead(text, "yoke-7k2")).toBe(named);
+    const said = turns([ev({ type: "sent", id: "m5", at: 1, text, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(said, "yoke-7k2")).toHaveLength(named ? 1 : 0);
   });
 
   it("counts an id in the words, even in _emphasis_, but not one only in a link's address", () => {
@@ -725,8 +727,7 @@ describe("beadMentions", () => {
     expect(said("merged [the PR](https://x.y/yoke-7k2)")).toEqual([]);
   });
 
-  it("finds the whole id after a longer one that starts the same, and skips status lines", () => {
-    expect(namesBead("yoke-7k2.4 first, then yoke-7k2 itself", "yoke-7k2")).toBe(true);
+  it("skips status lines", () => {
     const noted = turns(events);
     expect(beadMentions([{ ...noted[1], replies: [{ key: "bot|m2|note|1", at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });
