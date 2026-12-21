@@ -538,7 +538,7 @@ impl Streams {
             return Ok(streams[at].view(self.viewers_of(id)));
         }
         // After an unconfirmed change the server may hold the narrowest.
-        let held = pending.map_or(width(before), |_| 0);
+        let held = pending.map_or(width(before), |_| width(Visibility::Members));
         let widening = width(visibility) > held;
         if widening {
             if stopped {
@@ -558,11 +558,10 @@ impl Streams {
         streams[at].visibility = visibility;
         streams[at].pending_visibility = None;
         self.save(&streams)?;
-        // Choosing the saved one again takes back the change that wasn't confirmed.
-        let from = pending.filter(|_| before == visibility).unwrap_or(before);
-        let back = match from {
-            Visibility::Anyone => "set it back to anyone with the link",
-            Visibility::Members => "set it back to project members",
+        // Of the two choices, the undo is the other one, also after an unconfirmed change.
+        let back = match visibility {
+            Visibility::Members => "set it back to anyone with the link",
+            Visibility::Anyone => "set it back to project members",
         };
         self.log(&streams[at], "stream_visibility", back);
         Ok(streams[at].view(self.viewers_of(id)))
@@ -1397,6 +1396,12 @@ mod tests {
         assert_eq!(
             s.set_visibility("p", &id, Visibility::Anyone, &api, true),
             Err(WIDEN_STOPPED.into())
+        );
+        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+            .unwrap();
+        assert_eq!(
+            log(&dir).pop().unwrap()["undo"],
+            "set it back to project members"
         );
     }
 
