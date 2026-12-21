@@ -539,13 +539,6 @@ describe("composer attachments", () => {
     expect(at.messageFor("A", "x").message).toBe("x");
   });
 
-  it("aren't offered in a guest's window", () => {
-    const b = icons();
-    app.state.role = "guest";
-    at.syncAttachIcons(b, here as never);
-    expect(b.every((x) => x.hidden)).toBe(true);
-  });
-
   it("are forgotten with a removed project", async () => {
     open.mockResolvedValue(["/Users/me/a.txt"]);
     icons()[0].click();

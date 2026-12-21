@@ -15,7 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
+pub(crate) use front_desk::HANDOFF;
 mod agent;
+/// The handle that reaches a project's Concierge from another project: its name as a slug.
+pub(crate) use agent::slug as project_handle;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -284,6 +287,23 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+}
+
+impl Event {
+    /// When it was recorded, epoch ms.
+    pub fn at(&self) -> u64 {
+        match self {
+            Event::AgentChat { at, .. }
+            | Event::Sent { at, .. }
+            | Event::Reply { at, .. }
+            | Event::Posted { at, .. }
+            | Event::Bot { at, .. }
+            | Event::Steered { at, .. }
+            | Event::Interrupted { at, .. }
+            | Event::Cancelled { at, .. }
+            | Event::Reaction { at, .. } => *at,
+        }
+    }
 }
 
 /// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),
@@ -715,6 +735,9 @@ pub struct Threads {
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
+    /// The host's messages being sent now (thread, project and words), so the same words can't
+    /// go twice at once.
+    sending: Mutex<HashSet<String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -738,9 +761,58 @@ impl Threads {
             remote_activity: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),
         }
+    }
+
+    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet
+    /// (a retry of a send that went answers with it), and no message with the same words to the
+    /// same project is being sent or still waits for an answer there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_host_once(
+        &self,
+        thread: &str,
+        to: &str,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        id: Option<&str>,
+        send: impl FnOnce() -> Result<Event>,
+    ) -> Result<Event> {
+        let context = context.map(str::trim).unwrap_or_default();
+        let key = format!(
+            "{thread}\0{to}\0{}\0{}\0{context}",
+            cook.unwrap_or_default(),
+            text.trim()
+        );
+        if !self
+            .sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(BridgeError::Refused(
+                "The same message is still being sent.".into(),
+            ));
+        }
+        let _sending = Sending(&self.sending, key);
+        let events = self.load(thread)?;
+        if let Some(sent) = id.and_then(|id| sent_with_id(&events, id)) {
+            return Ok(sent.clone());
+        }
+        let open: HashSet<String> = self
+            .open_messages(thread)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(earlier) = same_just_sent(&events, &open, to, cook, text, context, now_ms()) {
+            return Err(BridgeError::Refused(format!(
+                "The same message went less than a minute ago and is still waiting for an answer: msg-{earlier}."
+            )));
+        }
+        send()
     }
 
     /// The thread's messages still waiting for an answer, as `open_messages` finds them. Only
@@ -758,6 +830,9 @@ impl Threads {
         if full {
             *index = OpenIndex::default();
         }
+        // Only a moved project's thread holds messages read from its server.
+        index.on_server =
+            (self.dir.parent()).is_some_and(|app| crate::project_chat::synced(app, thread));
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
         Ok(get(index))
@@ -955,6 +1030,13 @@ impl Threads {
         f.write_all(buf.as_bytes())?;
         self.audit(thread, events);
         Ok(())
+    }
+
+    /// Record messages read from a moved project's server (`project_chat`), which no agent here
+    /// was given.
+    pub(crate) fn add_from_server(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, events)
     }
 
     /// Enter `events` in their project's audit log. The thread already has them, so a log that
@@ -1367,14 +1449,15 @@ impl Threads {
             None
         };
         // While the lead is busy, the host's message that names no agent goes to an idle
-        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
-        // message was admitted by the lead's autonomy, so it stays with the lead.
-        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
-        {
-            front_desk::idle_researcher(bridge, to)
-        } else {
-            None
-        };
+        // researcher, so they aren't left waiting behind the lead's queue; a lead that takes it
+        // can hand it to a researcher itself. An invited person's message was admitted by the
+        // lead's autonomy, so it stays with the lead.
+        let researchers = (intake && desk.is_none() && cook.is_none() && author.role == Role::Host)
+            .then(|| front_desk::researchers(bridge, to));
+        let hand_off = researchers
+            .as_ref()
+            .is_some_and(|r| r.take.is_none() && r.any);
+        let researcher = researchers.and_then(|r| r.take);
         let desk = desk.or_else(|| researcher.clone());
         let label = if let Some(researcher) = researcher.as_deref() {
             crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
@@ -1435,6 +1518,7 @@ impl Threads {
                 &id,
                 thread,
                 self,
+                hand_off,
             )
         };
         let unconfirmed = match sent {
@@ -1557,7 +1641,9 @@ impl Threads {
 
     /// Delete the host's message `message`, and every other send of it when it went to several
     /// agents, while no agent has replied to any of them: each is cancelled as `cancel` does, and
-    /// recorded as deleted, so no one in the project sees it any more. Returns the whole thread.
+    /// recorded as deleted, so no one sees it through this Mac any more. A moved project's server
+    /// has no delete, so there the host is told it may still be on the server. Returns the whole
+    /// thread.
     pub fn delete(
         &self,
         bridge: &KitchenBridge,
@@ -1609,6 +1695,30 @@ impl Threads {
         // message only once every send of it is deleted, so the rest still shows, open.
         for send in left {
             self.cancel_one(bridge, thread, send, Some(&sends), None)?;
+        }
+        let app = self.dir.parent().unwrap_or(&self.dir);
+        if crate::project_chat::may_be_on_server(app, thread, &events, message) {
+            let line = Event::Sent {
+                id: crate::store::new_id(),
+                at: now_ms(),
+                text: "Deleted on this Mac only. The message may already be on the project \
+                       server, where the project's members can see it."
+                    .into(),
+                to: thread.to_string(),
+                label: String::new(),
+                cook: None,
+                context: None,
+                author: Author {
+                    role: Role::Notice,
+                    name: "Yoke".into(),
+                    ..Author::default()
+                },
+                ticket: None,
+                group_id: None,
+                unwatched: true,
+            };
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            self.append(thread, &[line])?;
         }
         Ok(self.history(thread)?)
     }
@@ -2099,10 +2209,13 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
+            // Once a memory request waits, the ones after it wait too: sent later, an older write
+            // would land over a newer one for the same key.
+            let mut memory_waits = false;
             for post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
-                    if !deliver() {
+                    if !deliver() || memory_waits {
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2111,13 +2224,15 @@ impl Threads {
                     };
                     let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
                         let brief = crate::storage::brief(bridge.store(), project)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, agent, key, text)
+                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
+                            .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
+                            memory_waits = true;
                             failed.get_or_insert(error);
                         }
                     }
@@ -2390,6 +2505,75 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
     index.open(now)
 }
 
+/// Takes a message's words out of `Threads::sending` once its send is over, however it ended.
+struct Sending<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+/// The message sent as `id`, when there is one.
+fn sent_with_id<'a>(events: &'a [Event], id: &str) -> Option<&'a Event> {
+    events
+        .iter()
+        .find(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id))
+}
+
+/// How long after a message the same words to the same place count as a second copy of it.
+const SAME_WORDS_MS: u64 = 60_000;
+
+/// The host's message to `to` (to `cook` there, or to its lead when none is named) that says `text`
+/// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
+///
+/// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
+/// question ("Yes") goes through while an earlier one still waits.
+fn same_just_sent<'a>(
+    events: &'a [Event],
+    open: &HashSet<String>,
+    to: &str,
+    cook: Option<&str>,
+    text: &str,
+    context: &str,
+    now: u64,
+) -> Option<&'a str> {
+    let cancelled: HashSet<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Cancelled { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    events.iter().rev().find_map(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            to: sent_to,
+            cook: sent_cook,
+            context: about,
+            author,
+            unwatched: false,
+            at,
+            ..
+        } if author.role == Role::Host
+            && now.saturating_sub(*at) < SAME_WORDS_MS
+            && sent_to == to
+            && said.trim() == text.trim()
+            && about.as_deref().map(str::trim).unwrap_or_default() == context
+            && sent_cook.as_deref() == cook
+            && open.contains(id)
+            && !cancelled.contains(id.as_str()) =>
+        {
+            Some(id.as_str())
+        }
+        _ => None,
+    })
+}
+
 /// What `open_messages` needs from a thread, kept up to date from the lines appended after
 /// byte `read`, so a poll reads only the new end of the file.
 #[derive(Default)]
@@ -2408,6 +2592,9 @@ struct OpenIndex {
     /// Answers to connected sessions (event id, when, session), until one is known to be in its
     /// inbox.
     answers: Vec<(String, u64, String)>,
+    /// The thread is a moved project's, whose messages read from its server no agent here was
+    /// given (`project_chat`).
+    on_server: bool,
 }
 
 struct Asked {
@@ -2459,14 +2646,18 @@ impl OpenIndex {
                 unwatched,
                 author,
                 ..
-            } if author.role != Role::Notice => self.asked.push(Asked {
-                id: id.clone(),
-                at: *at,
-                to: to.clone(),
-                ticket: ticket.clone(),
-                session: None,
-                unwatched: *unwatched,
-            }),
+            } if author.role != Role::Notice
+                && !(self.on_server && crate::project_chat::from_server(id)) =>
+            {
+                self.asked.push(Asked {
+                    id: id.clone(),
+                    at: *at,
+                    to: to.clone(),
+                    ticket: ticket.clone(),
+                    session: None,
+                    unwatched: *unwatched,
+                })
+            }
             Event::AgentChat {
                 id,
                 at,
@@ -2704,6 +2895,136 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    /// `send_host_once` over a thread holding `events`, with the send that would go out counted.
+    fn send_once(events: &[Event], text: &str, id: Option<&str>) -> (Result<Event>, u32) {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", events).unwrap();
+        let mut sends = 0;
+        let r = t.send_host_once("P", "P", None, text, None, id, || {
+            sends += 1;
+            Ok(sent("NEW", now_ms()))
+        });
+        (r, sends)
+    }
+
+    #[test]
+    fn a_retry_under_the_same_id_answers_with_the_message_it_already_sent() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], "hi", Some("FIRST"));
+        assert!(matches!(r, Ok(Event::Sent { id, .. }) if id == "FIRST"));
+        assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn the_same_words_are_not_sent_again_while_the_first_still_waits() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], " hi ", None);
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            "The same message went less than a minute ago and is still waiting for an answer: msg-FIRST."
+        );
+        assert_eq!(sends, 0);
+        // 59 s after it, still held back.
+        let (r, sends) = send_once(&[sent("FIRST", now_ms() - 59_000)], "hi", None);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn the_same_words_go_again_a_minute_after_the_first_though_it_still_waits() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms() - 61_000)], "hi", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
+    }
+
+    #[test]
+    fn the_same_words_go_again_once_the_first_is_answered_or_cancelled() {
+        let answered = Event::Reply {
+            id: "FIRST".into(),
+            at: now_ms(),
+            file: "FIRST.md".into(),
+            seq: None,
+            is_final: true,
+            text: "ok".into(),
+            from: None,
+        };
+        let cancelled = Event::Cancelled {
+            id: "FIRST".into(),
+            at: now_ms(),
+            deleted: false,
+        };
+        for end in [answered, cancelled] {
+            let (r, sends) = send_once(&[sent("FIRST", now_ms()), end], "hi", None);
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(sends, 1);
+        }
+        // A waiting copy to an agent holds back the same words to that agent.
+        let mut to_cook = sent("FIRST", now_ms());
+        if let Event::Sent { cook, .. } = &mut to_cook {
+            *cook = Some("codex-1".into());
+        }
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[to_cook]).unwrap();
+        let again = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+            panic!("sent twice")
+        });
+        assert!(again
+            .unwrap_err()
+            .to_string()
+            .starts_with("The same message went less than a minute ago"));
+        // A waiting copy to the lead doesn't hold back one to an agent.
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[sent("FIRST", now_ms())]).unwrap();
+        let r = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+            Ok(sent("NEW", now_ms()))
+        });
+        assert!(r.is_ok(), "{r:?}");
+        // A group's copy to the lead isn't held back by its copy to one of the agents.
+        let mut to_cook = sent("FIRST", now_ms());
+        if let Event::Sent { cook, .. } = &mut to_cook {
+            *cook = Some("codex-1".into());
+        }
+        let (r, sends) = send_once(&[to_cook], "hi", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], "something else", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
+        // The same words about something else (a reaction to another picture) are another message.
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[sent("FIRST", now_ms())]).unwrap();
+        let r = t.send_host_once("P", "P", None, "hi", Some("reply|other"), None, || {
+            Ok(sent("NEW", now_ms()))
+        });
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    #[test]
+    fn the_same_words_pressed_again_while_the_first_is_being_sent_send_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let mut inner = None;
+        let first = t.send_host_once("P", "P", None, "hi", None, None, || {
+            inner =
+                Some(t.send_host_once("P", "P", None, "hi", None, None, || panic!("sent twice")));
+            Ok(sent("FIRST", now_ms()))
+        });
+        assert!(first.is_ok());
+        assert_eq!(
+            inner.unwrap().unwrap_err().to_string(),
+            "The same message is still being sent."
+        );
+        // Once that send is over, the words can go again (it isn't recorded in this thread).
+        assert!(t
+            .send_host_once("P", "P", None, "hi", None, None, || Ok(sent(
+                "NEXT",
+                now_ms()
+            )))
+            .is_ok());
     }
 
     #[test]
@@ -3788,18 +4109,19 @@ mod tests {
                 "hello",
                 0,
             );
-            let doc = if documentation == "agents" {
-                include_str!("../../AGENTS.md")
+            // AGENTS.md's own command: scripts/agents-md.test.ts keeps this copy equal to it.
+            let command = if documentation == "agents" {
+                include_str!("../../test-fixtures/agents-md-command.sh")
             } else {
-                &rendered
+                rendered
+                    .split_once("```sh\n")
+                    .expect("documented shell command")
+                    .1
+                    .split_once("```")
+                    .unwrap()
+                    .0
             };
-            let command = doc
-                .split_once("```sh\n")
-                .expect("documented shell command")
-                .1
-                .split_once("```")
-                .unwrap()
-                .0
+            let command = command
                 .replace("PROJECT_ID", &source.id)
                 .replace("YOUR_ROSTER_NAME", "AD");
             let result = std::process::Command::new("/bin/sh")
@@ -4690,6 +5012,68 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn deleting_a_message_in_a_moved_project_says_it_may_still_be_on_the_server() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let t = Threads::new(rig.bridge.store().dir());
+        let notices = |project: &str| -> Vec<String> {
+            (t.load(project).unwrap().into_iter())
+                .filter_map(|e| match e {
+                    Event::Sent { text, author, .. } if author.role == Role::Notice => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        // A project not moved, one moved before the message, and one moved after it (the thread
+        // held 1,000 lines then).
+        for (name, moved) in [("chef", Some(0)), ("cook", None), ("baker", Some(1000))] {
+            let p = rig.project(crate::store::LOCAL, name, &format!("/work/{name}"));
+            if let Some(start) = moved {
+                crate::store::write_json(
+                    &rig.bridge
+                        .store()
+                        .dir()
+                        .join("project-chat")
+                        .join(format!("{}.json", p.id)),
+                    &crate::project_chat::Place {
+                        start,
+                        posted: start,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let sent = t
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    "my password is hunter-two",
+                    None,
+                    None,
+                    &[],
+                    true,
+                    None,
+                )
+                .unwrap();
+            let Event::Sent { id, .. } = sent else {
+                panic!("not a sent event")
+            };
+            t.delete(&rig.bridge, &p.id, &id).unwrap();
+            let expected: &[&str] =
+                if moved == Some(0) {
+                    &["Deleted on this Mac only. The message may already be on the project server, \
+                   where the project's members can see it."]
+                } else {
+                    &[]
+                };
+            assert_eq!(notices(&p.id), expected, "{name}");
+        }
     }
 
     #[test]

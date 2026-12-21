@@ -156,7 +156,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             "div",
             { class: "phone-pair" },
             qrImage(pairing.svg),
-            h("p", { class: "help" }, "Scan this with Yoke on your iPhone and sign in as yourself. Keep it to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
+            h("p", { class: "help" }, "Scan this with Yoke on your iPhone and log in as yourself. Keep it to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
             button("Hide code", () => {
               hide();
               draw();
@@ -184,7 +184,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   }
 
   function unpairButton() {
-    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
+    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair(), "danger");
     b.setAttribute("aria-describedby", "phone-unpair-help");
     b.disabled = unpairing || pairingNow;
     return h("div", { class: "row" }, b);

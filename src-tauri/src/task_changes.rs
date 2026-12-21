@@ -409,6 +409,19 @@ mod tests {
     }
 
     #[test]
+    fn the_mock_sends_changes_as_the_host_does() {
+        // dev/mock.ts returns these from room_task_changes: each must be a whole Change, no more.
+        let mock: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/room-task-changes.json"))
+                .unwrap();
+        for sent in mock.as_array().unwrap() {
+            let change: Change = serde_json::from_value(sent.clone())
+                .unwrap_or_else(|e| panic!("the mock's {sent} isn't a Change: {e}"));
+            assert_eq!(&serde_json::to_value(change).unwrap(), sent);
+        }
+    }
+
+    #[test]
     fn what_changed_is_what_the_board_says_changed() {
         let shared: serde_json::Value =
             serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();

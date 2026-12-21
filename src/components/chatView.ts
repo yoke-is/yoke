@@ -28,7 +28,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -48,7 +48,9 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill } from "./personPill";
-import { togglePersonPanel } from "./personPanel";
+import { factsIn, togglePersonPanel } from "./personPanel";
+import { kindIcon } from "./kindIcon";
+import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -65,7 +67,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
-import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
+import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -369,6 +371,7 @@ export function chatView(p: Project): HTMLElement {
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
     : null;
   if (target) {
+    unfold(target);
     shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
     jump = null;
     const was = shown;
@@ -499,8 +502,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const shown = new Set(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id));
+  const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
@@ -558,6 +561,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
+    // The other people's names and photos, on their messages to the host.
+    isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
     !!photoAt(state.joined?.host?.photo),
   ]);
 }
@@ -707,6 +712,8 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   const view = el.getBoundingClientRect();
   let cut: Anchor | null = null;
   for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
+    // A message inside a closed fold isn't laid out.
+    if (m.closest(".chat-fold:not([open])")) continue;
     const r = m.getBoundingClientRect();
     if (r.bottom <= view.top) continue;
     const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
@@ -738,7 +745,9 @@ function anchorIn(el: HTMLElement, anchor: Anchor): HTMLElement | null {
 
 /** Scroll so the anchor's message sits where it was; nothing is written when it already does. */
 function holdAnchor(el: HTMLElement, anchor: Anchor) {
-  const m = anchorIn(el, anchor);
+  const found = anchorIn(el, anchor);
+  // An update that folded away since is held by its fold's line.
+  const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
   if (!m) return;
   const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
   if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
@@ -816,10 +825,10 @@ function scroller(id: string): Scroller {
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
-      // view right then would stop a glide.
+      // view right then would stop a glide. A reader at the very top stays there, as a redraw keeps them.
       clearTimeout(still);
       still = setTimeout(() => {
-        if (made.restore || made.pinned !== null || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
+        if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
         made.anchor = steadyAnchor(made);
       }, SETTLED_MS);
     });
@@ -929,8 +938,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
     const keepable = hostFiles && p.kitchen.host === "local";
-    // In a guest's window, the host's messages carry the host's photo.
-    const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
+    // Each other person's message carries their photo, or their initials.
+    const face = mine ? null : factsIn(p, t.author);
     const copySent = () => withImages(p.id, t.text);
     const sentText = () => {
       if (!files) return body;
@@ -953,7 +962,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -982,11 +991,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const label = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
   const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
   const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
-  for (const [n, r] of t.replies.entries()) {
-    if (r.note) {
-      f.append(h("div", { class: "working note" }, r.text));
-      continue;
-    }
+  const replyNodes = (n: number, r: ReplyPart): Node[] => {
+    if (r.note) return [h("div", { class: "working note" }, r.text)];
+    const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
     const display = withoutTicket(stripMarkers(r.text));
@@ -998,9 +1005,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
+        r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -1016,10 +1024,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
+    out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
-    if (settledBy !== undefined) f.append(settledNote(p, settledBy));
+    if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
+    return out;
+  };
+  for (const piece of foldReplies(t.replies)) {
+    if (piece.kind === "reply") f.append(...replyNodes(piece.at, t.replies[piece.at]));
+    else f.append(updatesFold(`${p.id}|${t.replies[piece.at[0]].key}`, piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
@@ -1080,6 +1093,46 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
   }
   return f;
+}
+
+/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
+const openFolds = new Set<string>();
+
+/** A run of routine progress updates as one keyboard-reachable line, "3 agent updates · AD", with
+ *  each sender's kind; it opens in place to the updates themselves, in order, with their actions. */
+function updatesFold(key: string, names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+  const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
+  box.open = openFolds.has(key);
+  const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
+  box.addEventListener("toggle", () => keep(box.open));
+  return box;
+}
+
+/** Open the fold that holds `el`, if one does, so a message asked for is in view. */
+function unfold(el: HTMLElement) {
+  const box = el.closest<HTMLDetailsElement>(".chat-fold");
+  if (!box) return;
+  openFolds.add(box.dataset.fold!);
+  box.open = true;
+}
+
+/** The roster agent in `p` that sent a reply of `t`: the one it names, else the turn's agent, else
+ *  the project's Concierge. A bot's replies come from outside the swarm. */
+function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | undefined {
+  if (t.bot) return undefined;
+  const roster = rosterOf(p);
+  const name = from || t.cook;
+  return name ? roster.find((a) => a.name === name) : roster.find((a) => a.role === "sous");
+}
+
+/** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when
+ *  the roster doesn't say. */
+function answerRole(a: AgentState | undefined): HTMLElement | null {
+  return a ? h("span", { class: "answer-role" }, a.role === "sous" ? "Concierge" : "Agent") : null;
 }
 
 /** What the chat knows of a project's beads, for a one-reading card. */
@@ -1309,7 +1362,7 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's ways to bring in agents and people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
   if (isGuestIn(p.id) || !events) return null;
@@ -1320,14 +1373,16 @@ function startHere(p: Project): HTMLElement | null {
     "div",
     { class: "chat-start" },
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    h("p", { class: "muted" }, state.relayUp ? "Type below, or bring in agents and people." : "Type below, or bring in agents."),
-    h(
+    h("p", { class: "muted" }, state.relayUp
+      ? "Type below, or invite people."
+      // relayUp is also false before the first check has answered, so this can't say sharing is down.
+      : "Type below. You can invite people once Yoke connects to sharing."),
+    // Until the room relay answers, an invite could only fail.
+    state.relayUp ? h(
       "div",
       { class: "actions" },
-      withContext(focusKeyed(button("Add agents", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add agents to ${p.name}`, p)),
-      // Until the room relay answers, an invite could only fail.
-      state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-    ),
+      withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn primary"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)),
+    ) : null,
   );
 }
 

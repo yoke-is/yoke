@@ -38,6 +38,8 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
   const where = isRemoteAgent(p) ? p.name : p.kitchen.host;
   if ("kind" in st) {
+    // Reached it: Yoke is starting its agents again, or says why it couldn't (the agents panel).
+    if (st.kind === "restarting" || st.kind === "restart_failed") return null;
     if (st.kind === "unreachable") {
       if (/host key verification failed|remote host identification has changed|no .+ host key is known|possible dns spoofing|couldn't confirm that the Mac answering/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.`, help: "identity", ...(HAS_CODE.test(st.message) ? { detail: problemDetail(p.kitchen.host, st.message) } : {}) };
       if (/(?:permission denied|operation not permitted)\s*\(os error (?:1|13)\)/i.test(st.message)) return { label: "Local access needs attention", action: "Check SSH setup on this Mac.", help: "local" };
