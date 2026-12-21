@@ -1147,7 +1147,9 @@ class Board {
     this.sharedItem = target;
     if (this.beads && !this.stale) this.landShared(this.beads);
     else void this.refresh();
-    setTimeout(() => {
+    // A host's list decides, however long a big project's first read takes. A guest's board can
+    // wait on a host snapshot that never comes, so only that one gives up.
+    if (this.room) setTimeout(() => {
       if (!this.stopped && this.sharedItem === target) this.missShared();
     }, 10_000);
   }
