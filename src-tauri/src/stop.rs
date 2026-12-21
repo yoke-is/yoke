@@ -1211,6 +1211,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
     ("worker_contact", "connect a worker Mac"),
     ("worker_contact_undo", "connect a worker Mac"),
     (
