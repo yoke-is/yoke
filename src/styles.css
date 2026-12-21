@@ -870,6 +870,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .agent b { font-weight: 600; }
 .agent .role { color: var(--faint); margin-left: 6px; }
 .agent .now { grid-column: 2; color: var(--muted); font-size: 12px; }
+.live-asks-row { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.live-asks-row .live-asks { color: var(--danger); font-size: inherit; }
 .agent.idle .who { color: var(--faint); font-style: italic; }
 .agent.idle .who b { font-weight: 500; }
 .note { color: var(--faint); font-size: 12px; margin: 0; }

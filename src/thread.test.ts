@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -795,6 +795,14 @@ describe("messages that wait on the person's answer", () => {
     expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
     expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+  });
+
+  it("lists each agent's waiting questions oldest first", () => {
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const posted = (id: string, at: number): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text: ask });
+    const by = asksByAsker([toCook, posted("o1", 2), reply("c", 3, ask), posted("o2", 4)], HOST, new Set());
+    expect(by.get(CONCIERGE)!.map((e) => e.id)).toEqual(["o1", "o2"]);
+    expect(by.get("app")!.map((e) => e.id)).toEqual(["c"]);
   });
 
   it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {

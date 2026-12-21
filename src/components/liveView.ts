@@ -18,6 +18,7 @@ import { isRemoteAgent, type AgentState, type Project, type UiError } from "../l
 import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
 
@@ -338,7 +339,19 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
       }
     }),
   );
-  return h("footer", {}, note, form);
+  // Typing here is no answer to the agent's questions in the chat: once the person types, one line
+  // says where they are, and opens the chat at the oldest.
+  const asks = h("p", { class: "live-asks-row", hidden: "" });
+  input.addEventListener("input", () => {
+    if (!asks.hidden || !input.value.trim()) return;
+    const st = state.status.get(p.id);
+    const a = st && typeof st === "object" && "agents" in st ? st.agents.find((x) => x.name === cook) : undefined;
+    const link = questionsLink(p, a ?? { name: cook, role: "" }, "live-asks");
+    if (!link) return;
+    asks.replaceChildren(`${who}'s questions are in the chat, so typing here doesn't answer them: `, link);
+    asks.hidden = false;
+  });
+  return h("footer", {}, note, asks, form);
 }
 
 /** Put `text` at the caret, with a space on each side where it meets other words. */

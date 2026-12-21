@@ -939,30 +939,37 @@ export const CONCIERGE = "";
  * placed, so neither names anyone.
  */
 export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(asksByAsker(events, viewer, reachable).keys());
+}
+
+/** The questions each of askersWaiting's agents asked, oldest first: what its mark is red for. */
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly ChatEvent[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer and roster are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.length === events.length) return last.who;
-  const who = scanAskers(events, viewer, reachable);
-  askedOf.set(events, { asked, length: events.length, who });
-  return who;
+  if (last?.asked === asked && last.length === events.length) return last.by;
+  const by = scanAskers(events, viewer, reachable);
+  askedOf.set(events, { asked, length: events.length, by });
+  return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly ChatEvent[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, ChatEvent[]> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
-  const who = new Set<string>();
+  const by = new Map<string, ChatEvent[]>();
+  const add = (who: string, e: ChatEvent) => by.set(who, [e, ...(by.get(who) ?? [])]);
+  // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable)) {
-    if (e.type === "posted") who.add(CONCIERGE);
+    if (e.type === "posted") add(CONCIERGE, e);
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
       const asked = to.get(e.id);
-      if (asked !== undefined) who.add(asked);
+      if (asked !== undefined) add(asked, e);
     }
   }
-  return who;
+  return by;
 }
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own

@@ -457,6 +457,47 @@ describe("agents panel", () => {
     }
   });
 
+  it("says a red agent waits on your answer, opens the chat at the oldest question, and says so where the person types to it", async () => {
+    const { chat } = await import("../chat");
+    const ask = (q: string) => `<!-- yoke:needs-answer -->\n${q}`;
+    const dec20 = new Date(2026, 11, 1, 3, 45).getTime();
+    chat.threads.set("p", [
+      { type: "posted", id: "o1", at: dec20, file: "o1.md", text: ask("Which account should I bill?") },
+      { type: "posted", id: "o2", at: dec20 + 3_600_000, file: "o2.md", text: ask("Agents paused, waiting for you.") },
+    ]);
+    try {
+      const el = await panel();
+      const line = row(el, "Concierge").querySelector<HTMLButtonElement>(".agent-asks")!;
+      expect(line.textContent).toBe(`Waiting on your answer · 2 questions since ${new Date(dec20).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+      // Only the agent it's red for says so.
+      expect(row(el, "app").querySelector(".agent-asks")).toBeNull();
+      app.select.mockClear();
+      app.setMode.mockClear();
+      app.setView.mockClear();
+      line.click();
+      expect(app.select).toHaveBeenCalledWith("p");
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Typing in the agent's own session view answers nothing: once the person types, it says where the questions are.
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "sous");
+      const live = lv.liveOverlay()!;
+      const note = live.querySelector<HTMLElement>(".live-asks-row")!;
+      expect(note.hidden).toBe(true);
+      const input = live.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(false);
+      expect(note.querySelector(".live-asks")!.textContent).toMatch(/^Waiting on your answer · 2 questions since /);
+      lv.closeLive();
+      // A word from the person in the chat answers them: the row goes back to saying nothing more.
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m9", at: dec20 + 7_200_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      expect(row(await panel(), "Concierge").querySelector(".agent-asks")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
+    }
+  });
+
   it("counts a change in which beads need you as news", async () => {
     const { chat, noteBeads } = await import("../chat");
     const b = (id: string, labels: string[]) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
