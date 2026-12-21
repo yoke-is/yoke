@@ -65,7 +65,7 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
 /** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
-export const CARD_PREVIEW_NOTE = "Its pasted preview card isn't encrypted.";
+export const CARD_PREVIEW_NOTE = "Its pasted preview card, with the sender and first 140 characters, isn't encrypted.";
 export const CARD_PREVIEW_DETAIL =
   "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
@@ -127,6 +127,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         link = await made;
         visibility = link.visibility;
         hide = link.hide ?? hide;
+        making = null;
+        refresh();
         if (await copied) showCopied();
         else status.textContent = "Link created. Couldn't copy it: press Copy link.";
       }, true);

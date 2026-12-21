@@ -406,9 +406,9 @@ it("says so when Create link makes the link but can't copy it", async () => {
 it("tells the person in one line that a message's pasted card isn't encrypted, with the whole of it on hover", () => {
   const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
   const line = message.querySelector<HTMLElement>(".secret-share-card-note")!;
-  expect(line.textContent).toBe("Its pasted preview card isn't encrypted.");
+  expect(line.textContent).toBe("Its pasted preview card, with the sender and first 140 characters, isn't encrypted.");
   expect(line.title).toBe("Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.");
-  expect(message.textContent, "the long paragraph is no longer body text").not.toContain("first 140 characters");
+  expect(message.textContent, "the long paragraph is no longer body text").not.toContain("Yoke's server keeps those");
   expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
   message.close();
   const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
@@ -436,14 +436,25 @@ it.each(["made", "refused"] as const)("says the link is being made while Create 
   expect(row.address.hidden).toBe(true);
   if (outcome === "made") {
     settle({ url, visibility: "anyone", hide: true });
-    await vi.waitFor(() => expect(row.address.value).toBe(url));
-    expect(row.says()).toBe("");
+    await vi.waitFor(() => expect(row.says()).toBe(""));
+    expect(row.address.value).toBe(url);
     expect(row.address.hidden).toBe(false);
   } else {
     refuse(new Error("Relay unavailable"));
     await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't create the link."));
     expect(row.says()).toBe("No link yet");
   }
+});
+
+it("shows the new link as soon as it exists, while copying it still waits", async () => {
+  clipboard.mockImplementationOnce(() => new Promise<void>(() => {}));
+  const dialog = open(item, service());
+  const row = linkRow(dialog);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(clipboard).toHaveBeenCalledExactlyOnceWith(url));
+  await vi.waitFor(() => expect(row.address.value).toBe(url));
+  expect(row.says()).toBe("");
+  expect(row.address.hidden).toBe(false);
 });
 
 it.each(["sealed again", "refused"] as const)("says the link is being updated while a visibility change seals it again, until it is %s", async (outcome) => {
@@ -465,7 +476,9 @@ it.each(["sealed again", "refused"] as const)("says the link is being updated wh
   } else {
     refuse(new Error("Relay unavailable"));
     await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't change link visibility."));
-    expect(row.says()).not.toBe("Updating the link…");
+    expect(row.says(), "neither the in-flight words nor No link yet: the link exists, unconfirmed").toBe("");
+    expect(row.address.hidden).toBe(true);
+    expect(dialog.textContent).toContain("Link visibility is unconfirmed.");
   }
 });
 
