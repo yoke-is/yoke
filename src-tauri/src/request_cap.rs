@@ -113,7 +113,8 @@ fn record(dir: &Path, after: Limit, by: &str, undo: bool) -> io::Result<()> {
     if before == after {
         return Ok(());
     }
-    write_json(&dir.join(FILE), &after)?;
+    // The history line first: one that can't be written leaves the limit as it was, so Undo
+    // never misses a change.
     let line = Logged {
         at: crate::chat::now_ms(),
         by: by.into(),
@@ -126,7 +127,8 @@ fn record(dir: &Path, after: Limit, by: &str, undo: bool) -> io::Result<()> {
         f,
         "{}",
         serde_json::to_string(&line).map_err(io::Error::other)?
-    )
+    )?;
+    write_json(&dir.join(FILE), &after)
 }
 
 /// Save `after` as `by`, if the limit has had `expect` changes.
@@ -290,6 +292,23 @@ mod tests {
         assert!(
             !full(d.path(), "p", "eng1", day),
             "the file now holds the next day"
+        );
+    }
+
+    #[test]
+    fn a_change_whose_history_line_cant_be_written_leaves_the_limit_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        // Readable, as set's own history check needs, but not appendable.
+        let log = d.path().join(LOG);
+        std::fs::write(&log, "").unwrap();
+        std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        assert!(set(d.path(), Limit { per_day: Some(7) }, "Dana", 0).is_err());
+        assert_eq!(
+            limit(d.path()).unwrap(),
+            Limit {
+                per_day: Some(DEFAULT)
+            }
         );
     }
 

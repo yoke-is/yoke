@@ -247,6 +247,10 @@ pub struct Held {
     /// requests from other people, or that count couldn't be checked (`request_cap`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capped: Option<String>,
+    /// The host's Approve that met its agent's day of requests from other people: it stands, so
+    /// the request goes on its own once the agent takes more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Approval>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -1858,6 +1862,7 @@ impl HostRoom {
                 hire: None,
                 held_at: None,
                 capped: None,
+                approved: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2079,6 +2084,7 @@ impl HostRoom {
             hire: None,
             held_at: Some(crate::chat::now_ms()),
             capped: None,
+            approved: None,
         };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
@@ -2360,6 +2366,7 @@ impl HostRoom {
                         hire: None,
                         held_at: None,
                         capped: None,
+                        approved: None,
                     };
                     let refused = self.channel_refusal(member, &asked);
                     let passes = self.passes(member, Some(cook), sous);
@@ -2580,6 +2587,7 @@ impl HostRoom {
             }),
             held_at: Some(crate::chat::now_ms()),
             capped: None,
+            approved: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -4405,6 +4413,9 @@ impl HostRoom {
                             frames.push(self.ack(&h.id, &Ack::Held { error }));
                             self.set_capped(&h, Some(why));
                         }
+                        if matches!(approval, Approval::ApprovedBy { .. }) {
+                            self.set_approved(&h, approval);
+                        }
                         continue;
                     }
                 },
@@ -4459,6 +4470,7 @@ impl HostRoom {
         // the agent no longer lets it through): its reason goes, and its sender hears so.
         let stale: Vec<Held> = (self.room.held.iter())
             .filter(|h| h.capped.is_some() && !self.still_capped(h, sous))
+            .filter(|h| h.approved.is_none())
             .filter(|h| self.passes(&h.member, h.cook.as_deref(), sous).is_none())
             .cloned()
             .collect();
@@ -4479,7 +4491,8 @@ impl HostRoom {
             })
             .filter(|h| !self.still_capped(h, sous))
             .filter_map(|h| {
-                let approval = self.passes(&h.member, h.cook.as_deref(), sous)?;
+                let approval = (h.approved.clone())
+                    .or_else(|| self.passes(&h.member, h.cook.as_deref(), sous))?;
                 Some(((h.member.clone(), h.id.clone()), approval))
             })
             .collect();
@@ -4490,6 +4503,17 @@ impl HostRoom {
         let (released, result) = self.release(|h| ahead.get(&key(h)).cloned(), sous);
         frames.extend(released);
         (frames, result)
+    }
+
+    /// Keep the host's `approval` with held `h`, which waits only for its agent's day.
+    fn set_approved(&mut self, h: &Held, approval: Approval) {
+        let held = self.room.held.iter_mut();
+        if let Some(x) = held
+            .into_iter()
+            .find(|x| x.member == h.member && x.id == h.id)
+        {
+            x.approved = Some(approval);
+        }
     }
 
     /// Keep `why` with held `h` (or none), as its window and its sender are shown.
@@ -7191,6 +7215,32 @@ pub(crate) mod tests {
             ask_app(&mut h, 53, "c53", &sous)[..],
             [Ack::Sent { .. }]
         ));
+    }
+
+    #[test]
+    fn an_approve_that_meets_the_limit_is_kept_and_the_request_goes_the_next_day() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let one = crate::request_cap::Limit { per_day: Some(1) };
+        crate::request_cap::set(d.path(), one, "Dan", 0).unwrap();
+        assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
+        h.approve("m1", "c1", &sous).1.unwrap();
+        assert_eq!(ask_app(&mut h, 2, "c2", &sous), [Ack::Held { error: None }]);
+        let (_, done) = h.approve("m1", "c2", &sous);
+        assert!(done.is_err(), "the day's one request went: {done:?}");
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+        // The next day the host's Approve still stands: it goes without another press.
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        let out = h.release_passing(&sous);
+        assert!(
+            matches!(acks(&h, &out)[..], [Ack::Sent { .. }]),
+            "{:?}",
+            acks(&h, &out)
+        );
+        assert!(h.room.held.is_empty());
+        assert_eq!(sous.to_cook.borrow().len(), 2);
     }
 
     #[test]
