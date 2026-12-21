@@ -301,6 +301,31 @@ impl Work {
         self.stopping.extend(agents);
     }
 
+    /// A Stop of `agent` couldn't end it, for `why`, so the roster still has it running: the task it
+    /// has isn't renewed any more, and it is ended again until nothing of it runs.
+    pub(super) fn keep_ending(&mut self, agent: &str, why: &str) {
+        let mut any = false;
+        for h in self.held.values_mut() {
+            if h.agent == agent && h.may_end() {
+                h.caught |= why == STILL_RUNNING;
+                any |= !std::mem::replace(&mut h.end, true);
+            }
+        }
+        if any {
+            if let Err(e) = self.save() {
+                eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
+            }
+        }
+    }
+
+    /// [`Work::keep_ending`] every agent a Stop has named since the node started: none of them may
+    /// work on a task any more.
+    pub(super) fn keep_ending_stopped(&mut self, why: &str) {
+        for agent in self.stopping.clone() {
+            self.keep_ending(&agent, why);
+        }
+    }
+
     /// Forget what the server no longer asks about, and the takes it refused.
     fn prune(&mut self) {
         let cutoff = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);

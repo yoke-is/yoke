@@ -170,6 +170,10 @@ pub fn run(
                     Err(why) => (Vec::new(), Vec::new(), Some(why)),
                 }
             };
+            // Before the kitchens, which can take a while.
+            if let Some(why) = unlisted {
+                shared.lock().work.keep_ending_stopped(why);
+            }
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
@@ -402,9 +406,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         found
     };
     let found = found.map(|a| confirmed(shared, a));
-    let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
+    let listed = shared.lock().agents.listing();
+    let (outcome, ended) = match agents::stop_listing(found.as_ref(), shared.grace, listed) {
         Ok(stopped) => stopped,
-        Err(why) => return (State::Failed, why.into()),
+        Err(why) => return not_ended(shared, id, why),
     };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -414,8 +419,14 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (State::Failed, contract::STILL_RUNNING.into())
+        not_ended(shared, id, contract::STILL_RUNNING)
     }
+}
+
+/// A Stop of agent `id` that couldn't end it, for `why`: a task it has goes on being ended.
+fn not_ended(shared: &Shared, id: &str, why: &str) -> (State, String) {
+    shared.lock().work.keep_ending(id, why);
+    (State::Failed, why.into())
 }
 
 /// `a`, recorded as running first when it was unconfirmed and a process shows it did start.

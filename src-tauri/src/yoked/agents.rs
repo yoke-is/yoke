@@ -382,6 +382,11 @@ impl Agents {
         }
     }
 
+    /// What reads this Mac's processes for this roster.
+    pub(super) fn listing(&self) -> fn() -> Option<Vec<tree::Proc>> {
+        self.listed
+    }
+
     /// Read this Mac's processes from `listed` from now on.
     #[cfg(test)]
     pub(super) fn set_listing(&mut self, listed: fn() -> Option<Vec<tree::Proc>>) {
@@ -401,7 +406,7 @@ impl Agents {
     /// Every agent whose own process still runs. One found running when the node started again
     /// may have ended since and left a process behind, which works on nothing.
     pub fn working(&self) -> Vec<Agent> {
-        self.working_in(tree::listed())
+        self.working_in((self.listed)())
     }
 
     /// [`Agents::working`] by the processes in `listed`; each `running` one when they can't be
@@ -954,6 +959,7 @@ pub const UNLISTED: &str =
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
+#[cfg(test)]
 pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
     stop_listing(a, grace, tree::listed)
 }
