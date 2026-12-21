@@ -63,8 +63,47 @@ export async function ready(page, selector, steps = []) {
   }
 }
 
+/**
+ * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
+ * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
+ */
+export async function openMock(browser, url, csp, query = '', throttle = 1) {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
+  const page = await context.newPage();
+  try {
+    page.setDefaultTimeout(15000);
+    if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
+    await page.route('**/dev/mock.html*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    // A maintainer's own local dumps (real accounts, beads) never show in a picture.
+    await page.route('**/dev/*.local.*', (route) => route.abort());
+    await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
+    await page.locator('html[data-mock-ready] .window').waitFor();
+    return page;
+  } catch (e) {
+    await context.close();
+    throw e;
+  }
+}
+
+/** The 16:9 frame around what `selector` finds, inside the window: the part of the page a picture keeps. */
+export async function sceneClip(page, id, selector, pad) {
+  const target = page.locator(selector).first();
+  await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+  const box = await target.boundingBox();
+  if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+  const view = page.viewportSize();
+  const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+  const height = Math.round(width * 9 / 16);
+  // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+  const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+  return { x: start(box.x, box.width, width, view.width), y: start(box.y, box.height, height, view.height), width, height };
+}
+
 /** A scene's notes, each with the point in the picture where the control it's about was found. */
-async function measured(page, steps, clip) {
+export async function measured(page, steps, clip) {
   const out = [];
   for (const { text, at } of steps) {
     let point = null;
@@ -189,40 +228,10 @@ async function main() {
   try {
     // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
     // localStorage) never shows in the next.
-    const fresh = async (query = '') => {
-      const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
-      const page = await context.newPage();
-      try {
-        page.setDefaultTimeout(15000);
-        await page.route('**/dev/mock.html*', async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
-        });
-        // A maintainer's own local dumps (real accounts, beads) never show in a picture.
-        await page.route('**/dev/*.local.*', (route) => route.abort());
-        await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-        await page.locator('html[data-mock-ready] .window').waitFor();
-        return page;
-      } catch (e) {
-        await context.close();
-        throw e;
-      }
-    };
-    // A 16:9 frame around the feature, inside the window.
+    const fresh = (query = '') => openMock(browser, url, csp, query);
     const shoot = async (page, id, selector, pad, steps) => {
-      const target = page.locator(selector).first();
-      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
-      const box = await target.boundingBox();
-      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
-      const view = page.viewportSize();
-      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
-      const height = Math.round(width * 9 / 16);
-      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
-      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
-      const x = start(box.x, box.width, width, view.width);
-      const y = start(box.y, box.height, height, view.height);
+      const clip = await sceneClip(page, id, selector, pad);
       const file = `${id}.png`;
-      const clip = { x, y, width, height };
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
       const measuredSteps = await measured(page, steps, clip);
       await page.screenshot({ path: join(out, file), clip });

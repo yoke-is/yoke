@@ -223,6 +223,15 @@ def compare(repo, command, base, **options):
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
         return 1
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.split()
+    mock = sorted(set(git("diff", "--name-only", found.stdout.strip(), "--", "dev/mock*")
+                      + git("ls-files", "--others", "--exclude-standard", "--", "dev/mock*")))
+    if mock:
+        # The before run serves the base's mock, so a case that needs this checkout's mock
+        # behaves there as it always did, and can pass on the base without testing anything.
+        print(f"This checkout's mock differs from {base}'s ({', '.join(mock)}), and the before run uses {base}'s: "
+              "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
+              "and make the check fail when its premise didn't hold.", flush=True)
     after = check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
         archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
