@@ -2868,7 +2868,7 @@ mod tests {
             assert!(r.is_ok(), "{r:?}");
             assert_eq!(sends, 1);
         }
-        // The same agent's copy is still waiting; the lead's copy doesn't hold back one to an agent.
+        // A waiting copy to an agent holds back the same words to that agent.
         let mut to_cook = sent("FIRST", now_ms());
         if let Event::Sent { cook, .. } = &mut to_cook {
             *cook = Some("codex-1".into());
@@ -2883,6 +2883,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .starts_with("The same message is still waiting"));
+        // A waiting copy to the lead doesn't hold back one to an agent.
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[sent("FIRST", now_ms())]).unwrap();

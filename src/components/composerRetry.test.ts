@@ -72,4 +72,32 @@ describe("sending again after a failed send", () => {
     expect(ids()).toHaveLength(3);
     expect(ids()[2]).not.toBe(first);
   });
+
+  it("gives the same words a new id once the failed send is ten minutes old", async () => {
+    const now = vi.spyOn(Date, "now");
+    const start = 1_800_000_000_000;
+    now.mockReturnValue(start);
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const box = () => document.querySelector<TextBox>(".vc-text")!;
+    const press = async () => {
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flush();
+    };
+    const ids = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as Record<string, unknown>).message);
+    box().value = "Is the build out?";
+    box().dispatchEvent(new Event("input"));
+    failNext = 2;
+    await press();
+    now.mockReturnValue(start + 9 * 60_000);
+    await press();
+    now.mockReturnValue(start + 9 * 60_000 + 10 * 60_000 + 1);
+    await press();
+    now.mockRestore();
+    const [first, inTime, late] = ids();
+    expect(inTime).toBe(first);
+    expect(late).not.toBe(first);
+  });
 });
