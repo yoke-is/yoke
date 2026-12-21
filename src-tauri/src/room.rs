@@ -593,7 +593,8 @@ pub fn lasts_words(lasts: Option<u64>) -> &'static str {
         Some(86_400_000) => "last 1 day",
         Some(604_800_000) => "last 1 week",
         Some(2_592_000_000) => "last 1 month",
-        Some(_) => "last 1 year",
+        Some(31_536_000_000) => "last 1 year",
+        Some(_) => "last a length this Yoke doesn't offer",
     }
 }
 

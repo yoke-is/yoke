@@ -11,7 +11,7 @@ import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
-import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -195,7 +195,7 @@ export function ownerLinks(at: At): HTMLElement {
   const show = button(links ? "Check again" : "See secret links", () => void listLinks(at), "link");
   show.disabled = busy;
   const row = (card: (typeof ROLE_CARDS)[number]) => {
-    const l = linkFor(links ?? undefined, card.role);
+    const l = linkFor(liveLinks(links ?? undefined), card.role);
     const acts = l
       ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), ` · ${linkExpiry(l)}`, l.joined === null ? null : ` · ${joinedText(l.joined)}`]
       : [button([icon(Link, 14), `Create ${card.label} link`], () => void createLink(at, card.role), "link link-action")];

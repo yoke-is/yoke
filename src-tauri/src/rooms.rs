@@ -3013,7 +3013,7 @@ mod tests {
                 let mut tcp = tcp.unwrap();
                 let request = read_whole(&mut tcp);
                 let reply = if request.starts_with("POST ") {
-                    let made = serde_json::json!({"id": "l1", "secret": "s3cret", "role": "viewer", "reusable": true, "created": 5, "expires": 4_000_000_000_000u64});
+                    let made = serde_json::json!({"id": "l1", "secret": "s3cret", "role": "viewer", "reusable": true, "created": 4_000_000_000_000u64 - 604_800_000, "expires": 4_000_000_000_000u64});
                     json_reply("201 Created", &made.to_string())
                 } else if request.starts_with("PATCH ") && request.contains(r#""lasts":null"#) {
                     json_reply("200 OK", r#"{"id":"l1","expires":null}"#)

@@ -816,16 +816,20 @@ fn link_answer(
     if r.get("reusable").and_then(|v| v.as_bool()) != Some(true) {
         return Err(NO_LINKS.into());
     }
-    let expires = r["expires"].as_u64();
-    if lasts.is_some() && expires.is_none() {
-        return Err(NO_LASTS.into());
-    }
     let (id, secret) = invite_answer(r, role)?;
     let created = r["created"].as_u64().unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
     });
+    let expires = r["expires"].as_u64();
+    // Such a relay gives a link kept until revoked an expiry a century out, or none: the length
+    // asked for has to be the one it set (an hour's slack, for a creation time from this Mac).
+    if let Some(ms) = lasts {
+        if expires.is_none_or(|e| e.saturating_sub(created) > ms + 3_600_000) {
+            return Err(NO_LASTS.into());
+        }
+    }
     // A link kept until revoked: a relay from before link lengths gave it a far-off expiry.
     Ok((id, secret, created, lasts.and(expires)))
 }
@@ -1831,8 +1835,10 @@ mod tests {
             link_answer(&ignored, Viewer, Some(day)),
             Err(NO_LASTS.into())
         );
-        // Asked for no length, a far-off expiry from such a relay still reads as never.
-        let far = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": 9_999_999_999_999u64});
+        // Or gives it the century-out expiry it gives every reusable link.
+        let far = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": 7 + 100 * 365 * day});
+        assert_eq!(link_answer(&far, Viewer, Some(day)), Err(NO_LASTS.into()));
+        // Asked for no length, that far-off expiry still reads as never.
         assert_eq!(link_answer(&far, Viewer, None).unwrap().3, None);
     }
 

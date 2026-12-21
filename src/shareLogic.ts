@@ -30,10 +30,16 @@ export const lastsValue = (ms: number | null) => (ms === null ? "never" : String
 /** A select's option value back as a length; null for Never or anything not offered. */
 export const lastsFrom = (value: string): number | null => LINK_LASTS.find((l) => lastsValue(l.ms) === value)?.ms ?? null;
 
-/** A time a link stops: the hour and minute within a day of `now`, else the day. */
+/** A time a link stops: the hour and minute on `now`'s day, the day and the hour within a day of
+ *  `now`, else the day. */
 export function stopsAt(ms: number, now = Date.now()): string {
-  return Math.abs(ms - now) < 86_400_000 ? new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : day(ms);
+  const time = new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (new Date(ms).toDateString() === new Date(now).toDateString()) return time;
+  return Math.abs(ms - now) < 86_400_000 ? `${day(ms)}, ${time}` : day(ms);
 }
+
+/** The secret links still live at `now`: one that ran out since it was read is never offered. */
+export const liveLinks = (links: readonly LinkView[] | undefined, now = Date.now()) => links?.filter((l) => !l.expires || l.expires > now);
 
 /** A live link's card: "Never expires" or "Expires 3:04 PM". */
 export const linkExpiry = (l: Pick<LinkView, "expires">, now = Date.now()) => (l.expires ? `Expires ${stopsAt(l.expires, now)}` : "Never expires");

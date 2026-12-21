@@ -9189,6 +9189,19 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(made[0].expires, Some(now + day));
         let kept = &h.room.links[0];
         assert_eq!((kept.expires, kept.lasts), (Some(now + day), Some(day)));
+        // Once it ran out, the Owner's list leaves it out and their next ask makes a new one.
+        h.room.links[0].expires = Some(1);
+        let (id, _) = ask_through(&mut h, &mut g, &relay, OwnerAsk::Links, &mut seq);
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
+        let ask = OwnerAsk::Link {
+            role: Viewer,
+            lasts: None,
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        assert!(
+            matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.len() == 1 && l[0].id == "l1" && l[0].expires.is_none())
+        );
+        h.room.links.retain(|l| l.id == "l1");
         let ask = OwnerAsk::Link {
             role: Collaborator,
             lasts: Some(5),

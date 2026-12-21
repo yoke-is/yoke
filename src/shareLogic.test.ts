@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, LINK_LASTS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, stopsAt, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, LINK_LASTS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, liveLinks, personOutcome, revokedAllNote, ROLE_CARDS, stopsAt, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the four roles, most access first, and says what a Team lead can do", () => {
@@ -61,9 +61,18 @@ describe("share logic", () => {
       const soon = new Date(2026, 11, 14, 15, 4).getTime();
       expect(inviteState({ ...base, expires: soon }, nameOf, dec(14))).toBe(`Open · expires ${new Date(soon).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
       expect(stopsAt(dec(16), dec(14))).toBe("Dec 16");
+      // Within a day but on the next one, the day too, so "3:04 PM" never reads as today's.
+      const late = new Date(2026, 11, 14, 20).getTime();
+      const morning = new Date(2026, 11, 15, 9).getTime();
+      expect(stopsAt(morning, late)).toBe(`Dec 15, ${new Date(morning).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
       expect(linkExpiry({ expires: null })).toBe("Never expires");
       expect(linkExpiry({})).toBe("Never expires");
       expect(linkExpiry({ expires: dec(16) }, dec(14))).toBe("Expires Dec 16");
+    });
+    it("never offers a link that ran out since it was read", () => {
+      const at = (expires: number | null) => ({ id: "x", role: "viewer" as const, url: "u", created: 1, joined: 0, expires });
+      expect(liveLinks([at(null), at(dec(15)), at(dec(13))], dec(14))?.map((l) => l.expires)).toEqual([null, dec(15)]);
+      expect(liveLinks(undefined)).toBeUndefined();
     });
     it("offers to change how long a secret link lasts while it is listed, open or run out", () => {
       expect(lastsChangeable(base)).toBe(true);
