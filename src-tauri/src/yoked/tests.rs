@@ -1,5 +1,7 @@
 //! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
 
+mod output;
+
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
