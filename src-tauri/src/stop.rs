@@ -896,12 +896,13 @@ impl Stop {
         drop(self.kitchen_turn.hold());
     }
 
-    /// Run `f`, a kitchen job outside Stop's own (reopening a kitchen that went down by itself),
-    /// in the kitchen turn, unless everything is stopped once the turn is ours. A stop's pass
-    /// waits for `f` to finish, then suspends what it opened.
-    pub fn unless_stopped_in_turn<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// reopens, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
         let _turn = self.kitchen_turn.hold();
-        (!self.is_stopped()).then(f)
+        (!self.is_stopped() && !self.suspended(k)).then(f)
     }
 
     /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the

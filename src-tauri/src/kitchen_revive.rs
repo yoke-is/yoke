@@ -317,12 +317,13 @@ pub fn retry(
 /// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
 /// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
 /// back to `before`), and a Stop pressed while it opens waits for it, then suspends what it
-/// opened.
+/// opened. That pass waits at most the open's call timeout (30 s) and, when the open fails, one
+/// listing's, as it does for Resume's own reopens.
 fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen, before: Phase) {
     let (b, stop, s) = (Arc::clone(b), Arc::clone(stop), s.clone());
     crate::stop::spawn("kitchen-revive", move || {
         let k = s.kitchen();
-        let answer = stop.unless_stopped_in_turn(|| {
+        let answer = stop.unless_stopped_in_turn(&k, || {
             eprintln!(
                 "yoke: kitchen {} on {} is not open; starting it again",
                 k.name, k.host
@@ -346,7 +347,8 @@ fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen,
                 k.name, k.host
             );
             if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
-                if matches!(e.phase, Phase::Reopening { .. }) {
+                // Only the reopen this thread was asked for: a later Try again's stays.
+                if e.phase == s.phase {
                     e.phase = before;
                     save(&dir, &seen);
                 }
@@ -441,6 +443,7 @@ mod tests {
     echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1 ;;
   open)
     root=$(dirname "$0")
+    if [ -e "$root/open-block" ]; then : > "$root/opening"; while [ -e "$root/open-block" ]; do sleep 0.05; done; fi
     if [ -e "$root/already" ]; then : > "$root/up"; echo "kitchen chef is already open" >&2; exit 1; fi
     if [ -e "$root/open-fails" ]; then echo "Claude is not logged in" >&2; exit 1; fi
     : > "$root/up"; exit 0 ;;
@@ -764,6 +767,37 @@ mod tests {
                 other => panic!("try again {try_again}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_it_opens_waits_then_suspends_it() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::remove_file(f.path("up")).unwrap();
+        fs::write(f.path("open-block"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the open is under way", || f.path("opening").exists());
+        f.stop.stop("key");
+        std::thread::sleep(Duration::from_millis(300));
+        let suspends = || f.calls().iter().filter(|c| c[0] == "suspend").count();
+        assert_eq!(
+            suspends(),
+            0,
+            "the stop's pass waits for the open: {:?}",
+            f.calls()
+        );
+        fs::remove_file(f.path("open-block")).unwrap();
+        until("the stop suspends what was opened", || {
+            f.stop.state().settled && suspends() == 1
+        });
+        f.stop.wait_for_reopens();
+        assert!(!f.path("up").exists(), "{:?}", f.calls());
+        assert_eq!(f.opens(), 1);
+        // Suspended by the stop: forgotten, so it waits for Resume.
+        assert_eq!(phase(&f.b, &k), None);
     }
 
     #[test]
