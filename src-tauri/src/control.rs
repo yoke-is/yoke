@@ -3554,6 +3554,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_command_s_error_is_redacted_on_its_retry_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        let op = serde_json::json!({"op": key});
+        for seq in [1, 2] {
+            let out = c.on_frame(cmd(&c, seq, "r1", op.clone()), &h);
+            let ack = &acks(&c, &out)[0];
+            assert_eq!(ack["status"], "refused", "{seq}");
+            let error = ack["error"].as_str().unwrap();
+            assert!(!error.contains(&key), "{seq}: {error}");
+            assert!(error.contains(crate::secrets::MARKER), "{seq}: {error}");
+        }
+    }
+
+    #[test]
     fn a_failed_move_logs_no_undo() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
