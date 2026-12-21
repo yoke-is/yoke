@@ -186,7 +186,8 @@ export function closeSupport(): void {
   open = null;
 }
 
-const SIGN_IN = "Sign in to Yoke to write to the Yoke team.";
+// Also while the sign-in can't be checked yet (launch, offline): it doesn't say they are signed out.
+const SIGN_IN = "Yoke needs to know who is signed in to write to the Yoke team. Check that you're signed in, then try again.";
 
 /** Help's Send DM: the founder, found in the group's list. */
 export async function writeToFounder(prefill: string): Promise<void> {
@@ -217,8 +218,9 @@ export async function writeToFounder(prefill: string): Promise<void> {
 
 /** Send `text` in the open conversation. Resolves with an error sentence, or null once sent. */
 export async function sendSupport(text: string): Promise<string | null> {
-  const o = open;
+  // Whose panel it is comes first: one left from another account is gone, not sent from this one.
   const me = sameAccount();
+  const o = open;
   if (!o || o.sending || (!o.to && o.conversation === null)) return null;
   if (!me) return (o.error = SIGN_IN);
   o.sending = true;
@@ -239,8 +241,8 @@ export async function sendSupport(text: string): Promise<string | null> {
 
 /** As the member in the open conversation, stop or allow again the other person's messages. */
 export async function blockSupport(on: boolean): Promise<string | null> {
-  const o = open;
   const me = sameAccount();
+  const o = open;
   if (!o || !me || o.conversation === null) return null;
   try {
     await call("support_dm_block", { expectedUser: me, conversation: o.conversation, on });

@@ -242,7 +242,7 @@ describe("messages with the Yoke team", () => {
     const s = await load();
     await s.writeToFounder("Hey");
     expect(app.call).not.toHaveBeenCalled();
-    expect(s.supportOpen()).toMatchObject({ to: null, error: "Sign in to Yoke to write to the Yoke team." });
+    expect(s.supportOpen()).toMatchObject({ to: null, error: "Yoke needs to know who is signed in to write to the Yoke team. Check that you're signed in, then try again." });
     who.id = "user_ada";
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     s.supportOpen();
@@ -292,6 +292,19 @@ describe("messages with the Yoke team", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a send or block pressed after the account changed, before the panel redrew, goes nowhere", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce(page([{ ...withDrodio({ id: 1, from: "them", body: "hi" }), id: 5, as: "member", with: { name: "Bob" } }], 1));
+    await s.refreshSupport();
+    s.openSupportConversation(5);
+    app.call.mockClear();
+    who.id = "user_bob";
+    expect(await s.sendSupport("Ada's words")).toBeNull();
+    expect(await s.blockSupport(true)).toBeNull();
+    expect(app.call).not.toHaveBeenCalledWith("support_dm_send", expect.anything());
+    expect(app.call).not.toHaveBeenCalledWith("support_dm_block", expect.anything());
   });
 });
 
