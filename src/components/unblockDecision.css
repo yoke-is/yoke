@@ -1,2 +1,2 @@
-.msg .decision-change { margin-top: 6px; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: var(--ink); font: inherit; cursor: pointer; }
-.msg .decision-change:hover { background: var(--side-sel); }
+.msg .decision-change { margin-top: 6px; padding: 4px 8px; border-radius: 5px; border: 0; background: var(--ink); color: var(--white); font: inherit; cursor: pointer; }
+.msg .decision-change:hover { background: var(--ink-2); }
