@@ -110,6 +110,18 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("once Yoke's retries run out, says how many it made and still offers Ask again", async () => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: now - 75 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon" },
+      ...[1, 2, 3, 4, 5, 6].map((retry) => ({ type: "asked_again" as const, id: "m1", at: now - (17 - retry) * MINUTE, resent: false, ticket: `t${retry}`, retry })),
+    ]);
+    const el = m.draw();
+    expect(lines(el, "m1")[1]).toBe("No answer from Dragon despite 6 retries.Ask again");
+    expect([...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!.disabled).toBe(false);
+  });
+
   it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
     app.state.role = "guest";
     Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });

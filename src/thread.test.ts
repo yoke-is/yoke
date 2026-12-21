@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, retriesRanOut, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -1019,5 +1019,34 @@ describe("oldestWaiting", () => {
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();
     expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
+  });
+});
+
+describe("retriesRanOut", () => {
+  const MIN = 60_000;
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 0, text: "Ship it", to: "p", label: "AD" };
+  const retry = (n: number, at: number): ChatEvent => ({ type: "asked_again", id: "m1", at, resent: false, retry: n, author: { role: "notice", name: "Yoke" } as Author });
+  const six = [1, 2, 3, 4, 5, 6].map((n) => retry(n, n * MIN));
+  const turn = (events: ChatEvent[]) => turns(events)[0];
+
+  it("is true only once all 6 retries went and 10 minutes passed after the last with no answer", () => {
+    expect(turn([sent, ...six]).retries).toBe(6);
+    expect(retriesRanOut(turn([sent, ...six]), 6 * MIN + 9 * MIN)).toBe(false);
+    expect(retriesRanOut(turn([sent, ...six]), 6 * MIN + 10 * MIN)).toBe(true);
+    expect(retriesRanOut(turn([sent, ...six.slice(0, 5)]), 5 * MIN + 60 * MIN)).toBe(false);
+  });
+
+  it("is false once the message is answered or cancelled", () => {
+    const answer: ChatEvent = { type: "reply", id: "m1", at: 20 * MIN, file: "r.md", seq: null, is_final: true, text: "Done" };
+    expect(retriesRanOut(turn([sent, ...six, answer]), 30 * MIN)).toBe(false);
+    expect(retriesRanOut(turn([sent, ...six, { type: "cancelled", id: "m1", at: 20 * MIN }]), 30 * MIN)).toBe(false);
+  });
+
+  it("keeps the count through a person's Ask again, whose wait starts over", () => {
+    const asked: ChatEvent = { type: "asked_again", id: "m1", at: 30 * MIN, resent: false };
+    const t = turn([sent, ...six, asked]);
+    expect(t.retries).toBe(6);
+    expect(retriesRanOut(t, 35 * MIN)).toBe(false);
+    expect(retriesRanOut(t, 40 * MIN)).toBe(true);
   });
 });

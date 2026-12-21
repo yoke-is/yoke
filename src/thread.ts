@@ -102,6 +102,8 @@ export interface Turn {
   /** The latest time someone asked again for an answer, and whether the words went again.
    *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
   askedAgain?: { at: number; resent: boolean; retry?: number };
+  /** How many times Yoke asked again on its own: its highest retry number so far. */
+  retries?: number;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -187,6 +189,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
+      if (asked && e.retry && e.retry > (asked.retries ?? 0)) asked.retries = e.retry;
       continue;
     }
     if (e.type === "cancelled") {
@@ -241,6 +244,12 @@ export function waitState(t: Turn, now: number): "answered" | "cancelled" | "wor
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
+}
+
+/** Whether Yoke has made every retry of its own for `t` and the wait since its last ask has passed
+ *  10 minutes with no answer: no more retries come, so the person has to act. */
+export function retriesRanOut(t: Turn, now: number): boolean {
+  return (t.retries ?? 0) >= AUTO_RETRIES && waitState(t, now) === "slow";
 }
 
 /** When the turn's current wait began: when it was sent, or last asked again. */

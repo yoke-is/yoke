@@ -28,7 +28,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -308,6 +308,9 @@ export function chatView(p: Project): HTMLElement {
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
+  // So is each of the viewer's messages Yoke has stopped retrying unanswered, for its red mark.
+  const unanswered = unansweredMarks(p, turns, firstId, viewer);
+  for (const t of unanswered) wanted.push(firstId.get(t.id) ?? t.id);
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(firstId.get(backId) ?? backId);
@@ -353,6 +356,11 @@ export function chatView(p: Project): HTMLElement {
       markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
+  }
+  for (const t of unanswered) {
+    const key = firstId.get(t.id) ?? t.id;
+    const el = msg(key);
+    if (el) ticks.push({ el, unanswered: true, label: `No answer despite ${t.retries} retries: ${firstLine(t.text, 160)}`, open: () => showInChat(p.id, key) });
   }
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
@@ -1089,7 +1097,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "working slow" },
-        `No answer from ${name} after 10 minutes.`,
+        retriesRanOut(t, Date.now()) ? `No answer from ${name} despite ${t.retries} retries.` : `No answer from ${name} after 10 minutes.`,
         // Only on the viewer's own message, and only for the host (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
@@ -1117,6 +1125,20 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] 
   const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}Retry ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
+}
+
+/** The viewer's messages left unanswered after every one of Yoke's own retries, once each: a message
+ *  to several agents is one mark. Only the host's messages are retried. */
+function unansweredMarks(p: Project, turns: readonly Turn[], firstId: ReadonlyMap<string, string>, viewer: ReturnType<typeof viewerIn>): Turn[] {
+  if (roleIn(p.id) !== "host") return [];
+  const now = Date.now();
+  const seen = new Set<string>();
+  return turns.filter((t) => {
+    const key = firstId.get(t.id) ?? t.id;
+    if (seen.has(key) || !isMine(t, viewer) || !retriesRanOut(t, now)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
