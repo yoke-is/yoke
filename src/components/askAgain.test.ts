@@ -19,7 +19,7 @@ const app = {
   showNotice: vi.fn(),
   statusWriter: vi.fn(),
   selectedProject: () => p,
-  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: null },
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: null as unknown },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -51,6 +51,8 @@ describe("Ask again", () => {
     answer = null;
     store.clear();
     document.body.replaceChildren();
+    app.state.role = "host";
+    app.state.joined = null;
   });
 
   it("shows at once that it is asking, then when it asked, and the wait starts over under that message", async () => {
@@ -91,6 +93,17 @@ describe("Ask again", () => {
     const note = m.draw().querySelector(".asked-again")!;
     expect(note.textContent).toMatch(/^Asked again at /);
     expect(note.getAttribute("title")).toBe("Dragon no longer had it, so it was sent again");
+  });
+
+  it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
+    app.state.role = "guest";
+    Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });
+    const m = await load();
+    m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon", author: { id: "g", name: "Sam", role: "guest" } }] as never);
+    const el = m.draw();
+    expect(lines(el, "m1")).toEqual(["No answer from Dragon after 10 minutes."]);
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Ask again")).toBe(false);
   });
 
   it("puts its failure where sends fail, and offers the press again", async () => {

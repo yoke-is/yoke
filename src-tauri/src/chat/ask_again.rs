@@ -1,7 +1,9 @@
 //! Asking again for an answer to a message that has none. A message is never left waiting twice:
-//! while its agent still has it (its ticket is queued, being delivered or taken up), the agent
-//! gets a short reminder that names it, not its words again. Only when its ticket failed, ended
-//! unanswered or can't be found, or the swarm can't say, do its words go again, under the same id.
+//! while its agent still has it (its ticket is queued, being delivered, or delivered or completed,
+//! which is taken up even with no answer yet), the agent gets a short reminder that names it, not
+//! its words again. Only when its ticket failed, was interrupted, stopped with its agent paused or
+//! is gone, its agent left, or the swarm can't be read or doesn't say, so that delivery failed or
+//! isn't known, do its words go again, under the same id.
 
 use super::*;
 
@@ -160,6 +162,13 @@ mod tests {
         )
     }
 
+    /// How many times the thread records the message as sent: once, however often it is asked again.
+    fn sends(thread: &[Event]) -> usize {
+        (thread.iter())
+            .filter(|e| matches!(e, Event::Sent { id, .. } if id == "m1"))
+            .count()
+    }
+
     fn resent(e: &Event) -> bool {
         matches!(e, Event::AskedAgain { resent: true, .. })
     }
@@ -181,6 +190,7 @@ mod tests {
             );
             let thread = s.threads.load(&s.project.id).unwrap();
             assert!(thread.contains(&e), "{status}");
+            assert_eq!(sends(&thread), 1, "{status}");
         }
     }
 
@@ -204,6 +214,11 @@ mod tests {
             assert!(!sent[0].contains("Reminder:"), "{status}");
             // Its words went under the message's own id, so the answer lands on it.
             assert!(sent[0].contains("m1"), "{status}");
+            assert_eq!(
+                sends(&s.threads.load(&s.project.id).unwrap()),
+                1,
+                "{status}"
+            );
         }
     }
 

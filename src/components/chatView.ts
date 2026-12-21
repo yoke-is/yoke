@@ -1085,8 +1085,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   return f;
 }
 
-/** The press that asks `name` again for an answer to `t`; held while that is under way. */
-function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement {
+/** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
+ *  alone: their app reads the agent's queue to remind it instead of sending a second copy, which an
+ *  invited person's Yoke can't ask the host's app to do. */
+function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
+  if (roleIn(p.id) !== "host") return null;
   const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
   (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
   return b;
