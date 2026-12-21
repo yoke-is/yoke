@@ -970,8 +970,10 @@ impl GuestRoom {
             | OwnerAsk::Link { .. }
             | OwnerAsk::Links
             | OwnerAsk::RevokeLink { .. } => matches!(self.j.access, Owner | Lead),
-            // Anyone let in, which `may_send` checks below.
-            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => true,
+            // The relay carries no ask of a Viewer's.
+            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => {
+                matches!(self.j.access, Owner | Lead | Collaborator)
+            }
             _ => self.j.access == Owner,
         };
         if !may {
@@ -990,7 +992,7 @@ impl GuestRoom {
                 }
                 OwnerAsk::RevokeLink { .. } => "Only an Owner or Team lead can revoke a link.",
                 OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => {
-                    "Only someone let in can join or leave a channel."
+                    "A Viewer can read every public channel, but can't join or leave one."
                 }
                 OwnerAsk::Invite { .. }
                 | OwnerAsk::Admit { .. }
@@ -10776,16 +10778,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_viewer_joins_and_leaves_a_public_channel_through_the_hosts_app() {
-        use crate::room::RoomRole::{Owner, Viewer};
+    fn a_collaborator_joins_and_leaves_a_public_channel_through_the_hosts_app() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
         let (launch, _) =
             crate::channels::add(&host_dir, "P", "Launch", None, None, "Dan").unwrap();
-        let (relay, sous) = (people(Viewer, Owner), FakeSous::default());
+        let (relay, sous) = (people(Collaborator, Owner), FakeSous::default());
         h.refresh(&relay).unwrap();
-        g.hello(true, Some("host-me"), Some(Viewer));
+        g.hello(true, Some("host-me"), Some(Collaborator));
         // One count, as the relay's: a guest drops a frame numbered below what it has seen.
         let seq = std::cell::Cell::new(0);
         // What Sam's window says of Launch: whether he is in it.
@@ -10882,6 +10884,16 @@ pub(crate) mod tests {
             Some(Err(format!("{}.", crate::room::CHANNEL_JOIN_ROLE)))
         );
         h.room.members[sam].admitted = true;
+        // So is a Viewer, as the host knows them; a Viewer's own window doesn't send it.
+        h.room.members[sam].role = Viewer;
+        assert_eq!(
+            ask(&mut h, &mut g, join(&launch.id)),
+            Some(Err(format!("{}.", crate::room::CHANNEL_JOIN_ROLE)))
+        );
+        h.room.members[sam].role = Collaborator;
+        g.hello(true, Some("host-me"), Some(Viewer));
+        assert!(g.ask(join(&launch.id)).unwrap_err().contains("Viewer"));
+        g.hello(true, Some("host-me"), Some(Collaborator));
         h.room.revoked.push("m1".into());
         assert_eq!(ask(&mut h, &mut g, join(&launch.id)), None);
         assert_eq!(kept(), [] as [&str; 0]);

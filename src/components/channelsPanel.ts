@@ -433,7 +433,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
       if (adding?.project === p.id) adding = null;
       render();
     }, `link channel-${part}-edit`) : null;
-    const mine = invited ? joinedIn(c, state.joined?.member ?? "") : null;
+    // The relay carries no ask of a Viewer's, who can read every public channel anyway.
+    const mine = invited && state.joined?.access !== "viewer" ? joinedIn(c, state.joined?.member ?? "") : null;
     const actions = [
       mine && c.id === current ? leaveButton(p.id, c) : null,
       undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null,

@@ -2114,7 +2114,7 @@ mockIPC(async (cmd, args) => {
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
       const people = (args as { people?: string[] }).people;
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : { joined: [] }) };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), joined: [] };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }
@@ -2125,11 +2125,9 @@ mockIPC(async (cmd, args) => {
       const c = mockChannels(a.id).channels.find((x) => x.id === id);
       if (!c) throw { kind: "invalid", message: "That channel is gone." };
       const before = c.people ?? null;
-      if (people) {
-        c.people = [...new Set(people)];
-        delete c.joined;
-      } else {
-        if (c.people) c.joined = c.people;
+      if (people) c.people = [...new Set(people)];
+      else {
+        if (c.people && c.joined) c.joined = [...new Set([...c.joined, ...c.people])];
         delete c.people;
       }
       return { view: channelsView(a.id), before };

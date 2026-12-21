@@ -468,6 +468,17 @@ describe("an invited person's Channels panel", () => {
       expect(document.querySelector(".channel-error")).toBeNull();
     });
 
+    it("has neither for a Viewer, whose asks the relay doesn't carry", () => {
+      for (const mine of [[], ["sam"]]) {
+        app.state.joined = { ...withEng(mine), access: "viewer" };
+        drawGuest();
+        row().click();
+        drawGuest();
+        expect([join(), leave()]).toEqual([null, null]);
+      }
+      document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    });
+
     it("has no Join for the host, who is in every channel", () => {
       app.state.joined = null;
       saved = { ...saved, channels: [...saved.channels, eng([])] };

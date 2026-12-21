@@ -355,6 +355,8 @@ export class GuestRoom {
 
   /** Joins public channel `channel`, or leaves it, which undoes it (`set_joined` in guest.rs). */
   async setJoined(channel: string, join: boolean) {
+    // The relay carries no ask of a Viewer's.
+    if (this.record.access === 'viewer') throw new Error("A Viewer can read every public channel, but can't join or leave one.");
     const joined = await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
       answer => answer?.channel?.channel === channel && typeof answer.channel.joined === 'boolean' ? answer.channel.joined as boolean : undefined,
       { failed: "The host's Yoke couldn't change who is in that channel. Try again.",

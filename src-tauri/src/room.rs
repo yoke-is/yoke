@@ -1119,8 +1119,8 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
-    /// Put the asker in public channel `channel`. Anyone's who is let in, a Viewer's too: it
-    /// changes only which channels are theirs, and everyone can read a public one either way.
+    /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
+    /// asks the relay doesn't carry; everyone can read a public one either way.
     JoinChannel {
         channel: String,
     },
@@ -1371,8 +1371,9 @@ pub const STEER_HELD: &str =
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
-/// Why the host turns down joining or leaving a channel from anyone it hasn't let in.
-pub const CHANNEL_JOIN_ROLE: &str = "Only someone who has been let in can join or leave a channel";
+/// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
+pub const CHANNEL_JOIN_ROLE: &str =
+    "Only someone who has been let in, and isn't a Viewer, can join or leave a channel";
 /// Why joining or leaving a channel changed nothing.
 const CHANNEL_JOIN_FAILED: &str =
     "The host's Yoke couldn't change who is in that channel. Try again";
@@ -2423,14 +2424,15 @@ impl HostRoom {
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
         // lead's too, within the checks below; joining or leaving a channel is anyone's who is
-        // let in; every other ask is an Owner's.
+        // let in but a Viewer; every other ask is an Owner's.
         let seat = matches!(
             a.ask,
             OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. }
         );
         let allowed = |h: &HostRoom| {
             if seat {
-                return h.let_in(member);
+                return h.let_in(member)
+                    && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer);
             }
             h.member(member).is_some_and(|m| {
                 m.admitted

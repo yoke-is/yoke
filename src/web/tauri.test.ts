@@ -49,8 +49,8 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
-it('joins and leaves a public channel for a browser Viewer through the host’s sealed answer', async () => {
-  const f = await rosterBridge('viewer', true);
+it('joins and leaves a public channel in the browser through the host’s sealed answer, but not for a Viewer', async () => {
+  const f = await rosterBridge('collaborator', true);
   const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
   let seq = 1;
   f.frame({ type: 'dm', from: f.host, seq: seq++, body: seal(f.key, 'host', 'dm', f.room, 'dk-1', bytes({ kind: 'channels', from: f.host, to: 'me', keys: {},
@@ -73,6 +73,12 @@ it('joins and leaves a public channel for a browser Viewer through the host’s 
     await change(false);
     expect(await joined()).toEqual([]);
     expect(asked).toEqual([{ do: 'join_channel', channel: 'c-eng' }, { do: 'leave_channel', channel: 'c-eng' }]);
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'viewer' }));
+    await expect(change(true)).rejects.toThrow('A Viewer can read');
+    expect(asked).toHaveLength(2);
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'collaborator' }));
     // An answer about another channel changes nothing.
     ack = () => ({ channel: { channel: 'c-other', joined: true } });
     await expect(change(true)).rejects.toThrow('something else');
