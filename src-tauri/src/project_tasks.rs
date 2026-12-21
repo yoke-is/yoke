@@ -282,8 +282,12 @@ impl Bd {
     /// Lets bd take writes again, if it was shut for this project.
     pub(crate) fn unlock(&self) -> Result<(), String> {
         let config = self.config()?;
-        let now =
-            std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+        let now = match std::fs::read_to_string(&config) {
+            Ok(now) => now,
+            // bd does without the file, and then nothing shuts it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", config.display())),
+        };
         let open: String = now
             .split_inclusive('\n')
             .filter(|l| l.trim_end() != lock_line(&self.room))

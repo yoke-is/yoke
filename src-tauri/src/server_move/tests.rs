@@ -424,6 +424,18 @@ fn a_bd_shut_by_a_move_whose_record_was_lost_stays_shut_until_the_server_answers
 }
 
 #[test]
+fn a_first_move_that_fails_leaves_a_bd_with_no_settings_file_free_to_move() {
+    let Some(rig) = Rig::new() else { return };
+    std::fs::remove_file(rig._folder.path().join(".beads/config.yaml")).unwrap();
+    let away = Says(Err(refusal(None, "offline")));
+    assert_eq!(rig.run(&away).unwrap_err(), "offline");
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(rig.bd_takes_writes());
+    rig.run(&Fake::default()).unwrap();
+    assert!(!rig.bd_takes_writes());
+}
+
+#[test]
 fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     let Some(mut rig) = Rig::new() else { return };
     let config = rig.config();
