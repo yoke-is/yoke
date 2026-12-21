@@ -39,7 +39,8 @@ import { channelSettingsPanel, dropChannelSettings } from "./components/channels
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
@@ -295,6 +296,11 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// A "Settings → …" link in one of Yoke's own messages opens that section.
+window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
+  setMode({ kind: "settings" });
+  focusSettingsSection(String((event as CustomEvent).detail));
+});
 // File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
 function preventFileNavigation(event: DragEvent) {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();

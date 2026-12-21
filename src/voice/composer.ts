@@ -15,6 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
+import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -320,7 +321,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const b = banner(v);
     bannerEl.hidden = !b;
     if (b) {
-      bannerText.textContent = b.text;
+      // Redrawn only when the words change, so a focused link in them keeps the keyboard.
+      if (bannerText.dataset.text !== b.text) {
+        bannerText.dataset.text = b.text;
+        bannerText.replaceChildren(...withSettingsLinks(b.text));
+      }
       settingsBtn.hidden = !b.settings;
       retryBtn.hidden = !b.retry;
     }
