@@ -2073,7 +2073,7 @@ fn rehire(
     } else {
         hand_over(h, m, &name, &before, pending, &mut left)
     };
-    let (note, ask) = concierge_note(m, &name, sent, tasks, &left);
+    let (note, ask) = concierge_note(m, &name, sent, tasks, &left, old_runs);
     if let Err(e) = h.tell_concierge(&note, ask) {
         eprintln!(
             "yoke: couldn't tell the Concierge about {}'s replacement: {e}",
@@ -2223,6 +2223,7 @@ fn concierge_note(
     sent: usize,
     tasks: Option<usize>,
     left: &[String],
+    old_runs: bool,
 ) -> (String, bool) {
     let why = m.at_percent.map_or_else(
         || "its Claude login hit its usage limit".to_string(),
@@ -2236,11 +2237,20 @@ fn concierge_note(
         Some(0) | None => String::new(),
         Some(n) => format!(" and {}", count(n, "task", "tasks")),
     };
-    let head = format!(
-        "Yoke replaced {old} with {name} because {why}. {name} got {tickets}{tasks}, and was told to check each against its PR and the Board before acting.",
-        old = m.cook,
-        tickets = count(sent, "interrupted ticket", "interrupted tickets"),
-    );
+    // Nothing went to the new agent while the old one may still run, so the note says only that
+    // it started.
+    let head = if old_runs {
+        format!(
+            "Yoke started {name} to replace {old} because {why}.",
+            old = m.cook
+        )
+    } else {
+        format!(
+            "Yoke replaced {old} with {name} because {why}. {name} got {tickets}{tasks}, and was told to check each against its PR and the Board before acting.",
+            old = m.cook,
+            tickets = count(sent, "interrupted ticket", "interrupted tickets"),
+        )
+    };
     if left.is_empty() {
         return (head, false);
     }
@@ -5768,7 +5778,7 @@ mod tests {
         assert_eq!(
             *h.concierge.borrow(),
             [(
-                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't confirm that eng stopped, so it sent eng-moved none of eng's tickets (ticket t1). If eng still runs, retire it before eng-moved takes them. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                "Yoke started eng-moved to replace eng because its Claude login hit its usage limit. Yoke couldn't confirm that eng stopped, so it sent eng-moved none of eng's tickets (ticket t1). If eng still runs, retire it before eng-moved takes them. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
                 true
             )]
         );
