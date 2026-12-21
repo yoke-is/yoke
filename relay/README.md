@@ -24,6 +24,11 @@ its sequence. A fresh authenticated host heartbeat restores the phone connection
 format stay the same, so no relay deployment or re-pairing is needed once both
 ends are upgraded.
 
+The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
+`redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
+and the deploys run first). That needs Rust stable with its WebAssembly target:
+`rustup target add wasm32-unknown-unknown`.
+
 ```sh
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
@@ -588,7 +593,7 @@ reads; writes go through the routes above.
 Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
 the starting point for someone hosting their own: seven Durable Object classes, the Clerk settings above as bindings,
 and a disk service. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd takes any
-`Host` a caller sends, and behind a TLS proxy it sees `http`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
+`Host` a caller sends, and behind a TLS proxy it sees `http`. The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
 Cloudflare's, so a workerd server has none.
 
 ## Nodes
@@ -699,7 +704,8 @@ closes it when the token expires.
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
 on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
-`GET /api/projects` and the project server routes under `/api/projects/<room>/`.
+`GET /api/projects`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
+and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;

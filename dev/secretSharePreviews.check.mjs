@@ -76,7 +76,10 @@ try {
   for (const name of ['Copy text block', 'Copy headers']) {
     assert.equal(await dialog.getByRole('button', { name, exact: true }).count(), 0, `An epic has no ${name}`);
   }
-  await dialog.getByRole('button', { name: 'Create link', exact: true }).waitFor();
+  // The click that opened the dialog makes the link, so it is there to copy without another press.
+  await dialog.getByRole('textbox', { name: 'Secret link', exact: true }).waitFor();
+  await dialog.getByRole('button', { name: /^(Copy link|Copied)$/ }).waitFor();
+  await dialog.getByText('No link yet', { exact: true }).waitFor({ state: 'hidden' });
   await page.mouse.move(0, 0);
   await dialog.screenshot({ path: join(output, 'epic-dialog-link-only.png') });
   await close();
