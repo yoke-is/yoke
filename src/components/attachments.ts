@@ -193,7 +193,6 @@ async function capture(p: Project) {
   }
 }
 
-/** What a sketch is called, attached or kept in the Library. */
 /** What a sketch's attached picture and its Library snapshot are named: the sketch's name, else its note. */
 export const sketchName = (draft: SketchDraft) => draft.name?.trim() || draft.note.trim() || "Sketch feedback";
 
