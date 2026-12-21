@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Apply one mutation to a file in place, run one test command, and always put the file back.
+
+usage: scripts/mutate.py FILE OLD NEW -- COMMAND [ARGS...]
+
+OLD must occur exactly once in FILE, or nothing is changed and nothing runs. The file is
+restored byte for byte when the command ends, fails, or this helper is interrupted, and a
+copy of the original is kept in a temp folder until the restore is confirmed, so a
+SIGKILL still leaves a way back (the path is printed before the command starts).
+
+The command's output streams through. Afterwards the helper names the tests that went red,
+with each one's failing file:line where the output gives it, and says whether the mutation
+was caught. It exits with the command's own status, or 2 when it refused to run, or 3 when
+the restore could not be confirmed.
+
+Unlike scripts/mutation-check.sh, which tests a patch against a fresh checkout of HEAD,
+this edits the working tree, so it mutates uncommitted work and reuses the warm build.
+One mutation per run: two in one build can hide each other.
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+# libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
+CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
+CARGO_PANIC = re.compile(r"^thread '([^']+)' panicked at (\S+?):?$", re.M)
+# Vitest: each failure's block opens with " FAIL  file > suite > name" and points at its line with
+# " ❯ file:line:col"; the run's summary lists the same failures as " × suite > name 3ms". A file
+# that fails to load ("FAIL  file [ file ]", a syntax error) names no test, so it isn't matched.
+VITEST_FAIL = re.compile(r"^\s*FAIL\s+(\S+ > .*?)\s*$", re.M)
+VITEST_CROSS = re.compile(r"^\s*[×✗]\s+(\S.*?)(?:\s+\d+ms)?\s*$", re.M)
+VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
+# Python unittest: "FAIL: test_name (module.Class)" and "ERROR: ..."; a module that fails to
+# import shows as a test of unittest.loader._FailedTest, which is no test of the code.
+UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
+
+
+def red_tests(output):
+    """The failing tests named in `output`, in order, each with its first failing location when known."""
+    names, where = [], {}
+    for m in CARGO_FAILED.finditer(output):
+        name = m.group(1) or m.group(2)
+        if name not in names:
+            names.append(name)
+    for m in CARGO_PANIC.finditer(output):
+        where.setdefault(m.group(1), m.group(2))
+    others = []
+    blocks = list(VITEST_FAIL.finditer(output))
+    for i, m in enumerate(blocks):
+        stop = blocks[i + 1].start() if i + 1 < len(blocks) else len(output)
+        at = VITEST_AT.search(output, m.end(), stop)
+        line = f"{m.group(1)}  ({at.group(1)})" if at else m.group(1)
+        if line not in others:
+            others.append(line)
+    if not blocks:
+        for m in VITEST_CROSS.finditer(output):
+            if m.group(1) not in others:
+                others.append(m.group(1))
+    for m in UNITTEST_FAILED.finditer(output):
+        if m.group(2) == "unittest.loader._FailedTest":
+            continue
+        name = f"{m.group(2)}.{m.group(1)}"
+        if name not in others:
+            others.append(name)
+    lines = [f"{n}  ({where[n]})" if n in where else n for n in names]
+    return lines + others
+
+
+def stop_group(pid):
+    """End whatever the command left running in its process group: TERM, then KILL after a grace period."""
+    for sig, grace in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 0)):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.05)
+
+
+def main(argv):
+    if len(argv) < 5 or argv[3] != "--":
+        print("usage: scripts/mutate.py FILE OLD NEW -- COMMAND [ARGS...]", file=sys.stderr)
+        return 2
+    path, old, new, command = argv[0], argv[1], argv[2], argv[4:]
+    if not old:
+        print("OLD is empty: give the exact text to replace", file=sys.stderr)
+        return 2
+    if old == new:
+        print("OLD and NEW are the same: that is no mutation", file=sys.stderr)
+        return 2
+    try:
+        with open(path, "rb") as f:
+            original = f.read()
+    except OSError as e:
+        print(f"Cannot read {path}: {e.strerror}", file=sys.stderr)
+        return 2
+    old_b, new_b = old.encode(), new.encode()
+    count = original.count(old_b)
+    if count != 1:
+        print(f"OLD occurs {count} times in {path}; it must occur exactly once. Nothing was changed.", file=sys.stderr)
+        return 2
+
+    backup_dir = tempfile.mkdtemp(prefix="yoke-mutate.")
+    backup = os.path.join(backup_dir, os.path.basename(path))
+    shutil.copy2(path, backup)
+    print(f"mutate: original of {path} kept at {backup} until it is restored", file=sys.stderr, flush=True)
+
+    child = None
+    interrupted = None
+
+    def on_signal(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+
+    status = 1
+    captured = []
+    try:
+        with open(path, "r+b") as f:
+            f.write(original.replace(old_b, new_b, 1))
+            f.truncate()
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+
+        def stream():
+            for chunk in iter(child.stdout.readline, b""):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                captured.append(chunk)
+
+        reader = threading.Thread(target=stream, daemon=True)
+        reader.start()
+        status = child.wait()
+        # A process the command left behind would hold the output open and keep the file mutated.
+        stop_group(child.pid)
+        reader.join(5)
+    except OSError as e:
+        print(f"mutate: cannot run {command[0]}: {e.strerror}", file=sys.stderr)
+        status = 2
+    finally:
+        if child is not None:
+            stop_group(child.pid)
+            child.wait()
+        with open(path, "r+b") as f:
+            f.write(original)
+            f.truncate()
+        with open(path, "rb") as f:
+            restored = f.read() == original
+        if restored:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            print(f"mutate: {path} does not match its original; the original is at {backup}", file=sys.stderr)
+
+    if not restored:
+        return 3
+    print(f"mutate: {path} restored", file=sys.stderr)
+    if interrupted is not None:
+        return 128 + interrupted
+    if status == 2 and child is None:
+        return 2
+    output = b"".join(captured).decode("utf-8", "replace")
+    if status == 0:
+        print("mutate: SURVIVED: the command passed with the mutation in place")
+        return 0
+    red = red_tests(output)
+    if red:
+        print("mutate: CAUGHT by:")
+        for line in red:
+            print(f"  {line}")
+    else:
+        print(f"mutate: the command failed (exit {status}) but named no failing test: a build error is not a caught mutation")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,180 @@
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "mutate.py"
+SOURCE = "fn allowed() -> bool {\n    !stopped()\n}\n"
+
+# What libtest prints for one failing test, as `cargo test -- --quiet` does.
+CARGO_RED = """running 2 tests
+.F
+failures:
+
+---- stop::tests::hold_survives_suspend stdout ----
+
+thread 'stop::tests::hold_survives_suspend' panicked at src/stop.rs:412:9:
+assertion failed: held
+failures:
+    stop::tests::hold_survives_suspend
+
+test result: FAILED. 1 passed; 1 failed
+"""
+
+# What Vitest prints for two failing tests in one file: the summary's × lines, then a block for each.
+VITEST_RED = """ ❯ src/heldLogic.test.ts (4 tests | 2 failed) 5ms
+   × heldSince > says how long ago it was held 3ms
+   × heldSince > reads a time ahead as just now 0ms
+
+ FAIL  src/heldLogic.test.ts > heldSince > says how long ago it was held
+AssertionError: expected 'kept 12 min ago' to be 'held 12 min ago'
+ ❯ src/heldLogic.test.ts:8:64
+
+ FAIL  src/heldLogic.test.ts > heldSince > reads a time ahead as just now
+AssertionError: expected 'kept just now' to be 'held just now'
+ ❯ src/heldLogic.test.ts:16:63
+ Test Files  1 failed (1)
+"""
+
+# What Vitest prints when the mutated file no longer parses: the test file fails to load.
+VITEST_UNLOADED = """ FAIL  src/heldLogic.test.ts [ src/heldLogic.test.ts ]
+Error: Transform failed with 1 error:
+ ❯ failureErrorWithLog node_modules/esbuild/lib/main.js:1467:15
+ Test Files  1 failed (1)
+      Tests  no tests
+"""
+
+UNITTEST_UNLOADED = "ERROR: test_mutate (unittest.loader._FailedTest)\nImportError: Failed to import test module\n"
+
+
+class MutateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.file = self.dir / "subject.rs"
+        self.file.write_text(SOURCE)
+        self.seen = self.dir / "seen.rs"
+        self.env = {**os.environ, "TMPDIR": str(self.dir / "scratch")}
+        (self.dir / "scratch").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_helper(self, old, new, shell):
+        """Run the helper with a command that first copies the file as the test saw it."""
+        command = f'cp "{self.file}" "{self.seen}"; {shell}'
+        return subprocess.run([sys.executable, str(SCRIPT), str(self.file), old, new, "--", "sh", "-c", command],
+                              capture_output=True, text=True, env=self.env, timeout=30)
+
+    def assert_restored(self):
+        self.assertEqual(self.file.read_text(), SOURCE)
+        self.assertEqual(os.listdir(self.dir / "scratch"), [])
+
+    def test_caught_names_the_red_test_and_its_line_and_restores(self):
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{CARGO_RED}X\nexit 101")
+        self.assertEqual(out.returncode, 101)
+        self.assertEqual(self.seen.read_text(), "fn allowed() -> bool {\n    true\n}\n")
+        self.assertIn("mutate: CAUGHT by:\n  stop::tests::hold_survives_suspend  (src/stop.rs:412:9)\n", out.stdout)
+        self.assert_restored()
+
+    def test_vitest_failures_are_named_once_each_with_their_own_line(self):
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{VITEST_RED}X\nexit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n"
+            "  src/heldLogic.test.ts > heldSince > says how long ago it was held  (src/heldLogic.test.ts:8:64)\n"
+            "  src/heldLogic.test.ts > heldSince > reads a time ahead as just now  (src/heldLogic.test.ts:16:63)\n"),
+            out.stdout)
+        self.assert_restored()
+
+    def test_vitest_summary_lines_name_the_tests_when_no_block_follows(self):
+        summary = "   × heldSince > says how long ago it was held 3ms\n"
+        out = self.run_helper("!stopped()", "true", f"printf '{summary}'; exit 1")
+        self.assertIn("mutate: CAUGHT by:\n  heldSince > says how long ago it was held\n", out.stdout)
+
+    def test_a_test_file_that_fails_to_load_is_not_a_caught_mutation(self):
+        for output in (VITEST_UNLOADED, UNITTEST_UNLOADED):
+            out = self.run_helper("!stopped()", "true(", f"cat <<'X'\n{output}X\nexit 1")
+            self.assertEqual(out.returncode, 1)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertIn("named no failing test: a build error is not a caught mutation", out.stdout)
+            self.assert_restored()
+
+    def test_python_unittest_failures_are_named(self):
+        report = "FAIL: test_refuses (test_mutate.MutateTest)\nERROR: test_waits (test_mutate.MutateTest)\n"
+        out = self.run_helper("!stopped()", "true", f"printf '{report}'; exit 1")
+        self.assertIn("mutate: CAUGHT by:\n  test_mutate.MutateTest.test_refuses\n"
+                      "  test_mutate.MutateTest.test_waits\n", out.stdout)
+        self.assert_restored()
+
+    def test_survived_mutation_exits_zero_and_says_so(self):
+        out = self.run_helper("!stopped()", "true", "echo 'test result: ok. 2 passed'")
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("mutate: SURVIVED: the command passed with the mutation in place\n", out.stdout)
+        self.assert_restored()
+
+    def test_build_error_is_not_reported_as_caught(self):
+        out = self.run_helper("!stopped()", "true(", "echo 'error[E0425]: cannot find value'; exit 101")
+        self.assertEqual(out.returncode, 101)
+        self.assertNotIn("CAUGHT", out.stdout)
+        self.assertIn("named no failing test: a build error is not a caught mutation", out.stdout)
+        self.assert_restored()
+
+    def test_refuses_when_old_is_missing_or_repeated(self):
+        for old, count in (("absent", 0), ("o", 4)):
+            out = self.run_helper(old, "x", "true")
+            self.assertEqual(out.returncode, 2)
+            self.assertIn(f"OLD occurs {count} times", out.stderr)
+            self.assertFalse(self.seen.exists(), "the command must not run")
+            self.assert_restored()
+
+    def test_refuses_a_no_op_or_empty_old(self):
+        for old, new, says in (("!stopped()", "!stopped()", "that is no mutation"), ("", "x", "OLD is empty")):
+            out = self.run_helper(old, new, "true")
+            self.assertEqual(out.returncode, 2)
+            self.assertIn(says, out.stderr)
+            self.assertFalse(self.seen.exists())
+            self.assert_restored()
+
+    def test_restores_when_the_command_cannot_start(self):
+        out = subprocess.run([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--",
+                              str(self.dir / "no-such-command")], capture_output=True, text=True, env=self.env)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("cannot run", out.stderr)
+        self.assert_restored()
+
+    def test_sigterm_mid_run_stops_the_test_group_and_restores(self):
+        marker = self.dir / "child-ended"
+        grandchild = f"trap 'echo term > \"{marker}\"; exit 0' TERM; echo started; sleep 20 & wait"
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--",
+                                 "sh", "-c", grandchild], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=self.env)
+        self.assertEqual(proc.stdout.readline(), "started\n")
+        self.assertIn("true", self.file.read_text())
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 143)
+        self.assertEqual(marker.read_text(), "term\n")
+        self.assertNotIn("CAUGHT", out)
+        self.assert_restored()
+
+    def test_a_process_the_command_leaves_behind_does_not_hold_the_file_mutated(self):
+        started = time.monotonic()
+        out = self.run_helper("!stopped()", "true", "sleep 30 & exit 1")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(out.returncode, 1)
+        self.assert_restored()
+
+    def test_restores_over_an_edit_the_command_made_to_the_file(self):
+        out = self.run_helper("!stopped()", "true", f'echo junk > "{self.file}"; exit 1')
+        self.assertEqual(out.returncode, 1)
+        self.assert_restored()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -45,6 +45,16 @@ checkout holds only tracked files, so include any setup the test needs, such as
 `npm ci`. Check that the test passes on the unpatched commit before treating a
 failure as a caught mutation.
 
+To mutate the working tree itself (uncommitted work, with its warm build), use
+`scripts/mutate.py FILE OLD NEW -- COMMAND`, for example
+`../scripts/mutate.py src/stop.rs '!held' 'true' -- ../scripts/cargo-slot.sh test -- stop::`
+run from `src-tauri`. It refuses unless OLD occurs exactly once in FILE, restores the
+file when the command ends or the helper is interrupted, keeps a copy of the original
+in a temp folder until the restore is confirmed, and ends by naming the tests that went
+red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
+the mutation survived, or that the command failed without naming a test, as a build error
+does. It exits with the command's status. Apply one mutation per run.
+
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
 Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
