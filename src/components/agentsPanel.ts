@@ -1,5 +1,5 @@
 import "../agents.css";
-import { render, select, showNotice, state } from "../app";
+import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
@@ -15,7 +15,7 @@ import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Pencil } from "lucide";
+import { BotPlus, ChevronRight, Monitor, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -274,23 +274,20 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
   const bead = task?.bead ?? null;
   const beadProject = task?.project ?? p.id;
-  const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
   // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
   // screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  // Another Mac's task opens over this chat (`openProjectTask`), as its live screen and dialogs do.
+  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined) : null;
   const closedPill = !opened && !sous ? pill : null;
   // Closed, a researcher keeps its name, with its task's pill on the line below as an open row has it.
   const keepsName = a.role === "researcher";
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
-  // Dialogs close unless their project is the selected one, so a remote row selects its Mac's project
-  // before opening one, as its task pill does. The live view opens in place (`liveOverlay`).
-  const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
@@ -305,14 +302,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
-  const live = (...parts: (HTMLElement | null)[]) => {
+  const live = (...parts: (Element | null)[]) => {
     const b = button(parts, () => openLive(p, a.name), "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
-  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
+  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
@@ -360,9 +357,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
           keptOnLimit ? withContext(menuItem("Let Yoke move it on a limit", () => keepOnLimit(false)), controlContext(`Let Yoke move ${shown} to another account when it hits a usage limit`, p)) : null,
-          menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
-          menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
-          withContext(menuItem("Autonomy", () => { selectMac(); openAutonomy(p.id, a.name, shown); }), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
+          menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
+          menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+          withContext(menuItem("Autonomy", () => openAutonomy(p.id, a.name, shown)), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
@@ -413,8 +410,8 @@ function closedOnTask(caret: HTMLElement, shown: string, role: string, state: st
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, project: string, ticket: string | undefined, beforeOpen?: () => void): HTMLElement {
-  const pill = beadChip(bead, project, beforeOpen ? { beforeOpen } : undefined);
+function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;

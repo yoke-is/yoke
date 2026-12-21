@@ -1000,3 +1000,85 @@ describe("takePolled", () => {
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
   });
 });
+
+describe("Yoke's notes that a message didn't get through", () => {
+  const ask = NEEDS_ANSWER_MARKER;
+  const here = new Set(["fern", "basil", "sage"]);
+  const yoke = { name: "Yoke", project: "p" };
+  const you = { name: "you", project: "p", person: true };
+  const ana: Author = { id: "g1", name: "Ana", role: "guest" };
+  const sent = (id: string, cook: string, extra: object = {}): ChatEvent => ({ type: "sent", id, at: 1, text: "Check the build", to: "p", label: cook, cook, ...extra });
+  const reply = (id: string, is_final = true, extra: object = {}): ChatEvent => ({ type: "reply", id, at: 9, file: `${id}.${is_final}.md`, seq: null, is_final, text: "The tests pass.", ...extra });
+  const request = (id: string, to: string, extra: object = {}): ChatEvent => ({ type: "agent_chat", id, at: 1, from: { name: "AD", project: "p" }, to: { name: to, project: "p" }, text: `@${to} check the build`, file: `${id}.md`, is_final: false, ...extra });
+  const line = (id: string, from: string, extra: object = {}): ChatEvent => ({ type: "agent_chat", id, at: 9, from: { name: from, project: "p" }, to: { name: "AD", project: "p" }, text: "The relay is up.", file: `${id}.md`, is_final: false, ...extra });
+  const yokes = (kind: string, about: string, text: string): ChatEvent => ({ type: "agent_chat", id: `${kind}-${about}`, at: 5, from: yoke, to: you, reply_to: about, is_final: kind === "not-delivered", text });
+  const idle = (about: string) => yokes("not-picked-up", about, `${ask}\nNot picked up: it is paused.`);
+  const lost = (about: string) => yokes("not-delivered", about, `${ask}\nAgent message was not delivered.`);
+  const cut = (about: string) => yokes("cut-short", about, `${ask}\nIt isn't working on your message.`);
+  const waiting = (...events: ChatEvent[]) => waitingOnYou(events, HOST, here);
+
+  it("keeps a message nobody took up waiting until its agent gives a later final reply", () => {
+    const other = sent("m0", "fern");
+    expect(waiting(other, sent("m1", "fern"), idle("m1"))).toBe(1);
+    expect(waiting(other, sent("m1", "fern"), idle("m1"), reply("m0"))).toBe(0);
+    expect(waiting(request("r0", "fern"), sent("m1", "fern"), idle("m1"), line("a1", "fern", { reply_to: "r0", is_final: true }))).toBe(0);
+    expect(waiting(sent("m1", "fern"), idle("m1"), yokes("picked-up", "m1", "fern has now picked it up."))).toBe(0);
+    // Said before the note, not final, or said by someone else.
+    expect(waiting(other, sent("m1", "fern"), reply("m0"), idle("m1"))).toBe(1);
+    expect(waiting(other, sent("m1", "fern"), idle("m1"), reply("m0", false))).toBe(1);
+    expect(waiting(other, sent("m1", "fern"), idle("m1"), line("a1", "fern"))).toBe(1);
+    expect(waiting(request("r0", "fern"), sent("m1", "fern"), idle("m1"), line("a1", "fern", { reply_to: "r0" }))).toBe(1);
+    expect(waiting(sent("m0", "basil"), sent("m1", "fern"), idle("m1"), reply("m0"))).toBe(1);
+    expect(waiting(sent("m0", "fern", { to: "q" }), sent("m1", "fern"), idle("m1"), reply("m0"))).toBe(1);
+    expect(waiting(other, sent("m1", "fern"), idle("m1"), reply("m0", true, { from: "helper" }))).toBe(1);
+    // The same reply file again, or a reviewer's edit of an earlier reply, isn't a later reply.
+    expect(waiting(other, sent("m1", "fern"), reply("m0"), idle("m1"), reply("m0"))).toBe(1);
+    const shown = reply("m0", true, { text: "_Shown before review._\n\nThe tests pass." });
+    const edit = reply("m0", true, { file: "edit.md", text: "_Reviewer edit: shorter_\n\nTests pass.\n\n<!-- yoke:reviews m0.true.md -->" });
+    expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), edit)).toBe(1);
+  });
+
+  it("keeps a message whose ticket was cut short waiting after its agent answers another", () => {
+    expect(waiting(sent("m0", "fern"), sent("m1", "fern"), cut("m1"), reply("m0"))).toBe(1);
+  });
+
+  it("keeps an undelivered message waiting until its agent posts again or a later one is delivered", () => {
+    const failed = [request("r1", "fern"), lost("r1")];
+    expect(waiting(...failed)).toBe(1);
+    expect(waiting(...failed, line("a1", "fern"))).toBe(0);
+    expect(waiting(sent("m0", "fern"), ...failed, reply("m0", false))).toBe(0);
+    for (const word of ["picked-up", "not-picked-up", "cut-short"]) {
+      expect(waiting(...failed, sent("m2", "fern", { author: ana }), yokes(word, "m2", "About your message."))).toBe(0);
+      // Word of a message sent before the failed one, or to another agent, is no later delivery.
+      expect(waiting(sent("m2", "fern"), ...failed, yokes(word, "m2", "About your message."))).toBe(1);
+      expect(waiting(...failed, sent("m2", "basil", { author: ana }), yokes(word, "m2", "About your message."))).toBe(1);
+    }
+    // Another send with no word yet, or one that failed too, shows no delivery.
+    expect(waiting(...failed, request("r2", "fern"))).toBe(1);
+    expect(waiting(...failed, request("r2", "fern"), lost("r2"))).toBe(2);
+    // Neither another agent's line, one by its namesake elsewhere, the swarm's record of it, a
+    // front desk receipt, nor what it said before.
+    expect(waiting(...failed, line("a1", "basil"))).toBe(1);
+    expect(waiting(...failed, line("a1", "fern", { from: { name: "fern", project: "q" } }))).toBe(1);
+    expect(waiting(...failed, line("a1", "fern", { activity: "report" }))).toBe(1);
+    expect(waiting(sent("m0", "fern"), ...failed, reply("m0", false, { text: "<!-- yoke:front-desk-receipt -->Passed on." }))).toBe(1);
+    expect(waiting(line("a0", "fern"), ...failed)).toBe(1);
+  });
+
+  it("counts one message to many agents once, naming every agent that still needs checking", () => {
+    const all = ["fern", "basil", "sage"].map((cook, i) => sent(`m${i}`, cook, { group_id: "g" }));
+    const notes = [idle("m0"), idle("m1"), idle("m2")];
+    const texts = (...events: ChatEvent[]) => waitingAsks(events, HOST, here).map((e) => ("text" in e ? e.text : ""));
+    expect(waiting(...all, ...notes)).toBe(1);
+    expect(texts(...all, ...notes)).toEqual([`${ask}\n3 agents need checking: fern, basil, sage. Not picked up: it is paused.`]);
+    // One agent's answer clears its own note only.
+    expect(texts(...all, ...notes, reply("m2"))).toEqual([`${ask}\n2 agents need checking: fern, basil. Not picked up: it is paused.`]);
+    expect(texts(...all, ...notes, reply("m2"), reply("m0"))).toEqual([`${ask}\nNot picked up: it is paused.`]);
+    expect(waiting(...all, ...notes, reply("m0"), reply("m1"), reply("m2"))).toBe(0);
+    // Separate messages count apart.
+    expect(waiting(sent("m0", "fern"), sent("m1", "basil"), idle("m0"), idle("m1"))).toBe(2);
+    expect(waiting(...all, sent("n0", "fern", { group_id: "h" }), ...notes, idle("n0"))).toBe(2);
+    const posts = [request("r0", "fern", { thread: "t" }), request("r1", "basil", { thread: "t" })];
+    expect(waiting(...posts, lost("r0"), lost("r1"))).toBe(1);
+  });
+});

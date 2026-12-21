@@ -90,15 +90,22 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task, carrying none of the labels above, under nothing held for one reading and not
- *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  open task, carrying none of the labels above, under nothing held for one reading, without an
+ *  open child (the work left is in its children) and not deferred past `now` (bd's ready list
+ *  hides such a task until then). A task in progress with
  *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
  *  read doesn't hide the task. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
     && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !hasOpenChild(b, byId)
     && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+function hasOpenChild(b: Bead, byId: Map<string, Bead>): boolean {
+  for (const c of byId.values()) if (c.parent === b.id && c.status !== "closed") return true;
+  return false;
 }
 
 /** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
@@ -676,11 +683,6 @@ export function moveTicket(b: Bead, to: Column, reason = ""): string {
     done: "It's closed. Tell whichever agent holds it to stop.",
   };
   return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
-}
-
-/** The Concierge's ticket when the host presses Start now on a task nobody holds yet. */
-export function assignTicket(b: Bead): string {
-  return `Start ${name(b)}: assign an agent to it. It stays in Backlog until someone is Responsible for it.`;
 }
 
 /** The bead comment a move leaves. */
