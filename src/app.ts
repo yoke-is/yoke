@@ -270,6 +270,8 @@ export async function loadProjects() {
   state.preparingSwarms = false;
   state.loaded = true;
   render();
+  // The project open at launch is chosen here, not by `select`.
+  void import("./guest").then((g) => g.askNameOnOpen());
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
 }
@@ -317,7 +319,7 @@ export function select(id: string) {
   render();
   refreshProject(id);
   ensureBeadIds(id);
-  if (opened) void import("./guest").then((g) => g.askNameOnOpen(id));
+  if (opened) void import("./guest").then((g) => g.projectOpened(id));
 }
 
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {

@@ -14,6 +14,11 @@ describe("a joiner's name", () => {
     expect(needsName({ name: " Sam " })).toBe(false);
   });
 
+  it("counts a username, which others see when there is no name", () => {
+    expect(needsName({ name: "", username: "sam" })).toBe(false);
+    expect(needsName({ name: "", username: "\u200b" })).toBe(true);
+  });
+
   it("asks nothing of someone signed out: sign-in comes first", () => {
     expect(needsName(null)).toBe(false);
   });
@@ -25,12 +30,17 @@ describe("a joiner's name", () => {
 });
 
 describe("how someone with no name came in, for the project's creator", () => {
-  const at = new Date(2026, 11, 3, 15).getTime();
+  const at = new Date(new Date().getFullYear(), 11, 3, 15).getTime();
   it("names the way in and the day", () => {
     expect(joinedLine({ by: "link", at })).toBe("Joined by secret link on Dec 3");
     expect(joinedLine({ by: "reusable", at })).toBe("Joined by secret link on Dec 3");
     expect(joinedLine({ by: "address", at })).toBe("Joined by email invite on Dec 3");
     expect(joinedLine({ by: "domain", domain: "example.com", at })).toBe("Joined through example.com on Dec 3");
+  });
+
+  it("gives the year when it isn't this one", () => {
+    const year = new Date().getFullYear() - 1;
+    expect(joinedLine({ by: "address", at: new Date(year, 11, 3, 15).getTime() })).toBe(`Joined by email invite on Dec 3, ${year}`);
   });
 
   it("gives only the day when the way in wasn't recorded", () => {

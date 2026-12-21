@@ -197,7 +197,7 @@ describe("member avatars in the project header", () => {
 
 it("tells the project's creator how someone with no name came in, beside that person alone", async () => {
   app.call.mockReset();
-  const at = new Date(2026, 11, 3, 15).getTime();
+  const at = new Date(new Date().getFullYear(), 11, 3, 15).getTime();
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return { online: true, held: [], came: { b: { by: "address", at } }, members: [
       { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Someone with no name", admitted: true },

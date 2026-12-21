@@ -22,6 +22,8 @@ export interface Person {
   org: string | null;
   /** That organization's name, when Clerk gave one. */
   org_name: string | null;
+  /** Their username, which others see when the account has no name. */
+  username?: string;
 }
 
 /** Undefined until the first read; null when signed out. */
@@ -63,6 +65,8 @@ export function loadPerson(): Promise<void> {
   return (loading = (async () => {
     await readPerson();
     render();
+    // The project open at launch can be shared and wait on knowing who is signed in.
+    void import("./guest").then((g) => g.askNameOnOpen());
   })());
 }
 

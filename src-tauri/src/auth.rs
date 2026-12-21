@@ -187,6 +187,9 @@ pub struct Person {
     /// That org's name, for display. Clerk puts names in the token only when two or more
     /// orgs were granted (`granted_orgs`), so with one org this is `None`.
     pub org_name: Option<String>,
+    /// Their Clerk username, which others in a project see when the account has no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 struct Access {
@@ -344,6 +347,7 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                preferred_username: Option<String>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
@@ -373,6 +377,7 @@ impl Auth {
                 photo: None,
                 org,
                 org_name,
+                username: info.preferred_username.filter(|u| !u.trim().is_empty()),
             });
         }
         Ok(self.person.clone())
@@ -1073,6 +1078,7 @@ pub(crate) mod tests {
             photo: None,
             org: org_claim(token),
             org_name: None,
+            username: None,
         });
         *AUTH.lock().unwrap() = Some(a);
     }
@@ -1508,6 +1514,7 @@ pub(crate) mod tests {
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
+                username: None,
             }
         );
         let (chal, browser) = browser.unwrap();
@@ -1884,6 +1891,23 @@ pub(crate) mod tests {
             seen.lock().unwrap().last().unwrap().0,
             "/oauth/token/revoke"
         );
+    }
+
+    #[test]
+    fn a_username_is_kept_apart_from_the_name() {
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let (cfg, _) = fake_clerk(move |path, _| match path {
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","preferred_username":"sam"}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let p = Auth::new(cfg, Box::new(vault)).person().unwrap().unwrap();
+        assert_eq!((p.name.as_str(), p.username.as_deref()), ("", Some("sam")));
     }
 
     #[test]

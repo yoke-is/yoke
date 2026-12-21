@@ -20,14 +20,19 @@ try {
   for (const [k, v] of [['members', '3'], ['nameless', ''], ['signedin', '1'], ['noname', ''], ['relay', 'up'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  // The member circles read the room, so Yoke knows the project is shared.
-  await page.locator('.member-avatar').first().waitFor();
-  const { shared, other } = await page.evaluate(async () => {
+  const { shared, other, atLaunch } = await page.evaluate(async () => {
     const { state } = await import('/src/app.ts');
-    return { shared: '01SEEDLOCAL', other: state.projects.find((p) => p.id !== '01SEEDLOCAL').id };
+    return { shared: '01SEEDLOCAL', other: state.projects.find((p) => p.id !== '01SEEDLOCAL').id, atLaunch: state.selected };
   });
+  assert.equal(atLaunch, shared, 'Yoke opens on the shared project');
   const open = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
   const dialog = page.locator('dialog.join-name');
+  // The project open at launch asks once its room is read, with nothing picked.
+  await dialog.waitFor();
+  await dialog.getByRole('button', { name: 'Not now' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await page.waitForTimeout(500);
+  assert.equal(await dialog.count(), 0, 'asked once for this open');
   await open(other);
   await page.waitForTimeout(300);
   assert.equal(await dialog.count(), 0, 'a project shared with no one asks nothing');

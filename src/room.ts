@@ -97,6 +97,8 @@ const rooms = new Map<string, RoomView | null>();
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
   rooms.set(id, view);
+  // The project open at launch learns only now that it is shared.
+  if (view && id === state.selected) void import("./guest").then((g) => g.askNameOnOpen(id));
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);

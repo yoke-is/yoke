@@ -15,8 +15,8 @@ export function usableName(name: string): string {
 
 /** True when the signed-in person must add a name before joining: their account has none, or only
  *  one the relay would hide (the browser's sign-in shows the address when there is no name). */
-export function needsName(p: { name: string } | null): boolean {
-  return !!p && !usableName(p.name);
+export function needsName(p: { name: string; username?: string } | null): boolean {
+  return !!p && !usableName(p.name) && !usableName(p.username ?? "");
 }
 
 /** How a member with no name came in, as the relay tells the project's creator: `by` is how, absent
@@ -29,7 +29,8 @@ export interface Came {
 
 /** "Joined by email invite on Dec 3": what tells the project's creator who someone with no name is. */
 export function joinedLine(c: Came): string {
-  const day = new Date(c.at).toLocaleDateString([], { month: "short", day: "numeric" });
+  const when = new Date(c.at);
+  const day = when.toLocaleDateString([], { month: "short", day: "numeric", ...(when.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
   const how = c.by === "link" || c.by === "reusable" ? "by secret link " : c.by === "address" ? "by email invite " : c.by === "domain" && c.domain ? `through ${c.domain} ` : "";
   return `Joined ${how}on ${day}`;
 }

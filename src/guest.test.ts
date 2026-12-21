@@ -511,6 +511,7 @@ describe("opening a shared project with no name on the account", () => {
     Object.assign(app.state, { role: "guest", joined: view({ room: "r" }) });
     return (await import("./guest")).askNameOnOpen;
   }
+  const opened = async (id: string) => (await import("./guest")).projectOpened(id);
 
   it("asks each time, and Not now leaves them in the project", async () => {
     const askNameOnOpen = await signIn(nameless);
@@ -523,8 +524,23 @@ describe("opening a shared project with no name on the account", () => {
     await new Promise((r) => setTimeout(r));
     expect(document.querySelector("dialog.join-name")).toBeNull();
     expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_leave")).toBe(false);
-    void askNameOnOpen("r");
+    void opened("r");
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+  });
+
+  it("asks about the project open at launch once what it waits on arrives, and once only until it is opened again", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    app.state.selected = "r";
+    // The room, the account or the guest's project arriving: whichever comes last asks.
+    void askNameOnOpen();
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    void askNameOnOpen();
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    void opened("r");
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
   it("keeps the name they type on their account", async () => {

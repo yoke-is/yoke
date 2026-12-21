@@ -113,7 +113,8 @@ pub struct Came {
     pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// Milliseconds since the epoch.
+    /// Milliseconds since the epoch; 0 when the relay didn't say.
+    #[serde(default)]
     pub at: u64,
 }
 
@@ -8323,6 +8324,7 @@ pub(crate) mod tests {
             photo: host.photo.clone(),
             org: None,
             org_name: None,
+            username: None,
         };
         assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
         // Someone who never set a name goes by the Mac's, never by their email.

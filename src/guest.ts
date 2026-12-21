@@ -55,6 +55,7 @@ export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-
  *  pause (D10). */
 export function becomeGuest(v: GuestView) {
   state.joined = v;
+  void askNameOnOpen();
   wasViewer = v.access === "viewer";
   void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   if (state.role === "host") return;
@@ -248,7 +249,7 @@ export async function openBrowserRoom(id: string, start?: () => void) {
 /** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
 async function saveName(name: string): Promise<string | null> {
   const owner = signedInPerson()?.user_id;
-  if (!owner) return "You're signed out now. Sign in again, then join.";
+  if (!owner) return "You're signed out now. Sign in again, then try again.";
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
@@ -311,12 +312,23 @@ async function redeemNamed(invite: string): Promise<GuestView | null> {
   }
 }
 
-/** Someone whose account has no name opened project `id`, shared with others: ask for one, each time
- *  they open it, and let them go on without it. */
-export async function askNameOnOpen(id: string): Promise<void> {
-  if (busy || askingName() || !needsName(signedInPerson())) return;
+/** The project this open of it already asked about, so a later read of its room doesn't ask again. */
+let askedOn: string | null = null;
+
+/** Someone whose account has no name opened project `id`, shared with others: ask for one, once each
+ *  time they open it, and let them go on without it. Also called when what this depends on arrives
+ *  (the room, the guest's project, the account), since the project open at launch can come first. */
+export async function askNameOnOpen(id: string | null = state.selected): Promise<void> {
+  if (!id || askedOn === id || busy || askingName() || !needsName(signedInPerson())) return;
   if (!isGuestIn(id) && !isShared(id)) return;
+  askedOn = id;
   await askJoinName(saveName, ALREADY_IN);
+}
+
+/** The person opened project `id`: it may ask again. */
+export function projectOpened(id: string): Promise<void> {
+  askedOn = null;
+  return askNameOnOpen(id);
 }
 
 /** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */

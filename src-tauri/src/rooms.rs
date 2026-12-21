@@ -1928,6 +1928,7 @@ mod tests {
             photo: None,
             org: org.map(String::from),
             org_name: None,
+            username: None,
         }
     }
 
