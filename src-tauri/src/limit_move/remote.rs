@@ -614,6 +614,7 @@ mod tests {
             .id
             .clone();
         // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
+        rig.bridge.set_move_paused(false).unwrap();
         super::super::move_next(&remote, now, "auto").unwrap();
         rig.bridge.set_move_paused(true).unwrap();
         super::super::set_kept(rig.bridge.store(), &p, "eng1", true).unwrap();
