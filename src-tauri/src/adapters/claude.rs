@@ -136,6 +136,8 @@ impl Adapter for Claude {
 
 /// The request id of the `initialize` that opens the conversation.
 const OPEN: &str = "open";
+/// The request id of a `set_permission_mode` that brings a running agent down.
+const LOWER: &str = "lower";
 
 #[derive(Default)]
 struct Talk {
@@ -191,7 +193,7 @@ impl Protocol for Talk {
             Access::Edit => "acceptEdits",
             Access::Bypass => "bypassPermissions",
         };
-        let request = json!({"type": "control_request", "request_id": "lower",
+        let request = json!({"type": "control_request", "request_id": LOWER,
             "request": {"subtype": "set_permission_mode", "mode": mode}});
         Some(vec![request.to_string()])
     }
@@ -199,6 +201,20 @@ impl Protocol for Talk {
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         let events = match v["type"].as_str() {
+            // A refused lower leaves it with more than its level allows: the node stops it.
+            Some("control_response") if v["response"]["request_id"] == LOWER => {
+                match (
+                    v["response"]["subtype"].as_str(),
+                    v["response"]["error"].as_str(),
+                ) {
+                    (Some("success"), None) => Vec::new(),
+                    (_, why) => vec![Event::Broken(format!(
+                        "{}: {}",
+                        super::LOWER_REFUSED,
+                        why.unwrap_or("no answer it understood")
+                    ))],
+                }
+            }
             Some("control_response") if v["response"]["request_id"] == OPEN => {
                 match v["response"]["error"].as_str() {
                     Some(e) => vec![Event::Broken(e.into())],

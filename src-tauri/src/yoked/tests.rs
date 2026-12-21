@@ -994,12 +994,20 @@ while read -r line; do
   printf '%s\n' "$line" >> in.txt
   case "$line" in
     *'"request_id":"open"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"request_id":"lower"'*)
+      if [ -f refuse.txt ]; then
+        echo '{"type":"control_response","response":{"subtype":"error","request_id":"lower","error":"mode not allowed"}}'
+      else
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"lower"}}'
+      fi ;;
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"s1"}'
       echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
       echo started > started.txt ;;
   esac
 done
+# One that refused stays in its turn after its stdin closes, as a real one may: only a stop ends it.
+[ -f refuse.txt ] && sleep 30
 "#;
 const BUSY_CODEX: &str = r#"#!/bin/sh
 [ "$1" = login ] && { echo 'Logged in'; exit 0; }
@@ -1093,6 +1101,91 @@ fn lowering_a_running_agent_takes_its_higher_permission_away_mid_turn_or_stops_i
                 .map(body)
                 .any(|e| e["kind"] == "agent.stopped" && e["why"] == why.as_str()));
         }
+    }
+}
+
+/// A node whose `claude` stays in its turn (`BUSY_CLAUDE`), the person's confirm answering yes, and
+/// a running Concierge in `folder` at `level`: the node, the agent's id and its folder.
+fn busy_concierge(home: &Path, folder: &str, level: &str) -> (Node, String, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), BUSY_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(home, Arc::new(StandInKitchen::default()), Timing::default());
+    n.confirm.answer(true);
+    let work = home.join(folder);
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask("start", "agent.start", json!({"name": "con", "project": "p1", "folder": work, "prompt": "work", "role": "concierge", "autonomy": level}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let agent = body(&r)["result"].as_str().unwrap().to_string();
+    file_when_written(&work.join("started.txt"));
+    (n, agent, work)
+}
+
+#[test]
+fn a_lower_after_a_raise_never_gives_a_running_agent_more_than_it_launched_with() {
+    let home = tempfile::tempdir().unwrap();
+    let (n, agent, work) = busy_concierge(home.path(), "c", "intern");
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    // Raised to YOLO: saved, but the running agent keeps asking first until it starts again.
+    let r = c.ask(
+        "up",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "yolo"}),
+    );
+    assert_eq!(body(&r)["result"], "YOLO", "{r:?}");
+    // Down to Teammate is below YOLO but above what it runs with: nothing is sent to it.
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["result"], "Teammate", "{r:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+    assert!(!sent.contains("set_permission_mode"), "{sent}");
+}
+
+#[test]
+fn a_lower_claude_code_refuses_stops_the_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let (n, agent, work) = busy_concierge(home.path(), "c", "yolo");
+    let _end = EndAgents(n.shared.clone());
+    fs::write(work.join("refuse.txt"), "").unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+    // Ended, stopped or gone already as its stdin closed, and the log says why.
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = body(&c.ask("list", "agent.list", json!({})));
+        let life = list["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == agent.as_str())
+            .unwrap()["life"]
+            .clone();
+        let events = n.shared.lock().events_after(0).unwrap();
+        let said = events.iter().map(body).any(|e| {
+            e["kind"] == "agent.broken"
+                && e["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with(crate::adapters::LOWER_REFUSED)
+        });
+        if (life == "stopped" || life == "exited") && said {
+            break;
+        }
+        assert!(Instant::now() < until, "still {life}, said {said}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
