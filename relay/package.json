@@ -21,6 +21,8 @@
     "deploy:staging": "wrangler deploy --env=\"\" --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
     "predeploy:production": "npm run build:redact",
     "deploy:production": "wrangler deploy --env production --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
+    "sign-ins:staging": "node scripts/sign-ins.mjs yoke_relay_staging_sign_ins",
+    "sign-ins:production": "node scripts/sign-ins.mjs yoke_relay_sign_ins",
     "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
   },
   "devDependencies": {

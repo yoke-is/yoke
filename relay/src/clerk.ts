@@ -22,6 +22,9 @@ export interface ClerkEnv {
   CLERK_ALT_MAC_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
+  /** Where each accepted token is counted by the instance it came from ("primary" or "alt"), and
+   *  nothing else about it: `npm run sign-ins:*` reads the counts per day. Unbound, nothing is counted. */
+  SIGN_INS?: AnalyticsEngineDataset;
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
@@ -158,9 +161,19 @@ export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<V
       console.info(`relay: sign-in token accepted; aud matched ${matched}`);
     }
     if (!/^user_\w+$/.test(payload.sub!)) return refused(token, "sub isn't a user");
+    counted(settings, picked === all[0] ? "primary" : "alt");
     return { user: payload.sub!, exp: payload.exp! * 1000, issuer: trimmed(picked.CLERK_ISSUER)! };
   } catch (e) {
     return refused(token, reason(e));
+  }
+}
+
+/** Counts one accepted token for its instance. A failed write never refuses the sign-in. */
+function counted(settings: ClerkEnv, instance: "primary" | "alt") {
+  try {
+    settings.SIGN_INS?.writeDataPoint({ blobs: [instance], doubles: [1], indexes: [instance] });
+  } catch (e) {
+    console.warn(`relay: couldn't count a sign-in (${e instanceof Error ? e.name : "unexpected error"})`);
   }
 }
 

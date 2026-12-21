@@ -62,6 +62,11 @@ type = "Text"
 globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg", "**/assets/kinds/*.svg"]
 fallthrough = true
 
+# Accepted sign-ins per Clerk instance (primary or alt), nothing else: `npm run sign-ins:staging`.
+[[analytics_engine_datasets]]
+binding = "SIGN_INS"
+dataset = "yoke_relay_staging_sign_ins"
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "Room"
@@ -167,6 +172,7 @@ durable_objects.bindings = [
   { name = "NODES", class_name = "NodeHub" },
   { name = "NODE_DATA", class_name = "NodeData" },
 ]
+analytics_engine_datasets = [{ binding = "SIGN_INS", dataset = "yoke_relay_sign_ins" }]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },
   { name = "SPEECH_RL", namespace_id = "1005", simple = { limit = 30, period = 60 } },
