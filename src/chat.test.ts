@@ -401,6 +401,36 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); }
   });
 
+  it("answers a Plow alias or a bare @agent in the composer and sends nothing to the swarm for it", async () => {
+    const { chat, draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = chat.bots;
+    chat.bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    const cmds: string[] = [];
+    app.call.mockImplementation(async (cmd: string) => {
+      cmds.push(cmd);
+      return cmd === "get_settings" ? { bots: chat.bots } : null;
+    });
+    const refused = async (text: string, context?: string) => {
+      chat.sendError.delete(fanHome.id);
+      return [await sendMessage(fanHome as never, text, context), chat.sendError.get(fanHome.id)];
+    };
+    try {
+      expect(draftRecipients(fanHome as never, "@grok ask @Dragon")).toEqual([]);
+      expect(await refused("@grok")).toEqual([false, "Say something after @grok."]);
+      expect(await refused("@grok hi", "> picked")).toEqual([false, "A selection goes to a Concierge, not @grok. Ask @grok from the chat."]);
+      const asked = cmds.length;
+      expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the toolbar."]);
+      expect(cmds.slice(asked)).toEqual(["get_settings"]);
+      expect(await refused("@ph-1")).toEqual([false, "Say something after @ph-1."]);
+      expect(cmds).not.toContain("chat_send");
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
+      app.call.mockReset();
+    }
+  });
+
   it("spells a saved memory's compact id as its key in what the agents get", async () => {
     const { sendMessage } = await import("./chat");
     const { memoryId } = await import("./memoryIdLogic");
