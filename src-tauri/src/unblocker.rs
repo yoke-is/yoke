@@ -140,9 +140,9 @@ fn sweep_ready(task: &Bead) -> bool {
         })
 }
 
-/// `sweep_ready`, and not under a bead held for one reading among `all`.
+/// `sweep_ready`, and kept from an agent by nothing above or below it among `all`.
 fn sweep_ready_in(task: &Bead, all: &[Bead]) -> bool {
-    sweep_ready(task) && !beads::held_for_one_reading(task, all)
+    sweep_ready(task) && beads::clear_to_take(task, all)
 }
 
 fn digest(text: &str) -> String {
@@ -170,8 +170,8 @@ const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
 preamble's work order, allocation and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
-reviewers, the Concierge and the improver on their existing duties. Exclude epics, assigned
-work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
+reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
+open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
 and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
@@ -1599,6 +1599,7 @@ mod selection_tests {
         assert!(one_line.contains(
             "needs-you, one-reading (on the task or any bead above it), discussion and risk:very-high"
         ));
+        assert!(one_line.contains("Exclude epics, tasks with an open child, assigned work"));
     }
     #[test]
     fn an_idle_handoff_needs_open_ready_work_without_an_owner_or_hold() {
@@ -1623,6 +1624,18 @@ mod selection_tests {
         let mut under = task("under", "open", &[]);
         under.parent = Some("epic".into());
         assert!(!sweep_ready_in(&under, &[epic, under.clone()]));
+    }
+    #[test]
+    fn a_split_task_is_not_handed_out_but_its_blocked_child_is_still_reviewed() {
+        use super::tests::task;
+        let split = task("split", "open", &[]);
+        let mut child = task("split.1", "blocked", &[]);
+        child.parent = Some("split".into());
+        let all = [split.clone(), child.clone()];
+        assert!(!sweep_ready_in(&split, &all));
+        assert_eq!(candidates(&all, None), [&child]);
+        child.status = "closed".into();
+        assert!(sweep_ready_in(&split, &[split.clone(), child]));
     }
 }
 
