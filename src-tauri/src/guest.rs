@@ -10814,18 +10814,24 @@ pub(crate) mod tests {
         let leave = |channel: &str| OwnerAsk::LeaveChannel {
             channel: channel.into(),
         };
-        let ask = |h: &mut HostRoom, g: &mut GuestRoom, ask: OwnerAsk| {
+        let ask_on = |relay: &crate::room::tests::FakeMembers,
+                      h: &mut HostRoom,
+                      g: &mut GuestRoom,
+                      ask: OwnerAsk| {
             let mut n = seq.get();
             let id = g.ask(ask).unwrap();
             let (_, f) = (g.outgoing(&HashSet::new()).into_iter())
                 .find(|(i, _)| i.as_deref() == Some(id.as_str()))
                 .unwrap();
             let f = relayed(vec![f], "m1", &mut n).remove(0);
-            for f in relayed(h.on_frame(f, &sous, &relay), "host-me", &mut n) {
+            for f in relayed(h.on_frame(f, &sous, relay), "host-me", &mut n) {
                 g.on_frame(f, Instant::now());
             }
             seq.set(n);
             g.answer(&id)
+        };
+        let ask = |h: &mut HostRoom, g: &mut GuestRoom, a: OwnerAsk| {
+            ask_on(&people(Collaborator, Owner), h, g, a)
         };
         let answered = |joined| {
             Some(Ok(Answer::Channel {
@@ -10875,6 +10881,18 @@ pub(crate) mod tests {
             Some(Err("Everyone in the project is in General.".into()))
         );
 
+        // A Viewer, as the relay last told the host, is refused; their own window doesn't send it.
+        h.refresh(&people(Viewer, Owner)).unwrap();
+        assert!((h.room.members.iter()).any(|m| m.id == "m1" && m.admitted && m.role == Viewer));
+        assert_eq!(
+            ask_on(&people(Viewer, Owner), &mut h, &mut g, join(&launch.id)),
+            Some(Err(format!("{}.", crate::room::CHANNEL_JOIN_ROLE)))
+        );
+        g.hello(true, Some("host-me"), Some(Viewer));
+        assert!(g.ask(join(&launch.id)).unwrap_err().contains("Viewer"));
+        g.hello(true, Some("host-me"), Some(Collaborator));
+        h.refresh(&relay).unwrap();
+
         // Someone not let in is refused, whatever their window thinks, and someone the host took
         // out isn't answered at all.
         let sam = h.room.members.iter().position(|m| m.id == "m1").unwrap();
@@ -10884,16 +10902,6 @@ pub(crate) mod tests {
             Some(Err(format!("{}.", crate::room::CHANNEL_JOIN_ROLE)))
         );
         h.room.members[sam].admitted = true;
-        // So is a Viewer, as the host knows them; a Viewer's own window doesn't send it.
-        h.room.members[sam].role = Viewer;
-        assert_eq!(
-            ask(&mut h, &mut g, join(&launch.id)),
-            Some(Err(format!("{}.", crate::room::CHANNEL_JOIN_ROLE)))
-        );
-        h.room.members[sam].role = Collaborator;
-        g.hello(true, Some("host-me"), Some(Viewer));
-        assert!(g.ask(join(&launch.id)).unwrap_err().contains("Viewer"));
-        g.hello(true, Some("host-me"), Some(Collaborator));
         h.room.revoked.push("m1".into());
         assert_eq!(ask(&mut h, &mut g, join(&launch.id)), None);
         assert_eq!(kept(), [] as [&str; 0]);
