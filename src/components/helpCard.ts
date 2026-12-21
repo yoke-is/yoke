@@ -1,4 +1,4 @@
-// Help's side of the chat: opening Help from the account menu, Help's name with its life-buoy, and the card that asks to
+// Help's side of the chat: opening Help from the sidebar, Help's name with its life-buoy, and the card that asks to
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
 // preview as "Report a problem"), and filing posts to yoke.is/support; Help then answers with the link.
 import { LifeBuoy } from "lucide";
@@ -18,7 +18,7 @@ const cards = new Map<string, Card>();
 /** Help's name in the thread, with its own avatar. */
 export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14), HELP);
 
-/** Ask Help in the selected project's chat: from the account menu. */
+/** Ask Help in the selected project's chat: from the sidebar. */
 export function openHelp() {
   // Help answers in the chat, so bring it into view from the board or a form.
   setMode({ kind: "view" });

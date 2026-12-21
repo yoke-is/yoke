@@ -6,10 +6,9 @@ import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
 import { clearWelcome, openAccount, recheckSignIn, shownName, signedInPerson, signInUnchecked, signOut, startSignIn, welcomeLine, type Person } from "../signin";
-import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
-import { menuFocusKey } from "./menuFocus";
+import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
@@ -104,13 +103,12 @@ function menu(p: Person | null): HTMLElement {
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
-    item("Help", then(openHelp)),
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
   el.addEventListener("keydown", arrows);
-  return el;
+  return menuKey(el);
 }
 
 /** The account row and, while open, its menu. */
@@ -120,6 +118,9 @@ export function accountMenu(): HTMLElement {
   // afresh. Reading it is also how the app learns the address it shares with people invited.
   const photo = ownPhoto();
   const caret = icon(ChevronDown, 16);
+  // The web app has no version or updates, so signed out there can be nothing to choose from:
+  // then there is no caret and no menu.
+  const empty = !p && browserGuest && state.role === "guest" && !mayAskForNotifications();
   let row: HTMLElement;
   if (p) {
     const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
@@ -130,9 +131,9 @@ export function accountMenu(): HTMLElement {
     b.setAttribute("aria-expanded", String(open));
     row = b;
   } else {
-    const more = iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
-    more.setAttribute("aria-haspopup", "menu");
-    more.setAttribute("aria-expanded", String(open));
+    const more = empty ? null : iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
+    more?.setAttribute("aria-haspopup", "menu");
+    more?.setAttribute("aria-expanded", String(open));
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
     const main = signInUnchecked()
       ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")
@@ -141,7 +142,7 @@ export function accountMenu(): HTMLElement {
   }
   // A ready update marks the row, so it is seen without opening the menu.
   if (updateReady()) row.append(h("span", { class: "update-dot", role: "img", "aria-label": "Update ready" }));
-  return h("div", { class: "account" }, welcomeLine(), open ? menu(p) : null, row);
+  return h("div", { class: "account" }, welcomeLine(), open && !empty ? menu(p) : null, row);
 }
 
 function withTitle(el: HTMLElement, title: string): HTMLElement {

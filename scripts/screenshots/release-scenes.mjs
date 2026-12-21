@@ -607,7 +607,7 @@ export const SCENES = {
   'account-menu': {
     alt: 'The account menu at the bottom of the sidebar',
     steps: [
-      { text: 'Click your name at the bottom of the sidebar for Settings, Help and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
+      { text: 'Click your name at the bottom of the sidebar for Settings and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
       { text: 'Check for updates from the same menu.', at: ".account-menu [role=menuitem]:text-is('Check for updates')" },
     ],
     run: async ({ page }) => {

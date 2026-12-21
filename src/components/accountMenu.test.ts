@@ -22,8 +22,6 @@ vi.mock("../signin", () => ({
 }));
 const profile = vi.hoisted(() => ({ openProfile: vi.fn(), photo: null as string | null }));
 vi.mock("../profile", () => ({ openProfile: profile.openProfile, ownPhoto: () => profile.photo }));
-const help = vi.hoisted(() => ({ openHelp: vi.fn() }));
-vi.mock("./helpCard", () => help);
 const updates = vi.hoisted(() => ({ ready: false }));
 vi.mock("./versionLabel", () => ({
   updateMenuItems: () => [Object.assign(document.createElement("div"), { className: "menu-version", textContent: "Yoke v0.2.0" })],
@@ -57,7 +55,7 @@ describe("account menu", () => {
     vi.unstubAllGlobals();
   });
 
-  it("signed out, the row is Sign up or log in, and its caret still opens Settings, Help and the version", () => {
+  it("signed out, the row is Sign up or log in, and its caret still opens Settings and the version", () => {
     const el = draw();
     expect(el.querySelector(".account-menu")).toBeNull();
     press(el, "Sign up or log in");
@@ -65,7 +63,7 @@ describe("account menu", () => {
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
     const open = draw();
     expect(open.querySelector(".account-more")!.getAttribute("aria-expanded")).toBe("true");
-    expect(labels(open)).toEqual(["Settings", "Help"]);
+    expect(labels(open)).toEqual(["Settings"]);
     expect(open.querySelector(".menu-version")!.textContent).toBe("Yoke v0.2.0");
     expect(open.textContent).not.toContain("Sign out");
   });
@@ -77,22 +75,18 @@ describe("account menu", () => {
     expect(row.getAttribute("aria-expanded")).toBe("false");
     row.click();
     const open = draw();
-    expect(labels(open)).toEqual(["DDROdioYoke", "Edit profile", "Settings", "Help", "Sign out"]);
+    expect(labels(open)).toEqual(["DDROdioYoke", "Edit profile", "Settings", "Sign out"]);
     open.querySelector<HTMLButtonElement>(".menu-head")!.click();
-    expect(labels(draw())).toEqual(["DDROdioYoke", "Remove this Mac", "Delete account", "Edit profile", "Settings", "Help", "Sign out"]);
+    expect(labels(draw())).toEqual(["DDROdioYoke", "Remove this Mac", "Delete account", "Edit profile", "Settings", "Sign out"]);
     press(document.body, "Remove this Mac");
     expect(signin.openAccount).toHaveBeenCalledWith("remove", "u1");
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
-  it("Settings and Help close the menu and open their page", () => {
+  it("Settings closes the menu and opens its page", () => {
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
     press(draw(), "Settings");
     expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
-    expect(draw().querySelector(".account-menu")).toBeNull();
-    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    press(draw(), "Help");
-    expect(help.openHelp).toHaveBeenCalled();
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
@@ -117,22 +111,23 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual([]);
     platform.browserGuest = true;
-    expect(labels(draw())).toEqual(["Turn on notifications", "Help"]);
+    expect(labels(draw())).toEqual(["Turn on notifications"]);
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    // Nothing is left to choose, so no caret opens an empty menu.
+    expect(draw().querySelector(".account-more")).toBeNull();
     browser.permission = "denied";
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(draw().querySelector(".account-more")).toBeNull();
   });
 
   it("a guest gets no Settings", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    expect(labels(draw())).toEqual([]);
+    expect(draw().querySelector(".menu-version")).not.toBeNull();
   });
 
   it("closes on Escape and once a click outside is done, not on a press inside", async () => {
@@ -193,13 +188,13 @@ describe("account menu", () => {
     } finally { app.render.mockReset(); }
   });
 
-  it("keeps focus on Help when sign-in finishes while the menu is open and adds the name row above it", async () => {
+  it("keeps focus on Settings when sign-in finishes while the menu is open and adds the name row above it", async () => {
     signin.person = null;
     app.render.mockImplementation(() => void draw());
     try {
       draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-      const help = [...document.querySelectorAll<HTMLElement>(".account-menu .item")].find((b) => b.textContent === "Help")!;
-      help.focus();
+      const settings = [...document.querySelectorAll<HTMLElement>(".account-menu .item")].find((b) => b.textContent === "Settings")!;
+      settings.focus();
       let finish!: () => void;
       const signedIn = new Promise<void>((r) => (finish = r)).then(() => {
         signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
@@ -209,12 +204,12 @@ describe("account menu", () => {
       await signedIn;
       await Promise.resolve();
       expect(document.querySelector(".account-menu .menu-head")).not.toBeNull();
-      expect(document.activeElement).not.toBe(help);
-      expect(document.activeElement?.textContent).toBe("Help");
+      expect(document.activeElement).not.toBe(settings);
+      expect(document.activeElement?.textContent).toBe("Settings");
     } finally { app.render.mockReset(); }
   });
 
-  it("moves focus to Help when the item that had it is gone after a redraw", async () => {
+  it("moves focus to the menu itself when the item that had it is gone after a redraw", async () => {
     signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
     app.render.mockImplementation(() => void draw());
     try {
@@ -224,7 +219,10 @@ describe("account menu", () => {
       app.render();
       await Promise.resolve();
       expect(labels(document)).not.toContain("Sign out");
-      expect(document.activeElement?.textContent).toBe("Help");
+      const menu = document.querySelector(".account-menu")!;
+      expect(document.activeElement).toBe(menu);
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement?.textContent).toBe("Settings");
     } finally { app.render.mockReset(); }
   });
 
