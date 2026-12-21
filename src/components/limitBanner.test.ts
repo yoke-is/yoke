@@ -15,7 +15,9 @@ let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLi
 let beginAccountsRead: Modules["beginAccountsRead"], keepingFocus: Modules["keepingFocus"], agents: Modules["agents"];
 
 // limitBanner and bannerClose keep their state in module variables, so each test loads them anew
-// on an empty page and storage: no test depends on what an earlier one left behind.
+// on an empty page and storage: no test depends on what an earlier one left behind. So every
+// module-level flag starts at its default in each test: a new default-off flag is set explicitly in
+// the tests that rely on the old behavior, with one more test for the new default.
 beforeEach(async () => {
   vi.useRealTimers();
   vi.resetModules();
