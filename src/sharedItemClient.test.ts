@@ -1027,11 +1027,14 @@ it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item
 });
 
 it.each([
-  ["light", "rgba(33, 32, 28, .25)", ""],
+  ["light", "article", "rgba(33, 32, 28, .25)", ""],
   // The text's own colour, so it shows on the dark page and on the risk pill, which stays white.
-  ["dark", "currentcolor", ".3"],
-])("draws a blur that shows in %s mode", async (scheme, background, opacity) => {
-  snapshot = { ...item, level: "full", text: `Mail ${E0}e12${E1}` };
+  ["dark", "article", "currentcolor", ".3"],
+  // The top bar is black with light text in both modes.
+  ["light", ".banner .project", "currentcolor", ".3"],
+  ["dark", ".banner .project", "currentcolor", ".3"],
+])("draws a blur that shows in %s mode in %s", async (scheme, where, background, opacity) => {
+  snapshot = { ...item, level: "full", project: `Acme ${E0}n8${E1}`, text: `Mail ${E0}e12${E1}` };
   await open();
   await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
   const device = (window as unknown as { happyDOM: { settings: { device: { prefersColorScheme: string } } } }).happyDOM.settings.device;
@@ -1040,7 +1043,7 @@ it.each([
   document.head.append(style);
   device.prefersColorScheme = scheme;
   try {
-    const blur = getComputedStyle(document.querySelector("article .redacted")!);
+    const blur = getComputedStyle(document.querySelector(`${where} .redacted`)!);
     expect([blur.backgroundColor.toLowerCase(), blur.opacity]).toEqual([background, opacity]);
   } finally {
     device.prefersColorScheme = "light";
@@ -1077,6 +1080,36 @@ it("links a bare https address without the punctuation after it, and leaves http
     ["https://yoke.is/docs/(intro)", "https://yoke.is/docs/(intro)", "_blank", "noopener noreferrer"],
   ]);
   expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
+});
+
+it("draws > lines as one quote, a quote in a quote inside it, and leaves other > text and code as written", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Above\n> first\n>\n> - one\n> > deeper\nBelow\n\n>= 5 passed\n\n```\n> not a quote\n```" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote.md-quote")).not.toBeNull());
+  const article = document.querySelector("article")!;
+  expect([...article.children].map((b) => b.tagName.toLowerCase())).toEqual(["p", "blockquote", "p", "p", "pre"]);
+  const quote = article.querySelector("blockquote")!;
+  expect([...quote.children].map((b) => [b.tagName.toLowerCase(), b.textContent])).toEqual([
+    ["p", "first"],
+    ["ul", "one"],
+    ["blockquote", "deeper"],
+  ]);
+  expect(article.children[3].textContent).toBe(">= 5 passed");
+  expect(article.querySelector("pre")!.textContent).toBe("> not a quote");
+});
+
+it("stops reading quotes in quotes past eight deep, as the app does", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `${"> ".repeat(12)}deep` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote")).not.toBeNull());
+  let node = document.querySelector("article")!.firstElementChild!;
+  let depth = 0;
+  while (node.tagName === "BLOCKQUOTE") {
+    node = node.firstElementChild!;
+    depth++;
+  }
+  expect(depth).toBe(8);
+  expect(node.textContent).toBe("> > > > deep");
 });
 
 it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {

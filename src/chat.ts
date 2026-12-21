@@ -661,7 +661,8 @@ export async function cancelMessage(p: Project, t: { id: string }) {
 }
 
 /** Delete the human's message drawn for `group` before any agent replied: each send is
- *  cancelled and the message is gone for everyone in the project. */
+ *  cancelled and the message is gone from this Mac's thread (a moved project's server keeps its
+ *  copy, which the thread then says). */
 export async function deleteMessage(p: Project, group: readonly Turn[]) {
   const first = group[0];
   if (!first || group.some((t) => cancelling.has(t.id))) return;

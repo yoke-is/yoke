@@ -470,6 +470,35 @@ describe('continuing a sign-in made on this page', () => {
     expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
 
+  it('reloads after signing out for a different account, so the page reopens the way its address says', async () => {
+    const reload = vi.spyOn(location, 'reload').mockImplementation(() => {});
+    try {
+      for (const hash of ['#log-in', '']) for (const sessions of [1, 0]) {
+        const at = `${hash || 'no mark'}, ${sessions} sessions`;
+        location.hash = hash; document.body.innerHTML = page; reload.mockClear();
+        const clerk = signedIn();
+        // As Clerk's own: it returns at once with no session left, and a callback replaces its redirect.
+        let signedOut = false;
+        clerk.signOut = vi.fn(async (done: unknown) => {
+          if (sessions) { await Promise.resolve(); signedOut = true; if (typeof done === 'function') await done(); }
+        });
+        reload.mockImplementation(() => { expect(signedOut, at).toBe(sessions === 1); });
+        mountExistingSession(clerk, config);
+        document.querySelector<HTMLAnchorElement>('.switch')!.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(reload, at).toHaveBeenCalledTimes(1);
+        expect(clerk.signOut, at).toHaveBeenCalledWith(expect.any(Function));
+        expect(location.hash, at).toBe(hash);
+        expect(document.querySelector('[role="alert"]')!.textContent, at).toBe('');
+      }
+      reload.mockClear(); document.body.innerHTML = page;
+      mountExistingSession({ ...signedIn(), signOut: vi.fn().mockRejectedValue(new Error('network')) }, config);
+      document.querySelector<HTMLAnchorElement>('.switch')!.click();
+      await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toBe('Could not switch accounts. Try again.'));
+      expect(reload).not.toHaveBeenCalled();
+    } finally { reload.mockRestore(); location.hash = ''; }
+  });
+
   it("ends at the page's home with nothing to resume, and at the authorization a link carries otherwise", async () => {
     const web = { ...config, home: 'https://app.yoke.is/' };
     const clerk = signedIn();
