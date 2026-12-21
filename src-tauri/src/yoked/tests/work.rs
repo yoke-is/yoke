@@ -487,9 +487,15 @@ fn an_agent_a_stop_is_ending_gets_no_task_though_all_is_resumed_at_once() {
             }
         }
         s.answer(&take, 200, json!({"task": "t-1", "fence": 1, "expires": 0}));
-        assert_eq!(s.hears(&a)["error"], "This agent is being ended.");
+        assert_eq!(
+            s.hears(&a)["error"],
+            "This agent was stopped, so it gets no task."
+        );
         a.ask("take_task", json!({"task": "t-2"}));
-        assert_eq!(s.hears(&a)["error"], "This agent is being ended.");
+        assert_eq!(
+            s.hears(&a)["error"],
+            "This agent was stopped, so it gets no task."
+        );
         assert!(a.runs());
         // Another agent isn't kept from work.
         let mut b = r.agent("b1");

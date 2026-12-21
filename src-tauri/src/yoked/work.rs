@@ -209,8 +209,9 @@ pub struct Work {
     /// `work.json` once didn't read, and an agent from before then may still run: which of them
     /// holds what isn't known.
     unread: bool,
-    /// The agents a person's Stop is ending: they may still run for a moment, and get no task, even
-    /// once everything is resumed.
+    /// The agents a person stopped. One may still run for a moment, or for longer when it couldn't be
+    /// ended, and gets no task, even once everything is resumed. Not saved: a node that restarts
+    /// before one has ended forgets it was stopped.
     stopping: HashSet<String>,
     pub(super) clock: fn() -> u64,
 }
@@ -224,6 +225,7 @@ struct Saved<H> {
 
 const GONE: &str = "The task went back to the board: this Mac no longer has it.";
 const BEING_ENDED: &str = "This agent is being ended.";
+const AGENT_STOPPED: &str = "This agent was stopped, so it gets no task.";
 const WAS_STOPPED: &str =
     "The task was stopped. It stays stopped until a person allows it to start again.";
 
@@ -343,9 +345,10 @@ impl Work {
         if !valid_task(task) {
             return Err("take_task names the task's id".into());
         }
-        if self.stopping.contains(agent)
-            || self.held.values().any(|h| h.agent == agent && h.ending())
-        {
+        if self.stopping.contains(agent) {
+            return Err(AGENT_STOPPED.into());
+        }
+        if self.held.values().any(|h| h.agent == agent && h.ending()) {
             return Err(BEING_ENDED.into());
         }
         let current = |h: &Held| h.agent == agent && !h.over();
@@ -978,7 +981,7 @@ fn wait(
         let said = match agent {
             _ if stopped => Answer::No(super::server::STOPPED.into()),
             None => Answer::No("This agent has ended.".into()),
-            _ if !finishing && s.work.stopping.contains(&by.id) => Answer::No(BEING_ENDED.into()),
+            _ if !finishing && s.work.stopping.contains(&by.id) => Answer::No(AGENT_STOPPED.into()),
             Some(agent) => match s.work.answer(id, &agent, finishing) {
                 Answer::Waiting if Instant::now() >= until => Answer::No(
                     if !finishing && s.work.waits_for_end(id) {
