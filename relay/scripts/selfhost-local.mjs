@@ -68,6 +68,12 @@ function frontDoor() {
   assert.equal(client("64:ff9b::198.51.100.7"), "64:ff9b:0:0::");
   assert.equal(client("::ffff:203.0.113.4"), "203.0.113.4", "an IPv4 client stays its own address");
   assert.equal(client("203.0.113.4"), "203.0.113.4");
+  // However a proxy writes an IPv4-mapped address, it is that IPv4 client, not one shared ::/64.
+  assert.equal(client("::ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::FFFF:CB00:7105"), "203.0.113.5", "another IPv4 client is another key");
+  assert.equal(client("0:0:0:0:0:ffff:203.0.113.4"), "203.0.113.4");
+  assert.equal(client("0000:0000:0000:0000:0000:ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::ffff:0:cb00:7104"), "0:0:0:0::", "an IPv4-translated address is not a mapped one");
   assert.equal(client("10.0.0.2", { "cf-connecting-ip": "2001:db8:aa:1:2:3:4:5" }, true), "2001:db8:aa:1::", "so does an address a trusted proxy names");
   assert.equal(client("10.0.0.2", { "cf-connecting-ip": "::ffff:198.51.100.9" }, true), "198.51.100.9");
   console.log("PASS the front door counts an IPv6 client by its /64 and an IPv4 client by its address.");
