@@ -2225,7 +2225,7 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, agent, key, text)
+                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
                             .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
@@ -4108,18 +4108,19 @@ mod tests {
                 "hello",
                 0,
             );
-            let doc = if documentation == "agents" {
-                include_str!("../../AGENTS.md")
+            // AGENTS.md's own command: scripts/agents-md.test.ts keeps this copy equal to it.
+            let command = if documentation == "agents" {
+                include_str!("../../test-fixtures/agents-md-command.sh")
             } else {
-                &rendered
+                rendered
+                    .split_once("```sh\n")
+                    .expect("documented shell command")
+                    .1
+                    .split_once("```")
+                    .unwrap()
+                    .0
             };
-            let command = doc
-                .split_once("```sh\n")
-                .expect("documented shell command")
-                .1
-                .split_once("```")
-                .unwrap()
-                .0
+            let command = command
                 .replace("PROJECT_ID", &source.id)
                 .replace("YOUR_ROSTER_NAME", "AD");
             let result = std::process::Command::new("/bin/sh")
