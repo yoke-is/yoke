@@ -110,31 +110,24 @@ impl Ids {
             let before = text[..m.start()].chars().next_back();
             let after = &text[m.end()..];
             let word = |c: char| c.is_alphanumeric();
-            // A task- or epic- label keeps the page's pill boundaries (withPills in
-            // shared-item-client.js), so a path or `my-task-list` stays. Any id is hidden wherever
-            // it stands outside letters and digits, even beside an underscore (`_yoke-zo7py_` in
-            // emphasis, `yoke-zo7py_fix`, `fix_task-0cajl.1`), since a missed one leaks: a
-            // snake_case word such as `my_task-list` reads as `my_task-•••`, a known cost.
-            let head = m
-                .as_str()
-                .split('-')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let label = head == "task" || head == "epic";
-            if before.is_some_and(word)
-                || after.starts_with(word)
-                || (label && before.is_some_and(|c| "./:-".contains(c)))
-                || (label && after.starts_with(['-', '/']))
-            {
+            // An id or label is hidden wherever it stands outside letters and digits: beside an
+            // underscore (`_yoke-zo7py_`, `fix_task-0cajl.1`), in a path or branch
+            // (`fix/task-0cajl.1`) or before a suffix (`task-0cajl.1-done`), since a missed one
+            // leaks and no shape tells a real id from a word. So `my-task-list` reads as
+            // `my-task-•••`, a known cost.
+            if before.is_some_and(word) || after.starts_with(word) {
                 continue;
             }
             out.push_str(&text[at..m.start()]);
-            // The page draws no pill beside an underscore (withPills in shared-item-client.js
-            // takes `_` as a word character in its `(?<![\w./:-])` and `(?![\w-]` bounds), so
-            // an alias there would show as bare text: its kind's mask shows instead.
-            let by_underscore = before == Some('_') || after.starts_with('_');
-            out.push_str(&self.spelled(m.as_str(), masked || by_underscore));
+            // The page draws a pill only within withPills' bounds in shared-item-client.js,
+            // `(?<![\w./:-])` and `(?![\w-]|\.[A-Za-z0-9])`; outside them an alias would show
+            // as bare text, so its kind's mask shows instead.
+            let mut next = after.chars();
+            let pill = !before.is_some_and(|c| "_./:-".contains(c))
+                && !after.starts_with(['_', '-'])
+                && !(next.next() == Some('.')
+                    && next.next().is_some_and(|c| c.is_ascii_alphanumeric()));
+            out.push_str(&self.spelled(m.as_str(), masked || !pill));
             at = m.end();
         }
         out.push_str(&text[at..]);
@@ -224,7 +217,7 @@ mod tests {
 
     #[test]
     fn words_that_only_look_like_ids_stay() {
-        let text = "re-use, covid-19, src/task-1.ts, my-task-list, yoke-is/yoke, task-12";
+        let text = "re-use, covid-19, src/task-1.ts, yoke-is/yoke, task-12";
         assert_eq!(ids().text(text), text);
     }
 
@@ -293,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn an_underscore_beside_an_id_does_not_keep_it() {
+    fn an_id_is_hidden_beside_anything_but_letters_and_digits() {
         let cases = [
             ("Fixed _yoke-zo7py_ today", "Fixed _task-•••_ today"),
             ("Fixed __yoke-zo7py__ today", "Fixed __task-•••__ today"),
@@ -310,15 +303,26 @@ mod tests {
             assert_eq!(unread.text(text), want, "tracker unread: {text}");
             assert_eq!(read.masked(text), want, "card preview: {text}");
         }
-        // Nor beside a snake_case word: hiding one there costs less than sealing an id.
+        // Nor beside a snake_case word, in a path or branch, or before a suffix: hiding a word
+        // there costs less than sealing an id.
         for (text, want) in [
             ("fix_task-0cajl.1", "fix_task-•••"),
             ("x_epic-zo7py_y", "x_epic-•••_y"),
             ("my_task-list", "my_task-•••"),
+            ("fix/task-0cajl.1", "fix/task-•••"),
+            ("epic-zo7py/notes", "epic-•••/notes"),
+            ("task-0cajl.1-done", "task-•••-done"),
+            ("docs:task-0cajl.1", "docs:task-•••"),
         ] {
             assert_eq!(read.text(text), want, "prefixes known: {text}");
             assert_eq!(unread.text(text), want, "tracker unread: {text}");
+            assert_eq!(read.masked(text), want, "card preview: {text}");
         }
+        // A hyphenated head is one id-shaped word when the tracker is unread.
+        assert_eq!(read.text("fix-task-zo7py"), "fix-task-•••");
+        assert_eq!(unread.text("fix-task-zo7py"), "task-•••");
+        assert_eq!(read.text("my-task-list"), "my-task-•••");
+        assert_eq!(unread.text("read_file-tool"), "read_task-•••");
         // A pill's id beside an underscore shows as its kind's mask, not its bare alias.
         assert_eq!(
             ids()
@@ -327,6 +331,10 @@ mod tests {
             "_task-•••_ and __epic-•••__"
         );
         assert_eq!(ids().text("yoke-0cajl.5 done"), "hidden-1 done");
+        assert_eq!(
+            ids().text("fix/yoke-0cajl.5, yoke-0cajl.5.txt and yoke-0cajl.5."),
+            "fix/task-•••, task-•••.txt and hidden-1."
+        );
     }
 
     #[test]
