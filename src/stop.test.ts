@@ -7,7 +7,7 @@ vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn()
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { loadStop, stop, stopAll, stopBar } = await import("./stop");
-const { onStop } = await import("./stopSignal");
+const { onResume, onStop } = await import("./stopSignal");
 const running = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
 
 describe("the stop bar's errors", () => {
@@ -45,6 +45,21 @@ describe("the stop bar's errors", () => {
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
     await stopAll("key");
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await loadStop();
+    off();
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the window's pieces once when everything resumes, not on each refresh", async () => {
+    const told = vi.fn();
+    const off = onResume(told);
+    stop.state = { ...running, stopped: true, at: 1 };
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await loadStop();
+    expect(told).not.toHaveBeenCalled();
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    call.mockResolvedValueOnce(running);
     await loadStop();
     off();
     expect(told).toHaveBeenCalledTimes(1);

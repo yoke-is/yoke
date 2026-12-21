@@ -161,3 +161,24 @@ it("reads how many watch as often as the Mac asks its server, never more often t
   // src-tauri/src/streams.rs READ_EVERY: polled faster, every second read would find the count fresh.
   expect(VIEWERS_MS).toBe(30_000);
 });
+
+it("closes a paused stream's dialog on Resume, so it never keeps saying Paused", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "paused", ends_at: null, viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const { resumed } = await import("./stopSignal");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new."));
+  expect(dialog.open).toBe(true);
+  resumed();
+  expect(dialog.open).toBe(false);
+  expect(dialog.isConnected).toBe(false);
+});
+
+it("leaves a live stream's dialog open on Resume", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "live", ends_at: null, viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const { resumed } = await import("./stopSignal");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  resumed();
+  expect(dialog.open).toBe(true);
+});

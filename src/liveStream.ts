@@ -2,6 +2,7 @@ import { call, showNotice } from "./app";
 import { button, h } from "./dom";
 import { openSecretShare } from "./components/secretShare";
 import { liveStatus, openingStream, streamLink, type StreamView } from "./liveStreamLogic";
+import { onResume } from "./stopSignal";
 import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */
@@ -34,7 +35,7 @@ export async function openLiveStream(project: string, title: string): Promise<HT
     if (!current) throw new Error("No live stream.");
     return current.id;
   };
-  return openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
+  const dialog = openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
     async createLink(visibility, hide, signal) {
       signal.throwIfAborted();
       current = await call<StreamView>("stream_create", { id: project, visibility, hide }).finally(() => changed(project));
@@ -53,6 +54,13 @@ export async function openLiveStream(project: string, title: string): Promise<HT
       current = undefined;
     },
   });
+  // A paused stream's dialog would keep saying so after Resume: the Mac marks it live only once
+  // its server confirms. It closes instead, as every share dialog does on Stop; reopened, it reads again.
+  const unsubscribe = onResume(() => {
+    if (current?.state === "paused") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+  });
+  dialog.addEventListener("close", unsubscribe, { once: true });
+  return dialog;
 }
 
 /** The project's streaming state for its top bar: "Live" with how many watch and Stop, "Live

@@ -5,7 +5,7 @@ import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
-import { stopped, observeStop } from "./stopSignal";
+import { stopped, observeStop, resumed } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
@@ -44,7 +44,10 @@ function take(next: StopState) {
   observeStop(next.stopped);
   if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
-  if (was && !next.stopped) void loadProjects();
+  if (was && !next.stopped) {
+    resumed();
+    void loadProjects();
+  }
   if (next.stopped && next.by === "unreadable") void loadSuspended();
   if (!next.stopped) {
     stop.suspended = null;
