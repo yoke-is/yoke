@@ -1,16 +1,17 @@
-//! How many requests from other people each agent on the host's own Claude or Codex sign-in
-//! takes in a day, and the limit on them (50 unless the host picks another, or none).
+//! A limit the host can put, per project, on how many requests from other people each of its
+//! agents on the host's own Claude or Codex sign-in takes in a day. There is none until the host
+//! sets one in Project details, and with none nothing is counted or held.
 //!
-//! An invited person's request that goes to an agent counts once, when it goes: with the host's
-//! Approve, or on its own when the agent lets it through. At the limit it isn't sent: it stays
-//! held, with the reason, until the next day or until the host raises the limit. This guards the
-//! host's subscription terms, so when the count or the limit can't be read or written, the
-//! request stays held too and says so.
+//! With a limit on, an invited person's request that goes to an agent counts once, when it goes:
+//! with the host's Approve, or on its own when the agent lets it through. At the limit it isn't
+//! sent: it stays held, with the reason, until the next day or until the host raises the limit or
+//! turns it off. A limit guards what the host chose for their subscription, so when the count or
+//! the limit can't be read or written, the request stays held too and says so.
 //!
-//! The limit is kept in `request-cap.json`, each change a line in `request-cap.jsonl` with the
-//! limit before and after, so it can be undone. The counts are kept in `request-counts.json`,
-//! for the host's local day only: any other day (the next one, or an earlier one after the clock
-//! or time zone moved back) starts them all at nothing.
+//! A project's limit is kept in `request-cap/<project>.json`, each change a line in
+//! `request-cap/<project>.jsonl` with the limit before and after, so it can be undone. The counts
+//! are kept in `request-counts.json`, for the host's local day only: any other day (the next one,
+//! or an earlier one after the clock or time zone moved back) starts them all at nothing.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
@@ -20,32 +21,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{read_json, write_json};
 
-const FILE: &str = "request-cap.json";
-pub const LOG: &str = "request-cap.jsonl";
+const DIR: &str = "request-cap";
 const COUNTS: &str = "request-counts.json";
 
-/// The limit when the host never picked one.
-pub const DEFAULT: u32 = 50;
-/// The most a host can pick; Off is the way past it.
+/// The most a host can pick; no limit is the way past it.
 pub const MAX: u32 = 10_000;
+
+fn file(dir: &Path, project: &str) -> std::path::PathBuf {
+    dir.join(DIR).join(format!("{project}.json"))
+}
+
+/// The history of `project`'s limit.
+pub fn log_path(dir: &Path, project: &str) -> std::path::PathBuf {
+    dir.join(DIR).join(format!("{project}.jsonl"))
+}
 
 /// Held across each read, change and write of the files, so two can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The host's pick: a number a day per agent, or none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limit {
-    /// None is Off: no limit.
+    /// None is no limit, as it is until the host sets one.
     pub per_day: Option<u32>,
-}
-
-impl Default for Limit {
-    fn default() -> Self {
-        Limit {
-            per_day: Some(DEFAULT),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,19 +57,17 @@ pub struct Logged {
     pub undo: bool,
 }
 
-/// What Settings shows: the limit and how many changes it has had, for Undo.
+/// What Project details shows: the limit and how many changes it has had, for Undo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub per_day: Option<u32>,
-    /// The limit when the host never picked one, which unticking Off offers.
-    pub default: u32,
     pub changes: usize,
     pub can_undo: bool,
 }
 
 /// Why a change is refused when the limit changed since the window read it.
 pub const CHANGED_SINCE: &str =
-    "The limit changed since you opened Settings. Its current value is shown now.";
+    "The limit changed since you opened Project details. Its current value is shown now.";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,13 +78,13 @@ struct Counts {
     taken: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
-/// The limit as saved, or the default when none is.
-pub fn limit(dir: &Path) -> io::Result<Limit> {
-    Ok(read_json(&dir.join(FILE))?.unwrap_or_default())
+/// `project`'s limit as saved, or none when the host never set one.
+pub fn limit(dir: &Path, project: &str) -> io::Result<Limit> {
+    Ok(read_json(&file(dir, project))?.unwrap_or_default())
 }
 
-fn history(dir: &Path) -> io::Result<Vec<Logged>> {
-    let text = match std::fs::read_to_string(dir.join(LOG)) {
+fn history(dir: &Path, project: &str) -> io::Result<Vec<Logged>> {
+    let text = match std::fs::read_to_string(log_path(dir, project)) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -98,18 +95,17 @@ fn history(dir: &Path) -> io::Result<Vec<Logged>> {
         .collect()
 }
 
-pub fn view(dir: &Path) -> io::Result<View> {
-    let changes = history(dir)?.len();
+pub fn view(dir: &Path, project: &str) -> io::Result<View> {
+    let changes = history(dir, project)?.len();
     Ok(View {
-        per_day: limit(dir)?.per_day,
-        default: DEFAULT,
+        per_day: limit(dir, project)?.per_day,
         changes,
         can_undo: changes > 0,
     })
 }
 
-fn record(dir: &Path, after: Limit, by: &str, undo: bool) -> io::Result<()> {
-    let before = limit(dir)?;
+fn record(dir: &Path, project: &str, after: Limit, by: &str, undo: bool) -> io::Result<()> {
+    let before = limit(dir, project)?;
     if before == after {
         return Ok(());
     }
@@ -122,38 +118,46 @@ fn record(dir: &Path, after: Limit, by: &str, undo: bool) -> io::Result<()> {
         after,
         undo,
     };
-    let mut f = (std::fs::OpenOptions::new().create(true).append(true)).open(dir.join(LOG))?;
+    std::fs::create_dir_all(dir.join(DIR))?;
+    let mut f =
+        (std::fs::OpenOptions::new().create(true).append(true)).open(log_path(dir, project))?;
     writeln!(
         f,
         "{}",
         serde_json::to_string(&line).map_err(io::Error::other)?
     )?;
-    write_json(&dir.join(FILE), &after)
+    write_json(&file(dir, project), &after)
 }
 
-/// Save `after` as `by`, if the limit has had `expect` changes.
-pub fn set(dir: &Path, after: Limit, by: &str, expect: usize) -> Result<View, String> {
+/// Save `after` as `project`'s limit as `by`, if it has had `expect` changes.
+pub fn set(
+    dir: &Path,
+    project: &str,
+    after: Limit,
+    by: &str,
+    expect: usize,
+) -> Result<View, String> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if after.per_day.is_some_and(|n| n == 0 || n > MAX) {
-        return Err(format!("Pick a number from 1 to {MAX}, or Off."));
+        return Err(format!("Pick a number from 1 to {MAX}, or No limit."));
     }
-    if history(dir).map_err(|e| e.to_string())?.len() != expect {
+    if history(dir, project).map_err(|e| e.to_string())?.len() != expect {
         return Err(CHANGED_SINCE.into());
     }
-    record(dir, after, by, false).map_err(|e| e.to_string())?;
-    view(dir).map_err(|e| e.to_string())
+    record(dir, project, after, by, false).map_err(|e| e.to_string())?;
+    view(dir, project).map_err(|e| e.to_string())
 }
 
-/// Put the limit back as it was before its last change, as `by`.
-pub fn undo(dir: &Path, by: &str, expect: usize) -> Result<View, String> {
+/// Put `project`'s limit back as it was before its last change, as `by`.
+pub fn undo(dir: &Path, project: &str, by: &str, expect: usize) -> Result<View, String> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let log = history(dir).map_err(|e| e.to_string())?;
+    let log = history(dir, project).map_err(|e| e.to_string())?;
     if log.len() != expect {
         return Err(CHANGED_SINCE.into());
     }
     let last = log.last().ok_or("There's no change to undo")?;
-    record(dir, last.before, by, true).map_err(|e| e.to_string())?;
-    view(dir).map_err(|e| e.to_string())
+    record(dir, project, last.before, by, true).map_err(|e| e.to_string())?;
+    view(dir, project).map_err(|e| e.to_string())
 }
 
 /// What the gate does with one more request to an agent.
@@ -170,7 +174,7 @@ pub enum Take {
 /// request doesn't go.
 pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(limit) = limit(dir)?.per_day else {
+    let Some(limit) = limit(dir, project)?.per_day else {
         return Ok(Take::Go);
     };
     let path = dir.join(COUNTS);
@@ -213,7 +217,7 @@ pub fn give_back(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result
 pub fn full(dir: &Path, project: &str, cook: &str, day: &str) -> bool {
     let Ok(Limit {
         per_day: Some(limit),
-    }) = limit(dir)
+    }) = limit(dir, project)
     else {
         return false;
     };
@@ -257,7 +261,7 @@ pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
     };
     let requests = if limit == 1 { "request" } else { "requests" };
     format!(
-        "{agent} has taken {limit} {requests} from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises the limit in Settings."
+        "{agent} has taken {limit} {requests} from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises or turns off the limit in Project details."
     )
 }
 
@@ -272,10 +276,15 @@ pub fn unread_note(agent: &str) -> String {
 mod tests {
     use super::*;
 
+    fn on(n: u32) -> Limit {
+        Limit { per_day: Some(n) }
+    }
+
     #[test]
     fn counts_to_the_limit_per_agent_and_starts_again_the_next_day() {
         let d = tempfile::tempdir().unwrap();
-        set(d.path(), Limit { per_day: Some(2) }, "Dana", 0).unwrap();
+        set(d.path(), "p", on(2), "Dana", 0).unwrap();
+        set(d.path(), "q", on(2), "Dana", 0).unwrap();
         let day = "2026-12-20";
         assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
         assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
@@ -296,26 +305,52 @@ mod tests {
     }
 
     #[test]
+    fn with_no_limit_set_nothing_is_counted_and_an_unreadable_count_holds_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(limit(d.path(), "p").unwrap(), Limit { per_day: None });
+        for _ in 0..200 {
+            assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
+        }
+        assert!(!d.path().join(COUNTS).exists(), "nothing was counted");
+        std::fs::write(d.path().join(COUNTS), "not json").unwrap();
+        assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
+        assert!(!full(d.path(), "p", "eng1", "2026-12-20"));
+    }
+
+    #[test]
+    fn a_limit_is_the_project_s_own() {
+        let d = tempfile::tempdir().unwrap();
+        set(d.path(), "p", on(1), "Dana", 0).unwrap();
+        assert_eq!(limit(d.path(), "q").unwrap().per_day, None);
+        assert_eq!(view(d.path(), "q").unwrap().changes, 0);
+        let day = "2026-12-20";
+        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
+        assert_eq!(
+            take(d.path(), "p", "eng1", day).unwrap(),
+            Take::Full { limit: 1 }
+        );
+        for _ in 0..5 {
+            assert_eq!(take(d.path(), "q", "eng1", day).unwrap(), Take::Go);
+        }
+    }
+
+    #[test]
     fn a_change_whose_history_line_cant_be_written_leaves_the_limit_as_it_was() {
         let d = tempfile::tempdir().unwrap();
         // Readable, as set's own history check needs, but not appendable.
-        let log = d.path().join(LOG);
+        let log = log_path(d.path(), "p");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, "").unwrap();
         std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o444))
             .unwrap();
-        assert!(set(d.path(), Limit { per_day: Some(7) }, "Dana", 0).is_err());
-        assert_eq!(
-            limit(d.path()).unwrap(),
-            Limit {
-                per_day: Some(DEFAULT)
-            }
-        );
+        assert!(set(d.path(), "p", on(7), "Dana", 0).is_err());
+        assert_eq!(limit(d.path(), "p").unwrap(), Limit { per_day: None });
     }
 
     #[test]
     fn a_request_given_back_frees_its_place_that_day_only() {
         let d = tempfile::tempdir().unwrap();
-        set(d.path(), Limit { per_day: Some(1) }, "Dana", 0).unwrap();
+        set(d.path(), "p", on(1), "Dana", 0).unwrap();
         let day = "2026-12-20";
         assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
         give_back(d.path(), "p", "eng1", "2026-12-19").unwrap();
@@ -328,10 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_fifty_and_off_has_no_limit() {
+    fn a_limit_turned_off_counts_nothing_more() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(limit(d.path()).unwrap().per_day, Some(50));
-        set(d.path(), Limit { per_day: None }, "Dana", 0).unwrap();
+        set(d.path(), "p", on(1), "Dana", 0).unwrap();
+        assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
+        set(d.path(), "p", Limit { per_day: None }, "Dana", 1).unwrap();
         for _ in 0..60 {
             assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
         }
@@ -340,23 +376,24 @@ mod tests {
     #[test]
     fn each_change_is_logged_and_undone() {
         let d = tempfile::tempdir().unwrap();
-        let v = set(d.path(), Limit { per_day: Some(5) }, "Dana", 0).unwrap();
+        let v = set(d.path(), "p", on(5), "Dana", 0).unwrap();
         assert_eq!((v.per_day, v.changes), (Some(5), 1));
         assert_eq!(
-            set(d.path(), Limit { per_day: Some(7) }, "Dana", 0).unwrap_err(),
+            set(d.path(), "p", on(7), "Dana", 0).unwrap_err(),
             CHANGED_SINCE
         );
-        assert!(set(d.path(), Limit { per_day: Some(0) }, "Dana", 1).is_err());
-        let v = undo(d.path(), "Dana", 1).unwrap();
-        assert_eq!((v.per_day, v.changes), (Some(50), 2));
-        let log = history(d.path()).unwrap();
+        assert!(set(d.path(), "p", on(0), "Dana", 1).is_err());
+        let v = undo(d.path(), "p", "Dana", 1).unwrap();
+        assert_eq!((v.per_day, v.changes), (None, 2));
+        let log = history(d.path(), "p").unwrap();
         assert_eq!(log[0].after.per_day, Some(5));
         assert!(log[1].undo && log[1].before.per_day == Some(5));
     }
 
     #[test]
-    fn a_count_that_cant_be_read_is_an_error() {
+    fn a_count_that_cant_be_read_is_an_error_with_a_limit_on() {
         let d = tempfile::tempdir().unwrap();
+        set(d.path(), "p", on(5), "Dana", 0).unwrap();
         std::fs::write(d.path().join(COUNTS), "not json").unwrap();
         assert!(take(d.path(), "p", "eng1", "2026-12-20").is_err());
     }

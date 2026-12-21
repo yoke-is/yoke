@@ -7700,27 +7700,47 @@ async fn agent_autonomy_undo(
     .await
 }
 
-/// The limit on requests from other people each agent on the host's own subscription takes a
-/// day, for Settings → Autonomy.
+/// Only the host, whose agents they are, reads or changes a project's limit on other people's
+/// requests to them.
+fn request_cap_host(g: &GuestState<'_>, project: &str) -> Result<(), UiError> {
+    if g.hosts(project) {
+        return Ok(());
+    }
+    Err(UiError {
+        kind: "invalid".into(),
+        message: "Only the host, whose agents these are, can change this limit.".into(),
+    })
+}
+
+/// `project`'s limit on requests from other people each agent on the host's own subscription
+/// takes a day, for Project details.
 #[tauri::command]
-async fn request_cap(b: State<'_, Bridge>) -> R<request_cap::View> {
+async fn request_cap(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
-        Ok(request_cap::view(b.store().dir()).map_err(bridge::BridgeError::from)?)
+        Ok(request_cap::view(b.store().dir(), &project).map_err(bridge::BridgeError::from)?)
     })
     .await
 }
 
-/// Save that limit (`None`: Off), if it has had `expect` changes.
+/// Save that limit (`None`: no limit), if it has had `expect` changes.
 #[tauri::command]
 async fn request_cap_set(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
     per_day: Option<u32>,
     expect: usize,
 ) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let limit = request_cap::Limit { per_day };
-        request_cap::set(b.store().dir(), limit, &by, expect)
+        request_cap::set(b.store().dir(), &project, limit, &by, expect)
             .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await
@@ -7728,10 +7748,16 @@ async fn request_cap_set(
 
 /// Put that limit back as it was before its last change, if it has had `expect` changes.
 #[tauri::command]
-async fn request_cap_undo(b: State<'_, Bridge>, expect: usize) -> R<request_cap::View> {
+async fn request_cap_undo(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    expect: usize,
+) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        request_cap::undo(b.store().dir(), &by, expect)
+        request_cap::undo(b.store().dir(), &project, &by, expect)
             .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await

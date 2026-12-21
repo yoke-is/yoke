@@ -3056,22 +3056,24 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
-    // As request_cap.rs keeps it: 50 until the host picks another, each change logged for Undo.
+    // As request_cap.rs keeps it: per project, no limit until the host sets one, each change
+    // logged for Undo.
     case "request_cap":
     case "request_cap_set":
     case "request_cap_undo": {
-      const log = JSON.parse(localStorage.getItem("yoke-mock-request-cap") ?? "[]") as { before: number | null; after: number | null }[];
-      const now = () => (log.length ? log[log.length - 1].after : 50);
-      const x = a as unknown as { perDay: number | null; expect: number };
-      if (cmd !== "request_cap" && x.expect !== log.length) throw { kind: "refused", message: "The limit changed since you opened Settings. Its current value is shown now." };
+      const x = a as unknown as { project: string; perDay: number | null; expect: number };
+      const store = `yoke-mock-request-cap-${x.project}`;
+      const log = JSON.parse(localStorage.getItem(store) ?? "[]") as { before: number | null; after: number | null }[];
+      const now = () => (log.length ? log[log.length - 1].after : null);
+      if (cmd !== "request_cap" && x.expect !== log.length) throw { kind: "refused", message: "The limit changed since you opened Project details. Its current value is shown now." };
       if (cmd === "request_cap_set") log.push({ before: now(), after: x.perDay });
       if (cmd === "request_cap_undo") {
         const last = log[log.length - 1];
         if (!last) throw { kind: "refused", message: "There's no change to undo" };
         log.push({ before: now(), after: last.before });
       }
-      localStorage.setItem("yoke-mock-request-cap", JSON.stringify(log));
-      return { per_day: now(), default: 50, changes: log.length, can_undo: log.length > 0 };
+      localStorage.setItem(store, JSON.stringify(log));
+      return { per_day: now(), changes: log.length, can_undo: log.length > 0 };
     }
     case "hands_list":
     case "hands_refresh": return hands();

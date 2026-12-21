@@ -1,11 +1,12 @@
-import type { Call } from "./settings";
+type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 import { capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
 
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
-/** Settings → Autonomy: how many requests from other people each agent on the host's own
- * subscription takes a day. Each change saves at once, with Undo. */
-export function requestCapField(call: Call): HTMLElement {
+/** Project details: how many requests from other people each of `project`'s agents on the
+ * host's own subscription takes a day, none until the host sets one. Each change saves at once,
+ * with Undo. */
+export function requestCapField(call: Call, project: string): HTMLElement {
   const field = document.createElement("div");
   field.className = "request-cap";
   const label = document.createElement("label");
@@ -22,10 +23,10 @@ export function requestCapField(call: Call): HTMLElement {
   const off = document.createElement("input");
   off.type = "checkbox";
   off.className = "request-cap-off";
-  offLabel.append(off, "Off (no limit)");
+  offLabel.append(off, "No limit");
   const undo = document.createElement("button");
   undo.type = "button";
-  undo.className = "request-cap-undo";
+  undo.className = "request-cap-undo link";
   undo.textContent = "Undo";
   undo.hidden = true;
   const line = document.createElement("p");
@@ -49,27 +50,32 @@ export function requestCapField(call: Call): HTMLElement {
     off.disabled = false;
     off.checked = v.per_day === null;
     input.disabled = v.per_day === null;
-    // Off since before this window: unticking it offers the default rather than an empty box.
-    input.value = String(v.per_day ?? (input.value || v.default));
+    input.value = v.per_day === null ? "" : String(v.per_day);
     undo.hidden = !v.can_undo;
     line.textContent = capLine(v);
   };
   const run = async (command: string, args: Record<string, unknown>) => {
     try {
-      const v = await call<RequestCapView>(command, args);
+      const v = await call<RequestCapView>(command, { project, ...args });
       note.textContent = "";
       show(v);
     } catch (e) {
       note.textContent = reason(e);
-      await call<RequestCapView>("request_cap").then(show, () => {});
+      await call<RequestCapView>("request_cap", { project }).then(show, () => {});
     }
   };
   const change = () => {
     if (!shown) return;
     const pick = limitToSave(input.value, off.checked);
+    if ("wait" in pick) {
+      input.disabled = false;
+      note.textContent = "Type how many a day, then press Return.";
+      input.focus();
+      return;
+    }
     if ("error" in pick) {
       note.textContent = pick.error;
-      // The box keeps what was typed, so it can be fixed; Off goes back to what is saved.
+      // The box keeps what was typed, so it can be fixed; No limit goes back to what is saved.
       off.checked = shown.per_day === null;
       input.disabled = off.checked;
       return;
@@ -79,7 +85,7 @@ export function requestCapField(call: Call): HTMLElement {
   input.addEventListener("change", change);
   off.addEventListener("change", change);
   undo.addEventListener("click", () => shown && void run("request_cap_undo", { expect: shown.changes }));
-  void call<RequestCapView>("request_cap").then(show, (e) => {
+  void call<RequestCapView>("request_cap", { project }).then(show, (e) => {
     input.disabled = off.disabled = true;
     note.textContent = `Couldn't read this limit: ${reason(e)}`;
   });
