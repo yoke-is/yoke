@@ -72,7 +72,10 @@ it("shows a taken task as its agent's, and closes it when the Mac finishes", asy
   expect((await conn.take(task)).body).toEqual({ error: "done" });
   // Opened again by a person, it can be taken again under a new number.
   await p.api(p.host, "PATCH", `/tasks/${task}`, { status: "open" });
-  expect((await conn.take(task)).body.fence).toBe(2);
+  const ada = await p.member("ada");
+  expect((await (await (await mac(ada, p)).open()).take(task)).body.fence).toBe(2);
+  // Which isn't a takeover: the first Mac had finished.
+  expect((await about(p, task)).at(-1)![0]).toBe("lease.taken");
 });
 
 it("keeps a lease a ping renews, and tells a Mac what it lost", async () => {
@@ -148,6 +151,11 @@ it("runs an id once", async () => {
   const id = requestId();
   const first = await conn.take(task, "app", id);
   expect(await conn.take(task, "app", id)).toEqual(first);
+  // Renewed since, it is told when the lease runs out now, not when it first did.
+  await sql(p, (s) => void s.exec("UPDATE leases SET expires = expires + 1000"));
+  expect((await conn.take(task, "app", id)).body).toEqual({ ...first.body, expires: first.body.expires + 1000 });
+  // An id names one take: used for another task, it doesn't answer with this one.
+  expect((await conn.take(await newTask(p), "app", id)).body).toEqual({ error: "id_used" });
   // Resent after the work was lost and is back on the board, it takes nothing and isn't told it did.
   await runOut(p, task);
   expect(await conn.take(task, "app", id)).toEqual({ status: 409, body: { error: "stale_lease" } });
@@ -191,6 +199,8 @@ it("stops work on a Mac that is away before it is sent anything else, and keeps 
   await runOut(p, task);
   await runDurableObjectAlarm(p.stub);
   const again = await m.open(false);
+  // Not even other work, until it has been sent what was stopped.
+  expect((await again.take(await newTask(p))).body).toEqual({ error: "not_live" });
   again.send({ type: "attach", project: p.room, since: 0 });
   await again.until("live");
   const kinds = again.got.map((m) => m.type).filter((t) => ["leases", "event", "live"].includes(t));
@@ -267,8 +277,14 @@ it("takes no work from a Viewer's Mac or one of someone not let in, but hears ho
   expect(await conn.ping({ task: held, fence: 1 })).toEqual({ lost: [held], stops: [{ task: held, fence: 1 }] });
   expect((await conn.say("stopped", { task: held, fence: 1, outcome: "cancelled" })).status).toBe(200);
   const wim = await p.member("wim", "collaborator", false);
-  const out = await (await mac(wim, p)).open(false);
-  expect(await out.take(free)).toEqual({ status: 403, body: { error: "not_member" } });
+  const hers = await mac(wim, p);
+  const out = await hers.open(false);
+  expect((await out.take(free)).body).toEqual({ error: "not_live" });
+  // The project refuses them too, as when they were removed since it was live.
+  expect(await p.stub.nodeWork(wim.user, hers.node, "take", requestId(), { task: free, agent: "app" })).toEqual({ status: 403, body: { error: "not_member" } });
+  // Nothing is noted of a project they can't work in.
+  const hub = env.NODES.get(env.NODES.idFromName(wim.user));
+  expect(await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT * FROM work").toArray())).toEqual([]);
 });
 
 it("puts back a removed Mac's work and ends its Stops as unconfirmed, even when the project was down", async () => {

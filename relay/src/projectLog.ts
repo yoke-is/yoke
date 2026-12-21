@@ -550,8 +550,9 @@ export class ProjectLog {
     });
     // A take sent again after its answer was lost may since have been stopped, or taken over: the
     // first answer would have the node start work it no longer holds.
-    if (type === "take") this.commit(() => this.work.mayStart(by, task, (answer.body as Lease).fence));
-    return answer;
+    if (type !== "take") return answer;
+    if ((answer.body as Lease).task !== task) throw new Refused("id_used", 409);
+    return { ...answer, body: this.commit(() => this.work.mayStart(by, task, (answer.body as Lease).fence)) };
   }
 
   /** Who put `task` here, by the sign-in that wrote it: a node's word for who asked isn't taken, or it

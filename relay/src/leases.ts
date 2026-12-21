@@ -114,7 +114,8 @@ export class Leases {
        ON CONFLICT (task) DO UPDATE SET state = 'leased', user = ?2, node = ?3, agent = ?4, fence = ?6, expires = ?7, outcome = NULL`,
       task, by.user, by.node, agent, requester, fence, expires,
     );
-    const from = was && (was.user !== by.user || was.node !== by.node) ? { from: { user: was.user, node: was.node, agent: was.agent } } : {};
+    // Work finished and opened again, or allowed after its Stop, was put back by a person: nobody took it over.
+    const from = was && was.outcome !== "cancelled" && (was.user !== by.user || was.node !== by.node) ? { from: { user: was.user, node: was.node, agent: was.agent } } : {};
     this.record(by.user, "from" in from ? "lease.takeover" : "lease.taken", task, { node: by.node, agent, fence, ...from });
     return { task, fence, expires };
   }
@@ -148,10 +149,13 @@ export class Leases {
     if (!this.holds(this.row(task), by, fence)) throw new Refused("stale_lease", 409);
   }
 
-  /** Refuses unless the node may start on `task` now: it holds it under `fence`, and nobody has stopped it. */
-  mayStart(by: Node, task: string, fence: number): void {
+  /** The node's lease on `task` as it stands, refused unless it may start on it now: it holds it under
+   *  `fence`, and nobody has stopped it. */
+  mayStart(by: Node, task: string, fence: number): Lease {
     this.check(by, task, fence);
-    if (this.read(task)!.state === "stopping") throw new Refused("stopping", 409);
+    const { state, expires } = this.read(task)!;
+    if (state === "stopping") throw new Refused("stopping", 409);
+    return { task, fence, expires };
   }
 
   /** The node finished the task. Finished before a Stop reached it, the Stop's outcome says so. */

@@ -31,7 +31,7 @@ export const OFFLINE_SECONDS = 45;
 export const CHALLENGE_MS = 5 * 60_000;
 const CHALLENGES_MAX = 20;
 const NODES_MAX = 50;
-/** Projects one node may follow at once, and may ever have asked for work in. */
+/** Projects one node may follow at once. */
 const ATTACHED_MAX = 200;
 /** Tasks one node may hold at once, over all its projects. */
 const HELD_MAX = 200;
@@ -237,8 +237,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
     }
   }
 
-  private cursorOf(node: string, project: string): { since: number } | undefined {
-    return this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+  private cursorOf(node: string, project: string): { since: number; live: number } | undefined {
+    return this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
   }
 
   /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
@@ -266,10 +266,11 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const { type: _type, project, id, ...fields } = msg;
     const rooms = this.env.ROOMS;
     if (!rooms || typeof project !== "string" || !PROJECT.test(project)) return post(ws, { type: "refused", id, error: "bad_project" });
-    // Noted first, so a revoke that lands meanwhile finds it.
     if (type === "take") {
-      const others = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM work WHERE node = ? AND project != ?", node, project).one().n;
-      if (others >= ATTACHED_MAX) return post(ws, { type: "refused", project, id, error: "too_many_projects" });
+      // Live means the node has been sent every Stop it hasn't answered there, so it starts nothing
+      // before hearing them, and that its person was let in, so only real projects are noted below.
+      if (!this.cursorOf(node, project)?.live) return post(ws, { type: "answer", id, project, status: 409, body: { error: "not_live" } });
+      // Noted first, so a revoke that lands meanwhile finds it.
       this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
     }
     let answer: Answer;
