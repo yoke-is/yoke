@@ -152,6 +152,10 @@ pub struct LinkView {
     /// A link for anyone sealed before Hide sensitive data, which still shows the original text.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     made_before: bool,
+    /// A message's link for anyone with Hide sensitive data on, sealed before Hide hid task and
+    /// epic ids and PR numbers: its page still shows them until the link is made again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ids_shown: bool,
 }
 
 /// A link for anyone that still shows its item's original text, for the host to revoke.
@@ -159,6 +163,9 @@ pub struct LinkView {
 pub struct MadeBefore {
     pub project: String,
     pub target: Target,
+    /// Hidden but for task and epic ids and PR numbers (`LinkView::ids_shown`), not unhidden.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ids_shown: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -210,6 +217,10 @@ struct Saved {
     /// existed reads false: what the relay holds of it was never redacted.
     #[serde(default)]
     redacted: bool,
+    /// Sealed by a Yoke whose Hide sensitive data hides task and epic ids and PR numbers. A link
+    /// saved before that reads false; a task's or epic's turns true at its next reseal.
+    #[serde(default)]
+    ids_hidden: bool,
 }
 
 impl Saved {
@@ -250,6 +261,7 @@ impl Saved {
             hide: self.hide,
             pending: None,
             made_before: self.made_before(),
+            ids_shown: self.ids_shown(),
         })
     }
 
@@ -260,6 +272,7 @@ impl Saved {
             hide: self.hide,
             pending: Some(pending),
             made_before: self.made_before(),
+            ids_shown: self.ids_shown(),
         }
     }
 
@@ -270,6 +283,17 @@ impl Saved {
     fn made_before(&self) -> bool {
         !self.redacted
             && self.visibility == Visibility::Anyone
+            && !matches!(self.publication, Publication::Pending { .. })
+    }
+
+    /// A message's link for anyone with Hide sensitive data on, sealed before Hide hid ids. A
+    /// message's link is never sealed again here, so it shows them until it is made again.
+    fn ids_shown(&self) -> bool {
+        self.target.kind == Kind::Message
+            && self.redacted
+            && !self.ids_hidden
+            && self.visibility == Visibility::Anyone
+            && self.hide
             && !matches!(self.publication, Publication::Pending { .. })
     }
 
@@ -564,6 +588,7 @@ impl Shares {
             },
             who: snapshot.who.clone(),
             redacted: true,
+            ids_hidden: true,
         });
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
@@ -584,7 +609,10 @@ impl Shares {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let shares = self.load()?;
         let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
-        Ok(target.kind == Kind::Message && resealed_for_anyone(&shares[at], visibility, hide))
+        let share = &shares[at];
+        // One sealed before ids were hidden is made again even for the audience it has now.
+        let ids = share.ids_shown() && visibility == Visibility::Anyone && hide;
+        Ok(target.kind == Kind::Message && (ids || resealed_for_anyone(share, visibility, hide)))
     }
 
     /// Change who can open the link and whether it hides sensitive data. A change that hides more
@@ -659,6 +687,7 @@ impl Shares {
             shares[at].digest = fingerprint(&plain);
             shares[at].refresh_pending = false;
             shares[at].redacted = true;
+            shares[at].ids_hidden = true;
             Ok(())
         };
         if new > old {
@@ -873,19 +902,22 @@ impl Shares {
         shares[at].digest = digest;
         shares[at].refresh_pending = false;
         shares[at].redacted = true;
+        shares[at].ids_hidden = true;
         self.save(&shares)?;
         Ok(true)
     }
 
-    /// The links for anyone made before Hide sensitive data that still show their original text.
-    /// None is revoked here: the host chooses.
+    /// The links for anyone made before Hide sensitive data that still show their original text,
+    /// and the message links hidden before Hide hid ids. None is revoked or made again here: the
+    /// host chooses.
     pub fn made_before(&self) -> Result<Vec<MadeBefore>, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         Ok(self
             .load()?
             .into_iter()
-            .filter(Saved::made_before)
+            .filter(|share| share.made_before() || share.ids_shown())
             .map(|share| MadeBefore {
+                ids_shown: share.ids_shown(),
                 project: share.project,
                 target: share.target,
             })
@@ -1117,6 +1149,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         publication: Publication::Live,
         who: Vec::new(),
         redacted: false,
+        ids_hidden: false,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -2502,6 +2535,7 @@ mod tests {
             hide: false,
             pending: None,
             made_before: false,
+            ids_shown: false,
         };
         let page = decrypt(&link, put["sealed"].as_str().unwrap());
         assert!(!strings(&page).contains("ghp_"), "{page}");
@@ -2663,6 +2697,124 @@ mod tests {
                 .unwrap()
                 .made_before
         );
+    }
+
+    /// Links for anyone sealed with Hide sensitive data on by a Mac from before Hide hid ids.
+    fn hidden_before_ids(dir: &std::path::Path, room: &Room, targets: &[Target]) {
+        let older: Vec<_> = targets
+            .iter()
+            .map(|t| (t.clone(), Visibility::Anyone))
+            .collect();
+        older_links(dir, room, &older);
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        for share in &mut saved {
+            share.as_object_mut().unwrap().remove("ids_hidden");
+            share["hide"] = true.into();
+            share["redacted"] = true.into();
+        }
+        fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_message_link_hidden_before_ids_were_is_listed_and_made_again_for_the_same_audience() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(2, |at, _| match at {
+            0 => reply("204 No Content", ""),
+            _ => reply("201 Created", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        let task = item(Kind::Task, CONTENT).0;
+        hidden_before_ids(dir.path(), &room, &[message.clone(), task.clone()]);
+        let store = Shares::new(dir.path().into());
+        // A task's link is sealed again by the refresh loop, so only the message's is listed.
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.target, l.ids_shown))
+            .collect();
+        assert!(listed == [(message.clone(), true)]);
+        let view = store.get(PROJECT, &message, &room).unwrap().unwrap();
+        assert!(view.ids_shown && !view.made_before && view.hide);
+        assert!(!store.get(PROJECT, &task, &room).unwrap().unwrap().ids_shown);
+        assert!(store
+            .needs_new_link(PROJECT, &message, Visibility::Anyone, true, &room)
+            .unwrap());
+        // Narrowed to members, its page shows the ids only to the people they are theirs.
+        assert!(!store
+            .needs_new_link(PROJECT, &message, Visibility::Members, true, &room)
+            .unwrap());
+        assert!(!store
+            .needs_new_link(PROJECT, &task, Visibility::Anyone, true, &room)
+            .unwrap());
+        // Listing and reading send nothing.
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+
+        // Made again as the window does it: the old link revoked, a new one sealed with ids hidden.
+        store.revoke(PROJECT, &message, &room, &api).unwrap();
+        assert!(incoming(&requests).starts_with("DELETE "));
+        let link = store
+            .create(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert_eq!(body(&incoming(&requests))["level"], "full");
+        assert!(!link.ids_shown);
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(!store
+            .needs_new_link(PROJECT, &message, Visibility::Anyone, true, &room)
+            .unwrap());
+    }
+
+    #[test]
+    fn a_message_link_made_now_or_without_hide_never_says_it_shows_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, snapshot) = item(Kind::Message, CONTENT);
+        let unhidden = Target {
+            kind: Kind::Message,
+            id: "01UNHIDDEN000000000000000A".into(),
+        };
+        // Sealed at the floor by a Mac from before ids were hidden: ids were never meant hidden.
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&unhidden));
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        saved[0]["hide"] = false.into();
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(!link.ids_shown);
+        assert!(
+            !store
+                .get(PROJECT, &unhidden, &room)
+                .unwrap()
+                .unwrap()
+                .ids_shown
+        );
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(!store
+            .needs_new_link(PROJECT, &target, Visibility::Anyone, true, &room)
+            .unwrap());
     }
 
     #[test]

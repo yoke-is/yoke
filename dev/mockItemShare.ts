@@ -33,10 +33,12 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
     case "item_share_visibility": {
       if (!current) throw new Error("mock: no shared link");
       const visibility = visibilityOf(args.visibility);
-      // As the Mac does: a message's link sealed again for anyone is a new link.
-      const again = target.kind === "message" && visibility === "anyone" && (current.visibility !== visibility || current.hide !== hide);
+      // As the Mac does: a message's link sealed again for anyone is a new link, and so is one
+      // hidden before ids were, asked again for anyone with Hide on.
+      const ids = !!current.ids_shown && visibility === "anyone" && hide;
+      const again = target.kind === "message" && visibility === "anyone" && (ids || current.visibility !== visibility || current.hide !== hide);
       const url = again ? current.url.replace(/\/[0-9a-f]{32}#/, `/${randomHex()}#`) : current.url;
-      const link: SecretShareLink = { ...current, url, visibility, hide, made_before: current.made_before && !again && visibility === "anyone" };
+      const link: SecretShareLink = { ...current, url, visibility, hide, made_before: current.made_before && !again && visibility === "anyone", ids_shown: !!current.ids_shown && !again && visibility === "anyone" && hide };
       links.set(key, link);
       return link;
     }
@@ -48,10 +50,21 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
   }
 }
 
+/** The host message (`?idsshown`) whose link was hidden before Hide hid ids. */
+export const IDS_SHOWN_MESSAGE = "01IDSSHOWN0000000000000000";
+
 /** The mock's links made before Hide sensitive data, as the Mac lists them; with a project, a
- *  message link and a task link of it are seeded once, as an older Mac left them. */
+ *  message link and a task link of it are seeded once, as an older Mac left them; with `ids`, a
+ *  message link hidden before ids were. */
 let seeded = false;
-export function madeBeforeMock(project: string | null) {
+let seededIds = false;
+export function madeBeforeMock(project: string | null, ids: string | null = null) {
+  if (ids && !seededIds) {
+    seededIds = true;
+    const room = rooms.get(ids) ?? randomHex();
+    rooms.set(ids, room);
+    links.set(JSON.stringify([ids, "message", IDS_SHOWN_MESSAGE]), { url: `https://yoke.is/s/${room}/${randomHex()}#k=hidden`, visibility: "anyone", hide: true, ids_shown: true });
+  }
   if (project && !seeded) {
     seeded = true;
     const room = rooms.get(project) ?? randomHex();
@@ -59,8 +72,8 @@ export function madeBeforeMock(project: string | null) {
     for (const [kind, id] of [["message", "01MADEBEFORE0000000000HIDE"], ["task", "yoke-mb1"]])
       links.set(JSON.stringify([project, kind, id]), { url: `https://yoke.is/s/${room}/${randomHex()}#k=older`, visibility: "anyone", hide: false, made_before: true });
   }
-  return [...links].filter(([, l]) => l.made_before && l.visibility === "anyone").map(([key]) => {
+  return [...links].filter(([, l]) => (l.made_before || l.ids_shown) && l.visibility === "anyone").map(([key, l]) => {
     const [id, kind, target] = JSON.parse(key) as [string, string, string];
-    return { project: id, target: { kind, id: target } };
+    return { project: id, target: { kind, id: target }, ...(l.ids_shown ? { ids_shown: true } : {}) };
   });
 }
