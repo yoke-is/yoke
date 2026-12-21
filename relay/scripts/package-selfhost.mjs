@@ -43,7 +43,7 @@ export function packageServer(out = join(relay, "dist-selfhost")) {
   mkdirSync(worker, { recursive: true });
   // The launcher binds index.js as the module and every other file as text, as wrangler.toml's Text rule does.
   for (const f of readdirSync(bundle).filter((f) => !/\.map$|^README/.test(f))) {
-    assert(statSync(join(bundle, f)).isFile() && (f === "index.js" || /\.(html|svg)$|-(sign-in|preview-open|shared-item)-client\.js$/.test(f)), `the bundle holds ${f}, which the launcher would not bind right`);
+    assert(statSync(join(bundle, f)).isFile() && (f === "index.js" || /\.(html|svg|wasm)$|-(sign-in|preview-open|shared-item)-client\.js$/.test(f)), `the bundle holds ${f}, which the launcher would not bind right`);
     copyFileSync(join(bundle, f), join(worker, f));
   }
   rmSync(bundle, { recursive: true, force: true });

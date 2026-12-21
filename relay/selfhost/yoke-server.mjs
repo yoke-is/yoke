@@ -116,7 +116,7 @@ const server :Workerd.Worker = (
   compatibilityDate = ${text(manifest.compatibilityDate)},
   modules = [
     (name = "index.js", esModule = embed "/index.js"),
-    ${modules.map((f) => `(name = ${text(`./${f}`)}, text = embed ${text(`/${f}`)}),`).join("\n    ")}
+    ${modules.map((f) => `(name = ${text(`./${f}`)}, ${f.endsWith(".wasm") ? "wasm" : "text"} = embed ${text(`/${f}`)}),`).join("\n    ")}
   ],
   bindings = [
     ${Object.entries(manifest.durableObjects).map(([name, c]) => `(name = ${text(name)}, durableObjectNamespace = ${text(c)}),`).join("\n    ")}
