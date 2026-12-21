@@ -903,16 +903,18 @@ impl Shares {
             // A lost DELETE response must never let the window redisplay the old link.
             self.save(&shares)?;
         }
-        if let Some(next) = &shares[at].next {
-            api.revoke_item_share(&next.id)?;
-            shares[at].next = None;
-            self.save(&shares)?;
-        }
-        self.finish_replacing(&mut shares, at, api)?;
         self.finish_revoke(&mut shares, at, api)
     }
 
+    /// Revoke the link at `at` on the relay and forget it, with a replacement not yet confirmed
+    /// and the link it replaced, so neither stays open once its record is gone.
     fn finish_revoke(&self, shares: &mut Vec<Saved>, at: usize, api: &Api) -> Result<(), String> {
+        if let Some(next) = &shares[at].next {
+            api.revoke_item_share(&next.id)?;
+            shares[at].next = None;
+            self.save(shares)?;
+        }
+        self.finish_replacing(shares, at, api)?;
         api.revoke_item_share(&shares[at].id)?;
         let revoked = shares.remove(at);
         self.save(shares)?;
@@ -3047,6 +3049,64 @@ mod tests {
                 .unwrap()
                 .ids_shown
         );
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_link_after_an_interrupted_revoke_revokes_the_link_the_old_one_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(6, |at, _| match at {
+            0 | 5 => reply("201 Created", ""),
+            1 | 2 => reply("500 Internal Server Error", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        // Made again, but the relay doesn't confirm the first link revoked.
+        assert!(store
+            .replace(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .is_err());
+        let replacement = incoming(&requests);
+        assert!(replacement.starts_with("POST "), "{replacement}");
+        let replacement = replacement.split_whitespace().nth(1).unwrap().to_owned();
+        assert!(incoming(&requests).starts_with("DELETE "));
+        // Revoke is interrupted at that first link's DELETE.
+        assert!(store.revoke(PROJECT, &message, &room, &api).is_err());
+        let first = format!("DELETE /api/rooms/{}/shares/{:032} ", room.room, 0);
+        assert!(incoming(&requests).starts_with(&first));
+
+        // A new link finishes that revoke: the first link, then its replacement, then the new one.
+        let link = store
+            .create(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let delete = incoming(&requests);
+        assert!(delete.starts_with(&first), "{delete}");
+        let delete = incoming(&requests);
+        assert!(
+            delete.starts_with(&format!("DELETE {replacement} ")),
+            "{delete}"
+        );
+        assert!(incoming(&requests).starts_with("POST "));
+        assert!(!link.ids_shown);
         assert!(store.made_before().unwrap().is_empty());
     }
 
