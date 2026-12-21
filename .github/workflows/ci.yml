@@ -25,9 +25,9 @@ jobs:
   # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
   # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
   # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
-  # app-bar-fit. A PR that changes only scripts, workflows other than this one or package files runs
-  # one build-and-test leg with the script tests and no Rust. On a PR, Rust is checked on Linux only: formatting (rust-fmt) and clippy outside
-  # macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
+  # app-bar-fit. One that changes only scripts, workflows other than this one or package files runs
+  # one build-and-test leg with the script tests and no Rust. On a PR, Rust is checked on Linux
+  # only: formatting (rust-fmt) and clippy outside macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
   # first shows when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
