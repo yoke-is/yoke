@@ -32,8 +32,16 @@ build="before you push, build and test the merged tree (npm run test:affected, a
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
-  local out
-  if out=$(git merge -q --no-edit "${@:2}" "$1" 2>&1); then return 0; fi
+  local out opt caller_commits=0
+  # git merge runs no post-commit hook, so commit through git commit, which does. A caller that
+  # passes --no-commit commits the merge itself, after re-merging files.
+  for opt in "${@:2}"; do [ "$opt" = --no-commit ] && caller_commits=1; done
+  if out=$(git merge -q --no-commit "${@:2}" "$1" 2>&1); then
+    if [ "$caller_commits" -eq 0 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      git commit -q --no-edit || { echo "stack-merge: committing the merge of $1 failed (above); git merge --abort undoes it"; exit 2; }
+    fi
+    return 0
+  fi
   if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
   printf '%s\n' "$out"
   echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
