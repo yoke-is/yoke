@@ -2730,13 +2730,13 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         let mut f = fs::OpenOptions::new().append(true).open(&out).unwrap();
         f.write_all(&vec![b'x'; 8 << 20]).unwrap();
     }
-    fs::create_dir_all(local.parent().unwrap()).unwrap();
-    fs::write(&local, "local only\n").unwrap();
     let start: super::agents::Start = serde_json::from_value(
         json!({"name": "l1", "project": "p1", "folder": work, "prompt": "work", "autonomy": "teammate"}),
     )
     .unwrap();
     n.shared.lock().agents.begin("l1", &start).unwrap();
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, "local only\n").unwrap();
 
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());

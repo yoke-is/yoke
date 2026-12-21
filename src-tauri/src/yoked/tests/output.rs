@@ -91,7 +91,7 @@ fn serve(
     if control && away.load(Ordering::SeqCst) {
         return None;
     }
-    let mut post =
+    let post =
         |ws: &mut ServerSide, v: Value| ws.send(tungstenite::Message::text(v.to_string())).ok();
     post(&mut ws, json!({"type": "challenge", "nonce": "nonce-1"}))?;
     ws.read().ok()?;
