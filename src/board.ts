@@ -4,7 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain } from "./dom";
+import { button, focusAgain } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
@@ -1254,6 +1254,11 @@ class Board {
   private canvasesSection(bead: string, comments: readonly { text: string }[]): HTMLElement | null {
     const ids = attachedCanvases(bead, comments);
     if (!ids.length) return null;
+    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), this.canvasThumbs(bead, ids));
+  }
+
+  /** `bead`'s canvases `ids` as pictures, each opening that canvas of `bead` for editing. */
+  private canvasThumbs(bead: string, ids: readonly string[]): HTMLElement {
     const thumbs = ids.map((canvas, i) => {
       const key = `${bead}/${canvas}`;
       const url = this.previews.get(key);
@@ -1264,7 +1269,42 @@ class Board {
       b.addEventListener("click", () => void this.openCanvas(bead, canvas));
       return b;
     });
-    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...thumbs));
+    return h("div", { class: "canvas-thumbs" }, ...thumbs);
+  }
+
+  /**
+   * What a card takes from the epic it sits under, on the card itself: the epic, its Discussion
+   * and its canvases. A card under a task takes nothing. The Discussion opens on the epic's card, where it is posted to; a canvas opens as
+   * the epic's. The epic's comments, which name its canvases, are read once when not kept yet.
+   */
+  private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
+    if (!epic || !isEpic(epic)) return null;
+    const lines = this.links.discussion?.(epic.id).length;
+    const discussion = lines === undefined ? null : button(lines ? `Its Discussion (${lines})` : "Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
+    const read = lastDetail(this.project, epic.id);
+    if (!read) void this.readEpic(epic.id);
+    const ids = read ? attachedCanvases(epic.id, read.comments) : [];
+    return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
+      h("h3", {}, "From its epic"),
+      h("p", {}, this.identityPill(epic, byId), " ", epic.title, discussion ? " · " : null, discussion),
+      ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
+      ids.length ? this.canvasThumbs(epic.id, ids) : null);
+  }
+
+  /** The epics whose comments are being read for a task's card. */
+  private readingEpics = new Set<string>();
+  private async readEpic(id: string) {
+    if (this.readingEpics.has(id)) return;
+    this.readingEpics.add(id);
+    try {
+      keepDetail(this.project, id, await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id }));
+    } catch {
+      // Its canvases aren't shown; the card's next open reads it again.
+      return;
+    } finally {
+      this.readingEpics.delete(id);
+    }
+    if (!this.stopped) this.render();
   }
 
   private async loadPreview(bead: string, canvas: string) {
@@ -2477,6 +2517,8 @@ class Board {
           return pill;
         }) : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
+        // The host's own card only: a guest's snapshot and the project server carry no epic comments.
+        this.server || this.room ? null : this.inheritedSection(parent, byId),
         // The host's snapshot carries no comments: say so rather than count none.
         this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
