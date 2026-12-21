@@ -9,13 +9,18 @@ pub const PIECE_MAX_SECONDS: usize = 60;
 
 /// The samples in `pcm`, base64 of little-endian 16-bit mono PCM at 16 kHz, as -1.0..1.0.
 pub fn samples(pcm: &str) -> Result<Vec<f32>, String> {
+    let most = PIECE_MAX_SECONDS * transcribe::SAMPLE_RATE as usize * 2;
+    // Refused before decoding, so an oversize piece is never held twice.
+    if pcm.len() > most.div_ceil(3) * 4 {
+        return Err("That piece of the recording is too long.".into());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(pcm)
         .map_err(|_| "That recording couldn't be read.".to_string())?;
     if bytes.len() % 2 != 0 {
         return Err("That recording couldn't be read.".into());
     }
-    if bytes.len() / 2 > PIECE_MAX_SECONDS * transcribe::SAMPLE_RATE as usize {
+    if bytes.len() > most {
         return Err("That piece of the recording is too long.".into());
     }
     Ok(bytes
@@ -81,6 +86,11 @@ mod tests {
         assert_eq!(
             samples("not base64!").unwrap_err(),
             "That recording couldn't be read."
+        );
+        // Too long is said before the text is decoded: this isn't base64 either.
+        assert_eq!(
+            samples(&"!".repeat(3_000_000)).unwrap_err(),
+            "That piece of the recording is too long."
         );
         let over = vec![0i16; 60 * 16_000 + 1];
         assert_eq!(

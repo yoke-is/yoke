@@ -1,5 +1,10 @@
 // The voice note control beside a message box. It draws itself on every change, without waiting
 // for the view around it: a card's drawer only redraws when the Board decides to.
+//
+// While a note records, every control on screen shows its clock, Stop and Cancel, whichever box the
+// note is for, so the microphone can be turned off from wherever the person is. When no control is
+// on screen at all (the card's drawer closed, a view with no message box), the recording stops and
+// the note is kept, as Stop would: the microphone is never on with no way to see it.
 import { Mic, Square, X } from "lucide";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -9,44 +14,64 @@ import { icon, iconButton } from "./icons";
 import { keptInLibrary } from "./libraryView";
 
 const LIMIT = clockText(VOICE_NOTE_MAX_MS);
+export const BOX_GONE = "Recording stopped when its message box closed. The note was kept.";
 
 /** Which box the control serves now: the composer's changes with the project on screen. */
 export interface VoiceTarget {
   key: string;
   project: Project;
   insert: (text: string) => void;
+  /** Whether this person may add to the project's Library, which keeps the note. */
+  mayRecord: boolean;
 }
 
 function draw(el: HTMLElement, said: HTMLElement, target: () => VoiceTarget | null) {
   const t = target();
   said.textContent = (t && voiceOutcome(t.key)) ?? "";
   said.hidden = !said.textContent;
-  if (!t) return void el.replaceChildren();
-  const { key, project: p, insert } = t;
   const n = voiceNote();
-  const mine = n?.key === key ? n : null;
-  if (!mine) {
-    const mic = iconButton(Mic, "Record a voice note", () => {
-      // The box may serve another project by now: record for the one it serves at the press.
-      const at = target() ?? { key, project: p, insert };
-      void startVoiceNote(at.key, at.project, at.insert, keptInLibrary);
-    }, "voice-note-mic");
-    // Another box is recording: one note at a time.
-    mic.disabled = !!n;
-    if (n) mic.title = "A voice note is recording in another box.";
-    el.replaceChildren(mic);
-    return;
+  const ph = n?.phase;
+  const elsewhere = !!n && n.key !== t?.key;
+  el.classList.toggle("elsewhere", elsewhere && (ph?.kind === "recording" || ph?.kind === "asking"));
+  const cancel = () => iconButton(X, elsewhere ? "Cancel the voice note recording for another box" : "Cancel the voice note", cancelVoiceNote, "voice-note-cancel");
+  if (ph?.kind === "recording") {
+    const clock = h("span", { class: "voice-note-clock", role: "timer", "aria-label": elsewhere ? "Recording a voice note for another box" : "Recording" }, `${clockText(Date.now() - ph.started)} / ${LIMIT}`);
+    if (elsewhere) clock.title = "Recording a voice note for another message box. Its words go there.";
+    // Said in words too: a clock in this box would otherwise read as this box's own note.
+    const where = elsewhere ? h("span", { class: "voice-note-where", "aria-hidden": "true" }, n.key.startsWith("chat:") ? "for the chat" : "for another card") : "";
+    return void el.replaceChildren(h("span", { class: "voice-note-dot", "aria-hidden": "true" }), clock, where, button([icon(Square, 13), "Stop"], () => stopVoiceNote(), "voice-note-stop"), cancel());
   }
-  const ph = mine.phase;
-  if (ph.kind === "asking") el.replaceChildren(h("span", { class: "voice-note-state", role: "status" }, "Asking for the microphone…"), iconButton(X, "Cancel the voice note", cancelVoiceNote, "voice-note-cancel"));
-  else if (ph.kind === "recording")
-    el.replaceChildren(
-      h("span", { class: "voice-note-dot", "aria-hidden": "true" }),
-      h("span", { class: "voice-note-clock", role: "timer", "aria-label": "Recording" }, `${clockText(Date.now() - ph.started)} / ${LIMIT}`),
-      button([icon(Square, 13), "Stop"], stopVoiceNote, "voice-note-stop"),
-      iconButton(X, "Cancel the voice note", cancelVoiceNote, "voice-note-cancel"),
-    );
-  else el.replaceChildren(h("span", { class: "voice-note-state", role: "status" }, ph.kind === "saving" ? "Keeping the note…" : `Transcribing on this Mac… ${Math.round((ph.done / Math.max(ph.of, 1)) * 100)}%`));
+  if (ph?.kind === "asking") return void el.replaceChildren(h("span", { class: "voice-note-state", role: "status" }, "Asking for the microphone…"), cancel());
+  if (ph && !elsewhere) return void el.replaceChildren(h("span", { class: "voice-note-state", role: "status" }, ph.kind === "saving" ? "Keeping the note…" : `Transcribing on this Mac… ${Math.round((ph.done / Math.max(ph.of, 1)) * 100)}%`));
+  if (!t || !t.mayRecord) return void el.replaceChildren();
+  const mic = iconButton(Mic, "Record a voice note", () => {
+    // The box may serve another project by now: record for the one it serves at the press.
+    const at = target();
+    if (at?.mayRecord) void startVoiceNote(at.key, at.project, at.insert, keptInLibrary);
+  }, "voice-note-mic");
+  // Another box's note is being kept or transcribed: one note at a time.
+  mic.disabled = !!n;
+  if (n) mic.title = "Another voice note is being kept. Try again in a moment.";
+  el.replaceChildren(mic);
+}
+
+interface Shown {
+  el: HTMLElement;
+  redraw: () => void;
+  /** Kept while off screen, for a control built once and put back later (the chat's composer). */
+  lasting: boolean;
+}
+
+const controls = new Set<Shown>();
+let watching = false;
+
+function changed() {
+  for (const c of [...controls]) {
+    if (c.el.isConnected) c.redraw();
+    else if (!c.lasting) controls.delete(c);
+  }
+  // Checked on each change, the recording's clock included: once a second while it records.
+  if (voiceNote()?.phase.kind === "recording" && ![...controls].some((c) => c.el.isConnected)) stopVoiceNote(BOX_GONE);
 }
 
 export type VoiceNoteControl = HTMLElement & {
@@ -57,18 +82,23 @@ export type VoiceNoteControl = HTMLElement & {
   said: HTMLElement;
 };
 
-/** The control for the box `target` names. */
-export function voiceNoteButton(target: () => VoiceTarget | null): VoiceNoteControl {
+/** The control for the box `target` names. `lasting` keeps it drawn across absences from the page,
+ *  for a control its caller builds once and shows again later. */
+export function voiceNoteButton(target: () => VoiceTarget | null, lasting = false): VoiceNoteControl {
+  if (!watching) {
+    watching = true;
+    onVoiceNote(changed);
+  }
   const said = h("p", { class: "voice-note-said", role: "status", hidden: "" });
-  const el: VoiceNoteControl = Object.assign(h("span", { class: "voice-note" }), { refresh: () => draw(el, said, target), said });
-  let started = false;
-  const redraw = () => {
-    // A box drawn again leaves this element behind: it stops listening then.
-    if (!el.isConnected && started) return void stop();
-    draw(el, said, target);
-  };
-  const stop = onVoiceNote(redraw);
-  draw(el, said, target);
-  queueMicrotask(() => (started = true));
+  const redraw = () => draw(el, said, target);
+  const el: VoiceNoteControl = Object.assign(h("span", { class: "voice-note" }), { refresh: redraw, said });
+  controls.add({ el, redraw, lasting });
+  redraw();
   return el;
+}
+
+/** For tests. */
+export function resetVoiceNoteButtons() {
+  controls.clear();
+  watching = false;
 }

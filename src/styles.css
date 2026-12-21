@@ -1671,3 +1671,4 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .lib-audio { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
 .lib-audio-play { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; }
 .lib-audio-player { height: 28px; max-width: 260px; }
+.voice-note-where { color: var(--muted); white-space: nowrap; }

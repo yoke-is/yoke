@@ -11,6 +11,16 @@ const out = process.argv[2] ?? ".";
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : "";
 mkdirSync(out, { recursive: true });
 const SAID = "Ship the Library audio player before the release.";
+/** A screenshot of part of the Board, taken again if the Board redrew it mid-shot. */
+async function shot(locator, path) {
+  for (let i = 0; ; i++) {
+    try {
+      return await locator.screenshot({ path });
+    } catch (e) {
+      if (i === 2 || !/not attached/.test(String(e))) throw e;
+    }
+  }
+}
 const browser = await chromium.launch({ headless: true, args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"], ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
@@ -74,11 +84,41 @@ try {
   await line.locator("audio.lib-audio-player").waitFor();
   await section.screenshot({ path: `${out}/5-card-sent${tag}.png` });
 
+  // A recording whose card closes, with no other message box on screen, stops and is kept, and
+  // the card's box says so when it opens again.
+  await box.getByRole("button", { name: "Record a voice note" }).click();
+  await box.getByRole("timer").waitFor();
+  const composerShown = await page.locator(".composer-wrap .voice-note").count();
+  await page.locator(".drawer").getByRole("button", { name: "Close", exact: true }).first().click();
+  if (composerShown) throw new Error("the chat's message box is on screen beside the Board: this case needs another way to leave every box");
+  await page.waitForFunction(() => !document.querySelector(".drawer .discussion-box"));
+  await page.waitForTimeout(2500);
+  await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
+  await box.waitFor();
+  await page.waitForFunction(() => /^lib-\S+ /.test(document.querySelector(".drawer .discussion-box textarea")?.value ?? ""), null, { timeout: 30_000 });
+  assert.equal(await page.locator(".drawer .voice-note-said").textContent(), "Recording stopped when its message box closed. The note was kept.");
+  assert.equal(await box.getByRole("button", { name: "Record a voice note" }).count(), 1, "the mic is free again");
+  await shot(page.locator(".drawer .card-discussion"), `${out}/7-card-closed-kept${tag}.png`);
+
+  // Recording in the chat, then opening a card: the card's box can stop it, and the words go to the chat.
+  await page.getByText("Chat", { exact: true }).first().click();
+  await composer.getByRole("button", { name: "Record a voice note" }).click();
+  await composer.getByRole("timer").waitFor();
+  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
+  await box.waitFor();
+  await box.getByRole("timer", { name: "Recording a voice note for another box" }).waitFor();
+  await shot(box, `${out}/8-stop-from-card${tag}.png`);
+  await box.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.getByText("Chat", { exact: true }).first().click();
+  await page.waitForFunction(() => /^lib-\S+ Ship the Library audio player/.test(document.querySelector(".composer-wrap .vc-text")?.value ?? ""), null, { timeout: 30_000 });
+  await text.evaluate((e) => { e.value = ""; e.dispatchEvent(new Event("input")); });
+
   // Both notes are in the Library, as recordings.
   await page.locator("nav.side").getByRole("button", { name: "Library", exact: true }).click();
   await page.locator("main.library .lib-item").first().waitFor();
   const notes = page.locator('main.library .lib-item[data-kind=audio]', { hasText: "Voice note" });
-  assert.equal(await notes.count(), 2);
+  assert.equal(await notes.count(), 4);
 
   // Without the speech model, the note is kept and the box says why it has no transcript.
   const bare = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });

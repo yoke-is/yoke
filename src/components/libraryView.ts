@@ -822,6 +822,9 @@ function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
   );
 }
 
+/** Whether this person may add to `p`'s Library: a voice note is kept there. */
+export const mayAddToLibrary = (p: Project) => rights(p).add;
+
 function rights(p: Project) {
   // The web app only reads the Library.
   if (browserGuest) return { add: false, edit: false, remove: false };

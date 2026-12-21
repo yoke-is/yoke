@@ -50,6 +50,7 @@ import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
 import { voiceNoteButton } from "./voiceNoteButton";
+import { mayAddToLibrary } from "./libraryView";
 
 type Choice = MentionItem;
 
@@ -750,8 +751,8 @@ function build(): Built {
   const voiceControl = browserGuest ? null : voiceNoteButton(() => {
     // The note's words go to the project it was recorded in, whichever is on screen when it's done.
     const p = shown;
-    return p ? { key: `chat:${p.id}`, project: p, insert: (words: string) => addToDraft(p.id, words) } : null;
-  });
+    return p ? { key: `chat:${p.id}`, project: p, insert: (words: string) => addToDraft(p.id, words), mayRecord: mayAddToLibrary(p) } : null;
+  }, true);
   const voice = voiceControl ? [voiceControl] : [];
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });

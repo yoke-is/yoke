@@ -45,7 +45,8 @@ interface Live {
   timer?: number;
   /** Cancelled, or ended by Stop: what was recorded is dropped. */
   dropped: boolean;
-  capped: boolean;
+  /** Why it stopped without the person's Stop (the cap, its box gone), said once it is kept. */
+  stoppedWhy: string | null;
 }
 
 let live: Live | null = null;
@@ -82,7 +83,7 @@ export async function startVoiceNote(key: string, p: Project, insert: (text: str
     outcome = { key, note: connectionPauseReason("recording") };
     return changed();
   }
-  const l: Live = { key, project: p, insert, kept, phase: { kind: "asking" }, chunks: [], dropped: false, capped: false };
+  const l: Live = { key, project: p, insert, kept, phase: { kind: "asking" }, chunks: [], dropped: false, stoppedWhy: null };
   live = l;
   changed();
   let stream: MediaStream;
@@ -108,8 +109,7 @@ export async function startVoiceNote(key: string, p: Project, insert: (text: str
   recorder.start(1000);
   l.timer = window.setInterval(() => {
     if (atCap(started, Date.now())) {
-      l.capped = true;
-      stopVoiceNote();
+      stopVoiceNote(`Recording stopped at the ${Math.round(VOICE_NOTE_MAX_MS / 60_000)}-minute limit.`);
     }
     changed();
   }, 1000);
@@ -117,8 +117,11 @@ export async function startVoiceNote(key: string, p: Project, insert: (text: str
 }
 
 /** Stop recording and keep the note. */
-export function stopVoiceNote() {
-  if (live?.recorder?.state === "recording") live.recorder.stop();
+/** Stop recording and keep the note; `why`, when the person didn't press Stop, is said with it. */
+export function stopVoiceNote(why?: string) {
+  if (live?.recorder?.state !== "recording") return;
+  live.stoppedWhy = why ?? null;
+  live.recorder.stop();
 }
 
 /** Drop the note being recorded. */
@@ -156,8 +159,8 @@ async function save(l: Live, mime: string) {
   const ref = libraryRef(item.id);
   const { text, why } = await transcribe(l, blob);
   l.insert(noteDraft(ref, text));
-  const cap = l.capped ? `Recording stopped at the ${Math.round(VOICE_NOTE_MAX_MS / 60_000)}-minute limit. ` : "";
-  finish(l, cap || why ? `${cap}${why ?? ""}`.trim() : null);
+  const said = [l.stoppedWhy, why].filter(Boolean).join(" ");
+  finish(l, said || null);
 }
 
 /** The recording decoded to 16 kHz mono, as the speech model takes it. */
