@@ -7,6 +7,8 @@ export type StreamView = {
   /** The link to copy; none while the stream stops. */
   url: string | null;
   visibility: SecretLinkVisibility;
+  /** The server hasn't confirmed the last change of who can watch, so it may not be `visibility`. */
+  visibility_unconfirmed: boolean;
   hide: boolean;
   /** Paused while everything is stopped: its viewers get nothing new until Resume. */
   state: "live" | "paused" | "stopping";
@@ -57,6 +59,7 @@ export function openingStream(streams: readonly StreamView[]): StreamView | unde
 
 /** A stream as the secret-link dialog shows a link. */
 export function streamLink(stream: StreamView): SecretShareLink {
+  if (stream.url && stream.visibility_unconfirmed) return { url: "", visibility: stream.visibility, hide: stream.hide, pending: "visibility" };
   return stream.url
     ? { url: stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }) }
     : { url: "", visibility: stream.visibility, hide: stream.hide, pending: "revoke" };

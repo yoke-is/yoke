@@ -89,12 +89,15 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let visibility = link?.visibility ?? defaultVisibility();
+  /** A stream whose last change of who can watch the server never confirmed. */
+  const streamUnsure = () => !!item.stream && link?.pending === "visibility";
   // A live stream can't be watched by anyone with it unhidden: nobody reviews a whole live project.
   const hideLocked = () => !!item.stream && visibility === "anyone";
   let hide = hideLocked() || (link?.hide ?? defaultHide(visibility));
   let busy = false;
   const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
+  const unsureOption = h("option", { value: "", disabled: "", hidden: "" }, "Choose who can watch");
   const anyoneOption = h("option", { value: "anyone" }, item.stream ? "Anyone with this link can watch" : "Anyone with this link can view");
   const select = h("select", { "aria-label": "Visibility" },
     anyoneOption,
@@ -243,7 +246,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   }
 
   function refresh() {
-    select.value = visibility;
+    // Unconfirmed, neither reads as chosen, so choosing either is a change.
+    if (!streamUnsure()) unsureOption.remove();
+    else if (unsureOption.parentElement !== select) select.prepend(unsureOption);
+    select.value = streamUnsure() ? "" : visibility;
     // A stream made for members holds the project as it is: opening it to anyone takes a new one.
     const membersStream = !!item.stream && !!link && !link.hide;
     anyoneOption.disabled = membersStream;
@@ -263,7 +269,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         ? "Stopping… The server hasn't confirmed yet, and Yoke keeps trying. Press Stop live stream to try now."
         : "Revocation is unconfirmed. Try Revoke link again."
       : pending === "visibility"
-        ? "Link visibility is unconfirmed. Choose it again or revoke the link."
+        ? item.stream
+          ? "Who can watch is unconfirmed. Choose it again or stop the live stream."
+          : "Link visibility is unconfirmed. Choose it again or revoke the link."
         : visibility === "members"
           ? item.membersApart
             ? item.stream
@@ -335,7 +343,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
    *  on the Mac first. A message's link may come back as a new link. */
   function change(nextVisibility: SecretLinkVisibility, nextHide: boolean) {
     const current = link;
-    if (nextVisibility === visibility && nextHide === hide) return;
+    if (nextVisibility === visibility && nextHide === hide && !streamUnsure()) return;
     const version = ++visibilityVersion;
     if (!current) {
       visibility = nextVisibility;
@@ -365,7 +373,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   }
   select.addEventListener("change", () => {
     const next = select.value === "members" ? "members" : "anyone";
-    if (next === visibility) return;
+    if (next === visibility && !streamUnsure()) return;
     // Opening to outsiders takes the host's last Hide for them; members never need one. A stream
     // for anyone always hides, and one already made keeps the Hide it was made with.
     const nextHide = item.stream ? (link ? hide : next === "anyone") : hideSensitiveShown(next) ? defaultHide(next) : hide;
