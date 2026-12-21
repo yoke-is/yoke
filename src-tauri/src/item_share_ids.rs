@@ -30,7 +30,8 @@ impl Ids {
     /// project's ids as its tracker read them: an id the words name needs no alias to be found.
     /// With none known at all (the tracker couldn't be read), any word shaped like an id is
     /// masked, since hiding a harmless word costs less than sealing an id: a hyphenated phrase
-    /// such as `well-known` or `end-to-end` reads as `task-•••` then, a known cost.
+    /// such as `well-known`, `end-to-end` or `read_file-tool` reads as `task-•••` then, a known
+    /// cost.
     pub fn new<'a>(
         ids: impl IntoIterator<Item = &'a str>,
         project: impl IntoIterator<Item = &'a str>,
@@ -121,26 +122,28 @@ impl Ids {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             let label = head == "task" || head == "epic";
-            // For a label, an underscore joins a word only between letters or digits
-            // (`my_task-list`), not as emphasis (`_task-0cajl.1_`).
-            let snake_before = text[..m.start()]
-                .trim_end_matches('_')
-                .chars()
-                .next_back()
-                .is_some_and(word)
-                && before == Some('_');
-            let snake_after =
-                after.starts_with('_') && after.trim_start_matches('_').starts_with(word);
+            // A label after a snake_case word's underscore is part of that word
+            // (`my_task-list`); one in emphasis (`_task-0cajl.1_`) or before a suffix
+            // (`task-0cajl.1_done`) is hidden.
+            let snake_before = before == Some('_')
+                && text[..m.start()]
+                    .trim_end_matches('_')
+                    .chars()
+                    .next_back()
+                    .is_some_and(word);
             if before.is_some_and(word)
                 || after.starts_with(word)
-                || (label && (snake_before || snake_after))
+                || (label && snake_before)
                 || (label && before.is_some_and(|c| "./:-".contains(c)))
                 || (label && after.starts_with(['-', '/']))
             {
                 continue;
             }
             out.push_str(&text[at..m.start()]);
-            out.push_str(&self.spelled(m.as_str(), masked));
+            // The page draws no pill beside an underscore (withPills in shared-item-client.js),
+            // so an alias there would show as bare text: its kind's mask shows instead.
+            let by_underscore = before == Some('_') || after.starts_with('_');
+            out.push_str(&self.spelled(m.as_str(), masked || by_underscore));
             at = m.end();
         }
         out.push_str(&text[at..]);
@@ -183,7 +186,7 @@ fn numbers(text: &str) -> String {
         Regex::new(r"(?i)\b(PRs?|pull requests?|issues?)([\s:#-]*)[0-9]+\b").unwrap()
     });
     static PATH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(pulls?|issues)/[0-9]+\b").unwrap());
+        LazyLock::new(|| Regex::new(r"(?i)\b(pulls?|issues?|prs?)/[0-9]+\b").unwrap());
     static REPO: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\b([\w.-]+/[\w.-]+)#[0-9]+\b").unwrap());
     // `/` may precede a bare number: REPO has already taken `owner/repo#12`.
@@ -304,6 +307,8 @@ mod tests {
             ("Fixed __yoke-zo7py__ today", "Fixed __task-•••__ today"),
             ("branch yoke-zo7py_fix", "branch task-•••_fix"),
             ("_task-0cajl.1_", "_task-•••_"),
+            ("task-0cajl.1_done", "task-•••_done"),
+            ("epic-zo7py_fix", "epic-•••_fix"),
         ];
         // The tracker read, with no pill for these; the tracker unread; and a card preview.
         let read = Ids::new([], ["yoke"]);
@@ -315,13 +320,23 @@ mod tests {
         }
         // A label inside a snake_case word is not one.
         assert_eq!(read.text("my_task-list"), "my_task-list");
+        // A pill's id beside an underscore shows as its kind's mask, not its bare alias.
+        assert_eq!(
+            ids()
+                .with_epics(["yoke-0cajl"])
+                .text("_yoke-0cajl.5_ and __yoke-0cajl__"),
+            "_task-•••_ and __epic-•••__"
+        );
+        assert_eq!(ids().text("yoke-0cajl.5 done"), "hidden-1 done");
     }
 
     #[test]
     fn pr_numbers_in_other_common_spellings_are_masked() {
         assert_eq!(
-            ids().text("PR-2264 and PR:2265, #2264/#2266, see pull/2267 and issues/12"),
-            "PR-••• and PR:•••, #•••/#•••, see pull/••• and issues/•••"
+            ids().text(
+                "PR-2264 and PR:2265, #2264/#2266, see pull/2267, pulls/8, issues/12, issue/13 and pr/14"
+            ),
+            "PR-••• and PR:•••, #•••/#•••, see pull/•••, pulls/•••, issues/•••, issue/••• and pr/•••"
         );
     }
 
