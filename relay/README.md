@@ -575,7 +575,8 @@ connection ([Nodes](#nodes)) and renews it with each ping. No released app does 
   `lease.takeover`, whose `data` says who has it and `from` whom. It gets the task and its lease, never what the first agent could open.
 - **Fencing:** each take has a higher `fence`. What a Mac sends under an old one is 409 `stale_lease`.
 - **Stop** is kept here, so it works while the Mac is off. The lease is `stopping`, with no outcome, until that Mac says
-  `cancelled`, `already_finished`, `not_found` or `unconfirmed`: show it as not stopped until then. A task nobody ever took answers `not_found`.
+  `cancelled`, `already_finished`, `not_found` or `unconfirmed`, a `stop` event with that `outcome`: show it as not stopped until then.
+  A Mac that finishes the task first ends the Stop as `already_finished` and the task is closed; from `stopped`, `already_finished` only says the agent had ended, so the task stays stopped. A task nobody ever took answers `not_found`.
   Stopped work is never put back by a takeover or by setting the task to `open`, only by `allow`.
 - **Who:** only whoever put the task here (the person whose sign-in wrote it) and the owner of the agent on it may stop or allow it.
 - **A Mac that is gone:** revoking its key, or its owner leaving or being removed, puts its work back and ends its Stops as `unconfirmed`.
@@ -662,7 +663,8 @@ so it misses nothing, a Stop included, and its other projects go on.
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
 says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give. A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done` or `not_open`. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again. A Viewer's node may only send `stopped`.
+write's does: with no answer, or 503 `unavailable`, send the same one again. A `take` sent again after its task was stopped,
+taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200), to renew it. Each project
 answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each

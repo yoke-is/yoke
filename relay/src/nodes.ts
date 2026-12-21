@@ -31,7 +31,7 @@ export const OFFLINE_SECONDS = 45;
 export const CHALLENGE_MS = 5 * 60_000;
 const CHALLENGES_MAX = 20;
 const NODES_MAX = 50;
-/** Projects one node may follow at once. */
+/** Projects one node may follow at once, and may ever have asked for work in. */
 const ATTACHED_MAX = 200;
 /** Tasks one node may hold at once, over all its projects. */
 const HELD_MAX = 200;
@@ -267,7 +267,11 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const rooms = this.env.ROOMS;
     if (!rooms || typeof project !== "string" || !PROJECT.test(project)) return post(ws, { type: "refused", id, error: "bad_project" });
     // Noted first, so a revoke that lands meanwhile finds it.
-    if (type === "take") this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
+    if (type === "take") {
+      const others = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM work WHERE node = ? AND project != ?", node, project).one().n;
+      if (others >= ATTACHED_MAX) return post(ws, { type: "refused", project, id, error: "too_many_projects" });
+      this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
+    }
     let answer: Answer;
     try {
       answer = (await rooms.get(rooms.idFromName(project)).nodeWork(user, node, type, id, fields)) as Answer;

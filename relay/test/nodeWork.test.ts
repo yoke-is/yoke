@@ -148,11 +148,24 @@ it("runs an id once", async () => {
   const id = requestId();
   const first = await conn.take(task, "app", id);
   expect(await conn.take(task, "app", id)).toEqual(first);
-  // Resent after the work was lost and is back on the board, it takes nothing.
+  // Resent after the work was lost and is back on the board, it takes nothing and isn't told it did.
   await runOut(p, task);
-  expect(await conn.take(task, "app", id)).toEqual(first);
+  expect(await conn.take(task, "app", id)).toEqual({ status: 409, body: { error: "stale_lease" } });
   expect((await about(p, task)).map(([kind]: string[]) => kind)).toEqual(["lease.taken", "lease.ended"]);
   expect((await conn.take(task, "app", "short")).body).toEqual({ error: "bad_id" });
+});
+
+it("doesn't tell a Mac it has work stopped before the answer to its take got through", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const conn = await (await mac(p.host, p)).open();
+  const id = requestId();
+  await conn.take(task, "app", id);
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  expect(await conn.take(task, "app", id)).toEqual({ status: 409, body: { error: "stopping" } });
+  await conn.say("stopped", { task, fence: 1, outcome: "not_found" });
+  expect(await conn.take(task, "app", id)).toEqual({ status: 409, body: { error: "stale_lease" } });
+  expect((await conn.take(task)).body).toEqual({ error: "stopped" });
 });
 
 it("answers a Mac whose project couldn't be asked, and the same id sent again takes the work", async () => {
@@ -192,6 +205,27 @@ it("stops work on a Mac that is away before it is sent anything else, and keeps 
   expect((await again.take(task)).body).toEqual({ error: "stopped" });
   expect((await p.api(p.host, "POST", `/tasks/${task}/allow`, {})).status).toBe(200);
   expect((await again.take(task)).body.fence).toBe(2);
+});
+
+it("closes a task finished before its Stop arrived, and keeps stopped one whose agent had only ended", async () => {
+  const p = await project();
+  const [finished, ended] = [await newTask(p), await newTask(p)];
+  const m = await mac(p.host, p);
+  const conn = await m.open();
+  for (const t of [finished, ended]) {
+    await conn.take(t);
+    await p.api(p.host, "POST", `/tasks/${t}/stop`, {});
+  }
+  expect((await conn.say("finish", { task: finished, fence: 1 })).status).toBe(200);
+  expect((await conn.say("stopped", { task: ended, fence: 1, outcome: "already_finished" })).status).toBe(200);
+  for (const t of [finished, ended]) {
+    expect((await about(p, t)).at(-1)).toEqual(["stop", p.host.user, { outcome: "already_finished", node: m.node }]);
+  }
+  expect(await shown(p, finished)).toMatchObject({ status: "closed" });
+  expect((await p.api(p.host, "GET", "/leases")).body.leases).toMatchObject([{ task: ended, state: "stopped", outcome: "already_finished" }]);
+  expect((await conn.take(ended)).body).toEqual({ error: "stopped" });
+  await p.api(p.host, "POST", `/tasks/${ended}/allow`, {});
+  expect(await shown(p, ended)).toMatchObject({ status: "open", assignee: null });
 });
 
 it("sends a Stop to a connected Mac at once", async () => {

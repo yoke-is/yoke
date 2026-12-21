@@ -148,11 +148,21 @@ export class Leases {
     if (!this.holds(this.row(task), by, fence)) throw new Refused("stale_lease", 409);
   }
 
+  /** Refuses unless the node may start on `task` now: it holds it under `fence`, and nobody has stopped it. */
+  mayStart(by: Node, task: string, fence: number): void {
+    this.check(by, task, fence);
+    if (this.read(task)!.state === "stopping") throw new Refused("stopping", 409);
+  }
+
   /** The node finished the task. Finished before a Stop reached it, the Stop's outcome says so. */
   finish(by: Node, task: string, fence: number): void {
     this.check(by, task, fence);
-    this.sql.exec("UPDATE leases SET state = 'done', outcome = CASE state WHEN 'stopping' THEN 'already_finished' END WHERE task = ?", task);
-    this.record(by.user, "lease.done", task, { node: by.node, agent: this.read(task)!.agent, fence });
+    const { state, agent } = this.read(task)!;
+    const outcome = state === "stopping" ? "already_finished" : null;
+    this.sql.exec("UPDATE leases SET state = 'done', outcome = ? WHERE task = ?", outcome, task);
+    this.record(by.user, "lease.done", task, { node: by.node, agent, fence });
+    // Whoever pressed Stop is told how it ended, as for any other outcome.
+    if (outcome) this.record(by.user, "stop", task, { outcome, node: by.node });
   }
 
   /** Finished work was opened again, so it can be taken again. No Mac is still working on it. */
@@ -179,12 +189,13 @@ export class Leases {
     return { task, outcome };
   }
 
-  /** How the node's Stop of `task` ended. However it did, the task stays stopped. */
+  /** How the node's Stop of `task` ended. However it did, the task stays stopped: an agent that had
+   *  already ended may have crashed, so only `finish` says the task is done. */
   stopped(by: Node, task: string, fence: number, outcome: Outcome): void {
     if (!OUTCOMES.includes(outcome)) throw new Refused("bad_outcome", 400);
     const r = this.row(task);
     if (!this.holds(r, by, fence) || r.state !== "stopping") throw new Refused("stale_lease", 409);
-    this.sql.exec("UPDATE leases SET state = ?, outcome = ? WHERE task = ?", outcome === "already_finished" ? "done" : "stopped", outcome, task);
+    this.sql.exec("UPDATE leases SET state = 'stopped', outcome = ? WHERE task = ?", outcome, task);
     this.record(by.user, "stop", task, { outcome, node: by.node });
   }
 

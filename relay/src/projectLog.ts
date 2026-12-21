@@ -495,8 +495,8 @@ export class ProjectLog {
     return { status: 200, body: this.write(author, id, { ...task, ...changes }, changes) };
   }
 
-  /** Records a change to who is doing `task`, and shows it on the task. A task that someone has since
-   *  given to someone else, or moved on, is left as they put it. */
+  /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
+   *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
   private leased(by: string, kind: string, task: string, data: Fields) {
     const agent = data.agent as string;
     const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
@@ -537,7 +537,7 @@ export class ProjectLog {
     const fields = checked(body, NODE_FIELDS[type]);
     for (const k of Object.keys(NODE_FIELDS[type])) if (fields[k] === undefined) throw new Refused(`bad_${k}`, 400);
     const { task, agent, fence, outcome } = fields as { task: string; agent: string; fence: number; outcome: Outcome };
-    return this.once({ user: by.user }, id, () => {
+    const answer = this.once({ user: by.user }, id, () => {
       const { status } = this.read(task);
       if (type === "take") {
         this.work.mayTake(task);
@@ -548,6 +548,10 @@ export class ProjectLog {
       else this.work.stopped(by, task, fence, outcome);
       return { status: 200, body: { task } };
     });
+    // A take sent again after its answer was lost may since have been stopped, or taken over: the
+    // first answer would have the node start work it no longer holds.
+    if (type === "take") this.commit(() => this.work.mayStart(by, task, (answer.body as Lease).fence));
+    return answer;
   }
 
   /** Who put `task` here, by the sign-in that wrote it: a node's word for who asked isn't taken, or it
