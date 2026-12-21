@@ -322,7 +322,13 @@ fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), Stri
         Ok(_) => Ok(()),
         Err(Refusal {
             code: Some(code), ..
-        }) if code.starts_with("request_") || code == "no_request" || lasting(&code) => Ok(()),
+        }) if code.starts_with("request_")
+            || code == "no_request"
+            || code == "not_yours"
+            || lasting(&code) =>
+        {
+            Ok(())
+        }
         Err(r) => Err(r.why),
     }
 }
@@ -537,6 +543,7 @@ fn refused(code: &str) -> String {
         "viewer" => "Viewers can't write in this project.".into(),
         "no_channel" => "Its channel isn't on the project server.".into(),
         "id_used" => "Someone else's message has its id.".into(),
+        "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),
         _ => format!("The project server refused it ({code})."),
     }
 }

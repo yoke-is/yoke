@@ -1504,3 +1504,56 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
     // Read back, none of it is shown twice.
     assert_eq!(texts(&threads), ["Hi"]);
 }
+
+/// A server that won't let this Mac's account change any request.
+struct NotYours(Log);
+
+impl Server for NotYours {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if method == "PATCH" && path.starts_with("/requests/") {
+            return Err(Refusal {
+                code: Some("not_yours".into()),
+                why: "not_yours".into(),
+            });
+        }
+        self.0.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_request_that_isnt_this_accounts_to_change_doesnt_hold_up_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let next = "01HOSTMESSAGE0000000000002";
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "do it", Some("ada")),
+                host_message(next, "and this", None),
+            ],
+        )
+        .unwrap();
+    let server = NotYours(Log::new());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(server.0.posted.borrow().len(), 2);
+}
+
+#[test]
+fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    *log.refuse.borrow_mut() = Some("agent_not_in_channel");
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "hi", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let said = notices(&threads);
+    assert!(
+        said[0].contains("isn't in that channel any more"),
+        "{said:?}"
+    );
+}
