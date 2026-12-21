@@ -241,7 +241,7 @@ impl Mover for Remote<'_> {
         self.live().switch_at()
     }
 
-    fn move_paused(&self) -> bool {
+    fn move_paused(&self) -> Option<bool> {
         self.live().move_paused()
     }
 

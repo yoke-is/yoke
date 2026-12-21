@@ -4301,7 +4301,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
-            move_paused: c.move_paused,
+            move_paused: limit_move::moves_paused(b),
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
             builder_index: c.builder_index,
@@ -7251,7 +7251,7 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
         Ok(limit_move::move_state(
             b.store(),
             c.switch_at().unwrap_or(0),
-            c.move_paused,
+            limit_move::moves_paused(b),
             limit_move::now_secs(),
         )?)
     })
@@ -8295,6 +8295,9 @@ pub fn run() {
                 stop: &s,
                 threads: Some(&t),
             };
+            if let Err(e) = limit_move::tell_of_stalled_handovers(&b, &s, limit_move::now_secs()) {
+                applog::write(&format!("Checking for cut-off handovers failed: {e}"));
+            }
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }

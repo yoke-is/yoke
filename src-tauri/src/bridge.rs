@@ -813,7 +813,7 @@ impl KitchenBridge {
         }
         let mut config = self.config.lock().unwrap();
         let mut next = config.clone();
-        next.move_paused = on;
+        next.move_paused = Some(on);
         self.save_config(&next)?;
         *config = next;
         Ok(on)
@@ -6828,14 +6828,20 @@ esac
     }
 
     #[test]
-    fn moving_paused_agents_defaults_off_and_is_saved() {
+    fn moving_paused_agents_is_unchosen_until_the_person_saves_it() {
         let rig = Rig::new();
         let bridge = &rig.bridge;
-        assert!(!bridge.config().move_paused);
+        assert_eq!(bridge.config().move_paused, None);
         assert!(bridge.set_move_paused(true).unwrap());
-        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert_eq!(
+            bridge.store().load_config().unwrap().move_paused,
+            Some(true)
+        );
         assert!(!bridge.set_move_paused(false).unwrap());
-        assert!(!bridge.store().load_config().unwrap().move_paused);
+        assert_eq!(
+            bridge.store().load_config().unwrap().move_paused,
+            Some(false)
+        );
     }
 
     #[test]

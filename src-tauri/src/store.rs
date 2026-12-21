@@ -149,10 +149,12 @@ pub struct Config {
     /// another of the person's accounts; 0 is off, and unset is the default (90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_at: Option<u8>,
-    /// Whether the watcher moves agents paused on a limit to another of the person's accounts.
-    /// Off by default: a move can start their queued tickets again, which may be stale.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub move_paused: bool,
+    /// Whether the watcher moves agents paused on a limit to another of the person's accounts,
+    /// as the person chose in Settings; `None` until they choose, which is on whenever two or
+    /// more Claude logins are signed in ([`crate::limit_move::moves_paused`]). Files from before
+    /// the choice was kept say nothing of it, so they read as unchosen too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_paused: Option<bool>,
     /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
     /// the person turns it on in Settings → Integrations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
