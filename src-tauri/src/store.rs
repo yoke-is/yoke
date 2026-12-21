@@ -169,6 +169,10 @@ pub struct Config {
     /// days it already reported keep merging; cleared with the username.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_index_client_id: Option<String>,
+    /// The id whose one-time backfill of the last 180 days the Builder Index stored; until it
+    /// matches the pinned id, each report covers those 180 days instead of the last week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_backfilled: Option<String>,
 }
 
 impl Config {

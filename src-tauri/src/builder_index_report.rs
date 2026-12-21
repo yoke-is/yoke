@@ -139,6 +139,9 @@ fn send(url: &str, key: &str, body: &Value, sent: usize) -> Result<u64, String> 
 /// Days each report covers, today included. The server replaces each (client id, day), so
 /// sending the trailing week again heals a missed report without counting a day twice.
 pub const REPORT_DAYS: u32 = 7;
+/// Days the first report for this Mac's id covers, once the Builder Index stores it. A retry of
+/// one that failed sends them again, which the server's replace per day keeps from counting twice.
+pub const BACKFILL_DAYS: u32 = 180;
 /// Each attempt's line, in Yoke's data folder; never the key, the username or the counts' body.
 pub const LOG: &str = "builder-index.jsonl";
 /// The first report waits this long after launch, then one goes about every two hours.
@@ -234,15 +237,17 @@ pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entr
             }
         },
     };
+    let backfill = config.builder_index_backfilled.as_deref() != Some(client_id.as_str());
+    let days = if backfill { BACKFILL_DAYS } else { REPORT_DAYS };
     let today = w.now.div_euclid(86_400);
-    let since = today - i64::from(REPORT_DAYS) + 1;
+    let since = today - i64::from(days) + 1;
     let listed = (w.homes)();
     let accounts: Vec<(Kind, Daily)> = listed
         .iter()
         .map(|(kind, home)| (*kind, crate::builder_index_usage::usage(*kind, home, since)))
         .filter(|(_, d)| !d.is_empty())
         .collect();
-    let (report, rows) = body(&username, &client_id, REPORT_DAYS, &accounts);
+    let (report, rows) = body(&username, &client_id, days, &accounts);
     if rows == 0 {
         return Some(log(bridge, entry(false, 0, 0, None, None)));
     }
@@ -268,6 +273,10 @@ pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entr
         }
     };
     let result = (w.send)(&key, &report, rows);
+    if backfill && result.is_ok() {
+        // Unsaved, the next report covers the 180 days again: the server replaces each day.
+        let _ = bridge.mark_builder_index_backfilled(&client_id);
+    }
     Some(log(
         bridge,
         match result {
@@ -331,9 +340,7 @@ pub fn start(
                         e.rows,
                         e.stored.unwrap_or(0)
                     ),
-                    (None, false) => {
-                        "Builder Index: no token use in the last week, nothing sent".into()
-                    }
+                    (None, false) => "Builder Index: no token use to report, nothing sent".into(),
                     (Some(err), _) => format!("Builder Index: report failed: {err}"),
                 });
             }
@@ -464,7 +471,8 @@ mod tests {
                     // python3: hashlib.sha256(b'HW-1|ada').hexdigest()[:32]
                     "client_id": "485f6abf5f371a71c70f88683490909e",
                     "client_version": "1.3.0",
-                    "report_days": 7,
+                    // The first report for this Mac's id is the backfill.
+                    "report_days": 180,
                     "data": [{"date": "2026-12-19", "modelBreakdowns": [
                         {"modelName": "claude-opus", "inputTokens": 10, "outputTokens": 20,
                          "cacheCreationTokens": 40, "cacheReadTokens": 30, "totalTokens": 100,
@@ -487,6 +495,65 @@ mod tests {
                     "{{\"at\":{NOW},\"attempted\":true,\"rows\":2,\"accounts\":2,\"stored\":2}}\n"
                 )
             );
+        }
+
+        #[test]
+        fn the_last_180_days_are_stored_once_and_a_failed_try_is_retried() {
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            let d = tempfile::tempdir().unwrap();
+            let mut homes = homes(d.path());
+            // 100 days before the last week, and one day past the 180.
+            let old = |day: &str, id: &str| {
+                format!(
+                    r#"{{"timestamp":"{day}T09:00:00Z","type":"assistant","requestId":"{id}","message":{{"id":"{id}","model":"claude-opus","usage":{{"input_tokens":1,"output_tokens":2}}}}}}"#
+                )
+            };
+            let earlier = d.path().join("claude-c");
+            write(
+                &earlier.join("projects/p/old.jsonl"),
+                &[
+                    old("2026-09-10", "o1").as_str(),
+                    old("2026-06-22", "o2").as_str(),
+                ],
+            );
+            homes.push((Kind::Claude, earlier));
+            let report = |reply: Result<u64, String>| {
+                let sent = Sent(RefCell::new(vec![]), Default::default());
+                run(&rig, &keys, &homes, false, &sent, reply).unwrap();
+                let body = sent.0.into_inner().remove(0).1;
+                let dates: Vec<String> = body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["date"].as_str().unwrap().to_string())
+                    .collect();
+                (body["report_days"].clone(), dates)
+            };
+            let backfill = (json!(180), vec!["2026-09-10".into(), "2026-12-19".into()]);
+            let week = (json!(7), vec!["2026-12-19".to_string()]);
+            // The endpoint stored none of the first try: the next report sends the 180 days again.
+            assert_eq!(
+                report(Err("The Builder Index stored none of the report.".into())),
+                backfill
+            );
+            assert_eq!(rig.bridge.config().builder_index_backfilled, None);
+            assert_eq!(report(Ok(3)), backfill);
+            // Stored once, it is never sent again.
+            assert_eq!(report(Ok(2)), week);
+            assert_eq!(report(Ok(2)), week);
+            assert_eq!(
+                rig.bridge.config().builder_index_backfilled.as_deref(),
+                Some("485f6abf5f371a71c70f88683490909e")
+            );
+            // Turn off and forget, then on again: a new consent backfills again.
+            rig.bridge.forget_builder_index(&keys).unwrap();
+            rig.bridge.set_builder_index(true, &keys).unwrap();
+            rig.bridge
+                .set_builder_index_account("ada", "bi_fake_key", &keys)
+                .unwrap();
+            assert_eq!(report(Ok(3)), backfill);
+            assert_eq!(report(Ok(2)), week);
         }
 
         #[test]

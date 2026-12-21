@@ -251,7 +251,7 @@ describe("Settings: Integrations", () => {
       expect(box.checked).toBe(false);
       expect(box.disabled).toBe(false);
       expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
-      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
+      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days (180 days in its first report) the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
       expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.");
       expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
 

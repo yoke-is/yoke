@@ -784,6 +784,20 @@ impl KitchenBridge {
         Ok(Some(id.to_string()))
     }
 
+    /// Record that the Builder Index stored the 180-day backfill for `client_id`, unless that is
+    /// no longer the pinned id.
+    pub fn mark_builder_index_backfilled(&self, client_id: &str) -> Result<()> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_client_id.as_deref() != Some(client_id) {
+            return Ok(());
+        }
+        let mut next = config.clone();
+        next.builder_index_backfilled = Some(client_id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -799,6 +813,7 @@ impl KitchenBridge {
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
         next.builder_index_client_id = None;
+        next.builder_index_backfilled = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
