@@ -236,7 +236,13 @@ chromium_install() (
         local config="${3#APT_CONFIG=}"
         grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
         touch "$apt_fixture/downloaded"
+        # On the runner, timeout ends npx but the apt-get it started lives on, holding apt's lock.
+        [ "$download_status" = 0 ] || touch "$apt_fixture/apt-running"
         return "$download_status"
+        ;;
+      'pkill -KILL -x apt-get')
+        [ -f "$apt_fixture/apt-running" ] || return 1
+        rm -f "$apt_fixture/apt-running"
         ;;
       "sed -i "*) sed -i.bak "$3" "$4" ;;
       *) return 2 ;;
@@ -250,6 +256,10 @@ chromium_install() (
         return 100
       fi
       [ -f "$apt_fixture/downloaded" ] || return 2
+      if [ -f "$apt_fixture/apt-running" ]; then
+        echo 'E: Could not get lock /var/lib/apt/lists/lock' >&2
+        return 100
+      fi
       # The install stays on the runner's first mirror unless the download from it failed.
       if [ "$download_status" = 0 ]; then
         grep -q azure "$YOKE_APT_MIRRORS" || return 2

@@ -8,13 +8,14 @@ sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
 # The runner's first Ubuntu mirror (azure) usually serves the libraries in seconds, but about 1 run
 # in 100 it needs 4 to 10 minutes, which is most of a job's time limit. So they get 90 seconds to
 # download; after that the install below fetches what is missing from the runner's other mirrors.
-# Only the download is cut short, never dpkg, so no package is left half installed. KILL ends every
-# process in the group at once, so none is left holding apt's lock.
+# Only the download is cut short, never dpkg, so no package is left half installed.
 mirrors=${YOKE_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 config=$(mktemp)
 echo 'APT::Get::Download-Only "true";' > "$config"
 if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 5 npx playwright-core install-deps chromium "$@"; then
   echo "::warning::The Ubuntu packages didn't download within 90 seconds, or failed to; trying again"
+  # timeout ends npx, but the apt-get it started can live on and hold the lock the install needs.
+  while sudo pkill -KILL -x apt-get; do sleep 1; done
   if grep -v 'azure\.' "$mirrors" 2>/dev/null | grep -q ubuntu; then
     echo "Leaving out the azure mirror"
     sudo sed -i '/azure\./d' "$mirrors"
