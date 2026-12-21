@@ -64,55 +64,117 @@ fn new_id(what: &str) -> String {
     .replace('.', "-")
 }
 
-/// Ask the node listening in `dir` one request: its response body when it answers `ok`, else its
-/// error in the node's words.
-pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
-    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    let conn = UnixStream::connect(dir.join(contract::CALL_SOCKET)).map_err(|e| {
-        if matches!(e.kind(), NotFound | ConnectionRefused) {
-            NOT_RUNNING.to_string()
-        } else {
-            format!("Can't reach this Mac's Yoke node: {e}")
+/// What sending a request to a node once came to.
+pub enum Sent {
+    /// The node's response, which may say to send it again (`retry: true`).
+    Answer { ok: bool, body: Map<String, Value> },
+    /// No node took it: none was running, or `yoked call` exited [`contract::CALL_NOT_RUNNING`].
+    NotTaken(String),
+    /// It went and no answer came, so the node may have taken it.
+    Unanswered(String),
+}
+
+/// How often a request that starts something is sent again, and for how long: past the time a
+/// node being replaced takes no starts, and past one answer that never came.
+const RESEND: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(90));
+
+/// `send` `ask` until a node answers it for good. Every sending is the same request, id and all,
+/// so a node that took one that seemed lost answers for that one and runs nothing twice. Once
+/// `go_on` says no it isn't sent again: a start sent before a Stop must not reach a node after it.
+pub fn resend(
+    ask: &Message,
+    (every, wait): (Duration, Duration),
+    go_on: &dyn Fn() -> bool,
+    send: &mut dyn FnMut(&Message) -> Sent,
+) -> Result<Map<String, Value>, String> {
+    let until = Instant::now() + wait;
+    loop {
+        if !go_on() {
+            return Err("Everything was stopped before this Mac's Yoke node answered, so it wasn't asked again.".into());
         }
-    })?;
+        let why = match send(ask) {
+            Sent::Answer { ok: true, body } => return Ok(body),
+            Sent::Answer { body, .. } => {
+                let why = refused(&body);
+                if body.get("retry") != Some(&Value::Bool(true)) {
+                    return Err(why);
+                }
+                why
+            }
+            Sent::NotTaken(why) | Sent::Unanswered(why) => why,
+        };
+        if Instant::now() + every >= until {
+            return Err(why);
+        }
+        std::thread::sleep(every);
+    }
+}
+
+fn refused(body: &Map<String, Value>) -> String {
+    let why = body.get("error").and_then(Value::as_str).unwrap_or("");
+    format!("{REFUSED}{why}")
+}
+
+/// Ask the node listening in `dir` one request, once: its response body when it answers `ok`, else
+/// its error in the node's words.
+pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
+    match send(dir, &Message::request(&id, method, params)) {
+        Sent::Answer { ok: true, body } => Ok(body),
+        Sent::Answer { body, .. } => Err(refused(&body)),
+        Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
+    }
+}
+
+/// Send the request `m` to the node listening in `dir`.
+fn send(dir: &Path, m: &Message) -> Sent {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let Message::Request { id, .. } = m else {
+        unreachable!("only requests are sent")
+    };
+    let conn = match UnixStream::connect(dir.join(contract::CALL_SOCKET)) {
+        Ok(c) => c,
+        Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => {
+            return Sent::NotTaken(NOT_RUNNING.to_string())
+        }
+        Err(e) => return Sent::NotTaken(format!("Can't reach this Mac's Yoke node: {e}")),
+    };
     // One deadline for the whole answer: the node's pings don't extend it.
     let until = Instant::now() + ASK_TIMEOUT;
-    let mut out = conn.try_clone().map_err(|e| e.to_string())?;
-    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    let lines = [
-        Message::request(
-            "c0",
-            "connect",
-            json!({"versions": [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX], "client": "app"}),
-        ),
-        Message::request(&id, method, params),
-    ];
-    for m in &lines {
-        writeln!(out, "{}", m.to_line()).map_err(|e| e.to_string())?;
+    let mut out = match conn.try_clone() {
+        Ok(out) => out,
+        Err(e) => return Sent::NotTaken(e.to_string()),
+    };
+    let connect = Message::request(
+        "c0",
+        "connect",
+        json!({"versions": [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX], "client": "app"}),
+    );
+    for m in [&connect, m] {
+        if let Err(e) = writeln!(out, "{}", m.to_line()) {
+            return Sent::Unanswered(e.to_string());
+        }
     }
+    let late = || Sent::Unanswered("This Mac's Yoke node didn't answer in time.".into());
     let mut input = BufReader::new(conn);
     let mut line = String::new();
     loop {
         line.clear();
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err("This Mac's Yoke node didn't answer in time.".into());
+            return late();
         }
         let _ = input.get_ref().set_read_timeout(Some(left));
         match input.read_line(&mut line) {
-            Ok(0) => return Err("This Mac's Yoke node closed the connection.".into()),
+            Ok(0) => return Sent::Unanswered("This Mac's Yoke node closed the connection.".into()),
             Ok(_) => {}
-            Err(_) => return Err("This Mac's Yoke node didn't answer in time.".into()),
+            Err(_) => return late(),
         }
         let Ok(Message::Response { id: rid, ok, body }) = Message::parse(line.trim()) else {
             continue;
         };
-        if rid == "c0" && !ok || rid == id {
-            if ok {
-                return Ok(body);
-            }
-            let why = body.get("error").and_then(Value::as_str).unwrap_or("");
-            return Err(format!("{REFUSED}{why}"));
+        if rid == "c0" && !ok || rid == *id {
+            return Sent::Answer { ok, body };
         }
     }
 }
@@ -308,7 +370,8 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     Err("This Mac's Yoke node didn't start.".into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
+/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. The start
+/// is sent again while `go_on` says so ([`resend`]).
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
@@ -319,6 +382,7 @@ pub fn start_agent(
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     ensure_from(
@@ -341,7 +405,9 @@ pub fn start_agent(
     if let Some(e) = effort {
         params["effort"] = e.into();
     }
-    let body = ask(&contract::dir(home), "agent.start", params)?;
+    let start = Message::request(&new_id("start"), "agent.start", params);
+    let dir = contract::dir(home);
+    let body = resend(&start, RESEND, go_on, &mut |m| send(&dir, m))?;
     body.get("result")
         .and_then(Value::as_str)
         .map(str::to_string)

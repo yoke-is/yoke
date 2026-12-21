@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod work;
+
 #[derive(Default)]
 struct StandInKitchen {
     suspended: Mutex<Vec<String>>,
@@ -2128,6 +2130,16 @@ fn accept(l: &std::net::TcpListener) -> ServerSide {
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    sign_in_leasing(l, key, nonce, 600_000)
+}
+
+/// [`sign_in`] to a server whose leases last `lease_ms`.
+fn sign_in_leasing(
+    l: &std::net::TcpListener,
+    key: &super::key::NodeKey,
+    nonce: &str,
+    lease_ms: u64,
+) -> ServerSide {
     let mut ws = accept(l);
     post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
     let auth = frame(&mut ws);
@@ -2154,7 +2166,7 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     );
     post(
         &mut ws,
-        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000, "lease_ms": lease_ms}),
     );
     ws
 }
@@ -2492,7 +2504,9 @@ fn the_node_works_with_the_real_relay() {
     );
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
-    let n = node(home.path(), Arc::default(), Timing::default());
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    fs::write(home.path().join("bin/claude"), work::ASKER).unwrap();
     n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
     let ends = RelayAndNode {
         relay: crate::node_server::Live {
@@ -2537,9 +2551,49 @@ fn the_node_works_with_the_real_relay() {
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let ends_work = std::thread::spawn(move || super::work::work_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
+
+    let api = |method: &str, path: &str, send: Option<Value>| -> Value {
+        let r = ureq::request(method, &format!("{base}/api/projects/{room}{path}"))
+            .set("Authorization", &format!("Bearer {token}"));
+        let r = match send {
+            Some(mut v) => {
+                v["id"] = ulid::Ulid::new().to_string().into();
+                r.send_json(v)
+            }
+            None => r.call(),
+        };
+        r.unwrap().into_json().unwrap()
+    };
+    let task = |title: &str| -> String {
+        let made = api("POST", "/tasks", Some(json!({"title": title})));
+        made["id"].as_str().unwrap().to_string()
+    };
+    let shown = |id: &str| api("GET", &format!("/tasks/{id}"), None)["task"].clone();
+    let agent = |id: &str| work::asker(&mut ends.node.lock().unwrap(), home.path(), &room, id);
+    let (done, stopped) = (task("Finish me"), task("Stop me"));
+    let (mut a, mut b) = (agent("a1"), agent("b1"));
+    for (who, id) in [(&mut a, &done), (&mut b, &stopped)] {
+        who.ask("take_task", json!({"task": id}));
+        assert_eq!(who.answer()["ok"], true, "{}", who.answer());
+    }
+    a.ask("finish_task", json!({"task": done}));
+    assert_eq!(a.answer()["ok"], true, "{}", a.answer());
+    assert_eq!(shown(&done)["status"], "closed");
+    api("POST", &format!("/tasks/{stopped}/stop"), Some(json!({})));
+    b.ends();
+    // Only work whose Stop has ended can be allowed again.
+    wait_for("the relay to hear how the Stop ended", &|| {
+        ureq::post(&format!("{base}/api/projects/{room}/tasks/{stopped}/allow"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"id": ulid::Ulid::new().to_string()}))
+            .is_ok()
+    });
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
@@ -2556,6 +2610,7 @@ fn the_node_works_with_the_real_relay() {
     });
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
+    ends_work.join().unwrap();
 }
 
 #[test]
@@ -3285,6 +3340,14 @@ impl super::agents::Tools for CountReports {
     }
 
     fn start(&self, _: &Agent, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("no".into())
+    }
+
+    fn take(&self, _: &Agent, _: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+
+    fn finish(&self, _: &Agent, _: &str) -> Result<(), String> {
         Err("no".into())
     }
 }

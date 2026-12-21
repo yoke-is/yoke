@@ -287,6 +287,18 @@ it("lets the project's creator allow stopped work only once neither person who c
   expect((await about(p, stopped)).at(-1)).toEqual(["stop.lifted", p.host.user, { agent: "app" }]);
 });
 
+it("says which ping it answers, and none when a Stop comes unasked", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const conn = await (await mac(p.host, p)).open();
+  await conn.take(task);
+  const leases = () => conn.got.filter((m) => m.type === "leases");
+  conn.send({ type: "ping", id: 7, held: [{ project: p.room, task, fence: 1 }] });
+  await vi.waitFor(() => expect(leases()).toEqual([{ type: "leases", project: p.room, lost: [], stops: [], ping: 7 }]));
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  await vi.waitFor(() => expect(leases()[1]).toEqual({ type: "leases", project: p.room, lost: [], stops: [{ task, fence: 1 }] }));
+});
+
 it("takes no work from a Viewer's Mac or one of someone not let in, but hears how a Stop ended", async () => {
   const p = await project();
   const ada = await p.member("ada");

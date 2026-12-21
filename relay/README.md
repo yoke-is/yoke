@@ -668,8 +668,8 @@ write's does: with no answer, or 503 `unavailable`, send the same one again. A `
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
-answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each
-`{task, fence}`. No answer means nothing was renewed. The same message comes when a followed project has Stops the node hasn't
+answers `{"type":"leases","project","lost","stops"}`, with `"ping"` the ping's `"id"` when it gave a whole number as one: end the agents of the tasks in `lost`, and stop those in `stops`, each
+`{task, fence}`. No answer means nothing was renewed. The same message, with no `ping`, renews nothing and comes when a followed project has Stops the node hasn't
 answered, before its events and `live`, so after connecting run nothing in a project until it is live.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node

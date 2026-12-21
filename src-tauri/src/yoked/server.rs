@@ -110,6 +110,8 @@ pub struct Server {
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
+    /// The tasks they took from the project server.
+    pub work: super::work::Work,
 }
 
 /// What a request needs.
@@ -177,6 +179,7 @@ impl Server {
         let done = Done::open(&dir.join("done.jsonl"))?;
         let stopped = dir.join("stopped.json").exists();
         let agents = Agents::open(&dir)?;
+        let work = super::work::Work::open(&dir)?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -198,6 +201,7 @@ impl Server {
             waiting: HashMap::new(),
             replacing: None,
             agents,
+            work,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {

@@ -1,0 +1,587 @@
+//! An agent's tasks, from its own tools to the project server and back, against a stand-in server.
+
+use super::*;
+use crate::node_local::{resend, Sent};
+use crate::yoked::contract::CALL_NOT_RUNNING;
+use crate::yoked::{tree, uplink, work};
+
+/// A stand-in `claude` that leaves a background child, then sends its node each request a test
+/// puts in `ask1`, `ask2`... of its folder, with each answer in `answer1`, `answer2`...
+pub(super) const ASKER: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
+sleep 1000 & echo $! > bg.pid
+echo $$ > root.pid
+n=1
+while :; do
+  until [ -f ask$n ]; do sleep 0.05; done
+  cat ask$n >&3; read -r line <&3
+  printf '%s\n' "$line" > answer.tmp; mv answer.tmp answer$n
+  n=$((n + 1))
+done
+"#;
+
+const LEASE: u64 = 600_000;
+
+/// A paired node whose agents run [`ASKER`], following one project.
+struct Rig {
+    home: tempfile::TempDir,
+    n: Node,
+    c: Client,
+    key: Arc<crate::yoked::key::NodeKey>,
+    l: std::net::TcpListener,
+    room: String,
+    quit: Arc<AtomicBool>,
+    _end: EndAgents,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+    }
+}
+
+fn rig() -> Rig {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    fs::write(home.path().join("bin/claude"), ASKER).unwrap();
+    let key = Arc::new(crate::yoked::key::for_test());
+    n.shared.lock().node_key = crate::yoked::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let room = "a".repeat(32);
+    c.ask("f1", "node.follow", json!({"projects": [room]}));
+    pair_with(&mut c, "p1", &server, &key.id());
+    let quit = Arc::new(AtomicBool::new(false));
+    let fast = (Duration::from_millis(50), Duration::from_millis(100));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    std::thread::spawn(move || {
+        let waits = uplink::Waits {
+            drop: fast,
+            unread: fast,
+            ..Default::default()
+        };
+        uplink::uplink_with(&s, &q, waits)
+    });
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    std::thread::spawn(move || work::work_loop(&s, &q));
+    Rig {
+        _end: EndAgents(n.shared.clone()),
+        home,
+        n,
+        c,
+        key,
+        l,
+        room,
+        quit,
+    }
+}
+
+/// One agent of a [`Rig`], in a folder of its own.
+pub(super) struct Asker {
+    pub(super) folder: PathBuf,
+    root: i32,
+    child: i32,
+    asked: usize,
+}
+
+/// Start [`ASKER`] as `id` in `project`, in a folder of its own under `home`.
+pub(super) fn asker(c: &mut Client, home: &Path, project: &str, id: &str) -> Asker {
+    let folder = home.join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let start = json!({"name": id, "project": project, "folder": folder, "prompt": "work", "autonomy": "teammate"});
+    let r = c.ask(id, "agent.start", start);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    Asker {
+        root: pid_in(&folder.join("root.pid")),
+        child: pid_in(&folder.join("bg.pid")),
+        folder,
+        asked: 0,
+    }
+}
+
+impl Rig {
+    fn agent(&mut self, id: &str) -> Asker {
+        asker(&mut self.c, self.home.path(), &self.room, id)
+    }
+
+    /// Accept the node's connection, attach its project and send it `stops` before `live`.
+    fn server(&self, lease_ms: u64, stops: Value) -> Srv {
+        let ws = sign_in_leasing(&self.l, &self.key, "nonce", lease_ms);
+        let mut s = Srv {
+            ws,
+            renews: true,
+            seen: Vec::new(),
+        };
+        s.until("attach");
+        if stops != json!([]) {
+            s.send(json!({"type": "leases", "project": self.room, "lost": [], "stops": stops}));
+        }
+        s.send(json!({"type": "live", "project": self.room, "seq": 0}));
+        s
+    }
+}
+
+impl Asker {
+    /// Have the agent send a request, without waiting for the answer.
+    pub(super) fn ask(&mut self, method: &str, mut params: Value) {
+        self.asked += 1;
+        params["request"] = format!("t{}", self.asked).into();
+        params["method"] = method.into();
+        let tmp = self.folder.join("ask.tmp");
+        fs::write(&tmp, format!("{params}\n")).unwrap();
+        fs::rename(tmp, self.folder.join(format!("ask{}", self.asked))).unwrap();
+    }
+
+    /// The answer to the last request it sent.
+    pub(super) fn answer(&self) -> Value {
+        let f = self.folder.join(format!("answer{}", self.asked));
+        serde_json::from_str(&file_when_written(&f)).unwrap()
+    }
+
+    fn runs(&self) -> bool {
+        tree::running(self.root) || tree::running(self.child)
+    }
+
+    pub(super) fn ends(&self) {
+        wait_for("the agent's processes to end", &|| !self.runs());
+    }
+}
+
+/// The server's side of one connection.
+struct Srv {
+    ws: ServerSide,
+    /// Whether it answers pings that name leases, renewing each.
+    renews: bool,
+    /// Every frame but pings, by type.
+    seen: Vec<String>,
+}
+
+impl Srv {
+    fn send(&mut self, v: Value) {
+        post(&mut self.ws, v);
+    }
+
+    fn next(&mut self) -> Value {
+        let f = frame(&mut self.ws);
+        if f["type"] != "ping" {
+            self.seen.push(f["type"].as_str().unwrap().to_string());
+            return f;
+        }
+        self.send(json!({"type": "pong", "at": 0}));
+        if let Some(held) = f["held"].as_array().filter(|_| self.renews) {
+            let project = held[0]["project"].clone();
+            self.send(json!({"type": "leases", "project": project, "lost": [], "stops": [], "ping": f["id"]}));
+        }
+        f
+    }
+
+    /// The next frame of type `kind`, pings answered meanwhile.
+    fn until(&mut self, kind: &str) -> Value {
+        self.find(kind, &|f| f["type"] == kind)
+    }
+
+    fn find(&mut self, what: &str, want: &dyn Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let f = self.next();
+            if want(&f) {
+                return f;
+            }
+        }
+        panic!("the node never sent {what}; it sent {:?}", self.seen)
+    }
+
+    fn answer(&mut self, to: &Value, status: u16, body: Value) {
+        self.send(json!({"type": "answer", "project": to["project"], "id": to["id"], "status": status, "body": body}));
+    }
+
+    /// Give the next take its lease, numbered `fence`.
+    fn give(&mut self, fence: u64) -> Value {
+        let take = self.until("take");
+        self.answer(
+            &take,
+            200,
+            json!({"task": take["task"], "fence": fence, "expires": 0}),
+        );
+        take
+    }
+
+    /// Keep answering until `done`.
+    fn serve_until(&mut self, what: &str, done: &dyn Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < until, "timed out waiting for {what}");
+            self.next();
+        }
+    }
+}
+
+/// `a` holding `task` at fence 1, told so.
+fn holds(s: &mut Srv, a: &mut Asker, task: &str) {
+    a.ask("take_task", json!({"task": task}));
+    s.give(1);
+    let f = a.folder.join(format!("answer{}", a.asked));
+    s.serve_until("the agent's yes", &|| f.exists());
+    assert_eq!(a.answer()["ok"], true, "{}", a.answer());
+}
+
+fn held(f: &Value) -> bool {
+    f["held"].as_array().is_some_and(|h| !h.is_empty())
+}
+
+#[test]
+fn an_agent_takes_and_finishes_a_task_through_its_own_tools() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    a.ask("take_task", json!({"task": "t-1"}));
+    let take = s.give(4);
+    assert_eq!(
+        (&take["project"], &take["task"], &take["agent"]),
+        (&json!(r.room), &json!("t-1"), &json!("a1"))
+    );
+    // Not before a ping has renewed the lease, which the server hasn't answered yet.
+    s.renews = false;
+    let ping = s.find("a ping naming it", &held);
+    assert_eq!(
+        ping["held"],
+        json!([{"project": r.room, "task": "t-1", "fence": 4}])
+    );
+    assert!(!a.folder.join("answer1").exists());
+    s.renews = true;
+    s.serve_until("the agent's yes", &|| a.folder.join("answer1").exists());
+    assert_eq!(a.answer()["ok"], true);
+
+    a.ask("take_task", json!({"task": "t-2"}));
+    let no = a.answer()["error"].to_string();
+    assert!(no.contains("Finish t-1 first"), "{no}");
+
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    assert_eq!(
+        (&finish["task"], &finish["fence"]),
+        (&json!("t-1"), &json!(4))
+    );
+    assert_ne!(finish["id"], take["id"]);
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(a.answer()["ok"], true);
+    // Done: no ping names it, and the agent goes on.
+    s.find("a ping without it", &|f| f["type"] == "ping" && !held(f));
+    for _ in 0..5 {
+        assert!(!held(&s.next()));
+    }
+    assert!(a.runs());
+}
+
+#[test]
+fn the_agent_of_a_lost_lease_ends_and_one_that_never_heard_starts_nothing() {
+    let mut r = rig();
+    let (mut a, mut b) = (r.agent("a1"), r.agent("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    s.renews = false;
+    b.ask("take_task", json!({"task": "t-2"}));
+    s.give(1);
+    let ping = s.find("a ping naming both", &|f| {
+        f["held"].as_array().is_some_and(|h| h.len() == 2)
+    });
+    s.send(json!({"type": "leases", "project": r.room, "lost": ["t-1", "t-2"], "stops": [], "ping": ping["id"]}));
+    a.ends();
+    let no = b.answer();
+    assert_eq!(no["ok"], false, "{no}");
+    assert!(b.runs(), "it never had the task");
+    s.find("a ping without them", &|f| f["type"] == "ping" && !held(f));
+}
+
+#[test]
+fn an_agent_whose_lease_cant_be_renewed_ends_before_the_lease_does() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let lease = Duration::from_millis(4000);
+    let mut s = r.server(lease.as_millis() as u64, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    // Renewed for longer than one lease, it runs on.
+    let until = Instant::now() + lease + Duration::from_millis(500);
+    s.serve_until("a lease's time", &|| Instant::now() >= until);
+    assert!(a.runs());
+    // The server is gone: its last renewal was at most now.
+    let gone = Instant::now();
+    drop(s);
+    a.ends();
+    assert!(gone.elapsed() < lease, "{:?}", gone.elapsed());
+}
+
+#[test]
+fn a_leases_message_that_answers_no_ping_renews_nothing() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(3000, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    s.renews = false;
+    let until = Instant::now() + Duration::from_secs(8);
+    while a.runs() {
+        assert!(Instant::now() < until, "it still runs");
+        let _ = s.next();
+        s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": []}));
+    }
+}
+
+#[test]
+fn stops_are_acted_on_and_answered_before_anything_starts_after_reconnecting() {
+    let mut r = rig();
+    let (mut a, mut b) = (r.agent("a1"), r.agent("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    drop(s);
+    b.ask("take_task", json!({"task": "t-2"}));
+    let mut s = r.server(LEASE, json!([{"task": "t-1", "fence": 1}]));
+    let stopped = s.until("stopped");
+    assert!(!a.runs(), "answered while the agent runs");
+    assert_eq!(s.seen, ["attach", "stopped"], "nothing was taken before it");
+    assert_eq!(
+        (&stopped["task"], &stopped["fence"], &stopped["outcome"]),
+        (&json!("t-1"), &json!(1), &json!("cancelled"))
+    );
+    s.answer(&stopped, 200, json!({}));
+    s.give(1);
+    s.serve_until("b1's yes", &|| b.folder.join("answer1").exists());
+    assert_eq!(b.answer()["ok"], true);
+    assert!(
+        !s.seen[2..].contains(&"stopped".to_string()),
+        "{:?}",
+        s.seen
+    );
+
+    // One it knows nothing of can't be vouched for.
+    s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": [{"task": "t-9", "fence": 3}]}));
+    let stopped = s.until("stopped");
+    assert_eq!(
+        (&stopped["task"], &stopped["outcome"]),
+        (&json!("t-9"), &json!("unconfirmed"))
+    );
+}
+
+#[test]
+fn a_stop_after_the_agent_ended_says_it_had_already_finished() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    // SAFETY: a plain kill of this test's own processes.
+    unsafe {
+        libc::kill(a.child, libc::SIGKILL);
+        libc::kill(a.root, libc::SIGKILL);
+    }
+    a.ends();
+    s.find("a ping without it", &|f| f["type"] == "ping" && !held(f));
+    s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": [{"task": "t-1", "fence": 1}]}));
+    assert_eq!(s.until("stopped")["outcome"], "already_finished");
+}
+
+#[test]
+fn a_take_with_no_answer_goes_again_under_its_id_and_a_stop_of_it_starts_nothing() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    a.ask("take_task", json!({"task": "t-1"}));
+    let first = s.until("take");
+    drop(s);
+    let mut s = r.server(LEASE, json!([]));
+    let again = s.until("take");
+    assert_eq!(again, first, "after a drop");
+    s.answer(&again, 503, json!({"error": "unavailable"}));
+    let again = s.until("take");
+    assert_eq!(again, first, "after 503");
+    s.answer(&again, 409, json!({"error": "not_live"}));
+    let again = s.until("take");
+    assert_eq!(again, first, "after not_live");
+    drop(s);
+    // The server ran it, and a person stopped it before the node heard.
+    let mut s = r.server(LEASE, json!([{"task": "t-1", "fence": 1}]));
+    assert_eq!(s.until("stopped")["outcome"], "not_found");
+    let no = a.answer();
+    assert_eq!(no["ok"], false, "{no}");
+    assert!(no["error"].as_str().unwrap().contains("stopped"), "{no}");
+    assert!(!s.seen.contains(&"take".to_string()), "{:?}", s.seen);
+}
+
+#[test]
+fn a_global_stop_ends_the_agent_and_its_take_isnt_sent_after_resume() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    // Connected, but the project isn't live yet, so the take waits.
+    let before = sign_in(&r.l, &r.key, "nonce-0");
+    a.ask("take_task", json!({"task": "t-1"}));
+    let f = r.n.dir.join(work::WORK_FILE);
+    wait_for("the take to be saved", &|| f.exists());
+    let stop = r.c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&stop)["ok"], true, "{stop:?}");
+    a.ends();
+    drop(before);
+    r.c.ask("x2", "resume", json!({}));
+    let mut s = r.server(LEASE, json!([]));
+    for _ in 0..10 {
+        s.next();
+    }
+    assert_eq!(s.seen, ["attach"]);
+}
+
+#[test]
+fn a_node_started_again_still_answers_for_the_work_it_had() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    let mut again = work::Work::open(&r.n.dir).unwrap();
+    again.connected(Some(LEASE));
+    let sent = again.to_send(&|_| true).unwrap();
+    assert_eq!(sent, [finish], "the same request, id and all");
+    let ping = again.ping(&|_| true);
+    assert_eq!(ping["held"][0]["task"], "t-1");
+}
+
+#[test]
+fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
+    let mut r = rig();
+    let (mut a, mut b) = (r.agent("a1"), r.agent("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    let started = fs::read_to_string(b.folder.join("args.txt")).unwrap();
+    let before = r.n.shared.lock().agents.get("b1").unwrap().clone();
+    s.renews = false;
+    let ping = s.find("a ping naming it", &held);
+    s.send(json!({"type": "leases", "project": r.room, "lost": ["t-1"], "stops": [], "ping": ping["id"]}));
+    a.ends();
+    s.renews = true;
+
+    // It can't ask to work as A, or where A did.
+    for extra in ["agent", "folder", "project", "autonomy"] {
+        let mut p = json!({"task": "t-1"});
+        p[extra] = a.folder.to_str().into();
+        b.ask("take_task", p);
+        assert_eq!(b.answer()["ok"], false, "{extra}");
+    }
+    b.ask("take_task", json!({"task": "t-1"}));
+    let take = s.give(2);
+    assert_eq!(take["agent"], "b1");
+    let f = b.folder.join(format!("answer{}", b.asked));
+    s.serve_until("b1's yes", &|| f.exists());
+    let yes = b.answer();
+    let mut keys: Vec<&String> = yes.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["ok", "response", "task"],
+        "nothing of A's comes with it"
+    );
+    assert_eq!(r.n.shared.lock().agents.get("b1").unwrap(), &before);
+    assert_eq!(
+        fs::read_to_string(b.folder.join("args.txt")).unwrap(),
+        started,
+        "started once, with its own grants"
+    );
+    b.ask("start_agent", json!({"name": "x", "prompt": "y"}));
+    assert_eq!(b.answer()["ok"], false, "still not its tool");
+}
+
+/// `agent.start` as `yoked call` would carry it to `dir`'s node: what came of it.
+fn through_call(dir: &Path, m: &Message) -> Sent {
+    let input = format!("{}\n{}\n", connect_line(), m.to_line());
+    let mut out = Vec::new();
+    match call::client(dir, &mut input.as_bytes(), &mut out) {
+        0 => {}
+        CALL_NOT_RUNNING => return Sent::NotTaken("exit 3".into()),
+        code => return Sent::Unanswered(format!("exit {code}")),
+    }
+    let out = String::from_utf8(out).unwrap();
+    let answer = out.lines().find_map(|l| match Message::parse(l) {
+        Ok(Message::Response { id, ok, body }) if id == "s1" => Some(Sent::Answer { ok, body }),
+        _ => None,
+    });
+    answer.unwrap_or(Sent::Unanswered("no answer".into()))
+}
+
+#[test]
+fn a_start_sent_again_after_retry_exit_3_or_no_answer_runs_once() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let start = Message::request(
+        "s1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": folder, "prompt": "work", "autonomy": "teammate"}),
+    );
+    let dir = home.path().join("yoked");
+    let mut n: Option<Node> = None;
+    let mut said = Vec::new();
+    let fast = (Duration::from_millis(10), Duration::from_secs(20));
+    let body = resend(&start, fast, &|| true, &mut |m| {
+        // Between two nodes, then on one being replaced, then one whose answer is lost.
+        match said.len() {
+            1 => {
+                let node = agent_node(home.path());
+                node.shared.lock().replacing = Some(Instant::now() + Duration::from_secs(60));
+                n = Some(node);
+            }
+            2 => n.as_ref().unwrap().shared.lock().replacing = None,
+            _ => {}
+        }
+        let sent = through_call(&dir, m);
+        said.push(match &sent {
+            Sent::Answer { ok, body } => format!("{ok} retry {}", body.contains_key("retry")),
+            Sent::NotTaken(why) | Sent::Unanswered(why) => why.clone(),
+        });
+        if said.len() == 3 {
+            return Sent::Unanswered("lost".into());
+        }
+        sent
+    })
+    .unwrap();
+    let n = n.unwrap();
+    let _end = EndAgents(n.shared.clone());
+    assert_eq!(
+        said,
+        [
+            "exit 3",
+            "false retry true",
+            "true retry false",
+            "true retry false"
+        ]
+    );
+    let agents = n.shared.lock().agents.list();
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    assert_eq!(body["result"], agents[0].id.as_str());
+}
+
+#[test]
+fn a_start_isnt_sent_again_after_a_stop_or_a_refusal() {
+    let d = tempfile::tempdir().unwrap();
+    let stop = Arc::new(crate::stop::Stop::load(d.path()));
+    let start = Message::request("s1", "agent.start", json!({}));
+    let wait = (Duration::from_millis(1), Duration::from_secs(5));
+    let unstopped = stop.unstopped_since();
+    let mut sent = 0;
+    let r = resend(&start, wait, &unstopped, &mut |_| {
+        sent += 1;
+        // Resumed before the next try, which is still one asked for before the Stop.
+        stop.stop("test");
+        stop.resume(&[]).unwrap();
+        Sent::NotTaken("exit 3".into())
+    });
+    assert_eq!((r.is_err(), sent), (true, 1), "{r:?}");
+    assert!(stop.unstopped_since()(), "a new one goes");
+
+    let mut sent = 0;
+    let r = resend(&start, wait, &|| true, &mut |_| {
+        sent += 1;
+        let body = json!({"error": "no"}).as_object().unwrap().clone();
+        Sent::Answer { ok: false, body }
+    });
+    assert_eq!(sent, 1);
+    assert!(r.unwrap_err().ends_with("no"));
+}

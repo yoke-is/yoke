@@ -29,7 +29,7 @@ use std::time::Duration;
 /// The fd an agent finds its per-agent connection on, also named in `YOKE_NODE_FD`.
 pub const AGENT_FD: i32 = 3;
 /// What an agent may ask on its per-agent connection.
-pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
+pub const AGENT_TOOLS: &[&str] = &["whoami", "report", "take_task", "finish_task"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
 /// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
@@ -133,7 +133,7 @@ impl Agent {
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Cancelled,
@@ -549,6 +549,10 @@ pub trait Tools {
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+    /// Take `task` in `by`'s project from the project server, for `by` to work on.
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String>;
+    /// Say `by` has finished `task`, which it took.
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String>;
 }
 
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
@@ -597,6 +601,17 @@ pub fn answer(
                 Err(e) => Message::error(id, &e),
             }
         }
+        "take_task" | "finish_task" => {
+            let done = if method == "take_task" {
+                tools.take(agent, text("task"))
+            } else {
+                tools.finish(agent, text("task"))
+            };
+            match done {
+                Ok(()) => Message::ok(id, json!({"task": text("task")})),
+                Err(e) => Message::error(id, &e),
+            }
+        }
         _ => {
             tools.report(json!({
                 "kind": "agent.report",
@@ -610,12 +625,13 @@ pub fn answer(
     }
 }
 
-/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+/// Starts one agent's connection may have under way at once, and as many calls about its task;
+/// each runs on a thread of its own.
 pub const STARTS_AT_ONCE: usize = 2;
 
 /// Serve `agent`'s per-agent connection until the agent closes it. A start, which checks the
-/// runtime's sign-in first, is answered on a thread of its own, so the connection goes on
-/// answering meanwhile.
+/// runtime's sign-in first, and a call about a task, which waits for the project server, are each
+/// answered on a thread of their own, so the connection goes on answering meanwhile.
 pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send + Sync>) {
     let Ok(out) = conn.try_clone() else {
         return;
@@ -624,6 +640,7 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
     let out = Arc::new(Mutex::new(out));
     let starting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let working = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
@@ -641,21 +658,31 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
-            Ok(Message::Request { id, method, params }) if method == "start_agent" => {
+            Ok(Message::Request { id, method, params })
+                if ["start_agent", "take_task", "finish_task"].contains(&method.as_str()) =>
+            {
                 use std::sync::atomic::Ordering;
-                if starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
-                    starting.fetch_sub(1, Ordering::SeqCst);
-                    Message::error(
-                        &id,
+                let (count, busy) = if method == "start_agent" {
+                    (
+                        &starting,
                         "The Concierge is already starting agents; ask again once one has started.",
                     )
                 } else {
-                    let (agent, tools, out, starting) =
-                        (agent.clone(), tools.clone(), out.clone(), starting.clone());
-                    // one-shot: answers one start, then ends.
+                    (
+                        &working,
+                        "The project server is already being asked; ask again once it has answered.",
+                    )
+                };
+                if count.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                    count.fetch_sub(1, Ordering::SeqCst);
+                    Message::error(&id, busy)
+                } else {
+                    let (agent, tools, out, count) =
+                        (agent.clone(), tools.clone(), out.clone(), count.clone());
+                    // one-shot: answers one request, then ends.
                     std::thread::spawn(move || {
                         let reply = {
-                            let _under_way = UnderWay(starting);
+                            let _under_way = UnderWay(count);
                             answer(&agent, &id, &method, &params, tools.as_ref())
                         };
                         let _ = send(&out, &reply);
@@ -688,7 +715,7 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
     }
 }
 
-/// One start under way on a connection, counted until it ends, however it ends.
+/// One start or call about a task under way on a connection, counted until it ends, however it ends.
 struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Drop for UnderWay {

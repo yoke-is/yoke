@@ -24,6 +24,7 @@ pub mod tree;
 pub mod uplink;
 pub mod watch;
 pub mod wip;
+pub mod work;
 
 use crate::adapters::{self, Event, Live, Session};
 use agents::{Agent, Life, Outcome, Start};
@@ -439,6 +440,14 @@ struct NodeTools(Arc<Shared>);
 impl agents::Tools for NodeTools {
     fn report(&self, event: Value) {
         let _ = self.0.lock().record(event);
+    }
+
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::take(&self.0, by, task)
+    }
+
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::finish(&self.0, by, task)
     }
 
     /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything

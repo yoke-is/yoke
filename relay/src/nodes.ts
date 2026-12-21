@@ -292,8 +292,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
   }
 
   /** Renews the leases a ping names, and answers for each project which of them the node lost and
-   *  what was stopped. A project that can't be asked isn't answered for: the next ping asks again. */
-  private async renew(ws: WebSocket, user: string, node: string, held: unknown) {
+   *  what was stopped, with the ping's `id` when it has one, since the same message also comes unasked.
+   *  A project that can't be asked isn't answered for: the next ping asks again. */
+  private async renew(ws: WebSocket, user: string, node: string, held: unknown, id: unknown) {
     const rooms = this.env.ROOMS;
     const ok = Array.isArray(held) && held.length <= HELD_MAX && held.every((h) => h && typeof h === "object" && typeof h.project === "string" && PROJECT.test(h.project) && typeof h.task === "string" && Number.isSafeInteger(h.fence));
     if (!rooms || !ok) return post(ws, { type: "refused", error: "bad_held" });
@@ -302,7 +303,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     await Promise.all([...by].map(async ([project, tasks]) => {
       try {
         const { lost, stops } = await rooms.get(rooms.idFromName(project)).nodeRenew(user, node, tasks);
-        post(ws, { type: "leases", project, lost, stops });
+        post(ws, { type: "leases", project, lost, stops, ...(Number.isSafeInteger(id) && { ping: id }) });
       } catch (e) {
         console.error("renewing a node's leases failed:", e);
       }
@@ -503,7 +504,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, att.node);
     if (msg.type === "ping") post(ws, { type: "pong", at: now });
     await this.schedule();
-    if (msg.type === "ping" && msg.held !== undefined) await this.renew(ws, att.user, att.node, msg.held);
+    if (msg.type === "ping" && msg.held !== undefined) await this.renew(ws, att.user, att.node, msg.held, msg.id);
     else if (msg.type === "take" || msg.type === "finish" || msg.type === "stopped") await this.work(ws, att.user, att.node, msg.type, msg);
     else if (msg.type === "attach") await this.attach(ws, att.node, msg);
     else if (msg.type === "detach" && typeof msg.project === "string") this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", att.node, msg.project);
