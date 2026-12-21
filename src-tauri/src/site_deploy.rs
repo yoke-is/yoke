@@ -276,33 +276,30 @@ fn keeps_files_back(site: &Path) -> Option<String> {
     let mut stack = vec![site.to_path_buf()];
     let mut files = 0;
     while let Some(dir) = stack.pop() {
-        let file = dir.join(".assetsignore");
-        let shown = file.strip_prefix(site).unwrap_or(&file).display();
-        match std::fs::read(&file) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                if text
-                    .lines()
-                    .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
-                {
-                    return Some(format!("The site's {shown} file keeps some files from being published, and Yoke can't follow it yet."));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Some(format!("Couldn't read the site's {shown} file.")),
-        }
+        // Wrangler's own name for it, which some disks open in other capitals too, and each file
+        // here that differs from it only in capitals, by the name it has on disk.
+        let mut ignores = Vec::new();
         // Only the folders `bundle` publishes from, which says itself when one can't be read.
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
+            if name.eq_ignore_ascii_case(".assetsignore") {
+                ignores.push(e.path());
+            }
             let Ok(kind) = e.file_type() else { continue };
-            if is_private(&name) || is_unlisted(&name) {
+            if is_unlisted(&name) {
                 continue;
             }
-            if kind.is_dir() {
+            if kind.is_dir() && !is_private(&name) {
                 stack.push(e.path());
             } else if kind.is_file() && !secret(&name) {
                 files += 1;
             }
+        }
+        if ignores.is_empty() {
+            ignores.push(dir.join(".assetsignore"));
+        }
+        if let Some(why) = ignores.iter().find_map(|f| names_files(f, site)) {
+            return Some(why);
         }
         // `bundle`, which counts the same files, refuses a site this large: no need to look on.
         if files > MAX_FILES {
@@ -310,6 +307,28 @@ fn keeps_files_back(site: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Why `site` can't be published, when its ignore file `file` names any. One that is a link is not
+/// opened: it could lead anywhere on the Mac.
+fn names_files(file: &Path, site: &Path) -> Option<String> {
+    let shown = file.strip_prefix(site).unwrap_or(file).display();
+    let unreadable = || Some(format!("Couldn't read the site's {shown} file."));
+    match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return unreadable(),
+        Ok(m) if !m.is_file() => {
+            return Some(format!("The site's {shown} is a link or not a plain file, so Yoke can't tell which files it keeps from being published."));
+        }
+        Ok(_) => {}
+    }
+    let Ok(bytes) = std::fs::read(file) else {
+        return unreadable();
+    };
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .then(|| format!("The site's {shown} file keeps some files from being published, and Yoke can't follow it yet."))
 }
 
 /// Every file under `dir`, which is refused when `keeps_files_back` says so. Hidden files and
@@ -574,10 +593,12 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
             return Plan::WorkerRefused(why);
         }
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
-        // The build may still write one: `bundle` looks again.
+        // The build may still write one: `bundle` looks again. A folder that can't be published
+        // isn't looked in, and `prepare` says why once the project is built.
         if let Some(why) = assets
             .as_ref()
-            .and_then(|a| keeps_files_back(&folder.join(a)))
+            .and_then(|a| wd::assets_dir(folder, a).ok())
+            .and_then(|d| keeps_files_back(&d))
         {
             return Plan::WorkerRefused(why);
         }
@@ -2390,6 +2411,76 @@ pub(crate) mod tests {
             Plan::Static(d.path().join("dist"))
         );
         assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 2);
+    }
+
+    #[test]
+    fn finds_an_assetsignore_in_any_capitals() {
+        let why = |name: &str| {
+            format!("The site's {name} file keeps some files from being published, and Yoke can't follow it yet.")
+        };
+        // Named as it is on disk, whether or not the disk tells capitals apart.
+        for name in [".AssetsIgnore", "client/.ASSETSIGNORE"] {
+            let d = site(&[("dist/index.html", "x"), ("dist/client/a.js", "x")]);
+            let dist = d.path().join("dist");
+            std::fs::write(dist.join(name), "_worker.js\n").unwrap();
+            assert_eq!(bundle(&dist).unwrap_err(), why(name));
+            assert_eq!(
+                plan("01P", d.path(), &|| None),
+                Plan::WorkerRefused(why(name))
+            );
+        }
+        // A disk that does can hold both: neither hides the other.
+        let d = site(&[
+            ("index.html", "x"),
+            (".assetsignore", "# none\n"),
+            (".Assetsignore", "_worker.js\n"),
+        ]);
+        assert!(bundle(d.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn looks_for_an_assetsignore_only_where_it_publishes() {
+        use std::os::unix::fs::symlink;
+        let outside = site(&[("index.html", "x"), (".assetsignore", "x\n"), ("empty", "")]);
+        // An assets folder that is a link out of the project isn't read: once built, it is refused.
+        let d = worker_project(WORKER_CONFIG, BUILDS);
+        std::fs::remove_dir_all(d.path().join("public")).unwrap();
+        symlink(outside.path(), d.path().join("public")).unwrap();
+        assert!(matches!(
+            plan("01P", d.path(), &|| Some(true)),
+            Plan::Worker { .. }
+        ));
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &token(), "01P", d.path(), &|| false),
+            refused("The assets folder ./public isn't inside this project.")
+        );
+        // One that is a link to another folder of the project is published, so it is read.
+        std::fs::remove_file(d.path().join("public")).unwrap();
+        std::fs::create_dir(d.path().join("site")).unwrap();
+        std::fs::write(d.path().join("site/.assetsignore"), "x\n").unwrap();
+        symlink("site", d.path().join("public")).unwrap();
+        assert!(matches!(
+            plan("01P", d.path(), &|| Some(true)),
+            Plan::WorkerRefused(_)
+        ));
+        // The file itself as a link, wherever it leads, is refused without being opened.
+        let why = "The site's .assetsignore is a link or not a plain file, so Yoke can't tell which files it keeps from being published.";
+        for to in [outside.path().join("empty"), "missing".into()] {
+            let d = site(&[("index.html", "x")]);
+            symlink(to, d.path().join(".assetsignore")).unwrap();
+            assert_eq!(bundle(d.path()).unwrap_err(), why);
+        }
+        // Linked folders and files below the site are neither read nor sent.
+        let d = site(&[("index.html", "x")]);
+        symlink(outside.path(), d.path().join("linked")).unwrap();
+        symlink(
+            outside.path().join("index.html"),
+            d.path().join("page.html"),
+        )
+        .unwrap();
+        let sent = bundle(d.path()).unwrap().files;
+        assert_eq!(sent, [("/index.html".to_string(), b"x".to_vec())]);
     }
 
     #[test]

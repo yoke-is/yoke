@@ -475,7 +475,7 @@ pub fn precheck(settings: &Settings) -> Result<String, String> {
 /// The assets folder a config names, inside `folder` once its links are followed. A folder outside
 /// the project, or one in a hidden, `node_modules` or private folder, is refused, as a picked
 /// product's folder is.
-fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
+pub(crate) fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     let outside = || format!("The assets folder {directory} isn't inside this project.");
     let root = folder.canonicalize().map_err(|_| outside())?;
     let dir = folder.join(directory);
