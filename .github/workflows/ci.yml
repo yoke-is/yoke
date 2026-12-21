@@ -144,7 +144,8 @@ jobs:
               web_project=true
             fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
-            if grep -qE "$web_app" <<<"$files"; then web_project=true; fi
+            # webPhoneTaps also reads the mock page, through check-ui.
+            if grep -qE "$web_app|^(dev/([a-z]+M|m)ock|scripts/check-ui\.py$)" <<<"$files"; then web_project=true; fi
           else
             macos=true
             app_bar_fit=true

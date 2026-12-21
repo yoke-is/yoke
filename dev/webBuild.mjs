@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const sources = ['src', 'public', 'web.html', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'package-lock.json'];
+const sources = ['src', 'public', 'web.html', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'package.json', 'package-lock.json', 'src-tauri/agent-names.txt'];
 
 // The files and folders under a path: deleting or renaming a file changes only its folder's time.
 function paths(path) {
