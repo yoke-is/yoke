@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardView, openSharedBead, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
-import { beads } from "./boardTestFixtures";
+import { beads, room } from "./boardTestFixtures";
 
 const proj: Project = { id: "p-shared", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
 const task: Bead = { ...beads[0], id: "yoke-0cajl.5", title: "Publish and refresh encrypted item snapshots", status: "open" };
@@ -48,5 +48,16 @@ it("a task the loaded list doesn't hold is reported missing", async () => {
   const missing = vi.fn();
   openSharedBead("p-shared", "yoke-gone", "task", missing);
   await vi.advanceTimersByTimeAsync(16_000);
+  expect(missing).toHaveBeenCalledTimes(1);
+});
+
+it("a guest's board still gives up when the host's snapshot never comes", async () => {
+  const call = vi.fn((cmd: string) => Promise.resolve(cmd === "beads_list" ? [] : null));
+  document.body.append(boardView(room, call as never, true));
+  const missing = vi.fn();
+  openSharedBead(room.id, task.id, "task", missing);
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(missing).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(missing).toHaveBeenCalledTimes(1);
 });
