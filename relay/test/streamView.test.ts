@@ -4,6 +4,7 @@ import corpus from "../../test-fixtures/stream-redaction.json";
 import logSource from "../src/projectLog.ts?raw";
 import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
 import type { Level } from "../src/redact";
+import { changeStream, createStream, endStream } from "../src/streams";
 import { CACHE_EVENTS, type Context, EVENT_RULES, FIELD_MAX, FIT_TASKS, hidden, type Person, StreamView, unruled, WITHHELD } from "../src/streamView";
 
 type Case = { name: string; input: string; hidden: [string, string][]; floor?: boolean };
@@ -452,6 +453,33 @@ it("sends who can watch a stream, its Hide and its state, never which stream or 
         ...Array(4).fill({ ...event, data: {}, withheld: true }),
       ]);
       expect(JSON.stringify(sent)).not.toMatch(/0123456789|unruled|dana/i);
+    }
+  }));
+
+it("sends every change the creator's controls make to the stream, none of them withheld", () =>
+  withLog((log, sql) => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const other = "fedcba9876543210fedcba9876543210";
+    const hash = "ab".repeat(32);
+    const by = { user: HOST };
+    const change = (body: Record<string, unknown>) => log.streamChange(by, () => changeStream(sql, id, body, 1));
+    log.streamChange(by, () => createStream(sql, id, { visibility: "anyone", hide: true, token_hash: hash }, 1));
+    log.streamChange(by, () => createStream(sql, other, { visibility: "members", hide: false, token_hash: "cd".repeat(32) }, 1));
+    change({ state: "paused" });
+    change({ state: "live" });
+    change({ visibility: "members" });
+    log.streamChange(by, () => endStream(sql, id, 1));
+    const event = { seq: expect.any(Number), at: expect.any(Number), kind: "stream", by: HOST };
+    for (const level of ["none", "full"] as const) {
+      const sent = new StreamView(log, id).since(ctx(level), 0).events;
+      expect(sent).toEqual([
+        { ...event, data: { visibility: "anyone", hide: true, state: "live" } },
+        { ...event, data: { visibility: "anyone", hide: true, state: "paused" } },
+        { ...event, data: { visibility: "anyone", hide: true, state: "live" } },
+        { ...event, data: { visibility: "members", hide: true, state: "live" } },
+        { ...event, data: { visibility: "members", hide: true, state: "ended" } },
+      ]);
+      expect(JSON.stringify(sent)).not.toMatch(new RegExp(`${id}|${other}|${hash}`));
     }
   }));
 
