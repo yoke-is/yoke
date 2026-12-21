@@ -1227,6 +1227,8 @@ fn a_lost_lease_ends_the_agent_even_while_its_finish_is_out() {
     w.leases(&"a".repeat(32), &lost).unwrap();
     let yes = json!({"type": "answer", "id": sent["id"], "status": 200, "body": {"task": "t-1"}});
     w.answered(&yes).unwrap();
+    let other = w.take("p1", "a1", "a1", "t-2").unwrap_err();
+    assert_eq!(other, "This agent is being ended.");
     let no = w.finish("a1", "t-1").unwrap_err();
     assert_eq!(no, "The task is done, but this agent is being ended.");
     assert_eq!(w.due_to_end(&|_| true).len(), 1);
