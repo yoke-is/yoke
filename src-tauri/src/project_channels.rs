@@ -237,6 +237,7 @@ pub fn remove(
 ) -> Result<View> {
     // One the server never took is only here.
     let there = !channels::is_refused(dir, project, id)?;
+    let mut was = None;
     if let Some(server) = server.filter(|_| there) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
@@ -247,9 +248,10 @@ pub fn remove(
             return Err(refused("channel_used", String::new()));
         }
         let there = id_there(dir, project, server, id)?;
+        was = as_it_is(dir, project, id)?;
         ask(server, "DELETE", &format!("/channels/{there}"), json!({}))?;
     }
-    channels::remove(dir, project, id, by)
+    channels::remove_from(dir, project, id, by, was)
 }
 
 #[cfg(test)]

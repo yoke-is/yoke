@@ -561,7 +561,7 @@ impl Server for ReadBack<'_> {
         body: Option<Value>,
     ) -> std::result::Result<Value, Refusal> {
         let said = self.0.ask(method, path, body);
-        if method == "PATCH" {
+        if method == "PATCH" || method == "DELETE" {
             refresh(self.1, PROJECT, self.0, &always).unwrap();
         }
         said
@@ -595,4 +595,55 @@ fn undo_sets_a_channel_back_even_when_its_change_was_read_back_first() {
         last["undo"],
         "none: a private channel on the project server stays private"
     );
+}
+
+#[test]
+fn a_removal_read_back_first_is_done_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    remove(d, PROJECT, Some(&ReadBack(&log, d)), &c.id, "Hana").unwrap();
+    assert!(here(d).is_empty());
+    let lines = std::fs::read_to_string(d.join(format!("channels/{PROJECT}.jsonl"))).unwrap();
+    let last: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&last["action"], &last["name"]),
+        (&json!("channel_remove"), &json!("Plans"))
+    );
+}
+
+#[test]
+fn a_channel_put_on_the_server_meanwhile_isnt_changed_here_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    channels::now_on_server(d, PROJECT, &c.id, "c-0").unwrap();
+    channels::set_people(d, PROJECT, &c.id, some(&["user_web"]), "Hana").unwrap_err();
+    channels::set_agents(d, PROJECT, &c.id, some(&["ada"]), "Hana").unwrap_err();
+    assert_eq!(
+        (here(d)[0].people.clone(), here(d)[0].agents.clone()),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_channel_there_was_no_room_for_goes_once_someone_else_removes_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    add(d, PROJECT, Some(&log), "Web", None, None, "Hana").unwrap();
+    let (plans, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    *log.refuse.borrow_mut() = Some("too_many_channels");
+    refresh(d, PROJECT, &log, &always).unwrap();
+    assert!(channels::is_refused(d, PROJECT, &plans.id).unwrap());
+    *log.refuse.borrow_mut() = None;
+    log.channels.borrow_mut().clear();
+    for _ in 0..2 {
+        refresh(d, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(log.channels.borrow().len(), 1);
+    assert_eq!(log.channels.borrow()[0]["name"], "Plans");
 }

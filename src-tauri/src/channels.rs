@@ -494,6 +494,10 @@ pub(crate) fn take(dir: &Path, project: &str, known: &Known, listed: &[Listed]) 
         .collect();
     saved.channels.retain(|c| !gone.contains(&c.id));
     saved.on_server.retain(|here, _| !gone.contains(here));
+    if !gone.is_empty() {
+        // There may be room for the others now.
+        saved.refused.clear();
+    }
     if saved != before {
         save(dir, project, &saved)?;
     }
@@ -502,10 +506,26 @@ pub(crate) fn take(dir: &Path, project: &str, known: &Known, listed: &[Listed]) 
 
 /// Undo of `add`: remove channel `id` from `project`, as `by`, if nothing was sent in it.
 pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
+    remove_from(dir, project, id, by, None)
+}
+
+/// `remove`, with the channel as it `was` when the removal began: once the project's server has
+/// removed it, the pass may take it out before it is removed here.
+pub fn remove_from(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    by: &str,
+    was: Option<Channel>,
+) -> Result<View> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let Some(at) = saved.channels.iter().position(|c| c.id == id) else {
-        return Err(BridgeError::Invalid("That channel is already gone.".into()));
+        let Some(channel) = was else {
+            return Err(BridgeError::Invalid("That channel is already gone.".into()));
+        };
+        log_removed(dir, project, &channel, by);
+        return Ok(view_of(saved));
     };
     if saved.placed.values().any(|c| c == id) {
         return Err(BridgeError::Invalid(format!(
@@ -519,6 +539,23 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
     // There may be room for the others now.
     saved.refused.clear();
     save(dir, project, &saved)?;
+    log_removed(dir, project, &channel, by);
+    Ok(view_of(saved))
+}
+
+/// Refuses a change to channel `id` made here alone, when the pass has put it on the project's
+/// server, or asked to, since the change began.
+fn changes_here(saved: &Saved, id: &str, was: Option<&Channel>) -> Result<()> {
+    if was.is_none() && (saved.on_server.contains_key(id) || saved.asked.contains_key(id)) {
+        return Err(BridgeError::Refused(
+            "The channel was just put on the project server, so nothing was changed. Try again."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn log_removed(dir: &Path, project: &str, channel: &Channel, by: &str) {
     logged(
         dir,
         &Logged {
@@ -534,7 +571,6 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
             undo: "add a channel of the same name again",
         },
     );
-    Ok(view_of(saved))
 }
 
 /// Make channel `id` of `project` for `people` (everyone in the project when `None`), as `by`.
@@ -568,6 +604,7 @@ pub fn set_people_from(
     let people = chosen_people(people)?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    changes_here(&saved, id, was.as_ref())?;
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
@@ -627,6 +664,7 @@ pub fn set_agents_from(
     let agents = chosen_agents(agents)?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    changes_here(&saved, id, was.as_ref())?;
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
