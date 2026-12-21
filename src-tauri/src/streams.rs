@@ -602,10 +602,8 @@ impl Streams {
                 }
             }
         }
-        if !left {
-            self.fresh.store(false, Ordering::SeqCst);
-        }
         if asking.is_empty() {
+            self.checked_after_launch(left);
             return left;
         }
         self.changes.fetch_add(1, Ordering::SeqCst);
@@ -655,7 +653,16 @@ impl Streams {
             eprintln!("yoke: saving live streams' pause: {e}");
             left = true;
         }
+        self.checked_after_launch(left);
         left
+    }
+
+    /// The file is known to say what the servers have only once a pass after this launch has
+    /// left nothing owed: until then a stream it says is paused may be live, and is asked again.
+    fn checked_after_launch(&self, left: bool) {
+        if !left {
+            self.fresh.store(false, Ordering::SeqCst);
+        }
     }
 
     /// One pass of the background retry, through the API `api_at(relay, room)` gives for each
@@ -1904,6 +1911,8 @@ mod tests {
         let (_dir, s) = streams();
         let api = Fake::default();
         let id = start(&s, &api, Visibility::Anyone).id;
+        // A pass since launch has checked the file.
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         // The answers to a pause and a narrowing are lost, so each is asked once more first.
         *api.lost.borrow_mut() = true;
         assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
@@ -2394,5 +2403,34 @@ mod tests {
         assert_eq!((shown.state, shown.held), (StreamState::Paused, false));
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         assert!(!api.paused.borrow()[&view.id]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_while_stopped_whose_pause_and_save_both_fail_asks_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let backup = file(&dir);
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        fs::write(dir.path().join(FILE), backup).unwrap();
+        // Yoke opens while stopped, offline, with a folder it can't write.
+        let again = Streams::new(dir.path().to_path_buf());
+        let mode = |m| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        *api.offline.borrow_mut() = true;
+        let left = again.sync_paused(&|| true, |_, _| Ok(&api));
+        mode(0o700);
+        assert!(left);
+        assert!(
+            !api.paused.borrow()[&view.id],
+            "the pause didn't get through"
+        );
+        *api.offline.borrow_mut() = false;
+        assert!(again.pause_pending(true));
+        assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&view.id], "paused once it can be asked");
     }
 }
