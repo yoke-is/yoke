@@ -8301,9 +8301,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;

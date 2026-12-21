@@ -7,7 +7,8 @@
 //! agent already has it, and which ends with the agent's final reply or the host's cancel.
 //! A message the host deletes is deleted on the server too, once the server has answered its post,
 //! so the delete can't get there first; one its writer deletes there goes from the thread here.
-//! That doesn't stop an agent here already at work on it: the server keeps its request going too.
+//! That doesn't stop an agent here already at work on it, though its request there ends: what it
+//! answers to a deleted message isn't posted.
 //! Where each project stands is kept in `project-chat/<project>.json`.
 //!
 //! A message read from the server goes into the thread under its own id with [`FROM_SERVER`] in
@@ -395,12 +396,18 @@ fn post_deletes(
         if !running() {
             return Ok(());
         }
-        // Under the id of whichever send it was posted as. One not reached yet, or set aside,
-        // never got there, and isn't posted now.
+        // Under the id of the send it was posted as. One not reached yet, or set aside, never got
+        // there, and isn't posted now.
+        let set_aside =
+            (sends.iter()).any(|(_, id)| place.not_posted.iter().any(|(set, _)| set == id));
+        let went = (sends.iter())
+            .map(|(_, id)| *id)
+            .find(|id| place.went_as.values().any(|w| w == id));
         let there: Vec<&str> = (sends.iter())
             .filter(|(i, id)| {
-                (*i < place.posted || place.tried.contains_key(*id))
-                    && !place.not_posted.iter().any(|(set, _)| set == id)
+                !set_aside
+                    && went.is_none_or(|went| went == *id)
+                    && (*i < place.posted || place.tried.contains_key(*id))
             })
             .map(|(_, id)| *id)
             .collect();
@@ -445,11 +452,47 @@ fn post_deletes(
     failed.map_or(Ok(()), |r| Err(r.why))
 }
 
+/// The server of a project that can't be asked now.
+struct OutOfReach;
+
+impl Server for OutOfReach {
+    fn ask(&self, _: &str, _: &str, _: Option<Value>) -> Result<Value, Refusal> {
+        Err(Refusal {
+            code: None,
+            why: "the project server can't be asked now".into(),
+        })
+    }
+}
+
+/// Tell the host of each message deleted here that may still be on `project`'s server, when it
+/// can't be asked: everything is stopped, no one is signed in, or the project's folder is away.
+fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
+    // Before its first pass nothing of it went, and that pass is the one to say where it starts.
+    if !synced(dir, project) {
+        return Ok(());
+    }
+    let mut place = read(dir, project).map_err(|e| e.to_string())?;
+    let was = place.clone();
+    // Fails whenever one waits for the server, which is what the host is told.
+    drop(post_deletes(
+        dir,
+        threads,
+        project,
+        &OutOfReach,
+        &|| true,
+        &mut place,
+    ));
+    if place == was {
+        return Ok(());
+    }
+    save(dir, project, &place)
+}
+
 const NOT_DELETED: &str = "Deleted on this Mac only. The message may already be on the project \
                            server, where the project's members can see it.";
 const NOT_YET_DELETED: &str = "Deleted on this Mac. Yoke couldn't delete the message on the \
                                project server yet, so the project's members may still see it \
-                               there. It keeps trying.";
+                               there. Yoke deletes it there as soon as it can.";
 const NOW_DELETED: &str = "The message you deleted is now gone from the project server too.";
 
 /// Put request `id` in `state`. One already past it stays as it is: a try whose answer was lost
@@ -589,6 +632,13 @@ fn tell(threads: &Threads, project: &str, text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// How many of `events` are deletes.
+fn deletes(events: &[Event]) -> usize {
+    (events.iter())
+        .filter(|e| matches!(e, Event::Cancelled { deleted: true, .. }))
+        .count()
+}
+
 fn post_each(
     dir: &Path,
     threads: &Threads,
@@ -647,6 +697,11 @@ fn post_each(
                     };
                     body["to"] = json!({ "member": host, "agent": agent });
                 }
+            }
+            // Something was deleted since the thread was read, maybe this: the next pass reads it
+            // again, and knows what still goes.
+            if deletes(&threads.load(project).map_err(|e| e.to_string())?) != deletes(&events) {
+                return Ok(());
             }
             body["id"] = json!(id);
             body["channel"] = json!(channel);
@@ -1032,7 +1087,8 @@ fn members(server: &dyn Server) -> Result<Members, String> {
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date
-/// doesn't hold up the others. `changed` is told each project whose channels, or the channel a
+/// doesn't hold up the others. Once `running` says to stop, no server is asked: the host is only told
+/// of the deletes that wait for one. `changed` is told each project whose channels, or the channel a
 /// message is in, aren't as they were.
 pub(crate) fn tick_with(
     dir: &Path,
@@ -1044,15 +1100,20 @@ pub(crate) fn tick_with(
     changed: &dyn Fn(&str),
 ) {
     for project in projects {
-        if !running() {
-            break;
+        if !hosts(&project.id) {
+            continue;
         }
-        if !hosts(&project.id) || !crate::bd_mirror::kept_here(project) {
+        if !running() || !crate::bd_mirror::kept_here(project) {
+            if let Err(e) = tell_of_deletes(dir, threads, &project.id) {
+                crate::applog::write(&format!("chat of {}: {e}", project.name));
+            }
             continue;
         }
         let before = channels::view(dir, &project.id).ok();
-        let done =
-            server(&project.id).and_then(|s| sync(dir, threads, &project.id, s.as_ref(), running));
+        let done = match server(&project.id) {
+            Ok(s) => sync(dir, threads, &project.id, s.as_ref(), running).map(drop),
+            Err(e) => tell_of_deletes(dir, threads, &project.id).and(Err(e)),
+        };
         if let Err(e) = done {
             crate::applog::write(&format!("chat of {} on its server: {e}", project.name));
         }

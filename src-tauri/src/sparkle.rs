@@ -332,6 +332,29 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    // Nor is an answer to one that came after. One to several agents is still said, with its
+    // answers, until every send of it is deleted.
+    let kept: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } if !deleted.contains(id.as_str()) => Some(g.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gone: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, group_id, .. }
+                if deleted.contains(id.as_str())
+                    && !group_id.as_deref().is_some_and(|g| kept.contains(g)) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     for e in events {
         match e {
             Event::Sent {
@@ -407,7 +430,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
-                if crate::project_chat::deleted_answer(id, file, &deleted) {
+                if gone.contains(id.as_str())
+                    || crate::project_chat::deleted_answer(id, file, &deleted)
+                {
                     continue;
                 }
                 let who = from
@@ -2356,6 +2381,7 @@ mod tests {
             sent("m2", 2_000, "Delete this", Author::default(), None),
             cancel("m1", false),
             cancel("m2", true),
+            reply("m2", 4_000, "About what you deleted", true),
         ];
         let (t, _) = turns(&events, "Marcus Webb");
         let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();

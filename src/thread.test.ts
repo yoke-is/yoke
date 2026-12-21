@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -336,6 +336,21 @@ describe("turns", () => {
     const answer = (n: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file: `server:${n}`, seq: null, is_final: true, text: n });
     const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "a/server:gone", at: 4, deleted: true }];
     expect(turns(all).map((t) => t.replies.map((r) => r.text))).toEqual([["kept"]]);
+  });
+
+  it("drops a reviewer's edit of a Concierge post with the post, or on its own", () => {
+    const post = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 1, file: `${id}.md`, text });
+    const shownFirst = "_Shown before review._\n\nas posted";
+    const both = [post("p", shownFirst), post("e", "_Reviewer edit: shorter_\n\nas edited\n\nReply check for msg-p.")];
+    const without = (id: string): ChatEvent[] => [...both, { type: "cancelled", id, at: 4, deleted: true }];
+    const shown = (events: ChatEvent[]) => turns(events).map((t) => t.replies.map((r) => r.text));
+    expect(shown(both)[0][0]).toContain("as edited");
+    expect(shown(without("e"))).toEqual([[shownFirst]]);
+    expect(shown(without("p"))).toEqual([]);
+    expect(both.map(goneFrom(without("p")))).toEqual([true, true]);
+    expect(both.map(goneFrom(without("e")))).toEqual([false, true]);
+    // The deleted edit isn't drawn as the post it corrected.
+    expect(drawnPlaces(without("e")).map((d) => d.edit)).toEqual([false, false, false]);
   });
 
   it("drops a message its sender deleted, for everyone, and only that one", () => {

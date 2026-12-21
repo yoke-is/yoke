@@ -370,7 +370,7 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
         .append(true)
         .open(path)?;
     // After a line cut short, on a line of its own.
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if f.metadata()?.len() > 0 {
         f.seek(SeekFrom::End(-1))?;
         f.read_exact(&mut last)?;

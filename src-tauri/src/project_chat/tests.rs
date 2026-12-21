@@ -2002,7 +2002,7 @@ fn a_message_to_several_agents_is_told_of_once() {
         sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     }
     assert_eq!(notices(&threads), [NOT_DELETED]);
-    assert_eq!(log.deletes.borrow().len(), ids.len());
+    assert_eq!(*log.deletes.borrow(), [ASKED], "the one it is there");
 }
 
 #[test]
@@ -2141,4 +2141,164 @@ fn a_message_to_several_agents_is_one_on_the_server_when_its_first_send_is_delet
     delete(&threads, NEXT);
     sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
     assert_eq!(held(&server.log), ["done"]);
+}
+
+#[test]
+fn a_message_to_several_agents_deleted_before_it_landed_is_never_posted() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &to_several(&[ASKED, NEXT]))
+        .unwrap();
+    log.lose_post.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    delete(&threads, ASKED);
+    delete(&threads, NEXT);
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.posted.borrow().is_empty());
+    assert_eq!(notices(&threads), [NOT_DELETED]);
+}
+
+/// A server on which the host deletes `gone` while the first message posted is on its way.
+struct DeletedMeanwhile<'a> {
+    log: Log,
+    threads: &'a Threads,
+    gone: Cell<Option<&'static str>>,
+}
+
+impl Server for DeletedMeanwhile<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method, path) == ("POST", "/messages") {
+            if let Some(id) = self.gone.take() {
+                delete(self.threads, id);
+            }
+        }
+        self.log.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_message_deleted_while_one_before_it_is_posted_never_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let last = "01HOSTMESSAGE0000000000003";
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "first", None),
+                host_message(NEXT, "my password", None),
+                host_message(last, "last", None),
+            ],
+        )
+        .unwrap();
+    let server = DeletedMeanwhile {
+        log: Log::new(),
+        threads: &threads,
+        gone: Cell::new(Some(NEXT)),
+    };
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    }
+    assert_eq!(posted_texts(&server.log), ["first", "last"]);
+    assert!(notices(&threads).is_empty());
+}
+
+#[test]
+fn the_host_hears_of_a_delete_while_the_server_cant_be_asked() {
+    for case in ["stopped", "folder away", "no server"] {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.dir.path();
+        let threads = Threads::new(dir);
+        let folder = dir.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        project.id = PROJECT.into();
+        std::fs::create_dir(folder.join(".beads")).unwrap();
+        let lock = format!("{}\n", crate::project_tasks::LOCK);
+        std::fs::write(folder.join(".beads/config.yaml"), lock).unwrap();
+        moved(dir);
+        let log = Log::new();
+        threads
+            .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+            .unwrap();
+        sync(dir, &threads, PROJECT, &log, &always).unwrap();
+        delete(&threads, ASKED);
+        // One the server never had needs no word.
+        threads
+            .add_from_server(PROJECT, &[host_message(NEXT, "never sent", None)])
+            .unwrap();
+        delete(&threads, NEXT);
+        if case == "folder away" {
+            std::fs::rename(&folder, dir.join("away")).unwrap();
+        }
+        let running = || case != "stopped";
+        let server = |_: &str| -> Result<Box<dyn Server>, String> {
+            assert_eq!(case, "no server");
+            Err("not signed in".into())
+        };
+        for _ in 0..2 {
+            let projects = [project.clone()];
+            tick_with(
+                dir,
+                &threads,
+                &projects,
+                &|_| true,
+                &running,
+                &server,
+                &|_| {},
+            );
+        }
+        assert_eq!(notices(&threads), [NOT_YET_DELETED], "{case}");
+        assert_eq!(held(&log), ["my password"]);
+        // Before a project's first pass there is nothing to say, and where it starts stays open.
+        std::fs::rename(path(dir, PROJECT), dir.join("place")).unwrap();
+        tick_with(
+            dir,
+            &threads,
+            std::slice::from_ref(&project),
+            &|_| true,
+            &running,
+            &server,
+            &|_| {},
+        );
+        assert!(!synced(dir, PROJECT), "{case}");
+        std::fs::rename(dir.join("place"), path(dir, PROJECT)).unwrap();
+        // Once it can be asked, it goes, and the host hears that too.
+        sync(dir, &threads, PROJECT, &log, &always).unwrap();
+        assert!(held(&log).is_empty());
+        assert_eq!(notices(&threads), [NOT_YET_DELETED, NOW_DELETED], "{case}");
+    }
+}
+
+#[test]
+fn a_refused_message_to_several_agents_is_only_said_to_be_refused_when_deleted() {
+    for code in [Some("body_too_large"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        moved(dir.path());
+        let threads = Threads::new(dir.path());
+        let log = Log::new();
+        threads
+            .add_from_server(PROJECT, &to_several(&[ASKED, NEXT]))
+            .unwrap();
+        *log.refuse.borrow_mut() = code;
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        let said = notices(&threads);
+        delete(&threads, ASKED);
+        delete(&threads, NEXT);
+        // A server from before messages could be deleted.
+        *log.refuse_delete.borrow_mut() = Some("not_found");
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        if code.is_some() {
+            assert_eq!(notices(&threads), said);
+            assert!(log.deletes.borrow().is_empty());
+        } else {
+            assert_eq!(*log.deletes.borrow(), [ASKED], "only the one it went as");
+            assert_eq!(notices(&threads), [NOT_DELETED]);
+        }
+    }
 }

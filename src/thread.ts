@@ -143,6 +143,9 @@ export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
   const out: Turn[] = [];
+  // Messages their sender deleted, shown to no one here: nor is a deleted edit put in its post.
+  const deleted = deletedIds(events);
+  const gone = goneFrom(events);
   const byId = new Map<string, Turn>();
   for (const e of events) {
     if (e.type === "sent") {
@@ -162,7 +165,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     } else if (e.type === "steered") {
       // No ticket, so no report: nothing waits on an answer.
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
-    } else if (e.type === "posted") {
+    } else if (e.type === "posted" && !gone(e)) {
       const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
       const edit = POSTED_EDIT.exec(e.text);
       const target = edit && out.find((t) => t.posted && t.id === edit[2]);
@@ -171,8 +174,6 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
-  // Messages their sender deleted before any agent replied: shown to no one here.
-  const deleted = deletedIds(events);
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -735,11 +736,11 @@ function hiddenIds(events: readonly ChatEvent[]): Set<string> {
   return deleted;
 }
 
-/** Whether an event of `events` is gone from the chat: a deleted message, what was answered to it, or
- *  a deleted answer. */
+/** Whether an event of `events` is gone from the chat: a deleted message, what was answered to it, a
+ *  deleted answer, or a reviewer's edit of a deleted post. */
 export function goneFrom(events: readonly ChatEvent[]): (e: ChatEvent) => boolean {
   const hidden = hiddenIds(events);
-  return (e) => hidden.size > 0 && (("id" in e && hidden.has(e.id)) || deletedAnswer(e, hidden));
+  return (e) => hidden.size > 0 && (("id" in e && hidden.has(e.id)) || deletedAnswer(e, hidden) || (e.type === "posted" && hidden.has(POSTED_EDIT.exec(e.text)?.[2] ?? "")));
 }
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
@@ -868,13 +869,14 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
     });
   }
   const seen = new Map<string, number>();
+  const gone = goneFrom(events);
   const drawn = events.map((e) => {
     const key = eventKey(e);
     const n = seen.get(key) ?? 0;
     seen.set(key, n + 1);
     // A second copy of the same reply file is drawn once, as the first.
     const own = (n ? byKey.get(`${key}#${n}`) : undefined) ?? byKey.get(key);
-    if (own || !("text" in e)) return own;
+    if (own || !("text" in e) || gone(e)) return own;
     const posted = e.type === "posted" ? POSTED_EDIT.exec(e.text) : null;
     const reviews = e.type === "reply" ? REVIEWS.exec(e.text) : null;
     return posted ? byKey.get(`posted|${posted[2]}`) : reviews ? byKey.get(`reply|${e.id}|${reviews[1]}`) : undefined;
