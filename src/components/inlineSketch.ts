@@ -1,7 +1,8 @@
-import { Library } from "lucide";
+import { Library, X } from "lucide";
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
+import { confirmDialog } from "./confirmDialog";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
 
@@ -34,6 +35,8 @@ class Sketch {
   open = true;
   disposed = false;
   busy = false;
+  /** Deleting its saved draft: no draft write starts meanwhile. */
+  discarding = false;
   empty = true;
   /** Opening: its saved draft hasn't been read yet. */
   starting = false;
@@ -48,8 +51,13 @@ class Sketch {
 
   constructor(readonly id: string, readonly io: SketchIO) {
     const keep = button("Save as draft", () => this.saveAsDraft(), "btn inline-sketch-save");
+    const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
+      if (this.busy) return;
+      if (this.editor && this.empty && !this.note.value.trim() && !this.name.value.trim()) { void this.discard(); return; }
+      confirmDialog({ title: "Discard this sketch?", detail: "Its drawing and note are deleted from this Mac.", yes: "Discard sketch", from: discard, act: () => void this.discard() });
+    }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, this.name, keep), this.host,
+      h("header", {}, this.name, h("span", { class: "inline-sketch-actions" }, keep, discard)), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)));
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = this.name.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
@@ -76,6 +84,7 @@ class Sketch {
    *  first. An untouched sketch, or a canvas still opening or that couldn't open, has nothing to keep,
    *  so it just hides. */
   private saveAsDraft() {
+    if (this.discarding) return;
     if (this.editor && !this.name.value.trim() && (!this.empty || this.note.value.trim())) {
       this.naming = true;
       this.root.classList.add("naming");
@@ -103,11 +112,13 @@ class Sketch {
         this.empty = scene.empty;
         this.revision++;
         this.attach.disabled = this.busy || scene.empty;
-        this.snapshot.disabled = scene.empty;
+        this.snapshot.disabled = this.discarding || scene.empty;
         this.persist();
       });
       this.empty = !hasDrawing(saved);
       this.note.disabled = this.name.disabled = false;
+      // A discard under way owns Attach, the snapshot button and the status until it ends.
+      if (this.discarding) return;
       this.attach.disabled = this.snapshot.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
     } catch {
@@ -127,7 +138,7 @@ class Sketch {
 
   private persist(immediate = false) {
     clearTimeout(this.timer);
-    if (!this.editor || this.disposed) return;
+    if (!this.editor || this.disposed || this.discarding) return;
     this.status.textContent = "Keeping draft on this Mac…";
     const draft = this.draft();
     const at = this.revision;
@@ -148,7 +159,7 @@ class Sketch {
   /** The drawing as it is now, so strokes drawn while its picture is made aren't in it. */
   private addSnapshot() {
     const { adapter } = this;
-    if (!this.editor || !adapter || this.empty) return;
+    if (!this.editor || !adapter || this.empty || this.discarding) return;
     const draft = this.draft();
     this.io.snapshot(draft, () => adapter.preview(draft.scene));
   }
@@ -190,6 +201,40 @@ class Sketch {
     } finally {
       this.busy = false;
       this.attach.disabled = this.empty;
+    }
+  }
+
+  /** Delete the saved draft, after any write already queued, then close the sketch. When the
+   *  delete fails the sketch stays open, so it never looks gone while its draft is still kept. */
+  private async discard() {
+    if (this.busy || this.disposed) return;
+    clearTimeout(this.timer);
+    this.busy = this.discarding = true;
+    this.attach.disabled = this.snapshot.disabled = true;
+    this.status.textContent = "Discarding this sketch…";
+    try {
+      this.queue = this.queue.catch(() => {}).then(async () => { await this.io.save(null); });
+      await this.queue;
+      this.destroy();
+      sketches.delete(this.id);
+      this.io.changed();
+    } catch {
+      this.queue = this.queue.catch(() => {});
+      this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
+    } finally {
+      this.busy = this.discarding = false;
+      if (!this.disposed) {
+        // From the sketch as it is now: its draft may have finished opening meanwhile.
+        this.attach.disabled = this.snapshot.disabled = !this.editor || this.empty;
+        // The draft stays, so save it as it is now: edits made just before the X, or while the
+        // delete ran, were never written. The failure message stays; the save's own status
+        // replaces only "Keeping draft…".
+        if (this.editor) {
+          const said = this.status.textContent;
+          this.persist(true);
+          this.status.textContent = said;
+        }
+      }
     }
   }
 

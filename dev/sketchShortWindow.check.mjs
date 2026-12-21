@@ -32,8 +32,8 @@ async function run(name, browser) {
     return { page, errors };
   };
   const common = async (page, label, height) => {
-    const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
-    assert.ok(await reaches(keep), `${label}: Keep draft takes a click`);
+    const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Save as draft' });
+    assert.ok(await reaches(keep), `${label}: Save as draft takes a click`);
     const thread = await box(page, '.thread');
     const sketch = await box(page, '.inline-sketch');
     assert.ok(thread.bottom <= sketch.top + 0.5, `${label}: the thread (bottom ${thread.bottom}) stays above the sketch (top ${sketch.top})`);
@@ -74,6 +74,8 @@ async function run(name, browser) {
       assert.equal(await page.locator('.inline-sketch').count(), 1, `${label}: Escape closes the mention list, not the sketch`);
       await text.fill('');
     }
+    // An annotated picture is work to keep, so Save as draft closes the sketch only once it has a name.
+    await page.locator('.inline-sketch input[aria-label="Sketch name"]').fill('Short window');
     await keep.click({ timeout: 3000 });
     await page.locator('.inline-sketch').waitFor({ state: 'detached', timeout: 5000 });
     assert.deepEqual(errors, []);
@@ -103,8 +105,8 @@ async function run(name, browser) {
     assert.ok((await box(page, '.thread')).height >= 64, `${label}: the thread keeps 64px`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });
-    const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
-    assert.ok(await reaches(keep), `${label}: Keep draft takes a click at the top of the slot`);
+    const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Save as draft' });
+    assert.ok(await reaches(keep), `${label}: Save as draft takes a click at the top of the slot`);
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Attach sketch' })), `${label}: Attach sketch takes a click at the bottom of the slot`);
     await page.screenshot({ path: `${out}/${name}-sketch-760x520.png` });
