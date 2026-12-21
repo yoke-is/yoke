@@ -1335,7 +1335,7 @@ impl Rooms {
                             Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
-                                Err(format!("its saved sharing couldn't be read: {e}"))
+                                Err(format!("its saved sharing details couldn't be read: {e}"))
                             }
                             Err(_) => {
                                 // Its item links name the room being forgotten, so no later
@@ -1634,7 +1634,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
 pub const NOT_MOVABLE: &str =
     "Only a project shared on Yoke's test server can move to the live server.";
 /// Stop sharing a moved project when its old room can't be deleted.
-pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: the project's sharing on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
+pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: sharing for this project on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
 
 /// Whether `room` can move to this app's relay `base`: a project's room on Yoke's test server,
 /// while this app uses the live one.
@@ -1661,7 +1661,7 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
             .room
             .moved_from
             .clone()
-            .ok_or("this project's sharing didn't move")?;
+            .ok_or("sharing for this project didn't move")?;
         (f, h.room.clone())
     };
     if !relay::trusted(&from.relay, base) {

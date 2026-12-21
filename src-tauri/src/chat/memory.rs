@@ -308,7 +308,10 @@ mod tests {
             ..Default::default()
         };
         let why = server_of(dir.path(), "P", &moved).err().unwrap();
-        assert!(why.contains("doesn't keep the project's sharing"), "{why}");
+        assert!(
+            why.contains("doesn't keep this project's sharing details"),
+            "{why}"
+        );
         let room = crate::room::path(dir.path(), "P");
         fs::create_dir_all(room.parent().unwrap()).unwrap();
         fs::write(

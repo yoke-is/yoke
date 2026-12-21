@@ -83,7 +83,7 @@ impl<V: Vault> RoomNumbers<V> {
         match self.vault.get()? {
             None => Ok(BTreeMap::new()),
             Some(b) => serde_json::from_slice(&b)
-                .map_err(|_| "the phone's pairing numbers in the Keychain are unreadable".into()),
+                .map_err(|_| "this Mac's sharing numbers in the Keychain are unreadable".into()),
         }
     }
 

@@ -21,7 +21,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// What `Members::list` says when the relay no longer has the room.
-pub const ROOM_GONE: &str = "the server no longer has this project's sharing";
+pub const ROOM_GONE: &str = "the server no longer has this shared project";
 
 /// The `from` the relay gives the host's own frames.
 pub const HOST: &str = "host";
@@ -1401,8 +1401,9 @@ impl HostRoom {
         match std::fs::read_to_string(path(app_dir, project)) {
             Ok(s) => Ok(Some(HostRoom::open(
                 app_dir,
-                serde_json::from_str(&s)
-                    .map_err(|e| crate::seal::unreadable("the saved sharing", e))?,
+                serde_json::from_str(&s).map_err(|e| {
+                    crate::seal::unreadable("this project's saved sharing details", e)
+                })?,
             )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
