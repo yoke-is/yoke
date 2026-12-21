@@ -948,6 +948,8 @@ impl DeployAccount {
     pub(crate) fn token(&self) -> Token {
         let cached = Arc::clone(&self.0);
         Arc::new(move |server| {
+            // Checked on every call, outside the cache: the token kept for one server must never
+            // be handed out for another this sign-in isn't for.
             crate::auth::covers(server).map_err(|e| e.to_string())?;
             cached
                 .get_or_init(|| crate::auth::access_token_for(server).map_err(|e| e.to_string()))

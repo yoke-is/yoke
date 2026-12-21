@@ -134,7 +134,8 @@ impl Config {
 /// Whether `cfg` is the sign-in this build was compiled with: Yoke's own.
 fn yokes_own(cfg: &Config) -> bool {
     built_in().is_some_and(|b| {
-        b.issuer.trim_end_matches('/') == cfg.issuer && b.client_id == cfg.client_id
+        b.issuer.trim_end_matches('/') == cfg.issuer.trim_end_matches('/')
+            && b.client_id == cfg.client_id
     })
 }
 
@@ -152,6 +153,11 @@ fn server_name(s: &str) -> String {
 }
 
 impl Servers {
+    /// What `cfg`'s sign-in covers, with the server this app is pointed at (`relay::base`).
+    pub(crate) fn for_config(cfg: &Config) -> Servers {
+        Servers::of(yokes_own(cfg), Some(&crate::relay::base()))
+    }
+
     pub(crate) fn of(own: bool, relay: Option<&str>) -> Servers {
         match relay.map(server_name) {
             Some(r) if !own && !crate::relay::KNOWN_RELAYS.contains(&r.as_str()) => {
@@ -279,7 +285,7 @@ impl Auth {
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
-            servers: Servers::of(yokes_own(&cfg), std::env::var("YOKE_RELAY").ok().as_deref()),
+            servers: Servers::for_config(&cfg),
             cfg,
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
@@ -350,12 +356,19 @@ impl Auth {
 
     /// A current access token for `server`, refused unless this sign-in is that server's.
     pub fn token_for(&mut self, server: &str) -> Result<String, AuthError> {
-        if !self.servers.covers(server) {
-            return Err(AuthError::NotCovered(
-                server.trim_end_matches('/').to_string(),
-            ));
-        }
+        self.check(server)?;
         self.access_token()
+    }
+
+    /// Refuses `server` when this sign-in isn't for it, before anything asks Clerk.
+    fn check(&self, server: &str) -> Result<(), AuthError> {
+        if self.servers.covers(server) {
+            Ok(())
+        } else {
+            Err(AuthError::NotCovered(
+                server.trim_end_matches('/').to_string(),
+            ))
+        }
     }
 
     /// A current access token, refreshed when it is within five minutes of expiring. Only for
@@ -501,6 +514,7 @@ impl Auth {
         delete: impl FnOnce(&str, &str) -> Result<(), String>,
         clear: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), AuthError> {
+        self.check(server)?;
         let person = self.confirm(expected)?;
         let token = self.token_for(server)?;
         delete(server, &token).map_err(AuthError::Account)?;
@@ -529,6 +543,7 @@ impl Auth {
 
     /// A current token of `expected`'s for `server`, refused once someone else is signed in.
     pub fn token_of(&mut self, expected: &str, server: &str) -> Result<String, AuthError> {
+        self.check(server)?;
         self.confirm(expected)?;
         self.token_for(server)
     }
@@ -987,14 +1002,9 @@ pub fn configured() -> Result<(), AuthError> {
 pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| {
-            // The relay's sign-in page only on a server this sign-in is for: on another, the
-            // browser goes straight to Clerk.
-            let hosted = prepare_organization
-                .then(crate::relay::base)
-                .filter(|base| covers(base).is_ok());
-            crate::links::open(&sign_in_page(hosted.as_deref(), u, log_in))
-                .map_err(|e| e.to_string())
+        |u, relay| {
+            let hosted = relay.filter(|_| prepare_organization);
+            crate::links::open(&sign_in_page(hosted, u, log_in)).map_err(|e| e.to_string())
         },
         SIGN_IN_WAIT,
     )?;
@@ -1019,18 +1029,27 @@ fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> Strin
     page + if log_in { "#log-in" } else { "" }
 }
 
+/// The relay whose sign-in pages a browser sign-in with `cfg` may go through: `base`, when the
+/// sign-in is for it; on another server the browser goes straight to Clerk.
+fn relay_pages(cfg: &Config, base: &str) -> Option<String> {
+    Servers::for_config(cfg)
+        .covers(base)
+        .then(|| base.trim_end_matches('/').to_string())
+}
+
 /// The browser half of `sign_in()`. Its cancel flag is registered before anything that
-/// can wait (the `AUTH` lock, loading config), so an early Cancel still lands.
+/// can wait (the `AUTH` lock, loading config), so an early Cancel still lands. `open` gets the
+/// authorize URL and the relay whose pages it may use (`relay_pages`).
 fn browser_grant(
     cfg: impl FnOnce() -> Result<Config, AuthError>,
-    open: impl FnOnce(&str) -> Result<(), String>,
+    open: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
     let grant = cfg().and_then(|cfg| {
-        // Sent on to the relay's page only on a server this sign-in is for.
-        let base = crate::relay::base();
-        let done = covers(&base).is_ok().then(|| signed_in_page(&base));
+        let relay = relay_pages(&cfg, &crate::relay::base());
+        let done = relay.as_deref().map(signed_in_page);
+        let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
     });
     release_pending(&flag);
@@ -1550,6 +1569,54 @@ pub(crate) mod tests {
         assert!(!local.covers("http://127.0.0.1:8788"));
         assert_eq!(Servers::of(false, None), Servers::Yokes);
         assert_eq!(Servers::of(false, Some(STAGING_RELAY)), Servers::Yokes);
+    }
+
+    #[test]
+    fn a_browser_sign_in_uses_only_the_pages_of_a_relay_the_sign_in_is_for() {
+        // A sign-in set up apart from Yoke's, with no other server named: Yoke's servers.
+        let (cfg, _) = clerk_ok();
+        assert_eq!(
+            relay_pages(&cfg, "https://yoke.is/").as_deref(),
+            Some(crate::relay::PRODUCTION_RELAY)
+        );
+        assert_eq!(relay_pages(&cfg, "https://my.server"), None);
+    }
+
+    #[test]
+    fn an_account_action_for_a_server_the_sign_in_isnt_for_sends_nothing() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.servers = Servers::Only("https://my.server".into());
+        assert_eq!(
+            auth.delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| panic!("asked a server the sign-in isn't for"),
+                |_| panic!("cleared without a deletion"),
+            ),
+            Err(AuthError::NotCovered(crate::relay::PRODUCTION_RELAY.into()))
+        );
+        assert!(vault.get().unwrap().is_some(), "the session is kept");
+        assert!(
+            !seen.lock().unwrap().iter().any(|c| c.0 == "/oauth/token"),
+            "a token was fetched for it"
+        );
+    }
+
+    #[test]
+    fn a_profile_token_for_a_server_the_sign_in_isnt_for_asks_clerk_nothing() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only("https://my.server".into());
+        assert_eq!(
+            auth.token_of("user_1", crate::relay::PRODUCTION_RELAY),
+            Err(AuthError::NotCovered(crate::relay::PRODUCTION_RELAY.into()))
+        );
+        assert!(seen.lock().unwrap().is_empty(), "Clerk was asked");
     }
 
     #[test]
@@ -2513,7 +2580,7 @@ pub(crate) mod tests {
         });
         let started = Instant::now();
         let err =
-            browser_grant(|| Ok(cfg.clone()), |_| Ok(()), Duration::from_secs(60)).unwrap_err();
+            browser_grant(|| Ok(cfg.clone()), |_, _| Ok(()), Duration::from_secs(60)).unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, AuthError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -2526,7 +2593,7 @@ pub(crate) mod tests {
                 cancel_sign_in();
                 Ok(cfg.clone())
             },
-            |_| panic!("opened the browser after Cancel"),
+            |_, _| panic!("opened the browser after Cancel"),
             Duration::from_secs(60),
         )
         .unwrap_err();

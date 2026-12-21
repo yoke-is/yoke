@@ -1668,6 +1668,14 @@ mod tests {
     }
 
     #[test]
+    fn a_token_refused_for_its_server_says_so_and_any_other_failure_reads_as_before() {
+        let refused = crate::auth::AuthError::NotCovered("https://my.server".into()).to_string();
+        assert_eq!(token_refusal(refused.clone(), "Log in."), refused);
+        assert!(refused.contains("https://my.server"));
+        assert_eq!(token_refusal("signed out".into(), "Log in."), "Log in.");
+    }
+
+    #[test]
     fn a_room_socket_names_the_server_it_connects_to() {
         assert_eq!(
             socket_server("wss://yoke.is/api/rooms/r1/ws"),

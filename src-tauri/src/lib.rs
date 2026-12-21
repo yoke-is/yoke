@@ -9044,6 +9044,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_node_action_refused_for_its_server_names_it() {
+        use super::{auth::AuthError, covered, BridgeError};
+        let fallback = || BridgeError::Invalid("Sign in first.".into());
+        let named = covered(AuthError::NotCovered("https://my.server".into()), fallback);
+        assert!(
+            matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),
+            "{named:?}"
+        );
+        let other = covered(AuthError::SignedOut, fallback);
+        assert!(
+            matches!(&other, BridgeError::Invalid(m) if m == "Sign in first."),
+            "{other:?}"
+        );
+    }
+
+    #[test]
     fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
         let waits: Vec<u64> =
             std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
