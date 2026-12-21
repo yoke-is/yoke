@@ -109,6 +109,9 @@ struct Held {
     /// The server refused the take, so it never gave this agent the task.
     #[serde(default)]
     denied: bool,
+    /// The take was sent, so the server may have run it.
+    #[serde(default)]
+    sent: bool,
     /// Calls of the agent waiting to hear about it.
     #[serde(skip)]
     waiting: usize,
@@ -282,16 +285,18 @@ impl Work {
         Ok(w)
     }
 
-    /// Forget what the server no longer asks about.
+    /// Forget what the server no longer asks about, and the takes it refused.
     fn prune(&mut self) {
         let cutoff = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
-        (self.held).retain(|_, h| h.at >= cutoff || h.may_end() || h.stop);
+        (self.held).retain(|_, h| {
+            let done = h.denied && h.waiting == 0;
+            h.at >= cutoff && !done || h.may_end() || h.stop
+        });
     }
 
-    /// The agents that were told they have a task whose work hasn't ended.
+    /// The agents that were told they have a task and may still have to be ended.
     pub fn agents(&self) -> Vec<Agent> {
-        let working = |h: &&Held| h.told && !h.over();
-        (self.held.values().filter(working))
+        (self.held.values().filter(|h| h.may_end()))
             .filter_map(|h| h.record.clone())
             .collect()
     }
@@ -338,9 +343,20 @@ impl Work {
                 format!("This agent is already asking for {}.", h.task)
             });
         }
+        let counts = |h: &&Held| h.asks(Kind::Finish) || !h.over() && (h.told || h.waiting > 0);
+        let full = self.held.values().filter(counts).count() >= HELD_MAX;
+        const FULL: &str = "This Mac's agents have as many tasks as one Mac may.";
         // One it gave up waiting for stays, unnamed in pings, so a lease the server gave it after
-        // all runs out there, or is used if it asks again.
-        if let Some((id, h)) = self.held.iter_mut().find(|(_, h)| current(h) && same(h)) {
+        // all runs out there, or is used if it asks again before then. One from longer ago is no
+        // use: the task may be open again, or another agent's.
+        let lease_s = self.lease / 1000;
+        if let Some((id, h)) = (self.held.iter_mut())
+            .find(|(_, h)| current(h) && same(h))
+            .filter(|(_, h)| h.told || h.waiting > 0 || now_secs().saturating_sub(h.at) < lease_s)
+        {
+            if full && !h.told && h.waiting == 0 {
+                return Err(FULL.into());
+            }
             if h.asks(Kind::Finish) {
                 return Err(format!("{task} is already ending."));
             }
@@ -353,11 +369,13 @@ impl Work {
             h.waiting += 1;
             return Ok(id.clone());
         }
-        self.prune();
-        let counts = |h: &&Held| h.asks(Kind::Finish) || !h.over() && (h.told || h.waiting > 0);
-        if self.held.values().filter(counts).count() >= HELD_MAX {
-            return Err("This Mac's agents have as many tasks as one Mac may.".into());
+        if full {
+            return Err(FULL.into());
         }
+        for h in self.held.values_mut().filter(|h| current(h) && same(h)) {
+            h.refuse(GONE);
+        }
+        self.prune();
         let ask = Ask::new(Kind::Take);
         let id = ask.id.clone();
         self.held.insert(
@@ -380,6 +398,7 @@ impl Work {
                 outcome: None,
                 ask: Some(ask),
                 denied: false,
+                sent: false,
                 waiting: 1,
                 named: false,
                 refused: None,
@@ -498,6 +517,7 @@ impl Work {
             .collect();
         let now = Instant::now();
         let mut out = Vec::new();
+        let mut first = false;
         for h in self.held.values_mut() {
             let ready = live(&h.project) && !acting.contains(&h.project);
             let waited_for = h.waiting > 0;
@@ -513,7 +533,10 @@ impl Work {
             a.next = Some(now + UNANSWERED);
             let mut m = json!({"type": a.kind, "project": h.project, "id": a.id, "task": h.task});
             match a.kind {
-                Kind::Take => m["agent"] = h.name.clone().into(),
+                Kind::Take => {
+                    m["agent"] = h.name.clone().into();
+                    first |= !std::mem::replace(&mut h.sent, true);
+                }
                 Kind::Finish => m["fence"] = h.fence.into(),
                 Kind::Stopped => {
                     m["fence"] = h.fence.into();
@@ -521,6 +544,9 @@ impl Work {
                 }
             }
             out.push(m);
+        }
+        if first {
+            self.save()?;
         }
         Ok(out)
     }
@@ -538,6 +564,13 @@ impl Work {
     pub fn ping(&mut self, runs: &dyn Fn(&str) -> bool) -> Value {
         let mut held = Vec::new();
         let mut ids = Vec::new();
+        // The server answers by task alone, so an older lease of one would lose the newest too.
+        let mut newest: BTreeMap<(String, String), Option<u64>> = BTreeMap::new();
+        for h in self.held.values() {
+            let n = newest.entry((h.project.clone(), h.task.clone()));
+            let n = n.or_default();
+            *n = (*n).max(h.fence);
+        }
         for (id, h) in &mut self.held {
             if h.finished {
                 continue;
@@ -546,7 +579,8 @@ impl Work {
                 h.end = true;
             }
             let works = !h.over() && !h.end && (h.told || h.waiting > 0);
-            let named = (works || h.asks(Kind::Finish)) && held.len() < HELD_MAX;
+            let newest = newest[&(h.project.clone(), h.task.clone())] == h.fence;
+            let named = newest && (works || h.asks(Kind::Finish)) && held.len() < HELD_MAX;
             if let (Some(fence), true) = (h.fence, named) {
                 h.named = true;
                 ids.push(id.clone());
@@ -591,7 +625,17 @@ impl Work {
                     .as_u64()
                     .filter(|_| body["task"] == h.task.as_str());
                 match fence {
-                    Some(f) if status == 200 => h.fence = Some(f),
+                    Some(f) if status == 200 => {
+                        h.fence = Some(f);
+                        let (project, task) = (h.project.clone(), h.task.clone());
+                        // The task was given out again, so whoever here had it before doesn't.
+                        for old in self.held.values_mut() {
+                            let same = old.project == project && old.task == task;
+                            if same && old.fence.is_some_and(|o| o < f) && !old.over() {
+                                old.lose(GONE);
+                            }
+                        }
+                    }
                     _ => {
                         h.denied = true;
                         h.refuse(&refusal(body));
@@ -657,7 +701,7 @@ impl Work {
                 self.held
                     .iter()
                     .rev()
-                    .find(|(_, h)| same(h) && h.fence.is_none() && !h.denied)
+                    .find(|(_, h)| same(h) && h.fence.is_none() && h.sent && !h.denied)
             })
             .map(|(id, _)| id.clone());
         let Some(id) = id else {

@@ -209,6 +209,18 @@ impl Srv {
         take
     }
 
+    /// What `a` hears, pings answered meanwhile.
+    fn hears(&mut self, a: &Asker) -> Value {
+        let f = a.folder.join(format!("answer{}", a.asked));
+        self.serve_until("the agent's answer", &|| f.exists());
+        a.answer()
+    }
+
+    /// Keep answering until none of `a` runs.
+    fn sees_end(&mut self, a: &Asker) {
+        self.serve_until("the agent's processes to end", &|| !a.runs());
+    }
+
     /// Keep answering until `done`.
     fn serve_until(&mut self, what: &str, done: &dyn Fn() -> bool) {
         let until = Instant::now() + Duration::from_secs(10);
@@ -275,7 +287,7 @@ fn an_agent_takes_and_finishes_a_task_through_its_own_tools() {
     assert_eq!(a.answer()["ok"], true);
 
     a.ask("take_task", json!({"task": "t-2"}));
-    let no = a.answer()["error"].to_string();
+    let no = s.hears(&a)["error"].to_string();
     assert!(no.contains("Finish t-1 first"), "{no}");
 
     a.ask("finish_task", json!({"task": "t-1"}));
@@ -477,7 +489,7 @@ fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
     s.renews = false;
     let ping = s.find("a ping naming it", &held);
     s.send(json!({"type": "leases", "project": r.room, "lost": ["t-1"], "stops": [], "ping": ping["id"]}));
-    a.ends();
+    s.sees_end(&a);
     s.renews = true;
 
     // It can't ask to work as A, or where A did.
@@ -485,14 +497,14 @@ fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
         let mut p = json!({"task": "t-1"});
         p[extra] = a.folder.to_str().into();
         b.ask("take_task", p);
-        assert_eq!(b.answer()["ok"], false, "{extra}");
+        assert_eq!(s.hears(&b)["ok"], false, "{extra}");
     }
     b.ask("take_task", json!({"task": "t-1"}));
     let take = s.give(2);
     assert_eq!(take["agent"], "b1");
     let f = b.folder.join(format!("answer{}", b.asked));
     s.serve_until("b1's yes", &|| f.exists());
-    let yes = b.answer();
+    let yes = s.hears(&b);
     let mut keys: Vec<&String> = yes.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(
@@ -507,7 +519,7 @@ fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
         "started once, with its own grants"
     );
     b.ask("start_agent", json!({"name": "x", "prompt": "y"}));
-    assert_eq!(b.answer()["ok"], false, "still not its tool");
+    assert_eq!(s.hears(&b)["ok"], false, "still not its tool");
 }
 
 /// `agent.start` as `yoked call` would carry it to `dir`'s node: what came of it.
@@ -730,6 +742,7 @@ fn a_process_left_by_an_agent_that_ended_works_on_nothing() {
     assert_eq!(again.running().len(), 1, "Stop still ends what it left");
     assert_eq!(again.working(), []);
     assert_eq!(again.working_in(None).len(), 1, "nothing is known of it");
+    assert_eq!(again.working_in(Some(Vec::new())).len(), 1);
 }
 
 #[test]
@@ -894,4 +907,223 @@ fn a_finished_task_is_forgotten_and_a_late_stop_of_it_spares_the_agents_next_tas
     let held = v["held"].as_object().unwrap().values();
     let kept: Vec<&Value> = held.map(|h| &h["task"]).collect();
     assert_eq!(kept, ["t-1"]);
+}
+
+#[test]
+fn a_concierge_takes_no_task() {
+    let mut r = rig();
+    let folder = r.home.path().join("con");
+    fs::create_dir_all(&folder).unwrap();
+    let p = json!({"name": "con", "project": r.room, "folder": folder, "prompt": "lead", "role": "concierge", "autonomy": "teammate"});
+    let ok = r.c.ask("con", "agent.start", p);
+    assert_eq!(body(&ok)["ok"], true, "{ok:?}");
+    let mut a = Asker {
+        root: pid_in(&folder.join("root.pid")),
+        child: pid_in(&folder.join("bg.pid")),
+        folder,
+        asked: 0,
+    };
+    for tool in ["take_task", "finish_task"] {
+        a.ask(tool, json!({"task": "t-1"}));
+        let no = a.answer()["error"].to_string();
+        assert!(no.contains("isn't one of this agent's tools"), "{no}");
+    }
+}
+
+#[test]
+fn a_finish_in_a_project_no_longer_followed_still_reaches_the_server() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    r.c.ask("f9", "node.follow", json!({"projects": []}));
+    s.until("detach");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    s.answer(&finish, 200, json!({"task": "t-1", "stopped": true}));
+    s.sees_end(&a);
+}
+
+/// The node stopped with `a1` holding t-1, its work and roster changed by `edit`: opened again.
+fn reopened(r: &mut Rig, a: &mut Asker, edit: &dyn Fn(&Path)) -> Server {
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, a, "t-1");
+    r.quit.store(true, Ordering::SeqCst);
+    // Until the node's loops, which save both files, have ended.
+    std::thread::sleep(Duration::from_millis(500));
+    edit(&r.n.dir);
+    Server::open(r.home.path(), None).unwrap()
+}
+
+#[test]
+fn an_agent_to_end_after_its_finish_is_found_without_the_roster() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut again = reopened(&mut r, &mut a, &|dir| {
+        let f = dir.join(work::WORK_FILE);
+        let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+        for h in v["held"].as_object_mut().unwrap().values_mut() {
+            h["finished"] = true.into();
+            h["end"] = true.into();
+        }
+        fs::write(&f, v.to_string()).unwrap();
+        fs::write(dir.join("agents/agents.json"), "{half").unwrap();
+    });
+    assert_eq!(again.work.due_to_end(&|_| false).len(), 1);
+    agents::stop(again.agents.get("a1"), Duration::from_millis(500)).unwrap();
+    assert!(!a.runs());
+}
+
+#[test]
+fn an_agent_the_roster_has_only_as_starting_is_still_ended() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let again = reopened(&mut r, &mut a, &|dir| {
+        let f = dir.join("agents/agents.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+        v["a1"]["life"] = "starting".into();
+        v["a1"].as_object_mut().unwrap().remove("pid");
+        fs::write(&f, v.to_string()).unwrap();
+    });
+    agents::stop(again.agents.get("a1"), Duration::from_millis(500)).unwrap();
+    assert!(!a.runs());
+}
+
+/// Send the one take waiting and give it `fence`.
+fn given(w: &mut work::Work, fence: u64) {
+    let t = w.to_send(&|_| true).unwrap().remove(0);
+    assert_eq!(t["type"], "take");
+    let yes = json!({"type": "answer", "id": t["id"], "status": 200, "body": {"task": t["task"], "fence": fence}});
+    w.answered(&yes).unwrap();
+}
+
+#[test]
+fn refused_takes_are_not_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let mut w = work::Work::open(d.path()).unwrap();
+    for _ in 0..20 {
+        let id = w.take(&room, "a1", "a1", "t-1").unwrap();
+        let take = w.to_send(&|_| true).unwrap().remove(0);
+        let no =
+            json!({"type": "answer", "id": take["id"], "status": 409, "body": {"error": "leased"}});
+        w.answered(&no).unwrap();
+        w.left(&id);
+    }
+    let v: Value =
+        serde_json::from_slice(&fs::read(d.path().join(work::WORK_FILE)).unwrap()).unwrap();
+    assert_eq!(v["held"].as_object().unwrap().len(), 1, "the last alone");
+}
+
+#[test]
+fn a_stop_is_never_matched_to_a_take_that_wasnt_sent() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    fs::write(d.path().join(work::WORK_FILE), "{half").unwrap();
+    let mut w = work::Work::open(d.path()).unwrap();
+    w.take(&room, "b1", "b1", "t-1").unwrap();
+    assert!(w.to_send(&|_| false).unwrap().is_empty());
+    let stop = json!({"lost": [], "stops": [{"task": "t-1", "fence": 4}]});
+    w.leases(&room, &stop).unwrap();
+    let sent = w.to_send(&|_| false).unwrap();
+    assert_eq!(sent[0]["outcome"], "unconfirmed", "{sent:?}");
+}
+
+#[test]
+fn asking_again_keeps_to_what_one_mac_may_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let mut w = work::Work::open(d.path()).unwrap();
+    let first = w.take(&room, "a", "a", "t-a").unwrap();
+    given(&mut w, 1);
+    w.left(&first);
+    for i in 0..200 {
+        let a = format!("b{i}");
+        w.take(&room, &a, &a, &format!("t-{i}")).unwrap();
+    }
+    let no = w.take(&room, "a", "a", "t-a").unwrap_err();
+    assert!(no.contains("as many tasks as one Mac may"), "{no}");
+}
+
+#[test]
+fn a_take_given_up_on_longer_ago_than_a_lease_is_asked_for_anew() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let mut w = work::Work::open(d.path()).unwrap();
+    let first = w.take(&room, "a1", "a1", "t-1").unwrap();
+    given(&mut w, 1);
+    drop(w);
+    let f = d.path().join(work::WORK_FILE);
+    let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+    let at = v["held"][&first]["at"].as_u64().unwrap();
+    v["held"][&first]["at"] = (at - 700).into();
+    fs::write(&f, v.to_string()).unwrap();
+    let mut w = work::Work::open(d.path()).unwrap();
+    let second = w.take(&room, "a1", "a1", "t-1").unwrap();
+    assert_ne!(second, first);
+    given(&mut w, 2);
+    assert_eq!(w.ping(&|_| true)["held"][0]["fence"], 2);
+}
+
+#[test]
+fn an_older_lease_of_a_task_never_costs_the_agent_that_has_it_now() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let mut w = work::Work::open(d.path()).unwrap();
+    // The server gave a1 the task after it stopped waiting, then gave the task to b1.
+    let first = w.take(&room, "a1", "a1", "t-1").unwrap();
+    given(&mut w, 1);
+    w.left(&first);
+    let second = w.take(&room, "b1", "b1", "t-1").unwrap();
+    given(&mut w, 2);
+    let ping = w.ping(&|_| true);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&second, &an_agent("b1"), false), work::Answer::Yes);
+    // a1 asks once more: a take of its own, and no ping names what it had.
+    assert_ne!(w.take(&room, "a1", "a1", "t-1").unwrap(), first);
+    let ping = w.ping(&|_| true);
+    assert_eq!(
+        ping["held"],
+        json!([{"project": room, "task": "t-1", "fence": 2}])
+    );
+    assert!(w.due_to_end(&|_| true).is_empty());
+}
+
+#[test]
+fn a_finish_still_unanswered_is_not_named_once_the_task_is_given_out_again() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+    w.finish("a1", "t-1").unwrap();
+    assert_eq!(w.to_send(&|_| true).unwrap()[0]["type"], "finish");
+    w.take(&room, "b1", "b1", "t-1").unwrap();
+    given(&mut w, 9);
+    let ping = w.ping(&|_| true);
+    assert_eq!(
+        ping["held"],
+        json!([{"project": room, "task": "t-1", "fence": 9}])
+    );
+    let due = w.due_to_end(&|_| true);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1, "a1", "the agent whose lease is over");
+}
+
+#[test]
+fn a_start_whose_node_died_says_it_may_have_run() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("yoked");
+    fs::create_dir_all(&dir).unwrap();
+    let at = crate::yoked::log::now_secs();
+    let done = json!({"id": "s1", "state": "running", "at": at});
+    fs::write(dir.join("done.jsonl"), format!("{done}\n")).unwrap();
+    let _n = agent_node(home.path());
+    let folder = home.path().join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let p = json!({"name": "a1", "project": "p1", "folder": folder, "prompt": "work", "autonomy": "teammate"});
+    let start = Message::request("s1", "agent.start", p);
+    let fast = (Duration::from_millis(10), Duration::from_secs(5));
+    let e = resend(&start, fast, &|| true, &mut |m| through_call(&dir, m)).unwrap_err();
+    assert!(e.contains("it may have been done"), "{e}");
 }

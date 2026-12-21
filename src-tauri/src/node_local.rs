@@ -111,6 +111,9 @@ pub fn resend(
 }
 
 fn refused(body: &Map<String, Value>) -> String {
+    if body.get("state").and_then(Value::as_str) == Some("unknown") {
+        return "This Mac's Yoke node ended before it could say how this went, so it may have been done. Check before you try again.".into();
+    }
     let why = body.get("error").and_then(Value::as_str).unwrap_or("");
     format!("{REFUSED}{why}")
 }

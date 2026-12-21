@@ -431,10 +431,15 @@ fn follow_loop(
             }
             publish(shared, &attached);
         }
-        let asks = (shared
-            .lock()
-            .work
-            .to_send(&|p| attached.get(p) == Some(&true)))
+        let asks = {
+            let mut s = shared.lock();
+            let s = &mut *s;
+            let followed = &s.follow.projects;
+            // One no longer followed has no Stops to wait for: the server says with its answer to a
+            // finish whether one came first, and refuses a take.
+            let heard = |p: &str| (attached.get(p).copied()).unwrap_or(!followed.contains_key(p));
+            s.work.to_send(&heard)
+        }
         .map_err(|e| End::Dropped(format!("couldn't save the node's work: {e}")))?;
         for ask in asks {
             send(ws, ask)?;

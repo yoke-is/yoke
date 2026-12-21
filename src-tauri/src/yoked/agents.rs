@@ -29,7 +29,10 @@ use std::time::Duration;
 /// The fd an agent finds its per-agent connection on, also named in `YOKE_NODE_FD`.
 pub const AGENT_FD: i32 = 3;
 /// What an agent may ask on its per-agent connection.
-pub const AGENT_TOOLS: &[&str] = &["whoami", "report", "take_task", "finish_task"];
+pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
+/// What any agent but a Concierge may ask besides. A Concierge takes no task: ending it with the
+/// task would leave the agents it started for it at work.
+pub const TASK_TOOLS: &[&str] = &["take_task", "finish_task"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
 /// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
@@ -326,11 +329,12 @@ impl Agents {
         self.by_id.values().filter(leads).cloned().collect()
     }
 
-    /// Put back each of `known` the roster doesn't have, so what still runs of it can be ended.
+    /// Put back each of `known` the roster doesn't have, or has without its process, so what still
+    /// runs of it can be ended.
     pub fn restore(&mut self, known: Vec<Agent>) -> io::Result<()> {
         let procs = tree::snapshot();
         for mut a in known {
-            if !self.by_id.contains_key(&a.id) {
+            if self.by_id.get(&a.id).is_none_or(|a| a.pid.is_none()) {
                 if !a.runs(&procs) {
                     a.life = Life::Exited;
                 }
@@ -594,8 +598,11 @@ pub fn answer(
     params: &Map<String, Value>,
     tools: &dyn Tools,
 ) -> Message {
-    let concierge = agent.role == Role::Concierge && CONCIERGE_TOOLS.contains(&method);
-    if !AGENT_TOOLS.contains(&method) && !concierge {
+    let own = match agent.role {
+        Role::Concierge => CONCIERGE_TOOLS,
+        Role::Agent => TASK_TOOLS,
+    };
+    if !AGENT_TOOLS.contains(&method) && !own.contains(&method) {
         return Message::error(id, &format!("{method:?} isn't one of this agent's tools."));
     }
     // Who it is and where it works come from the connection: a request that names anyone or
