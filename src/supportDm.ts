@@ -53,12 +53,15 @@ export const supportReadError = (): string | null => readError;
 function sameAccount(): string | null {
   const who = accountOf();
   if (who !== owner) {
-    if (owner !== undefined) open = null;
+    // Only another account's panel goes: one opened before the sign-in was known, or signed out, stays.
+    if (owner) open = null;
     conversations = [];
     last = 0;
     member = null;
     readError = null;
     owner = who;
+    // A new account reads its messages now, not at the next tick.
+    if (who) queueMicrotask(kick);
   }
   return who;
 }
@@ -125,6 +128,8 @@ export async function refreshSupport(): Promise<string | null> {
 }
 
 let polling = false;
+/** A read now, when polling runs. */
+let kick: () => void = () => {};
 
 /** Read every half minute; a slow read is never stacked on. Signed out, nothing leaves the Mac: the
  *  Rust side has no token to send. While everything is stopped, Stop refuses the read (stop.rs). */
@@ -140,6 +145,7 @@ export function startSupportPolling(account: () => string | null): void {
     polling = true;
     void refreshSupport().then(() => render()).finally(() => { polling = false; });
   };
+  kick = tick;
   tick();
   setInterval(tick, POLL_MS);
 }
@@ -193,8 +199,8 @@ export async function sendSupport(text: string): Promise<string | null> {
   }
   o.sending = false;
   o.prefill = "";
-  const e = await refreshSupport();
-  if (open === o && e) o.error = e;
+  // A read that fails here shows as any failed read does, until one works.
+  await refreshSupport();
   return null;
 }
 

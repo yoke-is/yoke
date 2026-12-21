@@ -215,4 +215,28 @@ describe("messages with the Yoke team", () => {
     await s.writeToFounder("Hey");
     expect(s.supportOpen()).toMatchObject({ to: null, error: "You're the one on the Yoke team that Send DM writes to." });
   });
+
+  it("a panel opened before the sign-in was known stays once it is", async () => {
+    who.id = null;
+    const s = await load();
+    await s.refreshSupport();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("Hey");
+    who.id = "user_ada";
+    expect(s.supportOpen()).toMatchObject({ to: DRODIO, prefill: "Hey" });
+  });
+
+  it("a read that fails after a send shows only until a read works", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("");
+    app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 1 }).mockRejectedValueOnce({ kind: "failed", message: "blip" });
+    expect(await s.sendSupport("hi")).toBeNull();
+    expect(s.supportOpen()?.error).toBeNull();
+    expect(s.supportReadError()).toMatch(/^Yoke couldn.t read your messages/);
+    app.call.mockResolvedValueOnce(page([], 0));
+    await s.refreshSupport();
+    expect(s.supportReadError()).toBeNull();
+  });
 });
+

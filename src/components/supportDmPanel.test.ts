@@ -35,6 +35,8 @@ describe("the Yoke team panel", () => {
     const box = panel().querySelector("textarea")!;
     expect(box.value).toBe("");
     expect(panel().querySelector("h3")!.textContent).toBe("Bob");
+    // A writer names themselves: the member is told so.
+    expect(panel().querySelector(".support-dm-unchecked")!.textContent).toBe("That's the name on their account, which they chose: Yoke doesn't check it.");
   });
 
   it("keeps the panel and what is typed when the first send makes the conversation", async () => {

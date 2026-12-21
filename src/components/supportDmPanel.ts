@@ -39,6 +39,8 @@ function card(c: SupportConversation | null, name: string): HTMLElement[] {
   block.title = c.blocked ? `Let ${name} message you again` : `Stop ${name}'s messages to you`;
   return [
     h("p", { class: "support-dm-who" }, h("strong", {}, name), " wrote to you on the Yoke team."),
+    // A writer's name is whatever they set on their account, "(Yoke staff)" included; members' are set by an admin.
+    h("p", { class: "support-dm-who muted support-dm-unchecked" }, "That's the name on their account, which they chose: Yoke doesn't check it."),
     h("p", { class: "support-dm-who muted" }, c.blocked ? `You blocked ${name}: their new messages don't reach you. ` : "", block),
   ];
 }
