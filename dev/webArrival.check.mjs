@@ -3,6 +3,7 @@
 // relay's real sign-in page on their production addresses, with Clerk stood in for and every
 // request answered here.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
@@ -40,11 +41,12 @@ const clerk = `window.Clerk = {
 async function profile(browser, viewport, uat, { refuse = false, projects = [] } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
-  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [] };
+  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [] };
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
   const send = async (route, response) => route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   await context.route('**/*', async (route) => {
     const request = route.request(), url = new URL(request.url());
+    seen.sent.push(JSON.stringify([request.url(), request.headers(), request.postData()]));
     if (url.origin === app) return send(route, await worker.fetch(new Request(url, { method: request.method() }), env));
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.origin === relay && url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<a href="${app}/">Open Yoke</a>` });
@@ -77,6 +79,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [] }
   const open = async () => {
     const page = await context.newPage();
     page.on('pageerror', error => seen.errors.push(error.message));
+    page.on('console', message => seen.sent.push(message.text()));
     page.on('dialog', dialog => void dialog.accept());
     return page;
   };
@@ -181,14 +184,53 @@ async function check(name, browser, viewport) {
     await done();
   }
   {
-    // An invite link keeps its own Join step.
-    const { open, seen, done } = await profile(browser, viewport, 1797500000);
-    const page = await open();
-    await page.goto(`${app}/join/${'a'.repeat(32)}#k=${Buffer.alloc(32).toString('base64url')}&i=arrival&relay=${relay}`);
-    await signedOut(page);
-    assert.match(await page.getByLabel(/invite link/i).inputValue(), /\/join\/a{32}#/);
-    assert.equal(seen.signIn, 0);
-    await done();
+    // An invite link keeps its own Join step, signed out, through each sign-in and signed in.
+    // Its key and secret stay in this browser.
+    const key = randomBytes(32).toString('base64url'), secret = randomBytes(16).toString('hex');
+    const invite = `${app}/join/${'a'.repeat(32)}#k=${key}&i=${secret}&relay=${relay}`;
+    const box = page => page.getByLabel(/invite link/i);
+    const holds = async (page, when) => {
+      await box(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no Join form`));
+      const value = await box(page).inputValue();
+      assert.ok(value.includes('/join/' + 'a'.repeat(32)) && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
+      assert.ok(!page.url().includes(key) && !page.url().includes(secret), `${when}: the address bar has no secret`);
+      const bounds = await box(page).boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: the box fits the window`);
+    };
+    // A picture may be shared, so it never shows a key or a secret, not even a made-up one.
+    const shot = async (page, file) => {
+      await box(page).evaluate((el) => { el.dataset.link = el.value; el.value = el.value.replace(/([#&][ki]=)[^&]*/g, '$1hidden'); });
+      await page.screenshot({ path: `${out}/${name}-${size}-${file}.png` });
+      await box(page).evaluate((el) => { el.value = el.dataset.link; delete el.dataset.link; });
+    };
+    const kept = (seen, when) => assert.ok(!seen.sent.some(text => text.includes(key) || text.includes(secret)), `${when}: the secret left the page`);
+    for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
+      const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse });
+      const page = await open();
+      await page.goto(invite);
+      await holds(page, `${when}, signed out`);
+      assert.equal(seen.signIn, 0);
+      if (!refuse) await shot(page, 'invite-signed-out');
+      await page.locator(pick, { hasText: 'Sign up or log in' }).click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await pressContinue(page);
+      if (refuse) await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      else await signedIn(page);
+      await holds(page, `${when}, after signing in`);
+      if (!refuse) {
+        await shot(page, 'invite-after-sign-in');
+        // A second invite opened in the same tab, signed in from the start.
+        await page.goto(app);
+        await signedIn(page);
+        await page.goto(invite);
+        await signedIn(page);
+        await holds(page, `${when}, signed in already`);
+        assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
+      }
+      kept(seen, when);
+      await done();
+    }
   }
   console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
 }

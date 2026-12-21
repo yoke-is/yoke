@@ -1,6 +1,6 @@
 import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
-import { createWebClient, takeSignInInvite } from "./client";
+import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
@@ -69,14 +69,16 @@ async function bootWeb() {
   let resumeJoin: string | null = null;
   if (callback) {
     const invite = takeSignInInvite(env.session);
+    const link = takeSignInLink(env.session);
     const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
       resumeJoin = invite;
-      sharedItem = invite ? null : item;
+      sharedItem = invite || link ? null : item;
+      client.restoreInvite(link);
     } catch {
       notice("Sign-in didn't finish. Try signing in again.");
-      client.restoreInvite(invite);
+      client.restoreInvite(invite ?? link);
     }
   }
 
