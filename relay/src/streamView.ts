@@ -7,14 +7,14 @@
 // never sees comments, memories, invites or email addresses, and gets an item it can't project as
 // "withheld" rather than as it is.
 import { type Event, HISTORY_FIELDS, PAGE_CHARS, type Page, type ProjectLog, TASK_FIELDS, TEXT_MAX } from "./projectLog";
-import { type Level, type People, redact } from "./redact";
+import { type Level, type People, placeholder, redact } from "./redact";
 
 /** What a withheld item says in place of its text. */
 export const WITHHELD = "Not shown in the live stream";
 /** The longest field the redactor is given, in UTF-16 units. The redactor's memory grows to about 12
  *  times its input and never shrinks, so a longer field is withheld whole instead. */
 export const FIELD_MAX = TEXT_MAX;
-/** Projected events kept per stream; the oldest go first. */
+/** Projected events kept per stream; the one used longest ago goes first. */
 export const CACHE_EVENTS = 1000;
 /** The board a viewer is sent: at most this many tasks, and about this many characters of them. */
 export const FIT_TASKS = 1000;
@@ -57,11 +57,18 @@ type Fields = Record<string, unknown>;
 
 class Withheld extends Error {}
 
+/** A name as names are compared: the Mac's `same_name` in src-tauri/src/redact.rs. */
+const bare = (name: string) => name.trim().replace(/^@+/, "").trim().toLowerCase();
+
 /** How one stream, at one level and with one set of people, turns the log's values into a viewer's. */
 export class Projection {
   private memo = new Map<string, string>();
+  /** The names shown under Hide: the host's and the agents'. */
+  private open: Set<string>;
 
-  constructor(readonly level: Level, readonly host: string, readonly people: People) {}
+  constructor(readonly level: Level, readonly host: string, readonly people: People) {
+    this.open = new Set([people.host ?? "", ...people.agents].map(bare).filter(Boolean));
+  }
 
   /** `value` as a viewer may read it, or a throw when it can't be. */
   text(value: unknown): string {
@@ -78,6 +85,15 @@ export class Projection {
       this.memo.set(shown, out);
     }
     return out;
+  }
+
+  /** A field that holds one name. Under Hide it is hidden whole unless it is the host's or a known
+   *  agent's, as the Mac's `Redaction::name` does; `person` says it is someone other than the host,
+   *  whatever they call themselves. */
+  name(value: unknown, person = false): string {
+    const said = this.text(value);
+    if (this.level !== "full" || !(value as string).trim()) return said;
+    return !person && this.open.has(bare(value as string)) ? said : placeholder("person", [...(value as string)].length);
   }
 
   /** Someone's id, when the viewer may know it: under Hide only the host's and the server's are sent. */
@@ -133,7 +149,7 @@ const known = (ok: (v: unknown) => boolean) => (_p: Projection, v: unknown) => {
   return v;
 };
 const free = (p: Projection, v: unknown) => p.text(v);
-const freeOrNull = (p: Projection, v: unknown) => (v === null ? null : p.text(v));
+const nameOrNull = (p: Projection, v: unknown) => (v === null ? null : p.name(v));
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const isId = (v: unknown) => typeof v === "string" && ID.test(v);
 /** A message's or a request's id, as the log takes it. */
@@ -154,7 +170,7 @@ export const TASK_RULES: Record<string, Rule> = {
   status: known(TASK_FIELDS.status),
   issue_type: known(TASK_FIELDS.issue_type),
   priority: known(TASK_FIELDS.priority),
-  assignee: freeOrNull,
+  assignee: nameOrNull,
   labels: (p, v) => {
     if (!Array.isArray(v)) throw new Withheld("bad shape");
     return v.map((l) => p.text(l));
@@ -171,7 +187,7 @@ export const TASK_RULES: Record<string, Rule> = {
   metadata: null,
   created_at: known(HISTORY_FIELDS.created_at),
   // An agent's name, a person's id, or a name a tracker kept.
-  created_by: (p, v) => (typeof v === "string" && /^user_\w+$/.test(v) ? p.id(v) ?? null : freeOrNull(p, v)),
+  created_by: (p, v) => (typeof v === "string" && /^user_\w+$/.test(v) ? p.id(v) ?? null : nameOrNull(p, v)),
   updated_at: known(HISTORY_FIELDS.updated_at),
   started_at: known(HISTORY_FIELDS.started_at),
   closed_at: known(HISTORY_FIELDS.closed_at),
@@ -224,7 +240,7 @@ export function projectMember(p: Projection, m: Person): Fields {
     const id = p.id(m.id);
     return {
       ...(id && { id }),
-      name: p.text(m.name),
+      name: p.name(m.name, m.id !== p.host),
       role: m.role == null ? null : known(WORD)(p, m.role),
       ...(m.online !== undefined && { online: m.online === true }),
       ...(p.level !== "full" && PHOTO(m.photo) && { photo: m.photo }),
@@ -251,10 +267,15 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
   request: (p, { data }) => ({ id: known(REQUEST)(p, data.id), state: known(WORD)(p, data.state) }),
   channel: (p, { data }) => ({ name: p.text(data.name), agents: data.agents === null ? null : (data.agents as unknown[]).map((a) => p.text(a)) }),
   project: (p, { data }) => ({ name: p.text(data.name) }),
-  member: (p, { data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.text(data.name) }) }),
+  member: (p, { ref, data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.name(data.name, ref !== p.host) }) }),
   task: (p, { data }) => fields(p, data),
-  // A live stream started, changed, paused or ended. Which one, its ref, isn't sent.
-  stream: (p, { data }) => ({ visibility: known(WORD)(p, data.visibility), hide: known((v) => typeof v === "boolean")(p, data.hide), state: known(WORD)(p, data.state) }),
+  // The viewer's own stream started, changed, paused or ended (`StreamView` sends no other's). Its id,
+  // the ref, isn't sent.
+  stream: (p, { data }) => ({
+    visibility: known((v) => v === "anyone" || v === "members" || v === "domain")(p, data.visibility),
+    hide: known((v) => typeof v === "boolean")(p, data.hide),
+    state: known((v) => v === "live" || v === "paused" || v === "ended")(p, data.state),
+  }),
   comment: null,
   memory: null,
   channel_left: null,
@@ -308,7 +329,9 @@ export class StreamView {
     this.named.seq = more.seq;
     more.people.forEach((n) => this.named.people.add(n));
     more.agents.forEach((a) => this.named.agents.add(a));
-    const others = new Set([...this.named.people, ...ctx.members.filter((m) => m.id !== ctx.host.id).map((m) => m.name)]);
+    // Kept once seen, so a name someone has since changed stays hidden.
+    for (const m of ctx.members) if (m.id !== ctx.host.id) this.named.people.add(m.name);
+    const others = new Set(this.named.people);
     others.delete(ctx.host.name);
     const people: People = { host: ctx.host.name, names: [...others].sort(), agents: [...this.named.agents].sort() };
     const rooms = this.log.channels(ctx.host.id).map((c) => [c.id, c.people]);
@@ -323,10 +346,14 @@ export class StreamView {
   }
 
   private event(p: Projection, e: Event): StreamEvent | null {
-    if (this.events.has(e.seq)) return this.events.get(e.seq)!;
-    const out = projectEvent(p, e);
+    // Another stream's change would read as this one's.
+    if (e.kind === "stream" && e.ref !== this.stream) return null;
+    const seen = this.events.get(e.seq);
+    const out = seen !== undefined ? seen : projectEvent(p, e);
+    // The map keeps the order of use: the one used longest ago goes first.
+    this.events.delete(e.seq);
     this.events.set(e.seq, out);
-    if (this.events.size > CACHE_EVENTS) this.events.delete(Math.min(...this.events.keys()));
+    if (this.events.size > CACHE_EVENTS) this.events.delete(this.events.keys().next().value!);
     return out;
   }
 

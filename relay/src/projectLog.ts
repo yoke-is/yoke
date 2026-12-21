@@ -422,20 +422,27 @@ export class ProjectLog {
     });
   }
 
-  /** Who the events after `after` name: each person a `member` event recorded, and each agent the
-   *  creator's own writes came from, asked or put in a channel. Anyone can give a write an agent's
-   *  name, so only the creator's say which names are agents. `seq` is the newest event read. */
+  /** Who the events after `after` name: people, from each `member` event and each task's or comment's
+   *  author and assignee, which an import takes from its tracker; and each agent the creator's own
+   *  writes came from, asked or put in a channel. Anyone can give a write an agent's name, so only
+   *  the creator's say which names are agents, and one already in a channel they changed doesn't
+   *  count. `seq` is the newest event read. */
   named(after: number): { seq: number; people: string[]; agents: string[] } {
     const found = { seq: after, people: [] as string[], agents: [] as string[] };
-    const rows = this.sql.exec<{ seq: number; agent: string | null; person: string | null; asked: string | null; held: string | null }>(
-      `SELECT seq, agent, CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
-         CASE kind WHEN 'message' THEN json_extract(data, '$.to.agent') END AS asked,
-         CASE kind WHEN 'channel' THEN json_extract(data, '$.agents') END AS held
-       FROM events WHERE seq > ?1 AND (kind = 'member' OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('message', 'channel')))) ORDER BY seq`, after, this.host);
+    const rows = this.sql.exec<{ seq: number; agent: string | null; person: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
+      `SELECT seq, CASE by WHEN ?2 THEN agent END AS agent,
+         CASE kind WHEN 'member' THEN json_extract(data, '$.name') WHEN 'task' THEN json_extract(data, '$.created_by') WHEN 'comment' THEN json_extract(data, '$.author') END AS person,
+         CASE kind WHEN 'task' THEN json_extract(data, '$.assignee') END AS assignee,
+         CASE WHEN by = ?2 AND kind = 'message' THEN json_extract(data, '$.to.agent') END AS asked,
+         CASE WHEN by = ?2 AND kind = 'channel' THEN json_extract(data, '$.agents') END AS held,
+         CASE WHEN by = ?2 AND kind = 'channel' THEN (SELECT json_extract(p.data, '$.agents') FROM events p WHERE p.kind = 'channel' AND p.ref = events.ref AND p.seq < events.seq ORDER BY p.seq DESC LIMIT 1) END AS before
+       FROM events WHERE seq > ?1 AND (kind IN ('member', 'task', 'comment') OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('message', 'channel')))) ORDER BY seq`, after, this.host);
     for (const r of rows) {
       found.seq = r.seq;
-      if (typeof r.person === "string") found.people.push(r.person);
-      for (const a of [r.agent, r.asked, ...(r.held ? JSON.parse(r.held) as string[] : [])]) if (typeof a === "string") found.agents.push(a);
+      for (const p of [r.person, r.assignee]) if (typeof p === "string" && !/^user_\w+$/.test(p)) found.people.push(p);
+      const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
+      const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];
+      for (const a of [r.agent, r.asked, ...added]) if (typeof a === "string") found.agents.push(a);
     }
     found.seq = Math.max(found.seq, this.head());
     return found;

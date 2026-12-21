@@ -4,7 +4,7 @@ import corpus from "../../test-fixtures/stream-redaction.json";
 import logSource from "../src/projectLog.ts?raw";
 import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
 import type { Level } from "../src/redact";
-import { type Context, EVENT_RULES, FIELD_MAX, FIT_TASKS, hidden, type Person, StreamView, unruled, WITHHELD } from "../src/streamView";
+import { CACHE_EVENTS, type Context, EVENT_RULES, FIELD_MAX, FIT_TASKS, hidden, type Person, StreamView, unruled, WITHHELD } from "../src/streamView";
 
 type Case = { name: string; input: string; hidden: [string, string][]; floor?: boolean };
 const positives = corpus.positives as Case[];
@@ -168,6 +168,94 @@ it("takes agents' names only from the creator's own writes, so a member can't un
     expect(said).toEqual(["Ready.", "\uE000n12\uE001's phone is new.", "Done.", "\uE000n12\uE001?"]);
   }));
 
+/** A task and a comment on it as an import writes them, by the creator. */
+function imported(log: ProjectLog, sql: SqlStorage, task: Record<string, unknown>, author: string) {
+  const { id } = log.createTask({ user: HOST }, { title: task.title }).body as { id: string };
+  sql.exec("UPDATE tasks SET task = json_patch(task, ?) WHERE id = ?", JSON.stringify(task), id);
+  sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (2, ?, 'task', ?, ?)", HOST, id, JSON.stringify(task));
+  sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (3, ?, 'comment', ?, ?)", HOST, id, JSON.stringify({ text: "Done.", author, imported: true }));
+}
+
+it("hides the people an imported tracker names, in their fields and in text, and never the host or a known agent", () =>
+  withLog((log, sql) => {
+    people(log);
+    imported(log, sql, { title: "Ask Priya Natarajan, then Tomas Reyes, then Wen Li", created_by: "Priya Natarajan", assignee: "Tomas Reyes" }, "Wen Li");
+    imported(log, sql, { title: "Second", created_by: "Hollis Quent", assignee: "maple" }, "maple");
+    const view = new StreamView(log, "s1");
+    expect(everything(view, ctx("full"))).not.toMatch(/Priya|Natarajan|Tomas|Reyes|Wen|\bLi\b/);
+    const [first, second] = view.tasks(ctx("full")).tasks;
+    expect(first).toMatchObject({ title: "Ask \uE000n16\uE001, then \uE000n12\uE001, then \uE000n8\uE001", created_by: "\uE000n16\uE001", assignee: "\uE000n12\uE001" });
+    expect(second).toMatchObject({ created_by: "Hollis Quent", assignee: "maple" });
+    expect(view.tasks(ctx("none")).tasks[0]).toMatchObject({ created_by: "Priya Natarajan", assignee: "Tomas Reyes" });
+  }));
+
+it("hides a person's name field whole, whatever it says", () =>
+  withLog((log) => {
+    people(log);
+    const names = ["maple", "Maple", "\u{1F984}", "...", "Dana <!-- yoke:x --> Example"];
+    names.forEach((name, i) => log.member(`user_n${i}`, "viewer", name));
+    const view = new StreamView(log, "s1");
+    const c = ctx("full", { members: [host, ...names.map((name, i) => ({ id: `user_n${i}`, name, role: "viewer" }))] });
+    const rows = view.members(c).members.slice(1).map((m) => m.name);
+    const events = view.since(c, 0).events.filter((e) => e.kind === "member").slice(-names.length).map((e) => e.data.name);
+    for (const said of [...rows, ...events]) expect(said).toMatch(/^\uE000n\d+\uE001$/);
+    expect(rows).toHaveLength(names.length);
+  }));
+
+it("doesn't take an agent another member put in a channel for one the creator named, when the creator renames it", () =>
+  withLog((log) => {
+    people(log);
+    const everyone = roster.map((m) => m.id);
+    const { id } = log.setChannel({ user: "user_rowan" }, null, { name: "Ops", agents: ["Dana Example"] }, everyone).body as { id: string };
+    log.setChannel({ user: HOST }, id, { name: "Operations" }, everyone);
+    log.post({ user: HOST }, rid(), { text: "Dana Example called; birch is on it" }, () => true);
+    const view = new StreamView(log, "s1");
+    expect(everything(view, ctx("full"))).not.toContain("Dana Example");
+    // One the creator adds is an agent.
+    log.setChannel({ user: HOST }, id, { agents: ["Dana Example", "birch"] }, everyone);
+    expect(view.messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text).toBe("\uE000n12\uE001 called; birch is on it");
+    expect(view.channels(ctx("full")).channels.at(-1)!.agents).toEqual(["\uE000n12\uE001", "birch"]);
+  }));
+
+it("goes on hiding a member's earlier name after they change it", () =>
+  withLog((log) => {
+    log.post({ user: HOST }, rid(), { text: "Dana Example ships today" }, () => true);
+    const view = new StreamView(log, "s1");
+    const said = (name: string) => view.messages(ctx("full", { members: [host, { id: "user_dana", name }] }), "general", Number.MAX_SAFE_INTEGER).messages[0].data.text;
+    expect(said("Dana Example")).toBe("\uE000n12\uE001 ships today");
+    expect(said("Dana Married")).toBe("\uE000n12\uE001 ships today");
+  }));
+
+it("hides a person's name given as an agent's, and shows an edited task as it is now", () =>
+  withLog((log) => {
+    people(log);
+    const everyone = roster.map((m) => m.id);
+    log.setChannel({ user: "user_rowan" }, null, { name: "Ops", agents: ["Dana Example"] }, everyone);
+    log.post({ user: "user_rowan", agent: "Dana Example" }, rid(), { text: "Hi", to: { member: HOST, agent: "Rowan Fakename" } }, () => true);
+    const { id } = log.createTask({ user: HOST }, { title: "First" }).body as { id: string };
+    const view = new StreamView(log, "s1");
+    expect(everything(view, ctx("full"))).not.toMatch(/Dana|Rowan/);
+    expect(view.tasks(ctx("full")).tasks[0].title).toBe("First");
+    log.changeTask({ user: HOST }, id, { title: "Second" });
+    expect(view.tasks(ctx("full")).tasks[0].title).toBe("Second");
+  }));
+
+it("keeps an older page it was just asked for, however many newer events it holds", () =>
+  withLog((log, sql) => {
+    const add = (n: number) => sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'project', 'name', ?)", HOST, JSON.stringify({ name: `Launch ${n}` }));
+    for (let i = 0; i < CACHE_EVENTS + 500; i++) add(i);
+    const view = new StreamView(log, "s1");
+    for (let since = 0; ;) {
+      const page = view.since(ctx("full"), since);
+      if (!page.more) break;
+      since = page.seq;
+    }
+    const old = view.since(ctx("full"), 0).events;
+    const again = view.since(ctx("full"), 0).events;
+    expect(old.length).toBeGreaterThan(100);
+    expect(again.every((e, i) => e === old[i])).toBe(true);
+  }));
+
 it("sends whom a message asked only when that is the host, under Hide", () =>
   withLog((log) => {
     people(log);
@@ -314,16 +402,19 @@ it("sends who can watch a stream, its Hide and its state, never which stream or 
     add({ visibility: "members", hide: false, state: "ended" });
     add({ visibility: "Dana Example <dana@example.com>", hide: true, state: "live" });
     add({ visibility: "anyone", hide: "Dana Example", state: "live" });
+    add({ visibility: "dana", hide: true, state: "live" });
+    add({ visibility: "anyone", hide: true, state: "dana" });
     for (const level of ["none", "full"] as const) {
-      const sent = new StreamView(log, "s1").since(ctx(level), 0).events;
+      const sent = new StreamView(log, id).since(ctx(level), 0).events;
+      // A viewer of another stream isn't told of this one: it would read as theirs.
+      expect(new StreamView(log, "s1").since(ctx(level), 0).events).toEqual([]);
       const event = { seq: expect.any(Number), at: 1, kind: "stream" };
       expect(sent).toEqual([
         { ...event, by: HOST, data: { visibility: "anyone", hide: true, state: "live" } },
         { ...event, by: HOST, data: { visibility: "members", hide: false, state: "ended" } },
-        { ...event, data: {}, withheld: true },
-        { ...event, data: {}, withheld: true },
+        ...Array(4).fill({ ...event, data: {}, withheld: true }),
       ]);
-      expect(JSON.stringify(sent)).not.toMatch(/0123456789|unruled|Dana/);
+      expect(JSON.stringify(sent)).not.toMatch(/0123456789|unruled|dana/i);
     }
   }));
 
