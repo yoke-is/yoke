@@ -12,7 +12,6 @@ sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
 mirrors=${YOKE_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 config=$(mktemp)
 echo 'APT::Get::Download-Only "true";' > "$config"
-echo 'Acquire::http::Dl-Limit "240";' >> "$config" # TRIAL
 if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 90 npx playwright-core install-deps chromium "$@"; then
   echo "::warning::The Ubuntu packages didn't download within 90 seconds, or failed to; trying again"
   # timeout ends npx, but the apt-get it started can live on and hold the lock the install needs.
