@@ -137,6 +137,12 @@ pub(crate) fn switch(
     id: &str,
     checked: Option<(String, Destination)>,
 ) -> Result<Tasks> {
+    // Its tasks leave bd only while no server holds them, or is about to: bd may be read-only then,
+    // and only a project with its tasks in bd is offered Finish the move.
+    let _hold = crate::server_move::hold(store.dir(), id).map_err(|e| refused(&e))?;
+    if checked.is_some() && !matches!(crate::server_move::read(store.dir(), id), Ok(None)) {
+        return Err(refused(crate::server_move::ELSEWHERE));
+    }
     // Do not change the destination between an answer's comment and label edit.
     let _reading = crate::readings::working();
     let (from, to) = if checked.is_some() {
@@ -270,6 +276,16 @@ mod tests {
         store.set_improving(id, true).unwrap();
         assert!(switch(&store, id, selection()).is_err());
         store.set_improving(id, false).unwrap();
+        // While it moves to its server, and once a record says it did or may have.
+        let moving = crate::server_move::hold(store.dir(), id).unwrap();
+        let why = switch(&store, id, selection()).unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::BUSY), "{why}");
+        drop(moving);
+        crate::server_move::keep_moved(store.dir(), id);
+        let why = switch(&store, id, selection()).unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::ELSEWHERE), "{why}");
+        assert_eq!(store.storage(id).unwrap(), plan);
+        crate::server_move::forget_move(store.dir(), id);
         assert_eq!(switch(&store, id, selection()).unwrap(), Tasks::Linear);
         assert!(switch(&store, id, selection()).is_err());
         let c = credentials(store.dir(), id).unwrap();
@@ -283,7 +299,10 @@ mod tests {
                 ..plan
             }
         );
+        // One that already changed trackers with a move unfinished can come back to finish it.
+        crate::server_move::keep_moved(store.dir(), id);
         assert_eq!(switch(&store, id, None).unwrap(), Tasks::Beads);
+        crate::server_move::forget_move(store.dir(), id);
         assert_eq!(store.storage(id).unwrap(), plan);
         assert_eq!(store.get_project(id).unwrap(), p);
         let c = credentials(store.dir(), id).unwrap();

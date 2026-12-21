@@ -67,6 +67,8 @@ struct Rig {
     project: Project,
     threads: Threads,
     running: Cell<bool>,
+    /// The account signed in: none known when empty.
+    owner: Cell<&'static str>,
     /// Everything is stopped while the thread is read, just before the finish.
     stop_at_chat: Cell<bool>,
     _alone: std::sync::MutexGuard<'static, ()>,
@@ -98,6 +100,7 @@ impl Rig {
             bd,
             project,
             running: Cell::new(true),
+            owner: Cell::new("user_ada"),
             stop_at_chat: Cell::new(false),
             _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
         })
@@ -111,6 +114,8 @@ impl Rig {
         Move {
             dir: self.dir(),
             project: &self.project,
+            hold: &hold(self.dir(), ID).unwrap(),
+            user: &|| self.user(),
             bd: &self.bd,
             server,
             room: &room(),
@@ -131,6 +136,10 @@ impl Rig {
             start_chat: &|from| crate::project_chat::start(self.dir(), &self.threads, ID, from),
         }
         .run()
+    }
+
+    fn user(&self) -> Option<String> {
+        Some(self.owner.get().to_string()).filter(|o| !o.is_empty())
     }
 
     fn config(&self) -> String {
@@ -168,15 +177,22 @@ impl Rig {
 
     /// Everything is as it was before the move was asked for.
     fn unmoved(&self, config: &str) {
+        self.unmoved_after(
+            config,
+            "The move to the project server didn't go through, and nothing was moved",
+        );
+    }
+
+    /// The same, with `end` the start of the log's last word on it.
+    fn unmoved_after(&self, config: &str, end: &str) {
         assert_eq!(self.config(), config, "bd's settings");
         assert!(self.bd_takes_writes());
         assert_eq!(read(self.dir(), ID).unwrap(), None);
         assert!(!crate::bd_mirror::kept_here(self.dir(), &self.project));
         assert!(!crate::project_chat::synced(self.dir(), ID));
         assert!(keep_room(self.dir(), ID).is_ok());
-        let end = self.log().pop().unwrap().2;
-        let nothing = "The move to the project server didn't go through, and nothing was moved";
-        assert!(end.starts_with(nothing), "{end}");
+        let last = self.log().pop().unwrap().2;
+        assert!(last.starts_with(end), "{last}");
     }
 }
 
@@ -190,6 +206,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
         if what == "POST /import" {
             assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
             assert!(keep_room(rig.dir(), ID).is_err());
+            // Nor can its room be closed under it, whatever a check just before the move said.
+            assert_eq!(hold(rig.dir(), ID).unwrap_err(), BUSY);
         }
         None
     });
@@ -205,7 +223,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
     assert_eq!(
         saved,
         json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
-            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "chat_from": 1 })
+            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "owner": "user_ada",
+            "chat_from": 1 })
     );
     assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
     assert_eq!(project_tasks::room_of(rig.dir(), ID).as_deref(), Some("r1"));
@@ -403,6 +422,7 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
         chat_from: None,
     };
@@ -471,6 +491,7 @@ fn a_bd_another_moved_project_uses_is_never_opened_or_moved_again() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
         chat_from: None,
     };
@@ -534,6 +555,7 @@ fn bd_settings_that_cant_be_read_are_never_replaced() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
         chat_from: None,
     };
@@ -552,6 +574,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
         chat_from: None,
     };
@@ -571,28 +594,45 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     rig.bd.folder = home;
     let gone = Says(Err(refusal(Some("not_found"), "gone")));
     assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
-    rig.unmoved(&config);
+    rig.unmoved_after(&config, "The project isn't on its project server");
 }
 
 #[test]
-fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
+fn a_try_again_signed_in_as_someone_else_keeps_bd_shut_and_whose_it_is() {
     let Some(rig) = Rig::new() else { return };
-    let binding = Binding {
-        relay: "https://yoke.is".into(),
-        room: "r1".into(),
-        by: "Ada".into(),
-        asked: 1,
-        moved: None,
-        nothing_there: false,
-        chat_from: None,
-    };
+    for owner in [Some("user_ada".to_string()), None] {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved: None,
+            owner: owner.clone(),
+            nothing_there: false,
+            chat_from: None,
+        };
+        write(rig.dir(), ID, &binding).unwrap();
+        rig.bd.lock().unwrap();
+        rig.owner.set("user_bo");
+        let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+        let why = rig.run(&not_theirs).unwrap_err();
+        assert_eq!(why, format!("{UNSURE} not yours"));
+        assert!(!rig.bd_takes_writes());
+        assert_eq!(read(rig.dir(), ID).unwrap().unwrap().owner, owner);
+        // What Ada moved doesn't go with Bo's account.
+        assert!(rig.deleted("user_bo", "https://yoke.is", &[]).is_empty());
+        assert!(!rig.bd_takes_writes());
+        assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), MAYBE_KEPT);
+    }
+    // Once the server lets Ada finish, it is Ada's, though Bo had tried first.
+    let mut binding = read(rig.dir(), ID).unwrap().unwrap();
+    binding.owner = Some("user_bo".into());
     write(rig.dir(), ID, &binding).unwrap();
-    rig.bd.lock().unwrap();
-    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
-    let why = rig.run(&not_theirs).unwrap_err();
-    assert_eq!(why, format!("{UNSURE} not yours"));
+    rig.owner.set("user_ada");
+    let moved = rig.run(&Fake::default()).unwrap();
+    assert_eq!(moved.owner.as_deref(), Some("user_ada"));
+    assert!(rig.deleted("user_bo", "https://yoke.is", &[]).is_empty());
     assert!(!rig.bd_takes_writes());
-    assert!(read(rig.dir(), ID).unwrap().is_some());
 }
 
 #[test]
@@ -649,6 +689,7 @@ fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
         chat_from: None,
     };
@@ -791,4 +832,542 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
             at: 2
         })
     );
+}
+
+impl Rig {
+    fn deleted(&self, user: &str, relay: &str, rooms: &[&str]) -> Vec<String> {
+        let rooms: Vec<String> = rooms.iter().map(|r| r.to_string()).collect();
+        Deleted {
+            dir: self.dir(),
+            user,
+            relay,
+            rooms: &rooms,
+            projects: Ok(vec![self.project.clone()]),
+            path: self.bd.path.clone(),
+            by: Actor {
+                name: "Ada".into(),
+                kind: "person".into(),
+                id: None,
+            },
+            now: 5,
+        }
+        .open(&no_moves().unwrap(), &|| true)
+    }
+}
+
+#[test]
+fn deleting_the_account_that_moved_a_project_opens_its_bd_and_forgets_the_move() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    rig.run(&Fake::default()).unwrap();
+    // Someone else's account, or the same person's on another relay, leaves the server's copy.
+    assert!(rig
+        .deleted("user_bo", "https://yoke.is", &["r2"])
+        .is_empty());
+    assert!(rig
+        .deleted("user_ada", "https://elsewhere.example", &["r1"])
+        .is_empty());
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+
+    // A second try at deleting lists no rooms: the first one had begun erasing them.
+    assert!(rig.deleted("user_ada", "https://yoke.is/", &[]).is_empty());
+    assert!(rig.bd_takes_writes());
+    assert_eq!(rig.config(), config);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(keep_room(rig.dir(), ID).is_ok());
+    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(rig.log().pop().unwrap(), (5, "Ada".into(), ERASED.into()));
+}
+
+#[test]
+fn a_record_with_no_account_is_known_by_the_room_the_person_was_shown() {
+    let Some(rig) = Rig::new() else { return };
+    for moved in [Some(2), None] {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved,
+            owner: None,
+            nothing_there: false,
+            chat_from: None,
+        };
+        write(rig.dir(), ID, &binding).unwrap();
+        rig.bd.lock().unwrap();
+        assert!(rig
+            .deleted("user_ada", "https://yoke.is", &["r2"])
+            .is_empty());
+        assert!(!rig.bd_takes_writes());
+        assert!(rig
+            .deleted("user_ada", "https://yoke.is", &["r1"])
+            .is_empty());
+        assert!(rig.bd_takes_writes());
+        assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_bd_that_cant_be_opened_after_the_account_is_gone_is_said_and_opened_later() {
+    let Some(mut rig) = Rig::new() else { return };
+    rig.run(&Fake::default()).unwrap();
+    let home = std::mem::replace(&mut rig.project.folder, "/no/such/folder".into());
+    let said = rig.deleted("user_ada", "https://yoke.is", &[]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Site") && said[0].contains("Finish the move"),
+        "{said:?}"
+    );
+    // Nothing holds the project back: its server has no copy left to lose.
+    assert!(keep_room(rig.dir(), ID).is_ok());
+    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    rig.project.folder = home;
+    assert!(!rig.bd_takes_writes());
+    // Its server answers nothing now, and bd opens all the same.
+    let gone = Says(Err(refusal(Some("no_room"), "no such room")));
+    assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
+    assert!(rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+}
+
+#[test]
+fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone() {
+    let app = tempfile::tempdir().unwrap();
+    let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
+    keep_moved(app.path(), ID);
+    let relay = crate::relay::base();
+    let open = |projects| {
+        Deleted {
+            dir: app.path(),
+            user: "user_ada",
+            relay: &relay,
+            rooms: &["room".into()],
+            projects,
+            path: String::new(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        }
+        .open(&no_moves().unwrap(), &|| true)
+    };
+    let said = open(Err("projects.json is torn".into()));
+    assert!(said[0].contains("projects.json is torn"), "{said:?}");
+    assert!(said[0].contains("keeps trying"), "{said:?}");
+    assert!(read(app.path(), ID).unwrap().unwrap().moved.is_some());
+    assert!(open(Ok(Vec::new())).is_empty());
+    assert_eq!(read(app.path(), ID).unwrap(), None);
+    // No bd was opened for it, so its log doesn't say one was.
+    assert!(audit::read(app.path(), ID).unwrap().entries.is_empty());
+}
+
+fn ada() -> Erased {
+    Erased {
+        user: "user_ada".into(),
+        relay: "https://yoke.is".into(),
+        rooms: vec![],
+    }
+}
+
+#[test]
+fn bd_opens_only_after_the_account_is_gone_and_says_what_it_couldnt() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    let account = |m: &str| Err(AuthError::Account(m.into()));
+    let said = || vec!["bd stayed shut.".to_string()];
+    // Refused: nothing is opened, then or later.
+    let refused = with_account(
+        dir,
+        ada(),
+        |_| account("Try again."),
+        || panic!("opened bd"),
+    );
+    assert_eq!(refused, account("Try again."));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    // Gone, though the last local step failed.
+    let gone = |after: Result<(), AuthError>| {
+        move |gone: &dyn Fn()| {
+            gone();
+            after
+        }
+    };
+    let left = with_account(
+        dir,
+        ada(),
+        gone(account("Your account was deleted. A file stayed.")),
+        said,
+    );
+    assert_eq!(
+        left,
+        account("Your account was deleted. A file stayed. bd stayed shut.")
+    );
+    let left = with_account(dir, ada(), gone(Ok(())), said);
+    assert_eq!(left, account("Your account was deleted. bd stayed shut."));
+    assert_eq!(with_account(dir, ada(), gone(Ok(())), Vec::new), Ok(()));
+    // Each is kept until `settle` is done with it.
+    assert_eq!(deleted(dir).unwrap().len(), 3);
+}
+
+#[test]
+fn an_account_isnt_deleted_when_that_couldnt_be_finished_later() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::create_dir(app.path().join(DELETING)).unwrap();
+    let kept = with_account(
+        app.path(),
+        ada(),
+        |_| panic!("deleted the account"),
+        || panic!("opened bd"),
+    );
+    let why = kept.unwrap_err().to_string();
+    assert!(why.starts_with("Your account wasn't deleted"), "{why}");
+}
+
+#[test]
+fn a_deletion_yoke_couldnt_finish_is_finished_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(rig) = Rig::new() else { return };
+    rig.run(&Fake::default()).unwrap();
+    let listed = Cell::new(true);
+    let settled = || {
+        let here = || Here {
+            projects: match listed.get() {
+                true => Ok(vec![rig.project.clone()]),
+                false => Err("torn".into()),
+            },
+            path: rig.bd.path.clone(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        };
+        settle(rig.dir(), here, &no_moves().unwrap(), &|| true)
+    };
+    // No account was deleted.
+    assert!(settled().is_empty());
+    assert!(!rig.bd_takes_writes());
+    // Yoke quits once the account is gone, before it opens anything.
+    let quit = with_account(
+        rig.dir(),
+        ada(),
+        |gone| {
+            gone();
+            Ok(())
+        },
+        Vec::new,
+    );
+    assert_eq!(quit, Ok(()));
+
+    let records = rig.dir().join(DIR);
+    let mode = |m| std::fs::set_permissions(&records, PermissionsExt::from_mode(m)).unwrap();
+    // A bd opened while its record can't be changed would be shut by the next pass over its copy.
+    mode(0o500);
+    let said = settled();
+    mode(0o700);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("still read-only"), "{said:?}");
+    assert!(!rig.bd_takes_writes());
+
+    // Nor does one that can't be read, or a list of projects that can't, end the trying.
+    let shut = |said: Vec<String>| {
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!rig.bd_takes_writes());
+        assert!(to_settle(rig.dir()));
+    };
+    let whole = std::fs::read(path(rig.dir(), ID)).unwrap();
+    std::fs::write(path(rig.dir(), ID), "{").unwrap();
+    shut(settled());
+    std::fs::write(path(rig.dir(), ID), whole).unwrap();
+    mode(0o000);
+    shut(settled());
+    mode(0o700);
+    listed.set(false);
+    shut(settled());
+    listed.set(true);
+
+    assert!(settled().is_empty());
+    assert!(rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(deleted(rig.dir()).unwrap().is_empty());
+}
+
+#[test]
+fn whose_a_move_is_and_where_its_chat_starts_outlast_a_lost_answer_and_every_retry() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let kept = |moved| {
+        // Read from the disk, as Yoke does when it opens again.
+        let b = read(rig.dir(), ID).unwrap().unwrap();
+        assert_eq!(b.owner.as_deref(), Some("user_ada"));
+        assert_eq!((b.chat_from, b.moved.is_some()), (Some(1), moved));
+    };
+    // The finish gets there, but its answer and every later one are lost.
+    let fake = Fake::default();
+    let away = Cell::new(false);
+    let server = Seen::new(&fake, |what, fake| {
+        if what == "POST /import/finish" {
+            away.set(true);
+            let held = json!({ "import": "run-1", "tasks": 3, "comments": 1, "memories": 0 });
+            fake.ask("POST", "/import/finish", Some(held)).unwrap();
+        }
+        away.get().then(|| Err(refusal(None, "offline")))
+    });
+    rig.run(&server).unwrap_err();
+    kept(false);
+    rig.say("in between");
+    rig.run(&server).unwrap_err();
+    kept(false);
+    rig.owner.set("user_bo");
+    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    rig.run(&not_theirs).unwrap_err();
+    kept(false);
+
+    rig.owner.set("user_ada");
+    away.set(false);
+    rig.run(&server).unwrap();
+    kept(true);
+    assert_eq!(
+        crate::project_chat::read(rig.dir(), ID).unwrap().start,
+        1,
+        "the chat's start"
+    );
+}
+
+#[test]
+fn a_record_from_before_owners_and_chat_starts_still_counts() {
+    let Some(rig) = Rig::new() else { return };
+    let old = |more: &str| {
+        let text = format!(
+            r#"{{ "relay": "https://yoke.is", "room": "r1", "by": "Ada", "asked": 1{more} }}"#
+        );
+        std::fs::create_dir_all(rig.dir().join(DIR)).unwrap();
+        std::fs::write(path(rig.dir(), ID), text).unwrap();
+    };
+    old(r#", "moved": 2"#);
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+
+    // One that isn't settled takes neither from someone the server refuses, and both from Ada.
+    old("");
+    rig.bd.lock().unwrap();
+    rig.say("before");
+    rig.owner.set("user_bo");
+    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    rig.run(&not_theirs).unwrap_err();
+    let b = read(rig.dir(), ID).unwrap().unwrap();
+    assert_eq!((b.owner, b.chat_from), (None, None));
+    rig.owner.set("user_ada");
+    let b = rig.run(&Fake::default()).unwrap();
+    assert_eq!(
+        (b.owner.as_deref(), b.chat_from),
+        (Some("user_ada"), Some(1))
+    );
+}
+
+#[test]
+fn an_owner_the_server_hasnt_confirmed_never_opens_bd() {
+    let Some(rig) = Rig::new() else { return };
+    let shut = |who: &str| {
+        assert!(rig.deleted(who, "https://yoke.is", &[]).is_empty());
+        assert!(!rig.bd_takes_writes(), "opened for {who}");
+        assert!(keep_room(rig.dir(), ID).is_err());
+    };
+    let owner = || read(rig.dir(), ID).unwrap().unwrap().owner;
+    // Bo only tried, before the project's creator did.
+    let tried = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Bo".into(),
+        asked: 1,
+        moved: None,
+        owner: Some("user_bo".into()),
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &tried).unwrap();
+    rig.bd.lock().unwrap();
+    shut("user_bo");
+
+    // It finishes before this Mac knows who is signed in.
+    rig.owner.set("");
+    let fake = Fake::default();
+    assert_eq!(rig.run(&fake).unwrap().owner, None);
+    shut("user_bo");
+    shut("user_ada");
+
+    // Or while someone else signs in.
+    write(rig.dir(), ID, &tried).unwrap();
+    rig.owner.set("user_ada");
+    let switching = Seen::new(&fake, |_, _| {
+        rig.owner.set("user_bo");
+        None
+    });
+    assert_eq!(rig.run(&switching).unwrap().owner, None);
+    shut("user_bo");
+
+    let mut refused = BTreeSet::new();
+    let mut confirm = |who: &'static str, says: &dyn Fn() -> Refusal| {
+        rig.owner.set(who);
+        let server = |_: &str| Ok(Box::new(Says(Err(says()))) as Box<dyn Server>);
+        confirm_owners(rig.dir(), &|| rig.user(), &server, &|| true, &mut refused)
+    };
+    let not_asked = || -> Refusal { unreachable!("its server was asked") };
+    let theirs = || refusal(Some("tasks_on_server"), "it moved");
+    // Not known yet, not the creator (asked once), and out of reach: still nobody's.
+    confirm("", &not_asked).unwrap();
+    confirm("user_bo", &|| refusal(Some("host_only"), "not yours")).unwrap();
+    confirm("user_bo", &not_asked).unwrap();
+    let offline = confirm("user_ada", &|| refusal(None, "offline"));
+    assert_eq!(offline.unwrap_err(), "offline");
+    // Nor when someone else signs in while the server answers.
+    confirm("user_ada", &|| {
+        rig.owner.set("user_bo");
+        theirs()
+    })
+    .unwrap();
+    assert_eq!(owner(), None);
+    shut("user_ada");
+
+    confirm("user_ada", &theirs).unwrap();
+    assert_eq!(owner().as_deref(), Some("user_ada"));
+    confirm("user_bo", &not_asked).unwrap();
+    shut("user_bo");
+    assert!(rig.deleted("user_ada", "https://yoke.is", &[]).is_empty());
+    assert!(rig.bd_takes_writes());
+}
+
+#[test]
+fn a_stop_ends_the_asking_whose_a_move_is_and_a_server_out_of_reach_doesnt() {
+    let app = tempfile::tempdir().unwrap();
+    let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
+    for id in ["p1", "p2", "p3"] {
+        keep_moved(app.path(), id);
+    }
+    let owned = || {
+        let owner = |id: &&str| read(app.path(), id).unwrap().unwrap().owner.is_some();
+        ["p1", "p2", "p3"].iter().filter(|id| owner(id)).count()
+    };
+    let running = Cell::new(true);
+    let asked = Cell::new(0);
+    // `first` is how the first project's server ends.
+    let confirm = |first: &dyn Fn() -> Refusal| {
+        asked.set(0);
+        let server = |_: &str| {
+            asked.set(asked.get() + 1);
+            let says = match asked.get() {
+                1 => first(),
+                _ => refusal(Some("tasks_on_server"), "it moved"),
+            };
+            Ok(Box::new(Says(Err(says))) as Box<dyn Server>)
+        };
+        let ada = || Some("user_ada".to_string());
+        confirm_owners(
+            app.path(),
+            &ada,
+            &server,
+            &|| running.get(),
+            &mut BTreeSet::new(),
+        )
+    };
+    // Stop is pressed while the first is asked, which answers that it is Ada's.
+    let stopped = confirm(&|| {
+        running.set(false);
+        refusal(Some("tasks_on_server"), "it moved")
+    });
+    assert_eq!((stopped, asked.get(), owned()), (Ok(()), 1, 0));
+
+    running.set(true);
+    let offline = confirm(&|| refusal(None, "offline"));
+    assert_eq!(offline, Err("offline".into()));
+    assert_eq!((asked.get(), owned()), (3, 2));
+}
+
+#[test]
+fn a_stop_leaves_a_finish_unsent_or_wholly_recorded() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let unsettled = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        owner: Some("user_ada".into()),
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &unsettled).unwrap();
+    rig.bd.lock().unwrap();
+    let kept = || {
+        let b = read(rig.dir(), ID).unwrap().unwrap();
+        assert_eq!(b.owner.as_deref(), Some("user_ada"));
+        assert!(!rig.bd_takes_writes());
+        (b.moved.is_some(), b.chat_from)
+    };
+
+    // Just before the finish of an earlier move: it isn't sent, and the move stays unsettled.
+    rig.stop_at_chat.set(true);
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    assert!(rig.run(&server).unwrap_err().starts_with(UNSURE));
+    assert!(!server.finished());
+    assert_eq!(kept(), (false, Some(1)));
+
+    // Once it is on its way, what the server says is kept whole, though everything is stopped.
+    rig.stop_at_chat.set(false);
+    rig.running.set(true);
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import/finish" {
+            rig.running.set(false);
+        }
+        None
+    });
+    rig.run(&server).unwrap();
+    assert!(!rig.running.get());
+    assert_eq!(kept(), (true, Some(1)));
+}
+
+#[test]
+fn a_stop_leaves_the_rest_of_a_deleted_accounts_projects_to_open_later() {
+    let Some(rig) = Rig::new() else { return };
+    let record = |id: &str, nothing_there: bool| {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved: (!nothing_there).then_some(2),
+            owner: Some("user_ada".into()),
+            nothing_there,
+            chat_from: None,
+        };
+        write(rig.dir(), id, &binding).unwrap();
+    };
+    // The one whose bd is here was marked before Yoke quit, and its bd is still shut.
+    record(ID, true);
+    rig.bd.lock().unwrap();
+    write_json(&rig.dir().join(DELETED), &vec![ada()]).unwrap();
+    let settle_while = |running: &dyn Fn() -> bool| {
+        let here = || Here {
+            projects: Ok(vec![rig.project.clone()]),
+            path: rig.bd.path.clone(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        };
+        settle(rig.dir(), here, &no_moves().unwrap(), running)
+    };
+    // Stop, and Resume right after it.
+    let pressed = Cell::new(true);
+    assert!(settle_while(&|| !pressed.replace(false)).is_empty());
+    assert!(!rig.bd_takes_writes());
+    assert!(to_settle(rig.dir()), "forgotten though its bd is shut");
+
+    // Stop is pressed while the first of three is opened.
+    record("gone-1", false);
+    record("gone-2", false);
+    let first = Cell::new(true);
+    assert!(settle_while(&|| first.replace(false)).is_empty());
+    assert_eq!(recorded(rig.dir()).unwrap().len(), 2);
+    assert!(to_settle(rig.dir()));
+
+    // After Resume, or when Yoke opens again, nobody has to ask for the rest.
+    assert!(settle_while(&|| true).is_empty());
+    assert!(rig.bd_takes_writes());
+    assert!(recorded(rig.dir()).unwrap().is_empty());
+    assert!(!to_settle(rig.dir()));
 }

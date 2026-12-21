@@ -28,7 +28,7 @@ const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 /// Why a bd shut for another project isn't used.
-pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. If no other project uses it, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
+pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. To find it, look at Project server in your other projects' Project details: it says On its project server, or offers Finish the move. If none of them does, and no one moved it from another Mac, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
 
 type Row = Map<String, Value>;
 
@@ -116,6 +116,18 @@ impl Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
             token,
         }
+    }
+
+    /// The same, asked nothing more once `running` says everything is stopped: not even again, when
+    /// an answer didn't come.
+    pub fn until(self, running: impl Fn() -> bool + Send + Sync + 'static) -> Project {
+        let token = self.token;
+        // Each try asks for the sign-in first.
+        let token: crate::relay::Token = std::sync::Arc::new(move || match running() {
+            true => token(),
+            false => Err("Everything is stopped.".into()),
+        });
+        Project { token, ..self }
     }
 
     fn send(

@@ -7140,6 +7140,11 @@ pub(crate) mod tests {
         crate::relay::delete_room(&base, &tok, "0123456789abcdef0123456789abcdef").unwrap();
         t.join().unwrap();
         assert!(crate::relay::delete_room(&base, &tok, "../members").is_err());
+        // A room that holds a project moved there from another of the person's Macs.
+        let (base, t) = http_once(409, r#"{"error":"tasks_on_server"}"#);
+        let kept = crate::relay::delete_room(&base, &tok, "0123456789abcdef0123456789abcdef");
+        t.join().unwrap();
+        assert_eq!(kept, Err(crate::server_move::KEPT.to_string()));
     }
 
     /// A one-request HTTP stand-in: answers `status` and `body`, and returns the request it read.

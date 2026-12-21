@@ -1144,20 +1144,60 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
         .await
 }
 
+/// The account signed in, when this launch knows it.
+fn signed_in() -> Option<String> {
+    match auth::local_user() {
+        auth::LocalUser::Known(user) => Some(user),
+        _ => None,
+    }
+}
+
+/// What `server_move::settle` works with on this Mac.
+fn for_settling(b: &KitchenBridge) -> server_move::Here {
+    server_move::Here {
+        projects: (b.store().load_projects())
+            .map(Option::unwrap_or_default)
+            .map_err(|e| e.to_string()),
+        path: b.local_search_path().unwrap_or_default(),
+        by: audit::Actor::person(&b.host_author()),
+        now: chat::now_ms(),
+    }
+}
+
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
-/// cache here and sign out. A failed deletion leaves everything as it was, to retry.
+/// cache here and sign out, and let bd take writes again for each project whose server copy went
+/// with the account. A failed deletion leaves everything as it was, to retry.
 #[tauri::command]
 async fn auth_delete_account(
     b: State<'_, Bridge>,
     expected_user: String,
     erases: Vec<String>,
 ) -> R<()> {
-    let store = b.store().dir().to_path_buf();
+    let b = Arc::clone(b.inner());
     on_auth(move || {
-        auth::delete_account(
-            &expected_user,
-            |token| yoke_account::delete(&relay::base(), token, &erases),
-            |user| memory_store::clear_deleted(&store, user),
+        let dir = b.store().dir();
+        let relay = relay::base();
+        let still = server_move::no_moves().map_err(auth::AuthError::Account)?;
+        server_move::with_account(
+            dir,
+            server_move::Erased {
+                user: expected_user.clone(),
+                relay: relay.clone(),
+                rooms: erases.clone(),
+            },
+            |gone| {
+                auth::delete_account(
+                    &expected_user,
+                    |token| {
+                        yoke_account::delete(&relay, token, &erases)?;
+                        gone();
+                        Ok(())
+                    },
+                    |user| memory_store::clear_deleted(dir, user),
+                )
+            },
+            // Even while everything is stopped, as the person asked for this deletion.
+            || server_move::settle(dir, || for_settling(&b), &still, &|| true),
         )
     })
     .await
@@ -1670,6 +1710,8 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
+        // Kept until its room is closed below, so it can't start moving in between.
+        let hold = server_move::hold(b.store().dir(), &id).map_err(BridgeError::Refused)?;
         server_move::keep_room(b.store().dir(), &id).map_err(BridgeError::Refused)?;
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
@@ -1719,7 +1761,7 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true, &shares) {
+            if let Err(e) = r.close(&hold, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
@@ -6416,6 +6458,7 @@ async fn server_move(
     );
     blocking(&b, move |b| {
         let dir = b.store().dir();
+        let hold = server_move::hold(dir, &id).map_err(BridgeError::Refused)?;
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let plan = b.store().storage(&id).map_err(BridgeError::from)?;
         // One that was started is settled wherever the project's tasks are kept since.
@@ -6435,6 +6478,8 @@ async fn server_move(
         let done = server_move::Move {
             dir,
             project: &project,
+            hold: &hold,
+            user: &signed_in,
             bd: &bd,
             server: &r.server(&room),
             room: &room,
@@ -7227,9 +7272,10 @@ async fn room_act(
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            let hold = r.hold(&id)?;
             r.keep_server(&id)?;
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false, &shares)?;
+            r.close(&hold, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {
@@ -8454,11 +8500,40 @@ pub fn run() {
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let said = std::sync::Mutex::new(Vec::<String>::new());
+        let refused = std::sync::Mutex::new(std::collections::BTreeSet::new());
         presence::PresenceLoop::new(bd_mirror::EVERY, move || {
             let running = || !s.is_stopped();
             if !running() {
                 return;
             }
+            // Of an account deleted before Yoke quit, or whose records couldn't be saved then.
+            let dir = b.store().dir();
+            if server_move::to_settle(dir) {
+                if let Ok(still) = server_move::no_moves() {
+                    let now = server_move::settle(dir, || for_settling(&b), &still, &running);
+                    let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+                    // Said once, not every 30 seconds while it lasts.
+                    for why in now.iter().filter(|why| !said.contains(why)) {
+                        applog::write(&format!("after an account was deleted: {why}"));
+                    }
+                    *said = now;
+                }
+            }
+            // Not said when it can't: it is asked again next time, and the copy says it if its server
+            // is out of reach.
+            let server = |id: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+                let s = Arc::clone(&s);
+                let server = project_tasks::server_for(dir, id)?.until(move || !s.is_stopped());
+                Ok(Box::new(server))
+            };
+            let _ = server_move::confirm_owners(
+                dir,
+                &signed_in,
+                &server,
+                &running,
+                &mut refused.lock().unwrap_or_else(|e| e.into_inner()),
+            );
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("bd copies: {e}"));
             }

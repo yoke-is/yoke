@@ -489,7 +489,12 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
-        (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
+        (ActionKind::Added, _) => {
+            // A move of it may have started and not have written its record yet.
+            let _hold = crate::server_move::hold(b.store().dir(), &a.project)
+                .map_err(BridgeError::Refused)?;
+            b.store().remove_project(&a.project)?
+        }
         (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
@@ -874,10 +879,17 @@ mod tests {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
         let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let moving = crate::server_move::hold(rig.bridge.store().dir(), &p.id).unwrap();
+        let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::BUSY), "{why}");
+        drop(moving);
         crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
         let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
         assert!(why.contains(crate::server_move::KEPT), "{why}");
         assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        crate::server_move::forget_move(rig.bridge.store().dir(), &p.id);
+        undo(&rig.bridge, &a.id).unwrap();
+        assert!(rig.bridge.store().get_project(&p.id).is_err());
     }
 }
 
