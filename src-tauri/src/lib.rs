@@ -6420,7 +6420,8 @@ async fn server_move(
             by: audit::Actor::person(&b.host_author()),
             running: &|| !s.is_stopped(),
             now: &chat::now_ms,
-            start_chat: &|| project_chat::start(dir, &t, &id),
+            said: &|| t.load(&id).map(|e| e.len()).map_err(|e| e.to_string()),
+            start_chat: &|from| project_chat::start(dir, &t, &id, from),
         }
         .run()
         .map_err(BridgeError::Refused)?;

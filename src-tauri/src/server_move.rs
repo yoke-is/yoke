@@ -4,6 +4,7 @@
 //! only once the server has finished, so a move under way, or one that failed, never reads as moved.
 //! `project_tasks::import` does the moving; there is no way back from it.
 
+use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -39,6 +40,10 @@ pub struct Binding {
     /// takes writes again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_there: bool,
+    /// How many events the project's thread held just before the server was last asked to finish. If
+    /// it did, that is where its chat there starts, however long its answer took to reach this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_from: Option<usize>,
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -216,8 +221,11 @@ pub struct Move<'a> {
     /// False once everything is stopped.
     pub running: &'a dyn Fn() -> bool,
     pub now: &'a dyn Fn() -> u64,
-    /// Starts the project's chat on its server from here, just before it counts as moved.
-    pub start_chat: &'a dyn Fn() -> Result<(), String>,
+    /// How many events the project's thread holds.
+    pub said: &'a dyn Fn() -> Result<usize, String>,
+    /// Starts the project's chat on its server just before it counts as moved: after that many of
+    /// the thread's events, or from here when that isn't known.
+    pub start_chat: &'a dyn Fn(Option<usize>) -> Result<(), String>,
 }
 
 const STOPPED: &str = "Everything was stopped, so nothing was moved.";
@@ -233,6 +241,8 @@ struct WhileRunning<'a> {
     server: &'a dyn Server,
     running: &'a dyn Fn() -> bool,
     finishing: std::cell::Cell<bool>,
+    /// Run just before the finish, which isn't sent when this fails.
+    before_finish: &'a dyn Fn() -> Result<(), String>,
 }
 
 impl Server for WhileRunning<'_> {
@@ -249,6 +259,10 @@ impl Server for WhileRunning<'_> {
         if !(self.running)() {
             return self.ask(method, path, body);
         }
+        (self.before_finish)().map_err(|why| Refusal {
+            code: Some(project_tasks::NOT_SENT.into()),
+            why,
+        })?;
         self.finishing.set(true);
         self.server.ask_once(method, path, body)
     }
@@ -307,15 +321,27 @@ impl Move<'_> {
             asked: (self.now)(),
             moved: None,
             nothing_there: false,
+            // An earlier finish may turn out to have gone through.
+            chat_from: before.as_ref().and_then(|b| b.chat_from),
         };
         write(self.dir, id, &binding)?;
+        let binding = RefCell::new(binding);
 
         let server = WhileRunning {
             server: self.server,
             running: self.running,
             finishing: Default::default(),
+            before_finish: &|| {
+                let said = (self.said)()
+                    .map_err(|e| format!("Yoke couldn't read the project's chat: {e}"))?;
+                let mut binding = binding.borrow_mut();
+                binding.chat_from = Some(said);
+                write(self.dir, id, &binding)
+            },
         };
-        match project_tasks::import(self.bd, &server, before.is_some()) {
+        let end = project_tasks::import(self.bd, &server, before.is_some());
+        let binding = binding.borrow().clone();
+        match end {
             Ok(m) => self.done(
                 binding,
                 &format!(
@@ -344,7 +370,7 @@ impl Move<'_> {
             crate::applog::write(&format!("bd of {}: {e}", self.project.name));
         }
         // Without it, the chat's first pass starts from what the thread holds then.
-        if let Err(e) = (self.start_chat)() {
+        if let Err(e) = (self.start_chat)(binding.chat_from) {
             crate::applog::write(&format!("chat of {}: {e}", self.project.name));
         }
         binding.moved = Some((self.now)());
@@ -407,6 +433,7 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
         asked: 1,
         moved: Some(2),
         nothing_there: false,
+        chat_from: None,
     };
     write(dir, project, &binding).unwrap();
 }

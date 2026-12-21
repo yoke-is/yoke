@@ -88,11 +88,20 @@ fn save(dir: &Path, project: &str, place: &Place) -> Result<(), String> {
     write_json(&path(dir, project), place).map_err(|e| e.to_string())
 }
 
-/// Starts `project`'s chat on its server from here: what its thread holds now stays on this Mac, and
-/// nothing an earlier try at moving it left counts.
-pub fn start(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
+/// Starts `project`'s chat on its server after the first `from` events of its thread, or after all it
+/// holds now: those stay on this Mac, and nothing an earlier try at moving it left counts.
+pub fn start(
+    dir: &Path,
+    threads: &Threads,
+    project: &str,
+    from: Option<usize>,
+) -> Result<(), String> {
     let held = threads.load(project).map_err(|e| e.to_string())?.len();
-    save(dir, project, &Place::from_here(held))
+    save(
+        dir,
+        project,
+        &Place::from_here(from.unwrap_or(held).min(held)),
+    )
 }
 
 /// Whether `project`'s chat has been brought up to date with its server at least once, so its
