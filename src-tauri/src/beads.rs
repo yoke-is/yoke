@@ -1317,7 +1317,15 @@ fn catch_up(b: &KitchenBridge, project: &Project) {
     let running = || !dir.join(crate::stop::FILE).exists();
     let server = crate::bd_mirror::server_of(dir);
     let pass = b.local_search_path().and_then(|path| {
-        crate::bd_mirror::mirror_project(dir, project, path, &server, &running, true)
+        crate::bd_mirror::mirror_project(
+            dir,
+            project,
+            path,
+            &server,
+            &running,
+            true,
+            &crate::chat::now_ms,
+        )
     });
     if let Err(e) = pass {
         crate::applog::write(&format!("bd copy of {}: {e}", project.name));
