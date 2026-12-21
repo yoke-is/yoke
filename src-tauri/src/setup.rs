@@ -1144,7 +1144,7 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(libraries, [other.id.as_str()]);
-        assert_eq!(rig.bridge.config().sparkle_projects, [other.id.clone()]);
+        assert_eq!(rig.bridge.config().sparkle_projects, [other.id.as_str()]);
     }
 
     #[test]

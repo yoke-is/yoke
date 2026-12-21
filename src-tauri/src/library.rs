@@ -3264,7 +3264,8 @@ mod tests {
         std::fs::write(lib("01EMPTY").join("changes.jsonl"), "{}\n").unwrap();
         assert!(!held(store, "01EMPTY").unwrap());
         // Anything else is held, and kept as it was.
-        let cases: [(&str, &dyn Fn(&Path)); 4] = [
+        type Fill<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Fill); 4] = [
             ("01FILE", &|d| {
                 std::fs::write(d.join("files/a.txt"), "x").unwrap()
             }),
