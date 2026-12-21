@@ -142,7 +142,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
-export type PlanHow = "in_place" | "replaced" | "held" | "kept" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
+export type PlanHow = "in_place" | "replaced" | "held" | "kept" | "concierge" | "codex" | "not_yours" | "unsaved" | "not_running";
 
 export interface PlannedAgent {
   project: string;
@@ -154,7 +154,6 @@ export interface PlannedAgent {
 const STAYS: Partial<Record<PlanHow, string>> = {
   kept: "you keep it paused",
   concierge: "the Concierge",
-  lead_not_ready: "until it’s ready to switch",
   codex: "Codex",
   not_yours: "someone else’s",
   unsaved: "an account Yoke hasn’t saved",
@@ -204,11 +203,6 @@ export function planLines(plan: PlannedAgent[], account: string, names: AgentNam
   const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
     if (!here.some((p) => p.how === how)) return [];
     if (how === "concierge") return ["the Concierge"];
-    // A lead that can switch but isn't ready yet moves on a later check, unlike the Concierge.
-    if (how === "lead_not_ready") {
-      const n = here.filter((p) => p.how === how).length;
-      return [n === 1 ? `the lead agent (${STAYS[how]})` : `${n} lead agents (until they’re ready to switch)`];
-    }
     return of(how).map((who) => `${who} (${STAYS[how]})`);
   }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
