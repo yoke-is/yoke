@@ -295,6 +295,12 @@ fn next_part(
         let Ok(mut f) = std::fs::File::open(&out) else {
             continue;
         };
+        // Another agent began with this id since the listing: the file may be its own, and of a
+        // project that stays on this Mac. The next look lists it.
+        let now = shared.lock().agents.get(&agent).map(|a| a.tag.clone());
+        if now != Some(tag.clone()) {
+            continue;
+        }
         let Ok(len) = f.metadata().map(|m| m.len()) else {
             continue;
         };

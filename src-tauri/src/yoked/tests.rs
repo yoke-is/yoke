@@ -2676,11 +2676,16 @@ fn verify(key: &super::key::NodeKey, message: &str, sig: &Value) {
 /// The next binary frame on a data connection: its header line, how many bytes follow, and the
 /// acknowledgement relay/src/nodeData.ts sends for it, which counts the whole frame.
 fn part(ws: &mut ServerSide) -> (Value, usize, Value) {
-    // Pings keep reads from timing out.
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < until, "no part came");
-        if let tungstenite::Message::Binary(b) = ws.read().unwrap() {
+        let m = match ws.read() {
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                continue
+            }
+            m => m.unwrap(),
+        };
+        if let tungstenite::Message::Binary(b) = m {
             let nl = b.iter().position(|&c| c == b'\n').expect("a header line");
             let header: Value = serde_json::from_slice(&b[..nl]).unwrap();
             assert!(nl <= 1024, "the header fits the server's slack");
