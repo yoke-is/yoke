@@ -724,11 +724,12 @@ int main(int argc, char **argv) {
             "--args",
             file.to_str().unwrap(),
         ];
-        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        let tag = &own_id("t-opener");
+        let mut open = tagged_child("/usr/bin/open".as_ref(), tag, &args);
         assert!(open.wait().unwrap().success());
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-opener"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let survived = running(pid);
         // SAFETY: kill only sends a signal, to the app this test opened.
         unsafe { libc::kill(pid, libc::SIGKILL) };
