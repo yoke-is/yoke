@@ -413,6 +413,11 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** The project is now called `name`, which the room keeps. */
+  rename(author: Author, name: string): Answer {
+    return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
+  }
+
   /** Removes a channel nothing was said in, which undoes adding it. */
   deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
     checked(body, {});
@@ -423,11 +428,6 @@ export class ProjectLog {
     let seq = 0;
     for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
     return { status: 200, body: { id, seq } };
-  }
-
-  /** The project is now called `name`, which the room keeps. */
-  rename(author: Author, name: string): Answer {
-    return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
