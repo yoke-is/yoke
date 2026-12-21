@@ -294,7 +294,7 @@ describe("messages with the Yoke team", () => {
     }
   });
 
-  it("a send or block pressed after the account changed, before the panel redrew, goes nowhere", async () => {
+  it("a send pressed after the account changed, before the panel redrew, goes nowhere", async () => {
     const s = await load();
     app.call.mockResolvedValueOnce(page([{ ...withDrodio({ id: 1, from: "them", body: "hi" }), id: 5, as: "member", with: { name: "Bob" } }], 1));
     await s.refreshSupport();
@@ -302,8 +302,17 @@ describe("messages with the Yoke team", () => {
     app.call.mockClear();
     who.id = "user_bob";
     expect(await s.sendSupport("Ada's words")).toBeNull();
-    expect(await s.blockSupport(true)).toBeNull();
     expect(app.call).not.toHaveBeenCalledWith("support_dm_send", expect.anything());
+  });
+
+  it("a block pressed after the account changed, before the panel redrew, goes nowhere", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce(page([{ ...withDrodio({ id: 1, from: "them", body: "hi" }), id: 5, as: "member", with: { name: "Bob" } }], 1));
+    await s.refreshSupport();
+    s.openSupportConversation(5);
+    app.call.mockClear();
+    who.id = "user_bob";
+    expect(await s.blockSupport(true)).toBeNull();
     expect(app.call).not.toHaveBeenCalledWith("support_dm_block", expect.anything());
   });
 });
