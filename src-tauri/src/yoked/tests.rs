@@ -556,10 +556,11 @@ fn only_lines_the_node_reads_are_limited() {
         Some(big.len())
     );
     let mut c = Client::connected(&n);
-    // One byte past the limit and no more: the node closes only once it has read that byte, so
-    // it can't close while this is still writing.
-    let over = &big.as_bytes()[..super::contract::MAX_LINE + 1];
-    c.out.write_all(over).unwrap();
+    // The node closes at the first byte past the limit, which can be before the rest is written.
+    // Its answer can still be read then.
+    if let Err(e) = writeln!(c.out, "{big}") {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let r = c.next(&|m| matches!(m, Message::Response { ok: false, .. }));
     assert!(body(&r)["error"].as_str().unwrap().contains("1 MiB"));
 }
@@ -689,19 +690,9 @@ fn connect_settles_a_version_and_comes_first() {
 
 #[test]
 fn the_node_pings_and_drops_a_silent_client() {
-    // Each part has a node of its own, whose limits leave a slow Mac room: only what the part is
-    // about can end its connection.
-    let started = |ping: u64, offline: u64| {
-        let d = tempfile::tempdir().unwrap();
-        let t = Timing {
-            ping: Duration::from_millis(ping),
-            offline: Duration::from_millis(offline),
-        };
-        let n = node(d.path(), Arc::default(), t.clone());
-        (d, n, t)
-    };
-
-    let (_d, n, t) = started(200, 60_000);
+    let d = tempfile::tempdir().unwrap();
+    let t = PATIENT;
+    let n = node(d.path(), Arc::default(), t.clone());
     // Before connecting: the node times pings and silence from a connect it heard after this.
     let start = Instant::now();
     let mut c = Client::connected(&n);
@@ -710,12 +701,8 @@ fn the_node_pings_and_drops_a_silent_client() {
     c.next(&ping);
     let two = start.elapsed();
     assert!(two >= t.ping * 2, "two pings took {two:?}");
-
     // The client says nothing more: the node closes the connection.
-    let (_d, n, t) = started(200, 2_000);
-    let start = Instant::now();
-    let mut c = Client::connected(&n);
-    let until = start + Duration::from_secs(20);
+    let until = start + t.offline * 4;
     let closed = loop {
         let mut line = String::new();
         if let Ok(0) = c.input.read_line(&mut line) {
@@ -724,13 +711,23 @@ fn the_node_pings_and_drops_a_silent_client() {
         assert!(Instant::now() < until, "the node kept a silent client");
     };
     assert!(closed >= t.offline, "closed after {closed:?}");
+}
 
-    // A client that keeps talking stays connected, for longer than a silent one would.
-    let (_d, n, t) = started(200, 3_000);
+/// Limits a slow Mac keeps to: a test's client can stall for longer than [`Client::next`]
+/// waits before the node takes it for a silent one.
+const PATIENT: Timing = Timing {
+    ping: Duration::from_millis(200),
+    offline: Duration::from_secs(6),
+};
+
+#[test]
+fn a_client_that_keeps_talking_outlasts_the_silence_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let n = node(d.path(), Arc::default(), PATIENT);
     let mut c = Client::connected(&n);
     let start = Instant::now();
     let mut i = 0;
-    while start.elapsed() < t.offline + Duration::from_millis(500) {
+    while start.elapsed() < PATIENT.offline + Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(250));
         c.send(&Message::Ping);
         let r = c.ask(&format!("s{i}"), "node.status", json!({}));
