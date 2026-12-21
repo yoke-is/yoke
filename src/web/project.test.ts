@@ -97,6 +97,11 @@ it('forgets the project, and stops trying, once the person is removed', async ()
   expect(f.sockets).toHaveLength(1);
 });
 
+it('names the server it is on, so the sidebar can say where the project is hosted', async () => {
+  const f = fixture(); await f.start();
+  expect(f.p.view().server?.at).toBe('yoke.is');
+});
+
 it('names someone the relay sends with no name, and the person themselves by their own name', async () => {
   const f = fixture();
   f.answers['/members'] = { host: 'user_hana', members: [{ id: 'user_rio', name: '', role: 'collaborator', admitted: true }, { id: ME, name: '', role: 'collaborator', admitted: true }], seq: 5 };

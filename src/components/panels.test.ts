@@ -1188,7 +1188,7 @@ describe("sidebar", () => {
     app.state.projects = [p];
     expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
     const el = await side();
-    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("Hosted on this Mac · the app");
     el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
     app.setMode.mockClear();

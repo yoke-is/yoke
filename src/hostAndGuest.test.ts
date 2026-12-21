@@ -230,7 +230,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("lists the shared project next to its own", () => {
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
-    expect(texts(".projects .sub")).toEqual(["harbor on this Mac", "Shared by Lena Ortiz"]);
+    expect(texts(".projects .sub")).toEqual(["Hosted on this Mac", "Shared by Lena Ortiz"]);
     // Its own can still be forgotten; someone else's isn't this Mac's to forget.
     expect(row("Harbor").querySelector('[aria-label="Remove Harbor"]')).not.toBeNull();
     expect(row("Rocket").querySelector('[aria-label="Remove Rocket"]')).toBeNull();
