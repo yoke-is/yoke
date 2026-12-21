@@ -6,14 +6,22 @@
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
 // stream-json in and out) instead of in a terminal UI, so kitchen's plugins, status line, remote
 // control, role prompt, mailbox and folder rules are left out; its messages go on stdin, read
-// by `Talk`; and the permission mode is always `default`, so no `defaultMode` in the person's or
-// the folder's settings applies. Only the mode is fixed: the person's allow rules, hooks and
-// subagent files still load and can still let a tool run without asking (kitchen's `auto` and
-// `yolo` are for an agent a person approved, which needs Touch ID on a node).
+// by `Talk`; the permission mode always comes from the agent's access (`default`, `acceptEdits`,
+// or `bypassPermissions` for YOLO); and no user, project or local settings file loads
+// (`--setting-sources ""`), so neither the person's nor the folder's mode, allow rules, deny
+// rules, hooks, skills or subagents apply, and no configured MCP server starts
+// (`--strict-mcp-config`).
+// Only Yoke's own `--settings` file applies: at `acceptEdits` it turns on Claude Code's sandbox,
+// so commands run unasked but write only to the folder (and temp folders) with no network: at
+// Teammate and Senior an agent can't push, open a PR, fetch packages, write caches under `~`, or
+// commit in a worktree whose git folder is outside it, as with Codex's writable folder. The
+// folder's CLAUDE.md still loads, through `--add-dir`, but not a parent folder's or the
+// person's own. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`)
+// doesn't carry over: the agent uses Claude Code's own sign-in.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
-use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Tool, Want};
 use serde_json::{json, Value};
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -37,7 +45,17 @@ impl Adapter for Claude {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         // A long command such as a review may take its Bash call up to an hour, as an explicit
         // timeout.
-        let settings = json!({"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}});
+        let mut settings = json!({"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}});
+        if want.access == Access::Edit {
+            // No settings file can allow a command, so without the sandbox an agent that may
+            // edit couldn't run its tests: in it, a command runs unasked but can't write outside
+            // the folder or reach the network, and one it refuses can't go again unsandboxed.
+            settings["sandbox"] = json!({
+                "enabled": true,
+                "autoAllowBashIfSandboxed": true,
+                "allowUnsandboxedCommands": false,
+            });
+        }
         let file = dir.join("settings.json");
         std::fs::write(&file, serde_json::to_vec_pretty(&settings).expect("json"))
             .map_err(|e| format!("couldn't write the agent's settings: {e}"))?;
@@ -70,11 +88,26 @@ impl Adapter for Claude {
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
         ]);
+        // The caller's own tools, which no one is there to approve each time either.
+        if !want.tools.is_empty() {
+            let names: Vec<String> = want.tools.iter().map(|t| tool_name(t.name)).collect();
+            args.extend(["--allowedTools".into(), names.join(",")]);
+        }
         match want.resume {
             Some(id) => args.extend(["--resume".into(), id.into()]),
             None => args.extend(["--session-id".into(), session_id(want.id)]),
         }
+        // No user, project or local settings file loads, so neither the person's nor the
+        // folder's allow rules, hooks, skills or subagents can let a tool run unasked, and no MCP
+        // server from the person's config or the folder's `.mcp.json` starts. Claude Code still
+        // reads `--settings` and the sign-in (OAuth in the Keychain). With no project source it
+        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there.
         args.extend([
+            "--setting-sources".into(),
+            String::new(),
+            "--strict-mcp-config".into(),
+            "--add-dir".into(),
+            want.folder.display().to_string(),
             "--name".into(),
             want.name.into(),
             "--settings".into(),
@@ -88,6 +121,7 @@ impl Adapter for Claude {
         let env = [
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+            ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -100,19 +134,35 @@ impl Adapter for Claude {
         })
     }
 
-    fn protocol(&self, _: &Want) -> Box<dyn Protocol> {
-        Box::new(Talk::default())
+    fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
+        Box::new(Talk {
+            tools: want.tools.to_vec(),
+            ..Talk::default()
+        })
     }
 }
 
 /// The request id of the `initialize` that opens the conversation.
 const OPEN: &str = "open";
 
+/// The MCP server that carries the caller's tools. Claude Code hosts it in its stream-json
+/// protocol: it asks the server over stdout (`mcp_message`) and takes the answer on stdin, as the
+/// Agent SDK's in-process tools work, so a tool needs no file, socket or process of its own.
+const SERVER: &str = "yoke";
+
+/// The name the model calls a caller's tool by.
+fn tool_name(tool: &str) -> String {
+    format!("mcp__{SERVER}__{tool}")
+}
+
 #[derive(Default)]
 struct Talk {
     session: Option<String>,
     /// This turn was told to end, so an error is how it ended, not a failure.
     interrupted: bool,
+    tools: Vec<Tool>,
+    /// Each tool call not yet answered: its control request's id, and its JSON-RPC id.
+    calls: std::collections::HashMap<String, Value>,
 }
 
 impl Talk {
@@ -140,9 +190,116 @@ impl Talk {
     }
 }
 
+impl Talk {
+    /// One message to the tool server: answered here, but for a call of one of the tools, which
+    /// the caller answers.
+    fn mcp(&mut self, v: &Value) -> (Vec<Event>, Vec<String>) {
+        let request = v["request_id"].as_str().unwrap_or_default().to_string();
+        let message = &v["request"]["message"];
+        // A notification has no id; Claude Code still waits for an answer to its control request.
+        let rpc = message.get("id").cloned().unwrap_or(json!(0));
+        let reply = |result: Result<Value, (i64, &str)>| {
+            let mut r = json!({"jsonrpc": "2.0", "id": rpc});
+            match result {
+                Ok(v) => r["result"] = v,
+                Err((code, why)) => r["error"] = json!({"code": code, "message": why}),
+            }
+            vec![mcp_response(&request, r)]
+        };
+        if v["request"]["server_name"] != SERVER {
+            return (Vec::new(), reply(Err((-32601, "no such server"))));
+        }
+        match message["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let version = message["params"]["protocolVersion"].clone();
+                let version = if version.is_string() {
+                    version
+                } else {
+                    json!("2025-06-18")
+                };
+                let init = json!({"protocolVersion": version, "capabilities": {"tools": {}},
+                                  "serverInfo": {"name": SERVER, "version": "1"}});
+                (Vec::new(), reply(Ok(init)))
+            }
+            "tools/list" => {
+                let tools: Vec<Value> = self
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        let input: Value =
+                            serde_json::from_str(t.input).unwrap_or(json!({"type": "object"}));
+                        json!({"name": t.name, "description": t.description, "inputSchema": input})
+                    })
+                    .collect();
+                (Vec::new(), reply(Ok(json!({"tools": tools}))))
+            }
+            "tools/call" => {
+                let tool = message["params"]["name"].as_str().unwrap_or_default();
+                if !self.tools.iter().any(|t| t.name == tool) {
+                    return (
+                        Vec::new(),
+                        reply(Ok(text_result(Err(format!("{tool:?} isn't a tool here."))))),
+                    );
+                }
+                // Each call is answered once, by its own id: a second one under an id still in
+                // flight would take the first one's answer.
+                if self.calls.contains_key(&request) {
+                    let busy = reply(Err((-32600, "that request id is already in flight")));
+                    return (Vec::new(), busy);
+                }
+                let args = message["params"]["arguments"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                self.calls.insert(request.clone(), rpc.clone());
+                let call = Event::Call {
+                    id: request,
+                    tool: tool.into(),
+                    args,
+                };
+                (vec![call], Vec::new())
+            }
+            m if m.starts_with("notifications/") => (Vec::new(), reply(Ok(json!({})))),
+            _ => (Vec::new(), reply(Err((-32601, "method not found")))),
+        }
+    }
+}
+
+/// A tool's answer as MCP's `tools/call` result.
+fn text_result(reply: Result<String, String>) -> Value {
+    let (text, failed) = match reply {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": failed})
+}
+
+/// The answer to control request `request`, carrying the tool server's JSON-RPC answer.
+fn mcp_response(request: &str, rpc: Value) -> String {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": request,
+           "response": {"mcp_response": rpc}}})
+    .to_string()
+}
+
 impl Protocol for Talk {
     fn open(&mut self) -> Vec<String> {
-        vec![control(OPEN, "initialize")]
+        if self.tools.is_empty() {
+            return vec![control(OPEN, "initialize")];
+        }
+        let open = json!({"type": "control_request", "request_id": OPEN,
+                          "request": {"subtype": "initialize", "sdkMcpServers": [SERVER]}});
+        vec![open.to_string()]
+    }
+
+    fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
+        // Answered once: a second answer, or one to a call it never made, has nowhere to go.
+        let Some(rpc) = self.calls.remove(id) else {
+            return Vec::new();
+        };
+        vec![mcp_response(
+            id,
+            json!({"jsonrpc": "2.0", "id": rpc, "result": text_result(reply)}),
+        )]
     }
 
     fn turn(&mut self, text: &str) -> Vec<String> {
@@ -156,6 +313,10 @@ impl Protocol for Talk {
 
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
+        if v["type"] == "control_request" && v["request"]["subtype"] == "mcp_message" {
+            let (events, write) = self.mcp(&v);
+            return Step { events, write };
+        }
         let events = match v["type"].as_str() {
             Some("control_response") if v["response"]["request_id"] == OPEN => {
                 match v["response"]["error"].as_str() {
@@ -244,6 +405,11 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
     let mut stdout = Vec::new();
     output.rewind().map_err(|e| e.to_string())?;
     output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
+    // Nothing written (killed, or exited with at most an error on stderr): no answer about the
+    // sign-in at all, so it isn't reported as an answer Yoke couldn't read.
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err("Claude Code's sign-in check ended without an answer.".into());
+    }
     let v: Value = serde_json::from_slice(&stdout)
         .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
     if !status.success() || v["loggedIn"] != true {
@@ -267,6 +433,7 @@ mod tests {
             effort: None,
             resume: None,
             access,
+            tools: &[],
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         let at = l
@@ -295,6 +462,96 @@ mod tests {
     }
 
     #[test]
+    fn no_access_loads_the_persons_or_the_folders_own_settings() {
+        for access in [Access::Ask, Access::Edit, Access::Bypass] {
+            let d = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let want = Want {
+                id: "a1",
+                name: "Atlas",
+                folder: work.path(),
+                model: None,
+                effort: None,
+                resume: None,
+                access,
+                tools: &[],
+            };
+            let l = Claude.launch(d.path(), &want).unwrap();
+            assert!(
+                l.args.windows(2).any(|w| w == ["--setting-sources", ""]),
+                "{access:?}: {:?}",
+                l.args
+            );
+            assert!(
+                l.args.iter().any(|a| a == "--strict-mcp-config"),
+                "{access:?}"
+            );
+            assert!(!l.args.iter().any(|a| a == "--mcp-config"), "{access:?}");
+            // Yoke's own file still applies: Claude Code reads --settings whatever the sources.
+            let file = d.path().join("settings.json").display().to_string();
+            assert!(l
+                .args
+                .windows(2)
+                .any(|w| w == ["--settings", file.as_str()]));
+            // The folder's CLAUDE.md still loads, through the one folder the agent works in.
+            let folder = work.path().display().to_string();
+            let added: Vec<_> = l
+                .args
+                .windows(3)
+                .filter(|w| w[0] == "--add-dir")
+                .map(|w| w[1..].to_vec())
+                .collect();
+            assert_eq!(added.len(), 1, "{access:?}: {:?}", l.args);
+            assert_eq!(added[0][0], folder, "{access:?}");
+            // --add-dir takes every value up to the next flag, so a flag must follow the folder.
+            assert!(added[0][1].starts_with("--"), "{access:?}: {:?}", l.args);
+            assert_eq!(
+                l.env
+                    .get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+                    .map(String::as_str),
+                Some("1"),
+                "{access:?}"
+            );
+        }
+    }
+
+    /// Yoke's own settings file, as a launch at `access` writes it.
+    fn settings_at(access: Access) -> Value {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access,
+            tools: &[],
+        };
+        Claude.launch(d.path(), &want).unwrap();
+        serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_an_agent_that_may_edit_runs_commands_unasked_and_only_in_the_sandbox() {
+        let edit = settings_at(Access::Edit);
+        assert_eq!(
+            edit["sandbox"],
+            json!({
+                "enabled": true,
+                "autoAllowBashIfSandboxed": true,
+                "allowUnsandboxedCommands": false,
+            })
+        );
+        assert_eq!(edit["env"]["BASH_MAX_TIMEOUT_MS"], "3600000");
+        for access in [Access::Ask, Access::Bypass] {
+            let s = settings_at(access);
+            assert!(s.get("sandbox").is_none(), "{access:?}: {s}");
+            assert!(s.get("permissions").is_none(), "{access:?}: {s}");
+        }
+    }
+
+    #[test]
     fn a_launch_is_headless_with_no_permission_beyond_the_defaults() {
         let d = tempfile::tempdir().unwrap();
         let want = Want {
@@ -305,6 +562,7 @@ mod tests {
             effort: None,
             resume: None,
             access: Access::Ask,
+            tools: &[],
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -319,9 +577,7 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w == ["--permission-mode", "default"]));
-        for risky in ["--dangerously-skip-permissions", "--add-dir"] {
-            assert!(!l.args.iter().any(|a| a == risky), "{risky}");
-        }
+        assert!(!l.args.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(d.path().join("settings.json").is_file());
         let s = session_id("a1");
         assert_eq!(s, session_id("a1"));
@@ -344,6 +600,41 @@ mod tests {
         assert!(login_status(fake(r#"{"loggedIn": true}"#), Duration::from_secs(5)).is_ok());
         let e = login_status(fake(r#"{"loggedIn": false}"#), Duration::from_secs(5));
         assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+    }
+
+    #[test]
+    fn a_sign_in_check_that_ends_without_answering_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let n = std::cell::Cell::new(0);
+        // Each script has its own path, so a later write can't change one already run.
+        let fake = |body: &str| {
+            n.set(n.get() + 1);
+            let p = d.path().join(format!("claude-{}", n.get()));
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut c = Command::new(&p);
+            c.env("PATH", "/usr/bin:/bin");
+            c
+        };
+        let none = "Claude Code's sign-in check ended without an answer.";
+        // Killed partway, as a check another process ends, or one whose shell can't fork, does.
+        let e = login_status(fake("kill -9 $$"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        // Exited with nothing written, cleanly or with an error only on stderr.
+        let e = login_status(fake("exit 0"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        let e = login_status(fake("echo broken >&2; exit 1"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        // Signed out, said with a failing exit, is still an answer.
+        let e = login_status(
+            fake(r#"echo '{"loggedIn": false}'; exit 1"#),
+            Duration::from_secs(5),
+        );
+        assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+        // An answer that isn't Claude Code's JSON is still a different failure.
+        let e = login_status(fake("echo not json"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), "Can't read Claude Code's sign-in status.");
     }
 
     /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
@@ -382,6 +673,7 @@ mod tests {
             effort: None,
             resume: None,
             access,
+            tools: &[],
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -420,5 +712,186 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         got.expect("no init line from claude")
+    }
+
+    const WHO: Tool = Tool {
+        name: "whoami",
+        description: "Who you are.",
+        input: r#"{"type":"object","properties":{}}"#,
+    };
+
+    fn line(v: Value) -> String {
+        v.to_string()
+    }
+
+    fn parsed(lines: &[String]) -> Vec<Value> {
+        lines
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_callers_tools_go_over_the_agents_own_stdin_and_stdout() {
+        let d = tempfile::tempdir().unwrap();
+        let tools = [WHO];
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access: Access::Ask,
+            tools: &tools,
+        };
+        // No one is there to approve each call, so the launch allows exactly these.
+        let l = Claude.launch(d.path(), &want).unwrap();
+        assert!(l
+            .args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "mcp__yoke__whoami"]));
+        let none = Want {
+            tools: &[],
+            ..want.clone()
+        };
+        assert!(!Claude
+            .launch(d.path(), &none)
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--allowedTools"));
+
+        let mut talk = Claude.protocol(&want);
+        assert_eq!(
+            parsed(&talk.open()),
+            [json!({"type": "control_request", "request_id": "open",
+                    "request": {"subtype": "initialize", "sdkMcpServers": ["yoke"]}})]
+        );
+        // Claude Code asks the server over stdout; each answer goes back on stdin.
+        let ask = |id: &str, message: Value| {
+            line(json!({"type": "control_request", "request_id": id,
+                        "request": {"subtype": "mcp_message", "server_name": "yoke", "message": message}}))
+        };
+        let answered = |id: &str, rpc: Value| {
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                   "response": {"mcp_response": rpc}}})
+        };
+        let init = talk.read(&ask("c1", json!({"method": "initialize", "params": {"protocolVersion": "2025-11-25"}, "jsonrpc": "2.0", "id": 0})));
+        assert!(init.events.is_empty());
+        assert_eq!(
+            parsed(&init.write),
+            [answered(
+                "c1",
+                json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "yoke", "version": "1"}}})
+            )]
+        );
+        let note = talk.read(&ask(
+            "c2",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ));
+        assert_eq!(
+            parsed(&note.write),
+            [answered(
+                "c2",
+                json!({"jsonrpc": "2.0", "id": 0, "result": {}})
+            )]
+        );
+        let list = talk.read(&ask(
+            "c3",
+            json!({"method": "tools/list", "jsonrpc": "2.0", "id": 1}),
+        ));
+        assert_eq!(
+            parsed(&list.write),
+            [answered(
+                "c3",
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+                {"name": "whoami", "description": "Who you are.", "inputSchema": {"type": "object", "properties": {}}}]}})
+            )]
+        );
+        // A call is the caller's to answer.
+        let call = talk.read(&ask("c4", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 2})));
+        assert_eq!(
+            call.events,
+            [Event::Call {
+                id: "c4".into(),
+                tool: "whoami".into(),
+                args: Default::default()
+            }]
+        );
+        assert!(call.write.is_empty());
+        assert_eq!(
+            parsed(&talk.answer("c4", Ok(r#"{"agent":"a1"}"#.into()))),
+            [answered(
+                "c4",
+                json!({"jsonrpc": "2.0", "id": 2, "result": {
+                "content": [{"type": "text", "text": "{\"agent\":\"a1\"}"}], "isError": false}})
+            )]
+        );
+        // Answered once.
+        assert!(talk.answer("c4", Ok("again".into())).is_empty());
+        // A tool it wasn't offered is refused here, without the caller.
+        let other = talk.read(&ask("c5", json!({"method": "tools/call", "params": {"name": "rm", "arguments": {}}, "jsonrpc": "2.0", "id": 3})));
+        assert!(other.events.is_empty());
+        assert_eq!(
+            parsed(&other.write),
+            [answered(
+                "c5",
+                json!({"jsonrpc": "2.0", "id": 3, "result": {
+                "content": [{"type": "text", "text": "\"rm\" isn't a tool here."}], "isError": true}})
+            )]
+        );
+        // A second call under an id still in flight is refused, and the first keeps its answer.
+        talk.read(&ask("c7", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 5})));
+        let again = talk.read(&ask("c7", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 6})));
+        assert!(again.events.is_empty());
+        assert_eq!(
+            parsed(&again.write),
+            [answered(
+                "c7",
+                json!({"jsonrpc": "2.0", "id": 6, "error": {
+                "code": -32600, "message": "that request id is already in flight"}})
+            )]
+        );
+        assert_eq!(
+            parsed(&talk.answer("c7", Ok("first".into()))),
+            [answered(
+                "c7",
+                json!({"jsonrpc": "2.0", "id": 5, "result": {
+                "content": [{"type": "text", "text": "first"}], "isError": false}})
+            )]
+        );
+        // A failed call says why.
+        talk.read(&ask("c6", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 4})));
+        assert_eq!(
+            parsed(&talk.answer("c6", Err("no".into()))),
+            [answered(
+                "c6",
+                json!({"jsonrpc": "2.0", "id": 4, "result": {
+                "content": [{"type": "text", "text": "no"}], "isError": true}})
+            )]
+        );
+    }
+
+    #[test]
+    fn an_agent_offered_no_tools_opens_as_before() {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access: Access::Ask,
+            tools: &[],
+        };
+        assert_eq!(
+            parsed(&Claude.protocol(&want).open()),
+            [
+                json!({"type": "control_request", "request_id": "open", "request": {"subtype": "initialize"}})
+            ]
+        );
     }
 }

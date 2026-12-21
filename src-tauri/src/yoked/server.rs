@@ -8,6 +8,7 @@ use super::key::NodeKey;
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
+use crate::risk::Autonomy;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,6 +24,7 @@ const EFFECTS: &[&str] = &[
     "resume",
     "agent.start",
     "agent.stop",
+    "agent.autonomy",
     "node.pair",
     "node.paired",
     "node.unpaired",
@@ -33,6 +35,7 @@ const OTHERS: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.list",
     "node.follow",
 ];
@@ -44,6 +47,7 @@ const WHILE_STOPPED: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.stop",
     "agent.list",
     "node.unpaired",
@@ -73,6 +77,8 @@ impl KeyState {
 }
 
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
+pub const REPLACING: &str =
+    "Yoke is being updated on this Mac, so the agent wasn't started. Try again in a minute.";
 
 pub struct Server {
     yoke: PathBuf,
@@ -102,6 +108,11 @@ pub struct Server {
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// The starts under way, each with whether a Stop came since it was asked for: Resume doesn't
+    /// bring those back.
+    starting: HashMap<String, bool>,
+    /// While a newer node is being installed in this one's place: until when starts are refused.
+    pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
 }
@@ -190,6 +201,8 @@ impl Server {
             follow,
             pending_pair: None,
             waiting: HashMap::new(),
+            starting: HashMap::new(),
+            replacing: None,
             agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -223,6 +236,11 @@ impl Server {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Whether everything was stopped since start `id` was asked for, resumed or not.
+    pub fn start_stopped(&self, id: &str) -> bool {
+        self.stopped || self.starting.get(id) == Some(&true)
     }
 
     /// Log every new reply and outbox file; how many there were. Old log days and request ids
@@ -450,6 +468,13 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
+        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+            let mut m = Message::error(id, REPLACING);
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            return reply(m);
+        }
         match method {
             "attach" => match serde_json::from_value(Value::Object(params.clone())) {
                 Ok(a) => self.attach(id, a),
@@ -465,6 +490,20 @@ impl Server {
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
+            }
+            // The app gave up on the install it asked for: starts are taken again at once.
+            "node.replace" if params.get("cancel") == Some(&Value::Bool(true)) => {
+                self.replacing = None;
+                reply(Message::ok(id, json!({"replacing": false})))
+            }
+            // Decided with the server held, so no start can come between this and the refusals.
+            "node.replace" => {
+                let idle = !self.done.any_running() && {
+                    let procs = super::tree::snapshot();
+                    !self.agents.list().iter().any(|a| a.may_run(&procs))
+                };
+                self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
+                reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
             "node.follow" => {
@@ -482,8 +521,8 @@ impl Server {
                     Err(e) => reply(Message::error(id, &e)),
                 }
             }
-            "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
-            | "node.unpaired" => {
+            "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
+            | "node.paired" | "node.unpaired" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -497,11 +536,30 @@ impl Server {
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
                     return reply(Message::error(id, "agent.stop names the agent"));
                 }
+                if method == "agent.autonomy"
+                    && (!params.get("agent").is_some_and(Value::is_string)
+                        || params
+                            .get("autonomy")
+                            .and_then(|a| serde_json::from_value::<Autonomy>(a.clone()).ok())
+                            .is_none())
+                {
+                    return reply(Message::error(
+                        id,
+                        "agent.autonomy names the agent and its autonomy level",
+                    ));
+                }
+                if method == "stop" {
+                    // First, so they count as stopped even when nothing can be saved.
+                    self.starting.values_mut().for_each(|s| *s = true);
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;
+                }
+                if method == "agent.start" {
+                    self.starting.insert(id.into(), false);
                 }
                 Ok(Step::Run {
                     id: id.into(),
@@ -509,16 +567,14 @@ impl Server {
                     params: params.clone(),
                 })
             }
-            other => reply(Message::error(
-                id,
-                &format!("This Mac's Yoke node doesn't take {other:?}."),
-            )),
+            other => reply(Message::error(id, &contract::not_taken(other))),
         }
     }
 
     /// Record how a request ended; its response, which also goes to each connection waiting
     /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
+        self.starting.remove(id);
         let m = response(&self.done.finish(id, state, text)?);
         for tx in self.waiting.remove(id).unwrap_or_default() {
             let _ = tx.send(m.clone());

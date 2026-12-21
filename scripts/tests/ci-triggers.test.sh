@@ -55,7 +55,9 @@ git() {
   case "$1" in
     fetch) echo "$*" >> "$fetched" ;;
     diff)
-      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] || { echo "unexpected git $*" >&2; return 2; }
+      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] ||
+        { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$*" = "diff --name-only --no-renames prbase...prhead" ]; } || { echo "unexpected git $*" >&2; return 2; }
+      [ "$CHANGED" != fail ] || { echo "fatal: no merge base" >&2; return 128; }
       [ -n "$CHANGED" ] && tr ' ' '\n' <<<"$CHANGED"
       return 0
       ;;
@@ -63,6 +65,7 @@ git() {
   esac
 }
 export -f git
+export PR_BASE=prbase PR_HEAD=prhead
 # gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
 # runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
 # fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
@@ -126,6 +129,8 @@ classify_case merge_group src/components/toolbar.ts false true
 classify_case merge_group package-lock.json true true
 classify_case merge_group scripts/check-app-bar-fit.mjs true true
 classify_case merge_group docs/ci.md false false
+classify_case merge_group AGENTS.md false false
+classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
@@ -186,27 +191,175 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
-# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
+web_job=$(awk '
+  /^  web-project:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+app_checks=$(awk '
+  /^      - / { step = 0 }
+  /^      - name: Web app checks$/ { step = 1; next }
+  step && /^        (if|continue-on-error):/ { print "exit 3" }
+  step && /^          / { sub(/^          /, ""); print }
+' <<<"$web_job")
+# Run the step with one check failing (or none): every check still runs, and the step fails with it.
+app_checks_case() { # the check that fails, or none; then the status the step should have
+  : > "$output"
+  (
+    record() { grep -oE 'web[A-Za-z]+\.check' <<<"$*" >> "$output"; ! grep -q "$BROKEN" <<<"$*"; }
+    node() { record "$@"; }
+    python3() { record "$@"; }
+    export -f record node python3
+    export output BROKEN="$1" RUNNER_TEMP=/nowhere
+    bash -e -c "$app_checks"
+  ) > /dev/null
+  local got=$? ran
+  ran=$(sort "$output" | paste -sd' ' -)
+  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  else
+    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    fail=1
+  fi
+}
+app_checks_case none 0
+for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
+if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
+  echo "ok   web-project leaves the web project check to the merge queue"
+else
+  echo "FAIL web-project must skip the web project check on a pull request"
+  fail=1
+fi
+
+# The web project check (the web app against the relay under wrangler dev) runs in a merge group
+# that touches the web app, the relay or the check, and ci-gate requires it then.
+web_project_case() { # event, changed paths, want web_project
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "web_project=$3" "$output"; then
+    echo "ok   $1 [$2] web_project=$3"
+  else
+    echo "FAIL $1 [$2] must set web_project=$3, set [$(grep web_project= "$output")]"
+    fail=1
+  fi
+}
+# A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
+# app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
+for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
+  dev/webArrival.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  web_project_case pull_request "$changed" true
+  web_project_case merge_group "$changed" true
+done
+for changed in src/logic.ts src/guestLogic.ts relay/src/projectLog.ts dev/webGuest.check.mjs dev/mock.ts docs/ci.md package-lock.json; do
+  web_project_case pull_request "$changed" false
+done
+if grep -qF 'PR_BASE: ${{ github.event.pull_request.base.sha }}' .github/workflows/ci.yml &&
+    grep -qF 'PR_HEAD: ${{ github.event.pull_request.head.sha }}' .github/workflows/ci.yml; then
+  echo "ok   the change check knows the PR's two commits"
+else
+  echo "FAIL the change check must be given PR_BASE and PR_HEAD"
+  fail=1
+fi
+# A PR whose files can't be read runs it.
+web_project_case pull_request fail true
+for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
+  dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
+  scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
+  package-lock.json .github/workflows/ci.yml; do
+  web_project_case merge_group "$changed" true
+done
+# webPhoneTaps also reads the mock page, through check-ui: anything in dev/ but the other checks, and
+# what the page and the web build take from outside src/ and dev/.
+for changed in dev/mock.ts dev/mock.html dev/visualWorkEntry.ts dev/memoryFixture.ts dev/voice-events.json \
+  test-fixtures/audit-gate.json src-tauri/agent-names.txt scripts/check-ui.py scripts/slot.sh scripts/vitest-slot.mjs .nvmrc \
+  "dev/arci.check.mjs dev/mock.ts"; do
+  web_project_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs dev/arci.check.mjs scripts/screenshots/capture.mjs; do
+  web_project_case merge_group "$changed" false
+done
+web_project_case workflow_dispatch "" true
+web_project_case schedule "" true
+if grep -qE '^    needs: \[(.*[[:space:],])?web-project[],]' <<<"$gate" &&
+    grep -qF 'WEB_PROJECT: ${{ needs.web-project.result }}' <<<"$gate" && grep -qF '[ "$WEB_PROJECT" = success ]' <<<"$gate" &&
+    grep -qF '[ "$WEB_PROJECT" = skipped ]' <<<"$gate"; then
+  echo "ok   ci-gate requires the web project check when it is wanted, and its skip otherwise"
+else
+  echo "FAIL ci-gate must need web-project, require success when wanted and skipped otherwise"
+  fail=1
+fi
+
+# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down. The sixth
+# argument is how the package download, tried before the install, ends (124 or 137: cut short).
+# The seventh changes the runner: no-mirrors (no mirror file), azure-only, or stuck (an apt-get that
+# can't be ended).
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
   export apt_fixture
-  export RUNNER_OS="$3" install_status="$4"
+  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}" download_status="${6:-0}" runner="${7:-}"
+  export YOKE_APT_MIRRORS="$apt_fixture/apt-mirrors.txt"
+  printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\n' > "$YOKE_APT_MIRRORS"
+  case "$runner" in
+    no-mirrors) rm "$YOKE_APT_MIRRORS" ;;
+    azure-only) sed -i.bak '/azure/!d' "$YOKE_APT_MIRRORS" ;;
+  esac
   touch "$apt_fixture/ubuntu.sources" "$apt_fixture/microsoft-prod.list"
   sudo() {
-    [ "$*" = 'rm -f /etc/apt/sources.list.d/microsoft-prod.list' ] || return 2
-    rm -f "$apt_fixture/microsoft-prod.list"
+    case "$*" in
+      'rm -f /etc/apt/sources.list.d/microsoft-prod.list') rm -f "$apt_fixture/microsoft-prod.list" ;;
+      "env PATH=$PATH APT_CONFIG="*" timeout -s KILL 90 npx playwright-core install-deps chromium${browsers:+ $browsers}")
+        local config="${3#APT_CONFIG=}"
+        grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
+        touch "$apt_fixture/downloaded"
+        # On the runner, timeout ends npx but the apt-get it started lives on, holding apt's lock.
+        [ "$download_status" = 0 ] || touch "$apt_fixture/apt-running"
+        return "$download_status"
+        ;;
+      'pkill -KILL -x apt-get')
+        [ -f "$apt_fixture/apt-running" ] || return 1
+        if [ "$runner" = stuck ]; then
+          echo >> "$apt_fixture/kills"
+          [ "$(wc -l < "$apt_fixture/kills")" -lt 100 ] || touch "$apt_fixture/spun"
+          [ ! -f "$apt_fixture/spun" ]
+          return
+        fi
+        rm -f "$apt_fixture/apt-running"
+        ;;
+      "sed -i "*) sed -i.bak "$3" "$4" ;;
+      *) return 2 ;;
+    esac
   }
   npx() {
-    [ "$*" = 'playwright-core install --with-deps chromium' ] || return 2
-    if [ "$RUNNER_OS" = Linux ] && [ -f "$apt_fixture/microsoft-prod.list" ]; then
-      echo 'packages.microsoft.com 403 Forbidden' >&2
-      return 100
+    [ "$*" = "playwright-core install --with-deps chromium${browsers:+ $browsers}" ] || return 2
+    if [ "$RUNNER_OS" = Linux ]; then
+      if [ -f "$apt_fixture/microsoft-prod.list" ]; then
+        echo 'packages.microsoft.com 403 Forbidden' >&2
+        return 100
+      fi
+      [ -f "$apt_fixture/downloaded" ] || return 2
+      if [ -f "$apt_fixture/apt-running" ]; then
+        echo 'E: Could not get lock /var/lib/apt/lists/lock' >&2
+        return 100
+      fi
+      # The install stays on the runner's first mirror unless the download from it failed.
+      if [ "$download_status" = 0 ]; then
+        grep -q azure "$YOKE_APT_MIRRORS" || return 2
+      else
+        case "$runner" in
+          no-mirrors) [ ! -e "$YOKE_APT_MIRRORS" ] || return 2 ;;
+          azure-only) grep -q azure "$YOKE_APT_MIRRORS" || return 2 ;;
+          *) [ "$(cat "$YOKE_APT_MIRRORS")" = "$(printf 'https://archive.ubuntu.com/ubuntu/\tpriority:2')" ] || return 2 ;;
+        esac
+      fi
     fi
     touch "$apt_fixture/attempted"
     return "$install_status"
   }
-  export -f sudo npx
+  sleep() { :; }
+  export -f sudo npx sleep
   install=$(awk -v job="$2" '
     $0 == "  " job ":" { found = 1; next }
     found && /^  [^ ]/ { exit }
@@ -215,6 +368,10 @@ chromium_install() (
   [ -n "$install" ] || exit 1
   status=0
   bash -eu -c "$install" || status=$?
+  if [ "$runner" = stuck ]; then
+    [ "$status" = 100 ] && [ ! -f "$apt_fixture/spun" ]
+    exit
+  fi
   [ "$status" = "$install_status" ] && [ -f "$apt_fixture/attempted" ] && [ -f "$apt_fixture/ubuntu.sources" ] || exit 1
   if [ "$RUNNER_OS" = macOS ]; then
     [ -f "$apt_fixture/microsoft-prod.list" ]
@@ -228,10 +385,42 @@ for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
     fail=1
   fi
 done
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit &&
+    chromium_install .github/workflows/ci.yml web-project Linux 42 webkit; then
+  echo "ok   web-project installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
+else
+  echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
+  fail=1
+fi
 if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
   echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
 else
   echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
+  fail=1
+fi
+
+for cut in 124 137 100; do
+  if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&
+      chromium_install .github/workflows/ci.yml web-project Linux 42 webkit "$cut"; then
+    echo "ok   a package download that ends with $cut is tried again on another mirror, and a failure there still fails"
+  else
+    echo "FAIL a package download that ends with $cut must be tried again on another mirror, and a failure there must fail"
+    fail=1
+  fi
+done
+
+for runner in no-mirrors azure-only; do
+  if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 "$runner"; then
+    echo "ok   $runner: the install is tried again with the mirrors as they were"
+  else
+    echo "FAIL $runner: the install must be tried again with the mirrors as they were"
+    fail=1
+  fi
+done
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 stuck 2>/dev/null; then
+  echo "ok   an apt-get that can't be ended fails the install instead of holding the job"
+else
+  echo "FAIL an apt-get that can't be ended must fail the install, not hold the job"
   fail=1
 fi
 

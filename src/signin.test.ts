@@ -185,7 +185,7 @@ describe("sign-in", () => {
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
-      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and sign in again." };
+      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and log in again." };
       return original(cmd, ...args);
     });
     vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
@@ -235,11 +235,8 @@ describe("sign-in", () => {
     expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
   });
 
-  it("joins under the email's name, then the account id, when the Clerk profile has no name", async () => {
-    for (const [as, name] of [
-      [{ ...ANA, name: " " }, "ana"],
-      [{ ...ANA, name: "", email: "" }, "user_1"],
-    ] as const) {
+  it("asks for a name before joining when the Clerk profile has none, never joining under the email", async () => {
+    for (const as of [{ ...ANA, name: " " }, { ...ANA, name: "", email: "" }, { ...ANA, name: ANA.email }]) {
       resetSignIn(); resetAccountMenu();
       backend(null, as);
       await loadPerson();
@@ -248,7 +245,9 @@ describe("sign-in", () => {
       form.dispatchEvent(new Event("submit", { cancelable: true }));
       await signInFromStep("Join this project");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
+      expect(document.querySelector("dialog.join-name")).not.toBeNull();
+      expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_join")).toBe(false);
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
     }
   });
 
@@ -412,14 +411,29 @@ async function signInFrom(as = ANA, id = "p5") {
 }
 
 
-it("Log in starts the same browser sign-in as Sign up and then shares", async () => {
+it("Log in starts the same browser sign-in as Sign up, opened on Log in, and then shares", async () => {
   await loadRoom(null, "logs-in");
   click(roomFacts({ ...project, id: "logs-in" }), "Invite someone to this project");
   click(signInOverlay()!, "Log in");
   await settle();
   expect(signInOverlay()).toBeNull();
-  expect(calls()).toContain("auth_sign_in");
+  expect(app.call).toHaveBeenCalledWith("auth_sign_in", { prepareOrganization: true, logIn: true });
   expect(calls()).toContain("room_create");
+});
+
+it("the account row's offer to sign in opens Sign up or log in, with Log in beside Sign up", async () => {
+  backend();
+  await loadPerson();
+  const row = accountMenu().querySelector<HTMLButtonElement>("button.sign-in")!;
+  expect(row.textContent).toBe("Sign up or log in");
+  row.click();
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Sign up or log in");
+  expect(step.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("Sign up or log in");
+  const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  expect(labels).toEqual(["Close", "Log in", "Sign up"]);
+  expect(step.querySelector(".btn.primary")!.textContent).toBe("Sign up");
+  expect(step.querySelector("button.link")!.textContent).toBe("Log in");
 });
 
 it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
@@ -471,14 +485,14 @@ it("only a sign-in for sharing goes through the page that sets up project access
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
   signedIn("join this project", () => {});
   await signInFromStep("Join this project");
-  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+  expect(signIns()).toEqual([{ prepareOrganization: false, logIn: false }]);
 
   app.call.mockReset(); resetSignIn(); resetAccountMenu();
   const p = { ...project, id: "hosted-org-setup" };
   await loadRoom(null, p.id, ANA);
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign up"); await settle();
-  expect(signIns()).toEqual([{ prepareOrganization: true }]);
+  expect(signIns()).toEqual([{ prepareOrganization: true, logIn: false }]);
 });
 
 describe("Remove this Mac and Delete account", () => {
@@ -694,5 +708,117 @@ describe("Remove this Mac and Delete account", () => {
     expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
     expect(calls()).not.toContain("auth_delete_account");
     expect(personChip()).toBeNull();
+  });
+});
+
+const { observeStop } = await import("./stopSignal");
+
+describe("a saved sign-in that couldn't be checked", () => {
+  const rowText = () => accountMenu().querySelector(".account-row")!.textContent;
+  let reachable = false;
+  const offline = () =>
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") {
+        if (!reachable) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+        return ANA;
+      }
+      return null;
+    });
+  const asked = () => calls().filter((c) => c === "auth_person").length;
+
+  beforeEach(() => {
+    reachable = false;
+    observeStop(false);
+    resetSignIn();
+    offline();
+    app.call.mockClear();
+  });
+
+  it("is not shown as signed out, and is read again when the network comes back", async () => {
+    await loadPerson();
+    expect(signedInPerson()).toBeNull();
+    expect(rowText()).toBe("Couldn't reach sign-in");
+    expect(rowText()).not.toContain("Sign up or log in");
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(rowText()).toBe("AAna Lee");
+  });
+
+  it("the network coming back asks nothing while everything is stopped", async () => {
+    await loadPerson();
+    observeStop(true);
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(asked()).toBe(1);
+    expect(signedInPerson()).toBeNull();
+  });
+
+  it("asks again on a timer, but not while everything is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      expect(asked()).toBe(1);
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(asked()).toBe(2);
+      expect(signedInPerson()?.user_id).toBe("user_1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks within seconds of Resume, however long everything was stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks again before an action that needs sign-in, instead of starting a second sign-in", async () => {
+    await loadPerson();
+    reachable = true;
+    const then = vi.fn();
+    signedIn("share the Site project", then);
+    await settle();
+    expect(then).toHaveBeenCalledOnce();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("offers Sign in for an action when the check still fails", async () => {
+    await loadPerson();
+    signedIn("share the Site project", () => {});
+    await settle();
+    expect(signInOverlay()!.querySelector("h2")!.textContent).toBe("Share the Site project");
+  });
+
+  it("clicking the row asks again", async () => {
+    await loadPerson();
+    reachable = true;
+    accountMenu().querySelector<HTMLButtonElement>(".sign-in-unchecked")!.click();
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+  });
+
+  it("a signed-out answer still says Sign up or log in", async () => {
+    app.call.mockImplementation(async () => null);
+    await loadPerson();
+    expect(rowText()).toBe("Sign up or log in");
   });
 });

@@ -10,7 +10,7 @@ import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
-import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
   id: string;
@@ -25,8 +25,9 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  /** People, or one person's page there when `person` names their key (`personKey`). */
-  | { kind: "people"; person?: string };
+  /** People, or one person's page there when `person` names their key (`personKey`), or that
+   *  person's inbox when `inbox` is set too. */
+  | { kind: "people"; person?: string; inbox?: true };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -61,8 +62,9 @@ export interface GuestView {
   not_let_in?: boolean;
   problem: string | null;
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
-   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
+   *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
+   *  the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -160,6 +162,7 @@ const swarmReady = (id: string) => { const p = state.projects.find(p => p.id ===
 /** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
 export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
+// A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
   const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
@@ -172,6 +175,13 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   } catch (e) {
     throw toUiError(e);
   }
+}
+
+/** Whether the Inbox is on screen: its own page, or your inbox under People (Yoke › People › you › Inbox).
+ *  Someone else's inbox there is their side panel's sections, not the Inbox. */
+export function inboxShown(): boolean {
+  if (state.mode.kind === "inbox") return true;
+  return state.mode.kind === "people" && !!state.mode.inbox && state.mode.person === "you" && state.role !== "guest" && !isGuestIn(state.selected);
 }
 
 export function setMode(mode: Mode) {
@@ -380,7 +390,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     void noteLatest(p.id);
     return null;
   } catch (e) {
-    if (!shown()) toast(`Couldn't add ${f.name}: ${(e as UiError).message}`);
+    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
   } finally {
     adding = false;

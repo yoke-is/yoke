@@ -262,6 +262,31 @@ fn write_role(b: &KitchenBridge, k: &KitchenRef, role: &str, cook: &str, text: &
     Ok(())
 }
 
+/// Puts a global role file `role` with `text` on `host` unless it already has one, so a role
+/// file someone wrote there stays as they wrote it.
+pub fn keep_role(
+    b: &KitchenBridge,
+    host: &str,
+    role: &str,
+    description: &str,
+    text: &str,
+) -> Result<()> {
+    let file = format!("+++\ndescription = \"{description}\"\n+++\n{text}");
+    let script = format!(
+        "d={ROLES}\nf=\"$d\"/{}\n[ -e \"$f\" ] || {{ mkdir -p \"$d\" && printf '%s' {} > \"$f\"; }}\n",
+        sh_quote(&format!("{role}.md")),
+        sh_quote(&file),
+    );
+    let out = b.run_script(host, &script)?;
+    if !out.success() {
+        return Err(BridgeError::Failed(format!(
+            "writing the {role} role on {host}: {}",
+            out.stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
 fn read_role(b: &KitchenBridge, k: &KitchenRef, role: &str) -> Result<String> {
     let script = format!("cat {ROLES}/{}\n", sh_quote(&format!("{role}.md")));
     let out = b.run_script(&k.host, &script)?;

@@ -11,9 +11,10 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
+use std::collections::VecDeque;
 use std::net::Ipv6Addr;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 pub const OPEN: char = '\u{E000}';
 pub const CLOSE: char = '\u{E001}';
@@ -77,7 +78,7 @@ impl Level {
 
 /// The people the host's Mac knows by name. `names` are hidden at `Full`;
 /// the host's own name and the agents' names are not.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
     pub names: Vec<String>,
@@ -604,7 +605,7 @@ fn name_forms(people: &People) -> Vec<String> {
             forms.push(first.to_string());
         }
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
-        forms.extend(crate::control::handles(name));
+        forms.extend(crate::mention::handles(name));
     }
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
@@ -644,26 +645,113 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
+    let kept = || NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = kept().find(people, limit);
+    // Built outside the lock: a large set takes a while, and other threads
+    // may be redacting for other people meanwhile.
+    let names = found.unwrap_or_else(|| {
+        let built = Arc::new(names(people, limit));
+        kept().keep(people, limit, Arc::clone(&built));
+        built
+    });
+    match &*names {
+        Names::Patterns(regexes) => {
+            for regex in regexes {
+                for m in regex.find_iter(text) {
+                    hits.push((m.range(), Kind::Person));
+                }
+            }
+        }
+        Names::Unmatchable => hits.push((0..text.len(), Kind::Withheld)),
+    }
+}
+
+/// What finds one set of people's names in a text.
+enum Names {
+    /// Every pattern to search with; none when there is no name to hide.
+    Patterns(Vec<Regex>),
+    /// The names can't be matched, so every text is withheld whole.
+    Unmatchable,
+}
+
+/// Builds the patterns for `people`'s names: one for every name, or one per
+/// 64 names if that is too big to build within `limit`.
+fn names(people: &People, limit: usize) -> Names {
+    #[cfg(test)]
+    tests::BUILT.with(|n| n.set(n.get() + 1));
     let forms = name_forms(people);
     if forms.is_empty() {
-        return;
+        return Names::Patterns(Vec::new());
     }
     let pattern = |forms: &[String]| names_pattern(forms, limit);
-    // One pattern for every name, or one per 64 names if that is too big to
-    // build; names that still can't be matched withhold the whole text.
-    let regexes: Vec<Regex> = match pattern(&forms) {
-        Ok(regex) => vec![regex],
+    match pattern(&forms) {
+        Ok(regex) => Names::Patterns(vec![regex]),
         Err(_) => match forms.chunks(64).map(pattern).collect() {
-            Ok(each) => each,
-            Err(_) => {
-                hits.push((0..text.len(), Kind::Withheld));
-                return;
-            }
+            Ok(each) => Names::Patterns(each),
+            Err(_) => Names::Unmatchable,
         },
-    };
-    for regex in &regexes {
-        for m in regex.find_iter(text) {
-            hits.push((m.range(), Kind::Person));
+    }
+}
+
+/// How many sets of people are kept compiled, and about how many bytes of
+/// names among them. Building a set's pattern costs far more than searching a
+/// text with it (about 200 ms for 8,000 names), and a stream or a share link
+/// redacts every one of its texts for the same set; a few more cover a server
+/// redacting for several projects. The compiled patterns grow with the names,
+/// and the Worker's memory never shrinks, so large sets are kept fewer at a
+/// time, down to the newest alone.
+const NAMES_KEPT: usize = 4;
+const NAMES_KEPT_BYTES: usize = 256 * 1024;
+
+static NAMES: LazyLock<Mutex<NamesCache>> =
+    LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
+
+/// The most recently used sets of people with their compiled names, newest
+/// first.
+struct NamesCache {
+    kept: VecDeque<(People, usize, Arc<Names>)>,
+    cap: usize,
+    bytes: usize,
+}
+
+/// What a set of people weighs against the cache's bytes: its names' length.
+fn weight(people: &People) -> usize {
+    people.names.iter().map(String::len).sum()
+}
+
+impl NamesCache {
+    fn new(cap: usize, bytes: usize) -> Self {
+        Self {
+            kept: VecDeque::with_capacity(cap),
+            cap,
+            bytes,
+        }
+    }
+
+    /// The names kept for `people` within `limit`, now the most recently used.
+    fn find(&mut self, people: &People, limit: usize) -> Option<Arc<Names>> {
+        let i = self
+            .kept
+            .iter()
+            .position(|(p, l, _)| *l == limit && p == people)?;
+        let entry = self.kept.remove(i)?;
+        let names = Arc::clone(&entry.2);
+        self.kept.push_front(entry);
+        Some(names)
+    }
+
+    /// Keeps `names` for `people` within `limit` as the newest, letting go of
+    /// the least recently used until the rest fit.
+    fn keep(&mut self, people: &People, limit: usize, names: Arc<Names>) {
+        self.kept.retain(|(p, l, _)| !(*l == limit && p == people));
+        self.kept.push_front((people.clone(), limit, names));
+        let mut total = 0;
+        let fit = self.kept.iter().enumerate().position(|(i, (p, _, _))| {
+            total += weight(p);
+            i >= self.cap || (i > 0 && total > self.bytes)
+        });
+        if let Some(n) = fit {
+            self.kept.truncate(n);
         }
     }
 }
@@ -672,6 +760,12 @@ fn people_spans_within(
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times this thread has built a set of people's names.
+        pub(super) static BUILT: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn people() -> People {
         People {
@@ -785,6 +879,123 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// Longer mixed samples beside the corpus: emoji and other astral
+    /// characters, right-to-left text, keys split by invisible characters, and
+    /// several kinds in one text.
+    const MIXED: &[&str] = &[
+        "Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽",
+        "Family 👨‍👩‍👧 photo at /Users/rowan/Pictures, call +1 (555) 010-4477 x12",
+        "مرحبا Dana Example، المفتاح ghp_ABCDEFGHIJKLMNOPQRSTUVWX هنا",
+        "𝐁𝐨𝐥𝐝 text with dana@example.com and 𝓈𝒸𝓇𝒾𝓅𝓉 and 10.0.12.7",
+        "split key ghp_ABCDEF\u{200B}GHIJKLMNOPQRSTUVWX and tag run \u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045}\u{E0046}\u{E0047}\u{E0048}\u{E0049}",
+        "Zoë Smith (@zoe-smith) asked @maple to fix fe80::1ff:fe23:4567:890a and ::ffff:10.1.2.3",
+        "PASSWORD: hunter2 hunter3\nexport API_TOKEN=abc123\nurl https://example.com/cb?token=xyz&page=2#k=frag",
+        "Card 4111 1111 1111 1111, order 2026-12-19, version 1.2.3.4, bead yoke-26fvy.3",
+        "Visit 1600 Pennsylvania Avenue NW, Washington, DC 20500 or 742 Evergreen Terrace Way",
+        "git@github.com:acme/secret-repo.git and www.example.org/path) and (see https://yoke.is/docs/live)",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY----- after",
+        "forged \u{E000}e12\u{E001} placeholder and Maple Testperson with otter",
+        "line one\nDEBUG=verbose mode on\nlast line",
+        "TOKEN_A=abcd\u{85}next and NOTE: ok\u{85}",
+        "Meet at \u{664}\u{662} Main Street today",
+        "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
+        "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
+    ];
+
+    /// Each sample the server's redactor (this module built to WebAssembly,
+    /// `relay/redact-wasm`) must answer exactly as it does here, with its level.
+    fn golden_samples() -> Vec<(String, Level)> {
+        let corpus: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/stream-redaction.json"))
+                .unwrap();
+        let mut inputs: Vec<String> = ["positives", "negatives", "floor_negatives"]
+            .iter()
+            .flat_map(|k| corpus[k].as_array().unwrap().iter())
+            .map(|c| c["input"].as_str().unwrap().to_string())
+            .collect();
+        inputs.extend(MIXED.iter().map(|s| s.to_string()));
+        let mut out = Vec::new();
+        for input in inputs {
+            let json = serde_json::json!({ "note": input, "id": 7 }).to_string();
+            out.push((input.clone(), Level::Floor));
+            out.push((input.clone(), Level::Full));
+            out.push((
+                format!("Before the call, {input} - and then we shipped it."),
+                Level::Floor,
+            ));
+            out.push((
+                format!("Before the call, {input} - and then we shipped it."),
+                Level::Full,
+            ));
+            out.push((
+                format!("## Notes\n\n- **{input}**\n\n> quoted line\n"),
+                Level::Full,
+            ));
+            out.push((format!("```\n{input}\n```"), Level::Full));
+            out.push((json, Level::Full));
+        }
+        out.push((MIXED[0].to_string(), Level::None));
+        out
+    }
+
+    /// `redaction-golden.json` as `golden_samples` and this redactor make it. An
+    /// underscore is written `\u005f`, so no raw key in it matches a provider's
+    /// pattern; nothing outside its strings holds one.
+    fn golden_file() -> String {
+        let p = people();
+        let people_json = serde_json::json!({
+            "host": p.host,
+            "names": p.names,
+            "agents": p.agents,
+        });
+        let cases: Vec<String> = golden_samples()
+            .into_iter()
+            .map(|(input, level)| {
+                serde_json::json!({
+                    "level": level.as_str(),
+                    "input": input,
+                    "output": redact(&input, level, &p),
+                })
+                .to_string()
+            })
+            .collect();
+        format!(
+            "{{\"people\": {people_json},\n\"cases\": [\n{}\n]}}\n",
+            cases.join(",\n")
+        )
+        .replace('_', "\\u005f")
+    }
+
+    /// The server redacts streams with this module built to WebAssembly; the
+    /// relay's tests check that build against this file, so a difference
+    /// between the native and WebAssembly builds fails them. Run with
+    /// `YOKE_WRITE_GOLDEN=1` to write it after changing the rules here.
+    #[test]
+    fn golden_file_is_current() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test-fixtures/redaction-golden.json"
+        );
+        let want = golden_file();
+        if std::env::var_os("YOKE_WRITE_GOLDEN").is_some() {
+            std::fs::write(path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            have == want,
+            "test-fixtures/redaction-golden.json is stale: run this test with YOKE_WRITE_GOLDEN=1 \
+             (the relay's tests check its WebAssembly build against it)"
+        );
+        // The file parses back to what was written, escapes and all.
+        let parsed: Value = serde_json::from_str(&have).unwrap();
+        let first = &parsed["cases"][0];
+        let input = first["input"].as_str().unwrap();
+        assert_eq!(
+            first["output"].as_str().unwrap(),
+            redact(input, Level::Floor, &people())
+        );
+    }
+
     #[test]
     fn placeholder_length_is_coarsened() {
         assert_eq!(placeholder(Kind::Email, 0), "\u{E000}e4\u{E001}");
@@ -868,6 +1079,83 @@ mod tests {
         assert!(found.contains(&"Dana Example"), "{found:?}");
         assert!(found.contains(&"Pérsön Number999"), "{found:?}");
         assert!(!found.iter().any(|f| f.contains("otter")), "{found:?}");
+    }
+
+    #[test]
+    fn a_set_of_names_is_built_once_while_it_is_kept() {
+        let mut cache = NamesCache::new(2, NAMES_KEPT_BYTES);
+        let built = Cell::new(0);
+        let mut get = |people: &People, limit: usize| {
+            if cache.find(people, limit).is_none() {
+                built.set(built.get() + 1);
+                cache.keep(people, limit, Arc::new(Names::Patterns(Vec::new())));
+            }
+            built.get()
+        };
+        let (a, b, c) = (member_names(1), member_names(2), member_names(3));
+        assert_eq!(get(&a, NAMES_LIMIT), 1);
+        assert_eq!(get(&a, NAMES_LIMIT), 1, "kept");
+        assert_eq!(get(&b, NAMES_LIMIT), 2);
+        assert_eq!(get(&a, NAMES_LIMIT), 2, "still kept, and now the newest");
+        assert_eq!(get(&c, NAMES_LIMIT), 3, "drops b, the least recently used");
+        assert_eq!(get(&a, NAMES_LIMIT), 3);
+        assert_eq!(get(&b, NAMES_LIMIT), 4, "b was dropped");
+        let mut renamed = b.clone();
+        renamed.names[0] = "Pérsön Renamed".into();
+        assert_eq!(get(&renamed, NAMES_LIMIT), 5, "changed people, a new set");
+        assert_eq!(get(&renamed, 1 << 12), 6, "another limit, another pattern");
+    }
+
+    #[test]
+    fn large_sets_of_names_are_kept_fewer_at_a_time() {
+        // Names of 100 bytes each, against 250 bytes of names kept.
+        let set = |tag: char, names: usize| People {
+            names: (0..names)
+                .map(|_| format!("{tag}{}", "x".repeat(99)))
+                .collect(),
+            ..People::default()
+        };
+        let mut cache = NamesCache::new(4, 250);
+        let (a, b, c, huge) = (set('a', 1), set('b', 1), set('c', 1), set('h', 3));
+        for p in [&a, &b] {
+            cache.keep(p, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        }
+        assert_eq!(cache.kept.len(), 2, "200 bytes fit");
+        cache.keep(&c, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        let kept: Vec<&People> = cache.kept.iter().map(|(p, _, _)| p).collect();
+        assert_eq!(kept, [&c, &b], "a, the oldest, no longer fits");
+        cache.keep(&huge, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        let kept: Vec<&People> = cache.kept.iter().map(|(p, _, _)| p).collect();
+        assert_eq!(kept, [&huge], "the newest is kept, however large");
+        cache.keep(&huge, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        assert_eq!(cache.kept.len(), 1, "kept again, not twice");
+    }
+
+    #[test]
+    fn a_thousand_texts_for_a_hundred_people_dont_build_their_names_each_time() {
+        let people = People {
+            host: Some("Hollis Quent".into()),
+            names: (0..100)
+                .map(|i| format!("Member{i:02} Surname{i:02}"))
+                .collect(),
+            agents: vec!["maple".into(), "otter".into()],
+        };
+        let filler = "The build on the staging branch passed after the retry; ".repeat(15);
+        let before = BUILT.with(Cell::get);
+        for i in 0..1000 {
+            let text = format!(
+                "{filler}Member{:02} Surname{:02} will check it.",
+                i % 100,
+                i % 100
+            );
+            assert!(text.len() > 850, "{}", text.len());
+            let out = redact(&text, Level::Full, &people);
+            assert!(!out.contains("Surname"), "{out}");
+            assert!(out.ends_with("\u{E000}n20\u{E001} will check it."), "{out}");
+        }
+        // Other tests share the cache and can push this set out between two
+        // texts, so a few more builds are allowed; one per text would be 1,000.
+        assert!(BUILT.with(Cell::get) - before < 20);
     }
 
     #[test]

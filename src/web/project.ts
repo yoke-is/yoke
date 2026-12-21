@@ -9,8 +9,15 @@ import type { RoomRole } from '../room';
 import type { ServerPerson as Person } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
 
-export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
-export type Invited = Omit<Listed, 'admitted'>;
+/** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
+export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
+export type Invited = Omit<Listed, 'admitted' | 'onServer'>;
+
+/** The server's address as a person reads it ("yoke.is"), or nothing for a relay that isn't a full address. */
+export function relayHost(relay: string): string | undefined {
+  try { return new URL(relay).host || undefined; } catch { return undefined; }
+}
+
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
 
@@ -20,8 +27,12 @@ type Task = Bead & { seq: number };
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
 
 export const UNNAMED = 'Untitled project';
+export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
+/** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
+export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
+  project_erased: 'This project was erased from the server when the person who made it deleted their account.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
   owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
@@ -30,6 +41,8 @@ const REFUSED: Record<string, string> = {
   bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
   bad_text: 'That is empty, or too long to send in one message.',
+  room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
+  org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
 /** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
 export class ApiError extends Error {
@@ -53,6 +66,36 @@ export class ProjectApi {
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
+  /** `POST path` on the relay itself, outside `/api/projects`. */
+  private async post<T = Json>(path: string, body: Json): Promise<T> {
+    let r: Response;
+    const token = await this.env.token();
+    try {
+      r = await this.env.fetch(`${this.relay}${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    } catch { throw new ApiError('unreachable', false); }
+    const said = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429);
+    return said as T;
+  }
+  /** A new project on the server, made by this person, named `name`: a room in their own org whose
+   *  tasks are the log's from the start (an import with nothing in it, as a moved project's ends).
+   *  `room` carries on one a failed try already made, so trying again doesn't make a second. */
+  async create(name: string, room?: string, made?: (room: string) => void): Promise<string> {
+    if (!room) {
+      const { org } = await this.post<{ org: string }>('/api/orgs/own', {});
+      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project' })).room;
+      made?.(room);
+    }
+    try {
+      const { import: run } = await this.call<{ import: string }>('POST', `/${room}/import`, { id: newId(), first: true });
+      await this.call('POST', `/${room}/import/finish`, { id: newId(), import: run, tasks: 0, comments: 0, memories: 0 });
+    } catch (e) {
+      // A try that finished it before its answer was lost.
+      if (!(e instanceof ApiError && e.code === 'tasks_on_server')) throw e;
+    }
+    await this.call('PATCH', `/${room}/name`, { id: newId(), name });
+    return room;
+  }
   join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
 }
 
@@ -302,12 +345,12 @@ export class ServerProject {
 
   view(): GuestView {
     const { role, admitted } = this.listed;
-    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
     const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members() },
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay) },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,

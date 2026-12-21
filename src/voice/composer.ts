@@ -15,6 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
+import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -43,12 +44,18 @@ export interface VoiceComposerOptions {
   above?: HTMLElement;
   /** Whether Send may go with no words (something is attached); call `refresh` when it changes. */
   canSendEmpty?: () => boolean;
+  /** Whether Send waits for the person to choose where the words go. */
+  waits?: () => boolean;
+  /** Where words are being said, and told when words said there reach the draft. */
+  place?: () => string | undefined;
+  onWords?: (place: string) => void;
   /** Where the talk key's hold is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
   /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
-   *  `code` and `tick` ones as code and its dimmed backticks. The runs' texts must join back into the draft. */
+   *  `code` and `tick` ones as code and its dimmed backticks, `quote` ones (with their `>` marked)
+   *  as a quote. The runs' texts must join back into the draft. */
   marks?: (draft: string) => Run[];
   /** The icon an agent's pill in the draft shows for what runs it. */
   agentIcon?: AgentIcon;
@@ -227,6 +234,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     send: opts.send,
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
+    waits: opts.waits,
+    place: opts.place,
+    onWords: opts.onWords,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
@@ -311,7 +321,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const b = banner(v);
     bannerEl.hidden = !b;
     if (b) {
-      bannerText.textContent = b.text;
+      // Redrawn only when the words change, so a focused link in them keeps the keyboard.
+      if (bannerText.dataset.text !== b.text) {
+        bannerText.dataset.text = b.text;
+        bannerText.replaceChildren(...withSettingsLinks(b.text));
+      }
       settingsBtn.hidden = !b.settings;
       retryBtn.hidden = !b.retry;
     }
@@ -338,7 +352,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     toggle.setAttribute("aria-checked", String(v.autoSend));
     toggle.disabled = disabled;
 
-    sendBtn.disabled = disabled || (!v.draft.trim() && !opts.canSendEmpty?.());
+    sendBtn.disabled = disabled || !!opts.waits?.() || (!v.draft.trim() && !opts.canSendEmpty?.());
     text.disabled = disabled;
   }
 

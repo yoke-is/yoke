@@ -7,10 +7,10 @@ import { h, button } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
-import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { knownMentions, showInChat } from "./components/chatView";
-import { channelsOf, choose, hasChannels } from "./components/channelsPanel";
+import { channelsOf, hasChannels, showChannel } from "./components/channelsPanel";
 import { openPerson } from "./components/directoryOpen";
 import { channelTag } from "./channelsLogic";
 import { personKey } from "./directoryLogic";
@@ -23,6 +23,7 @@ import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLo
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
+import { openShortClip } from "./components/shortClip";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
 
@@ -45,7 +46,7 @@ const found = new Map<string, string>();
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
   for (const p of state.projects) {
-    entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
+    entries.push({ id: `project:${p.id}`, label: p.name, detail: p.kitchen.host === "local" ? "" : p.kitchen.host, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
     if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
@@ -85,6 +86,7 @@ function destinations(): PaletteEntry[] {
   if (state.role === "host") {
     for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
     action("settings", "Open Settings"); action("add-project", "Add project…");
+    action("record-short", "Record a short…", "Action", "video clip youtube shorts tiktok screen recording");
   }
   action("report", "Report a problem…", "Action", "help support");
   return entries;
@@ -143,7 +145,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
+  current.results = [...byKind(paletteMatches(current.entries, current.input.value)), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
@@ -202,7 +204,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "person") openPerson(t.project, t.person);
-  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); choose(t.project, t.channel); }
+  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); showChannel(t.project, t.channel); }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
   else if (t.kind === "inbox") searchInbox(t.query);
@@ -212,6 +214,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
+    else if (t.action === "record-short") openShortClip();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
   }

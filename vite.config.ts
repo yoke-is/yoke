@@ -88,6 +88,10 @@ function checkoutRoot(): Plugin {
 // Tauri expects a fixed dev port and serves the built files from dist/.
 export default defineConfig({
   clearScreen: false,
+  // Each checkout keeps its own pre-bundle cache. node_modules is often a link to one copy many
+  // worktrees share, and in its default place (node_modules/.vite) another checkout's run
+  // re-optimizes it mid-check, so this one's dev server answers 504 Outdated Optimize Dep.
+  cacheDir: ".vite",
   server: { port: 1420, strictPort: true },
   build: { target: "safari16", outDir: "dist" },
   plugins: [canvasFonts(), checkoutRoot()],
@@ -101,6 +105,7 @@ export default defineConfig({
     maxWorkers: process.env.CI ? undefined : 4,
     // One machine-wide slot per run (scripts/slot.sh), so concurrent runs queue.
     globalSetup: ["scripts/vitest-slot.mjs"],
+    setupFiles: ["src/vitestSetup.ts"],
     // A loaded shared Mac makes tests that pass alone miss vitest's 5 s default; the run says so.
     testTimeout: loadTimeout,
     hookTimeout: loadTimeout && Math.max(10000, loadTimeout),

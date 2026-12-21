@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -25,8 +25,6 @@ const app = {
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
-// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const click = (el: Element | null) => (el as HTMLElement).click();
@@ -74,8 +72,71 @@ describe("agents panel", () => {
       call.mockImplementation(async () => null);
     }
   });
+  it("lists the Plow chats added in Add agents under the agents, each by its @name", async () => {
+    const { chat } = await import("../chat");
+    expect((await panel()).querySelector(".plow-group")).toBeNull();
+    chat.bots = { aliases: { swarm: "cht_s", grok: "cht_g" }, plow_home: null };
+    const group = (await panel()).querySelector<HTMLElement>(".plow-group")!;
+    expect(group.querySelector("h2")!.textContent).toBe("Plow chats");
+    expect([...group.querySelectorAll(".plow-chat .name")].map((n) => n.textContent)).toEqual(["@grok", "@swarm"]);
+    expect(group.querySelector(".plow-chat .plow-who")!.getAttribute("title")).toBe("@grok, a Plow chat. Yoke can't see its status.");
+    expect(group.querySelector(".note")!.textContent).toBe("Type a name in any chat to message it.");
+    // Not agent rows, so nothing that counts agents counts them.
+    expect(group.querySelectorAll(".agent").length).toBe(0);
+    // A guest doesn't see the host's aliases.
+    app.state.role = "guest";
+    try {
+      expect((await panel()).querySelector(".plow-group")).toBeNull();
+    } finally {
+      app.state.role = "host";
+    }
+    // Nor does a channel's panel, which lists only that channel's agents.
+    call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+    try {
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      try {
+        expect((await panel()).querySelector(".plow-group")).toBeNull();
+      } finally {
+        choose("p", "general");
+      }
+      expect((await panel()).querySelector(".plow-group")).not.toBeNull();
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
   // A closed row on a task shows its task's pill, not its name; its caret still names it.
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
+  it("lists the lead's researchers right under it as researcher 1, researcher 2, before the other agents", async () => {
+    app.state.status.get("p").agents.push(
+      { name: "researcher-2", role: "researcher", state: "busy", active: "t2" },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null },
+    );
+    const tree = [...(await panel()).querySelectorAll<HTMLElement>("ul.agents > .agent")]
+      .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
+  });
+  it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
+    rows.allOpen = false;
+    try {
+      app.state.status.get("p").agents.push({ name: "researcher-1", role: "researcher", state: "busy", active: "t2" });
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t2: "yoke-131: Find the release date" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      const r = row(await panel(), "researcher 1");
+      expect(r.querySelector(".who .caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(r.querySelector(".who .caret .name")!.textContent).toBe("researcher 1");
+      expect(r.querySelectorAll(".task-pill")).toHaveLength(1);
+      expect(r.querySelector(".who .task-pill")).toBeNull();
+      expect(r.querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(r.querySelector(".role")).toBeNull();
+    } finally {
+      rows.allOpen = true;
+    }
+  });
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
@@ -88,12 +149,88 @@ describe("agents panel", () => {
     expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
     app.state.role = "guest";
     try {
-      expect(tree(await panel())).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      // A guest's own row comes first, even with none of their agents in the project yet.
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
     } finally {
       app.state.role = "host";
     }
-    for (const a of app.state.status.get("p").agents) a.owner = dro;
+    // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts Add agents beside the viewer's own name only: the host's, and an admitted Owner's row on top before they have agents", async () => {
+    const signin = await import("../signin");
+    const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
+    const dialogs = await import("./dialogs");
+    const open = vi.spyOn(dialogs, "openDialog").mockImplementation(() => {});
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
+    const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: mark, ops: mark };
+    for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+    const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
+      .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    const { role, joined } = app.state as { role: string; joined?: unknown };
+    const st = app.state.status.get("p");
+    const roster = st.agents;
+    try {
+      const host = await panel();
+      expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
+      (host.querySelector("button.owner-add-agent") as HTMLButtonElement).click();
+      expect(open).toHaveBeenCalledWith("bots", "p");
+      // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
+      who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
+      // In a project with no agents at all, the Owner's row is still there to add from.
+      st.agents = [];
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
+      st.agents = roster;
+      // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
+      const channels = await import("./channelsPanel");
+      const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
+      try {
+        expect(heads(await panel())).toEqual([]);
+      } finally {
+        channel.mockRestore();
+      }
+      // A Collaborator can't add agents: their own row on top has no button.
+      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+      roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+    } finally {
+      st.agents = roster;
+      Object.assign(app.state, { role, joined });
+      open.mockRestore();
+      who.mockRestore();
+    }
+  });
+  it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
+    const signin = await import("../signin");
+    const spy = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_erica", name: "Erica", email: "erica@example.com", org: null, org_name: null });
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const erica = { name: "Erica", user_id: "user_erica", this_mac: false };
+    const tree = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head, ul.agents > .agent")]
+      .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    try {
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# Erica", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
+      const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: erica, ops: erica };
+      for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+      expect(tree(await panel())).toEqual(["# Erica", "ops", "rev", "# DROdio", "Concierge", "  app"]);
+      // A channel holding only DROdio's agent lists no row for Erica.
+      call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      expect(tree(await panel())).toEqual(["app"]);
+    } finally {
+      call.mockImplementation(async () => null);
+      spy.mockRestore();
+    }
   });
   it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
@@ -129,7 +266,7 @@ describe("agents panel", () => {
       expect(row(el, "rev").querySelector(".task-pill, button.name")).toBeNull();
       // ...and only the role beside it, without the model.
       expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
-      expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      expect(row(el, "Concierge").querySelector(".role")!.textContent).toBe("concierge");
       // The Concierge keeps its name closed.
       expect(row(el, "Concierge").querySelector(".caret .name")?.textContent).toBe("Concierge");
       expect(row(el, "Concierge").querySelector(".task-pill")).toBeNull();
@@ -231,10 +368,10 @@ describe("agents panel", () => {
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
   });
 
-  it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
+  it("names the sous the Concierge, labels its role concierge, and colours each agent by state", async () => {
     const el = await panel();
     const concierge = row(el, "Concierge");
-    expect(concierge.querySelector(".role")).toBeNull();
+    expect(concierge.querySelector(".role")!.textContent).toBe("concierge");
     expect(el.textContent).not.toMatch(/chief of staff|sous/i);
     expect(concierge.classList.contains("idle")).toBe(true);
     expect(row(el, "app").classList.contains("ok")).toBe(true);
@@ -391,6 +528,108 @@ describe("agents panel", () => {
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
+    }
+  });
+
+  it("says a red agent waits on your answer, opens the chat at the oldest question, and says so where the person types to it", async () => {
+    const { chat } = await import("../chat");
+    const ask = (q: string) => `<!-- yoke:needs-answer -->\n${q}`;
+    const longAgo = new Date(2025, 5, 1, 3, 45).getTime();
+    chat.threads.set("p", [
+      { type: "posted", id: "o1", at: longAgo, file: "o1.md", text: ask("Which account should I bill?") },
+      { type: "posted", id: "o2", at: longAgo + 3_600_000, file: "o2.md", text: ask("Which repo goes first?") },
+    ]);
+    try {
+      const el = await panel();
+      const line = row(el, "Concierge").querySelector<HTMLButtonElement>(".agent-asks")!;
+      expect(line.textContent).toBe(`Waiting on your answer · 2 questions since ${new Date(longAgo).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+      // Only the agent it's red for says so.
+      expect(row(el, "app").querySelector(".agent-asks")).toBeNull();
+      app.select.mockClear();
+      app.setMode.mockClear();
+      app.setView.mockClear();
+      line.click();
+      expect(app.select).toHaveBeenCalledWith("p");
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Typing in the agent's own session view answers nothing: once the person types, it says where the questions are.
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "sous");
+      const live = lv.liveOverlay()!;
+      const note = live.querySelector<HTMLElement>(".live-asks-row")!;
+      expect(note.hidden).toBe(true);
+      const input = live.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(false);
+      expect(note.querySelector(".live-asks")!.textContent).toMatch(/^Waiting on your answer · 2 questions since /);
+      // More typing keeps the same link, so a press or focus on it isn't lost.
+      const link = note.querySelector(".live-asks");
+      input.value = "testing again";
+      input.dispatchEvent(new Event("input"));
+      expect(note.querySelector(".live-asks")).toBe(link);
+      // Cleared, the box says nothing more; typed again, it is back.
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(true);
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      // Its link closes the live view, so the chat it opens shows.
+      app.setView.mockClear();
+      note.querySelector<HTMLButtonElement>(".live-asks")!.click();
+      expect(lv.liveOverlay()).toBeNull();
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Answered meanwhile, the line goes at the next keystroke.
+      lv.openLive(p as never, "sous");
+      const again = lv.liveOverlay()!;
+      const box = again.querySelector<HTMLInputElement>(".live-input")!;
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m8", at: longAgo + 5_400_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      box.value = "testing";
+      box.dispatchEvent(new Event("input"));
+      expect(again.querySelector<HTMLElement>(".live-asks-row")!.hidden).toBe(true);
+      lv.closeLive();
+      // A word from the person in the chat answers them: the row goes back to saying nothing more.
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m9", at: longAgo + 7_200_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      expect(row(await panel(), "Concierge").querySelector(".agent-asks")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
+    }
+  });
+
+  it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted" as const, id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const asked = { type: "posted" as const, id: "o1", at: 2, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" };
+    const wrote = { type: "sent" as const, id: "m1", at: 3, text: "Go on.", to: "p", label: "Concierge" };
+    const shown = async (...events: object[]) => {
+      chat.threads.set("p", events as never);
+      const r = row(await panel(), "Concierge");
+      return [[...r.classList].find((c) => c.startsWith("mark-")), r.querySelector(".kind")!.getAttribute("title"), r.querySelector(".thread-paused")?.textContent];
+    };
+    const words = "Agents' thread paused. Write in this chat to resume it.";
+    try {
+      for (const open of [true, false]) {
+        rows.allOpen = open;
+        expect(await shown(paused)).toEqual(["mark-gray", "idle", words]);
+        expect(await shown(paused, asked)).toEqual(["mark-red", "idle, waiting on your answer", words]);
+        expect(await shown(paused, asked, wrote)).toEqual(["mark-gray", "idle", undefined]);
+      }
+      // Only the Concierge's row says it, and only where writing resumes the thread: not while Stop
+      // holds everything, nor to a guest.
+      const lines = async () => (await panel()).querySelectorAll(".thread-paused").length;
+      chat.threads.set("p", [paused]);
+      expect(await lines()).toBe(1);
+      observeStop(true);
+      expect(await lines()).toBe(0);
+      observeStop(false);
+      app.state.role = "guest";
+      expect(await lines()).toBe(0);
+    } finally {
+      app.state.role = "host";
+      rows.allOpen = true;
+      chat.threads.delete("p");
     }
   });
 
@@ -624,6 +863,14 @@ describe("agents panel", () => {
     tickClocks();
     expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
+    // A held request's "held … ago" keeps counting the same way, in Share and the Inbox.
+    const since = document.createElement("span");
+    since.dataset.heldAt = String(Date.now() - 7 * 60_000);
+    since.textContent = "held just now";
+    document.body.append(since);
+    tickClocks();
+    expect(since.textContent).toBe("held 7 min ago");
+    since.remove();
     expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
@@ -725,19 +972,29 @@ describe("agents panel", () => {
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
 
-  it("shows a front desk that left the swarm as unavailable, not as the working choice", async () => {
+  it("has no Front desk setting: the project lead takes the person's chat, as the Concierge", async () => {
     const { agents } = await import("../agents");
-    const picker = async () => (await panel()).querySelector<HTMLSelectElement>("select[aria-label='Front desk']")!;
+    agents.frontDesks = {};
+    const el = await panel();
+    expect(el.querySelector("select[aria-label='Front desk']")).toBeNull();
+    expect(el.textContent).not.toMatch(/Front desk|Project lead/);
+    expect(row(el, "Concierge").querySelector(".role")!.textContent).toBe("concierge");
+    expect(el.querySelector(".front-desk-saved")).toBeNull();
+  });
+
+  it("says where a Front desk an earlier version saved sends the chat, and sends it back to the Concierge", async () => {
+    const { agents } = await import("../agents");
     agents.frontDesks = { p: "app" };
-    let shown = await picker();
-    expect(shown.selectedOptions[0].textContent).toBe("app");
-    expect(shown.selectedOptions[0].disabled).toBe(false);
+    const note = (await panel()).querySelector<HTMLElement>(".front-desk-saved")!;
+    expect(note.textContent).toBe("Messages that name no agent go to app first. Send them to the Concierge");
+    call.mockClear();
+    click(note.querySelector(".front-desk-clear"));
+    await vi.waitFor(() => expect(agents.frontDesks).toEqual({}));
+    expect(call).toHaveBeenCalledWith("set_front_desk", { id: "p", cook: null });
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
+    // A desk that left the swarm takes no chat (the lead gets it), so nothing is said.
     agents.frontDesks = { p: "gone" };
-    shown = await picker();
-    expect(shown.value).toBe("gone");
-    expect(shown.selectedOptions[0].textContent).toBe("gone is unavailable");
-    expect(shown.selectedOptions[0].disabled).toBe(true);
-    expect([...shown.options].some((o) => o.textContent === "gone")).toBe(false);
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
   });
 });
 
@@ -771,6 +1028,16 @@ describe("remote agents", () => {
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
   });
 
+  it("names the chat to write in when another Mac's agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" }]);
+    const { agentsPanel } = await import("./agentsPanel");
+    const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;
+    expect(ap.classList.contains("mark-green")).toBe(true);
+    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. Write in Pool House iMac's chat to resume it.");
+  });
+
   it("shows a down swarm and clears the problem when a fresh healthy response arrives", async () => {
     app.state.status.set("ph", { kind: "failed", message: "kitchen daemon is not running" });
     const { agentsPanel } = await import("./agentsPanel");
@@ -795,6 +1062,11 @@ describe("remote agents", () => {
     const noChief = agentsPanel(p as never).querySelector(".remote-mac")!;
     expect(noChief.classList.contains("checking")).toBe(false);
     expect(noChief.textContent).toContain("No Concierge in swarm");
+    // No lead, so no live screen: its name is plain, and its chat is still in the menu.
+    expect([noChief.querySelector("button.name"), noChief.querySelector(".who .name")?.textContent]).toEqual([null, "Pool House iMac"]);
+    click(noChief.querySelector(".more-btn"));
+    const chatItem = agentsPanel(p as never).querySelector(".remote-mac [role=menuitem]")!;
+    expect([chatItem.getAttribute("aria-label"), chatItem.getAttribute("aria-description")]).toEqual(["Open its chat", "Open the chat with Pool House iMac"]);
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
@@ -816,8 +1088,25 @@ describe("remote agents", () => {
     const ap = panel.querySelector('.remote-cook[data-cook="sous"]')!;
     const own = [...panel.querySelectorAll(".agent")].find((x) => x.querySelector(".name")?.textContent === "Concierge")!;
     expect([ap.classList.contains("mark-green"), ap.querySelector(".caret, .agent-pill") !== null, own.querySelector(".caret, .agent-pill") !== null]).toEqual([true, true, true]);
-    // Messaging works as before: it opens the agent's own chat.
+    // Its name shows AP's live screen over this project's chat, and the window stays in this project.
+    Object.assign(app.state, { selected: "p", view: "chat", mode: { kind: "view" } });
+    expect(r.querySelector("button.name")!.getAttribute("title")).toBe("Show AP's live screen");
     click(r.querySelector("button.name"));
+    const lv = await import("./liveView");
+    expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
+    // Not over a project this Mac only joined, whose panel doesn't list the Mac.
+    Object.assign(app.state, { joined: { room: "p" } });
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    Object.assign(app.state, { joined: null });
+    // Nor once the Mac is forgotten.
+    lv.openLive(ph as never, "sous");
+    app.state.projects = [p, repo];
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    app.state.projects = [p, ph, repo];
+    // Its chat is one menu item away: that does open it.
+    click(r.querySelector(".more-btn"));
+    const chat = [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .agent-menu [role=menuitem]")].find((i) => i.getAttribute("aria-label") === "Open its chat");
+    click(chat!);
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it again, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-mac")).toBeNull();
@@ -857,16 +1146,79 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
+  it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null },
+      { name: "ph-1", role: "eng", state: "busy", active: null },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const lines = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head, .agent")].map((li) =>
+      li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    const caret = (panel: HTMLElement, head: string) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head")]
+      .find((x) => (x.querySelector(".owner-name, .name")!.textContent) === head)!.querySelector<HTMLButtonElement>(".fold-caret")!;
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    let panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac", "AP", "  ph-1"]);
+    // Each level starts shown, with a caret to fold it.
+    expect(["DROdio", "This Mac", "Pool House iMac"].map((x) => [caret(panel, x).getAttribute("aria-expanded"), caret(panel, x).getAttribute("aria-label")])).toEqual([
+      ["true", "Fold your agents"], ["true", "Fold the agents on this Mac"], ["true", "Fold the agents on Pool House iMac"]]);
+    // Folding this Mac hides its agents; its row keeps their counts.
+    click(caret(panel, "This Mac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
+    expect(counts(here)).toEqual(["green 1", "gray 2"]);
+    // An agent that needs the person stays shown under its folded Mac.
+    app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    // The other Mac folds the same way.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    // Folding the person leaves their row and counts, and only what needs them under it.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    click(caret(agentsPanel(p as never), "This Mac"));
+    click(caret(agentsPanel(p as never), "DROdio"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 1", "red 1"]);
+    // A Mac still being read shows nothing under the folded person.
+    app.state.status.set("ph", "loading" as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    // A Mac whose connection has a problem keeps its row while the person is folded.
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    // The choice is kept, as after a restart.
+    const { isFolded, reloadOpen } = await import("../agentOpen");
+    reloadOpen();
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this"), isFolded("p", "mac:ph")]).toEqual([true, false, false]);
+    // Under the folded person a Mac reads folded, and showing it shows the person again.
+    panel = agentsPanel(p as never);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    click(caret(panel, "This Mac"));
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this")]).toEqual([false, false]);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
+  });
+
   it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
     const chat = await import("../chat");
     const saved = vi.spyOn(chat, "savedThread");
     const { agentsPanel } = await import("./agentsPanel");
     const logs = (heading: string) => {
       const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll("button")].map((b) => b.title);
+      return [...head.querySelectorAll<HTMLButtonElement>("button:not(.help-ask)")].map((b) => b.title);
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    const panel = agentsPanel(p as never);
+    expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
     // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
     const inbox = await import("./inboxView");
     const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
@@ -908,10 +1260,11 @@ describe("remote agents", () => {
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
+      ["Open its chat", "Message AP on imac"],
       ["Rename", "Change its name in Yoke"],
       ["Forget this Mac", "Remove it from Yoke; imac keeps its agents"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget this Mac"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Open its chat", "Rename", "Forget this Mac"]);
   });
 
   it("forgets a remote agent from its Mac's row, after asking", async () => {
@@ -983,7 +1336,8 @@ describe("remote agents", () => {
   it("offers a remote agent's own panel the way back to the project it was opened from", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
-    click(agentsPanel(p as never).querySelector(".remote-mac button.name"));
+    click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Open its chat")!);
     app.state.selected = "ph";
     // Another project's panel drawn meanwhile doesn't take it away.
     agentsPanel(p as never);
@@ -1022,7 +1376,7 @@ describe("sidebar", () => {
     app.state.projects = [p];
     expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
     const el = await side();
-    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("Hosted on this Mac · the app");
     el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
     app.setMode.mockClear();

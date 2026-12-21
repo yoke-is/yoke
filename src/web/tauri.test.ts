@@ -373,18 +373,28 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201 };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, finish: 200, org: 200, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
-      fetch: (async (url: string) => {
+      fetch: (async (url: string, init?: RequestInit) => {
+        net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
+        if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
+        if (url === 'https://yoke.is/api/rooms') return Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
+        if (url.endsWith('/import/finish')) {
+          const status = net.finish;
+          net.finish = 200;
+          return Response.json(status === 200 ? { tasks: 0, comments: 0, memories: 0, seq: 1 } : { error: 'room_unavailable' }, { status });
+        }
+        if (url.endsWith('/import')) return Response.json({ tasks: 0, comments: 0, memories: 0, import: 'run-1' });
+        if (url.endsWith('/name')) return Response.json({ seq: 2 });
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
         if (path.endsWith('/join')) return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: 'not_invited' }, { status: net.join });
         return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
-    return { bridge, net, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
+    return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
   it('opens a joined project from the answer itself, whatever an older list still says', async () => {
@@ -406,6 +416,48 @@ describe('projects on the server', () => {
       expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
+
+  it('makes a named project on the server and opens it; trying again after a failure finishes the same room', async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [] });
+    f.net.finish = 503;
+    const made = 'n'.repeat(32);
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: '  Garden plans ' })).rejects.toThrow("Yoke couldn't do that just now. Try again.");
+      expect(await f.bridge.invoke('web_create_project', { name: 'Garden plans' })).toMatchObject({ room: made });
+      const sent = f.net.calls.map(c => c.replace(/"id":"[^"]+",?/, ''));
+      expect(sent.slice(0, 7)).toEqual([
+        'POST /api/orgs/own {}',
+        'POST /api/rooms {"org":"org_a","kind":"project"}',
+        `POST /api/projects/${made}/import {"first":true}`,
+        `POST /api/projects/${made}/import/finish {"import":"run-1","tasks":0,"comments":0,"memories":0}`,
+        // The second try makes no second room: it finishes the first.
+        `POST /api/projects/${made}/import {"first":true}`,
+        `POST /api/projects/${made}/import/finish {"import":"run-1","tasks":0,"comments":0,"memories":0}`,
+        `PATCH /api/projects/${made}/name {"name":"Garden plans"}`,
+      ]);
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: made, name: 'Garden plans' }]);
+    } finally { f.end(); }
+  });
+
+  it('makes no project for someone signed out, or without a name', async () => {
+    const f = await serverBridge();
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: ' ' })).rejects.toMatchObject({ message: 'Give the project a name.' });
+      f.as('');
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
+      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);
+    } finally { f.end(); }
+  });
+
+  it("says a refused account can't make projects, without asking to try again", async () => {
+    const f = await serverBridge();
+    f.net.org = 403;
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toThrow("Yoke can't make projects for this account. Ask for help at yoke.is/support.");
+      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /api/orgs/own {}']);
+    } finally { f.end(); }
+  });
 
   it("keeps a project's line when the server couldn't ask it", async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -434,6 +486,34 @@ describe('projects on the server', () => {
       expect(await f.bridge.invoke('chat_history', { id: garden.project })).toEqual([]);
       await expect(f.bridge.invoke('guest_open', { room: garden.project })).rejects.toBeDefined();
     } finally { f.end(); }
+  });
+
+  it("lists a project still on its creator's Mac, and says why it doesn't open yet", async () => {
+    const f = await serverBridge();
+    const kept = { project: 'k'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Alice', onServer: false };
+    f.net.list = async () => ({ projects: [kept], invites: [] });
+    try {
+      // Arriving opens no project: the only one listed can't open here yet.
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
+      await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
+  });
+
+  it("shows a project still on a Mac from this browser's key to it, only for a relay it goes to", async () => {
+    for (const [relay, kept] of [['https://yoke.is', true], ['https://elsewhere.example', false]] as const) {
+      const f = await serverBridge();
+      const room = 'm'.repeat(32);
+      await f.store.write('A', { room, relay, key: 'key', name: 'Alice', member: 'mem-a', projectName: 'Garden' });
+      f.net.list = async () => ({ projects: [{ project: room, name: null, role: 'collaborator', admitted: true, host: 'Hana', onServer: false }], invites: [] });
+      try {
+        const listed = await f.bridge.invoke<{ name: string; on_mac?: true }[]>('list_projects', {});
+        expect(listed).toMatchObject([kept ? { id: room, name: 'Garden' } : { id: room, name: "Project on Hana's Mac", on_mac: true }]);
+        if (kept) expect(listed[0].on_mac).toBeUndefined();
+        else await expect(f.bridge.invoke('guest_open', { room })).rejects.toMatchObject({ message: "This project is still on Hana's Mac. It opens fully here once it moves to Yoke's server." });
+      } finally { f.end(); }
+    }
   });
 
   it('says the invite is gone, and opens nothing, when the server refuses it', async () => {

@@ -116,20 +116,81 @@ it("changes a member's role by a new invite, in their open connection too", asyn
   expect((await p.api(ada, "POST", "/messages", { text: "hi" })).status).toBe(201);
 });
 
+it("lists a project still on a Mac by the name its creator's app gave it, which only the creator sets", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await unmoved.member("ada", "collaborator");
+  expect((await unmoved.api(ada, "PATCH", "/name", { name: "Not hers" })).body).toEqual({ error: "owner_only" });
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+});
+
+it("doesn't count a Mac-kept project's name as something deleting its creator's account erases", async () => {
+  const unmoved = await project({ moved: false });
+  await unmoved.member("ada", "collaborator");
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  expect(await unmoved.stub.erasedWith(unmoved.host.user, unmoved.room)).toBeNull();
+});
+
+it("forgets a project's name when its creator deletes their account", async () => {
+  const unmoved = await project({ moved: false });
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  await unmoved.stub.closeItemShares(unmoved.host.user);
+  const kept = await runInDurableObject(unmoved.stub, (_, state) => state.storage.sql.exec("SELECT v FROM meta WHERE k = 'name'").toArray());
+  expect(kept).toEqual([]);
+});
+
+it("forgets the name an account deleted before names were erased left behind, once a member lists their projects", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await unmoved.member("ada", "collaborator");
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  await runInDurableObject(unmoved.stub, (_, state) => void state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('shares_closed', '1')"));
+  expect((await list(ada)).projects).toEqual([]);
+  const kept = await runInDurableObject(unmoved.stub, (_, state) => state.storage.sql.exec("SELECT v FROM meta WHERE k = 'name'").toArray());
+  expect(kept).toEqual([]);
+});
+
 it("lists what the creator made and each project someone is in, however they joined, and no others", async () => {
   const [p, other, unmoved] = [await project(), await project(), await project({ moved: false })];
   const ada = await p.member("ada", "viewer");
   await unmoved.join(ada, "viewer");
   const eve = await person("eve");
-  expect((await list(p.host)).projects).toMatchObject([{ project: p.room, role: "owner", admitted: true }]);
-  expect((await list(unmoved.host)).projects).toEqual([]);
-  expect((await list(ada)).projects).toMatchObject([{ project: p.room, name: null, role: "viewer" }]);
+  expect((await list(p.host)).projects).toEqual([{ project: p.room, name: null, role: "owner", admitted: true, host: p.host.user.slice(5) }]);
+  // A project still kept on its creator's Mac is listed too, saying it can't open here yet.
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: null, role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([
+    { project: p.room, name: null, role: "viewer", admitted: true, host: p.host.user.slice(5) },
+    { project: unmoved.room, name: null, role: "viewer", admitted: true, host: unmoved.host.user.slice(5), onServer: false },
+  ]);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   // A line left in someone's directory lets them see nothing: the room answers.
   await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).noteProject(other.room);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).notedProjects()).toEqual([]);
   expect((await call(null, "GET", "/api/projects")).status).toBe(401);
+});
+
+for (const shareReplies of [true, undefined]) {
+  it(`lists a room still on a Mac once its creator's app connected (shareReplies: ${shareReplies}), never one kept for shared links alone`, async () => {
+    const [links, used] = [await project({ moved: false }), await project({ moved: false })];
+    expect((await list(links.host)).projects).toEqual([]);
+    const res = await SELF.fetch(`${BASE}/api/rooms/${used.room}/ws`, { headers: { upgrade: "websocket" } });
+    const ws = res.webSocket!;
+    ws.accept();
+    const got: Msg[] = [];
+    ws.addEventListener("message", (e) => void got.push(JSON.parse(e.data as string)));
+    ws.send(JSON.stringify({ type: "auth", token: used.host.token, ...(shareReplies && { shareReplies }) }));
+    await vi.waitFor(() => { if (!got.some((m) => m.type === "hello")) throw new Error("no hello yet"); }, { timeout: 3000, interval: 10 });
+    expect((await list(used.host)).projects).toEqual([{ project: used.room, name: null, role: "owner", admitted: true, host: used.host.user.slice(5), onServer: false }]);
+    ws.close();
+  });
+}
+
+it("lists a project still on a Mac to someone waiting for Admit, as waiting", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await person("ada");
+  await unmoved.join(ada, "collaborator", false);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("never names the host by an email address in anyone's list", async () => {
@@ -191,7 +252,7 @@ it("emails the address, with nothing in it that lets anyone else in", async () =
   });
   expect(await (await invite("ada@example.com")).json()).toMatchObject({ emailed: true });
   expect(sent).toMatchObject([{ to: ["ada@example.com"], reply_to: mail(p.host), subject: `${p.host.user.slice(5)} invited you to Garden on Yoke` }]);
-  expect(sent[0].text).toContain("Sign in with ada@example.com to join, in any browser:\nhttps://app.yoke.is\n");
+  expect(sent[0].text).toContain("Sign up or log in with ada@example.com to join, in any browser:\nhttps://app.yoke.is\n");
   // Past the room's hourly limit the invite still stands, and the answer says no email went.
   for (let i = 0; i < 9; i++) await invite(`a${i}@example.com`);
   expect(await (await invite("late@example.com")).json()).toMatchObject({ email: "late@example.com", emailed: false });

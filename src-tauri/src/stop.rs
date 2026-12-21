@@ -230,6 +230,8 @@ pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
@@ -304,6 +306,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
@@ -414,6 +417,13 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
@@ -508,6 +518,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -896,6 +907,22 @@ impl Stop {
         drop(self.kitchen_turn.hold());
     }
 
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// reopens, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kitchen_turn.hold();
+        (!self.is_stopped() && !self.suspended(k)).then(f)
+    }
+
+    /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
+    /// kitchen job that acts on it.
+    #[cfg(test)]
+    pub(crate) fn hold_kitchen_turn(&self) -> impl Drop + '_ {
+        self.kitchen_turn.hold()
+    }
+
     #[cfg(test)]
     fn kitchen_turn_free(&self) -> bool {
         !*self.kitchen_turn.busy.lock().unwrap()
@@ -1056,6 +1083,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("bd_mirror_now", "bring the task copy up to date"),
     ("blog_connect", "connect a blog"),
     ("blog_draft", "save a blog draft"),
     ("blog_undo", "delete a blog draft"),
@@ -1067,6 +1095,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
+    ("retry_kitchen_restart", "start the project's agents again"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1086,6 +1115,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
+    ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
@@ -1163,6 +1193,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
@@ -1180,7 +1211,15 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
+    ("worker_contact", "connect a worker Mac"),
+    ("worker_contact_undo", "connect a worker Mac"),
+    (
+        "worker_default_folder",
+        "make a project folder on a worker Mac",
+    ),
     ("worker_folders", "browse a worker Mac's folders"),
+    ("worker_trust", "connect a worker Mac"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1189,6 +1228,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
+    // The Builder Index switch and account only read or save the person's choice, the key in the
+    // Keychain; they send nothing.
+    "forget_builder_index",
+    "set_builder_index",
+    "set_builder_index_account",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
     "channel_agents",
@@ -1239,6 +1283,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
+    "bd_mirror_seen",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
@@ -1406,6 +1452,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_bot_alias",
     "report_preview",
     "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_canvas_cursor",
     "room_invites",
     "room_view",
@@ -1839,6 +1888,36 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Where a file's app code ends: at its inline test module, whose tests start threads for
+    /// stand-in servers and run nothing in the app. A test module declared in a file of its own
+    /// (`mod tests;`) ends nothing: that file is read apart, and app code goes on after it.
+    fn app_code_end(lines: &[&str]) -> usize {
+        (1..lines.len())
+            .find(|&i| {
+                let module = lines[i].trim();
+                lines[i - 1].trim() == "#[cfg(test)]"
+                    && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
+                    && !module.ends_with(';')
+            })
+            .map_or(lines.len(), |i| i - 1)
+    }
+
+    #[test]
+    fn a_test_module_declared_in_its_own_file_doesnt_end_the_app_code() {
+        let file = [
+            "fn a() {}",
+            "#[cfg(test)]",
+            "mod remote_recovery_tests;",
+            "fn b() { std::thread::spawn(|| {}); }",
+            "#[cfg(test)]",
+            "pub(crate) mod tests {",
+            "    fn t() { std::thread::spawn(|| {}); }",
+            "}",
+        ];
+        assert_eq!(app_code_end(&file), 4);
+        assert_eq!(app_code_end(&file[..3]), 3);
+    }
+
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
@@ -1871,15 +1950,7 @@ mod tests {
         for f in all {
             let text = std::fs::read_to_string(&f).unwrap();
             let lines: Vec<&str> = text.lines().collect();
-            // Tests start threads for stand-in servers; they run nothing in the app.
-            let end = (1..lines.len())
-                .find(|&i| {
-                    let module = lines[i].trim_start();
-                    lines[i - 1].trim() == "#[cfg(test)]"
-                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
-                })
-                .map_or(lines.len(), |i| i - 1);
-            for (i, l) in lines[..end].iter().enumerate() {
+            for (i, l) in lines[..app_code_end(&lines)].iter().enumerate() {
                 let code = l.split("//").next().unwrap();
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;

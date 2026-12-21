@@ -61,16 +61,54 @@ fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
+/// Whether `pid` descends from an app in launchd's own session that was started with `tag`: one
+/// an agent opened with `open`, which hands the app the agent's environment. What that app starts
+/// is the person's, as the app is, even in a session of its own (an integrated terminal's shell).
+/// So an agent can keep work out of Stop's reach under an app it opened, as it already could in
+/// the app itself: like the rest of the walk, this is no boundary against an agent that sets out to
+/// escape. It reads the live parents, so once the app quits, what it started (now launchd's child)
+/// counts as the agent's again. `parent` gives a process's parent and session; `tag_of` reads a
+/// process's tag.
+#[cfg(any(target_os = "macos", test))]
+fn opened_by_app(
+    pid: i32,
+    tag: &str,
+    parent: impl Fn(i32) -> Option<(i32, i32)>,
+    mut tag_of: impl FnMut(i32) -> Option<String>,
+) -> bool {
+    let mut up = parent(pid).map(|(up, _)| up);
+    // A bound, since a pid given out again mid-walk could make a loop.
+    for _ in 0..64 {
+        let Some(at) = up.filter(|&p| p > 1) else {
+            return false;
+        };
+        let above = parent(at);
+        if above.is_some_and(|(_, sid)| sid == 1) && tag_of(at).as_deref() == Some(tag) {
+            return true;
+        }
+        up = above.map(|(up, _)| up);
+    }
+    false
+}
+
 /// The tag `pid` was started with, from the environment it was started with, read into `buf`.
 /// None when it names none or can't be read (another account's process, or one gone), and for an
-/// app in launchd's own session: `open` hands the agent's environment to an app it starts, but the
-/// app is the person's.
+/// app in launchd's own session, or anything such an app started with the tag: `open` hands the
+/// agent's environment to an app it starts, but the app is the person's.
 #[cfg(target_os = "macos")]
 fn tag_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     // SAFETY: getsid has no preconditions.
     if unsafe { libc::getsid(pid) } == 1 {
         return None;
     }
+    let tag = env_tag(pid, buf)?;
+    let parent = |p| info(p).map(|i| (i.ppid, i.sid));
+    (!opened_by_app(pid, &tag, parent, |p| env_tag(p, buf))).then_some(tag)
+}
+
+/// The tag in `pid`'s environment, read into `buf`, wherever the process runs.
+#[cfg(target_os = "macos")]
+fn env_tag(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     if buf.is_empty() {
         let mut max: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>();
@@ -139,9 +177,14 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
-/// Every process this account can see.
+/// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
-    pids().into_iter().filter_map(info).collect()
+    listed().unwrap_or_default()
+}
+
+/// Every process this account can see, or None when the kernel won't list them.
+pub fn listed() -> Option<Vec<Proc>> {
+    Some(pids()?.into_iter().filter_map(info).collect())
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -151,14 +194,14 @@ pub fn started(pid: i32) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn pids() -> Vec<i32> {
+fn pids() -> Option<Vec<i32>> {
     let mut pids = vec![0i32; 4096];
     let n = loop {
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
         // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         if n < 0 {
-            return Vec::new();
+            return None;
         }
         if (n as usize) < pids.len() {
             break n as usize;
@@ -167,7 +210,7 @@ fn pids() -> Vec<i32> {
     };
     pids.truncate(n);
     pids.retain(|&pid| pid > 0);
-    pids
+    Some(pids)
 }
 
 #[cfg(target_os = "macos")]
@@ -197,13 +240,13 @@ fn info(pid: i32) -> Option<Proc> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn pids() -> Vec<i32> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-        .collect()
+fn pids() -> Option<Vec<i32>> {
+    let dir = std::fs::read_dir("/proc").ok()?;
+    Some(
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .collect(),
+    )
 }
 
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
@@ -442,6 +485,13 @@ pub fn running(pid: i32) -> bool {
 }
 
 #[cfg(test)]
+/// An agent id no other run has: Stop ends every process on this Mac started for an id, including
+/// those of another copy of these tests.
+pub fn own_id(name: &str) -> String {
+    format!("{name}-{}", crate::store::new_id())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -473,6 +523,33 @@ mod tests {
         let untagged = walk(&procs, 10, None, &BTreeSet::from([10]));
         assert_eq!(untagged, BTreeSet::from([10, 11, 12, 13, 14]));
         assert!(tagged_runs(&procs, "a1.t3") && !tagged_runs(&procs, "a1"));
+    }
+
+    #[test]
+    fn what_an_app_the_agent_opened_starts_is_not_the_agents() {
+        // pid -> (parent, session, tag)
+        let table = std::collections::BTreeMap::from([
+            (1, (0, 1, None)),             // launchd
+            (40, (1, 1, Some("a1.t1"))),   // an editor the agent opened with `open`
+            (41, (40, 41, Some("a1.t1"))), // its terminal's shell, in a session of its own
+            (42, (41, 41, Some("a1.t1"))), // a command the person runs there
+            (50, (1, 1, None)),            // Terminal, which the person opened
+            (51, (50, 51, Some("a1.t1"))), // a shell there that exported the tag
+            (60, (1, 1, Some("a2.t2"))),   // an app another agent opened
+            (61, (60, 61, Some("a1.t1"))), // something this agent started under it
+            (70, (1, 70, Some("a1.t1"))),  // the agent's double-forked child, adopted by launchd
+            (71, (70, 71, Some("a1.t1"))), // ...and its own child
+        ]);
+        let parent = |p: i32| table.get(&p).map(|&(up, sid, _)| (up, sid));
+        let tag_of = |p: i32| table.get(&p).and_then(|e| e.2.map(str::to_string));
+        let opened = |pid| opened_by_app(pid, "a1.t1", parent, tag_of);
+        assert!(opened(41));
+        assert!(opened(42));
+        assert!(!opened(51));
+        assert!(!opened(61));
+        assert!(!opened(70));
+        assert!(!opened(71));
+        assert!(!opened(99)); // gone
     }
 
     #[test]
@@ -518,11 +595,17 @@ mod tests {
             .unwrap()
             .success());
         let mut child = tagged_child(&sleep, "t-agent", &["30"]);
+        let mut other = tagged_child(&sleep, "t-other-agent", &["30"]);
         let theirs = tag_of(child.id() as i32);
+        // Read after another process's environment and its parents', into the same buffer.
+        let others = tag_of(other.id() as i32);
         let refused = in_any(child.id() as i32, &[]);
-        let _ = child.kill();
-        let _ = child.wait();
+        for c in [&mut child, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         assert_eq!(theirs.as_deref(), Some("t-agent"));
+        assert_eq!(others.as_deref(), Some("t-other-agent"));
         assert!(
             refused,
             "a process started for an agent passes the socket's check"
@@ -531,10 +614,11 @@ mod tests {
 
     #[test]
     fn a_killed_process_nobody_has_reaped_yet_counts_as_ended() {
-        let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
+        let tag = &own_id("t-zombie");
+        let mut child = tagged_child("/bin/sleep".as_ref(), tag, &["60"]);
         let pid = child.id() as i32;
         let before = running(pid);
-        let ended = end(pid, Some("t-zombie"), Duration::ZERO);
+        let ended = end(pid, Some(tag), Duration::ZERO);
         let (unreaped, after) = (alive(pid), running(pid));
         let _ = child.kill();
         let _ = child.wait();
@@ -600,10 +684,11 @@ int main(int argc, char **argv) {
         let (exe, file) = (dir.path().join("titled"), dir.path().join("pid"));
         titled_program(&exe);
         let args = [file.to_str().unwrap(), "run", "dev"];
-        let mut child = tagged_child(&exe, "t-titled", &args);
+        let tag = &own_id("t-titled");
+        let mut child = tagged_child(&exe, tag, &args);
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-titled"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let ended = child.try_wait().unwrap().is_some();
         let _ = child.kill();
         let _ = child.wait();
@@ -639,11 +724,12 @@ int main(int argc, char **argv) {
             "--args",
             file.to_str().unwrap(),
         ];
-        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        let tag = &own_id("t-opener");
+        let mut open = tagged_child("/usr/bin/open".as_ref(), tag, &args);
         assert!(open.wait().unwrap().success());
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-opener"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let survived = running(pid);
         // SAFETY: kill only sends a signal, to the app this test opened.
         unsafe { libc::kill(pid, libc::SIGKILL) };

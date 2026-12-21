@@ -22,7 +22,7 @@ grep -q "if: github.ref == 'refs/heads/main'" <<<"$code" && ok "the job runs onl
 grep -q 'environment: relay-staging' <<<"$code" && ok "uses the relay-staging environment" || bad "no relay-staging environment"
 grep -qi 'production' <<<"$code" && bad "the workflow mentions production outside comments" || ok "never names production"
 deploys=$(grep -E 'wrangler|npm run deploy' <<<"$code")
-[ "$deploys" = "        run: npm run deploy:staging" ] && ok "deploys only with deploy:staging" || bad "unexpected deploy commands: $deploys"
+[ "$deploys" = "        run: npm run deploy:staging --ignore-scripts" ] && ok "deploys only with deploy:staging" || bad "unexpected deploy commands: $deploys"
 script=$(node -p 'require("./relay/package.json").scripts["deploy:staging"]')
 [ "$script" = 'wrangler deploy --env="" --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)' ] && ok "deploy:staging is the top-level (staging) Worker, stamped with its commit" || bad "deploy:staging is now: $script"
 grep -q 'WANT: \${{ github.sha }}' <<<"$code" && grep -q "jq -r '.commit" <<<"$code" && ok "after the deploy, staging must name this run's commit" || bad "no check that staging runs this run's commit"
@@ -58,6 +58,11 @@ flat=$(sed -n '/^    steps:$/,$p' <<<"$code" | awk '/^      - /{ if (s) print s;
 grep 'run: npm ci' <<<"$flat" | grep -q 'secrets\.' && bad "npm ci gets a secret" || ok "npm ci gets no secret"
 grep 'id: token' <<<"$flat" | grep -q 'secrets.CLOUDFLARE_API_TOKEN' && ok "the check gets the token" || bad "the check has no token to check"
 grep 'run: npm run deploy:staging' <<<"$flat" | grep -q 'secrets.CLOUDFLARE_API_TOKEN' && ok "the deploy gets the token" || bad "the deploy has no token"
+# The redactor's build runs cargo, and so crates' build scripts: it runs before, without the token.
+grep 'run: rustup target add wasm32-unknown-unknown && npm run build:redact' <<<"$flat" | grep -q 'secrets\.' && bad "the redactor's build gets a secret" || ok "the redactor's build gets no secret"
+build_at=$(grep -n 'npm run build:redact' <<<"$flat" | cut -d: -f1); deploy_at=$(grep -n 'run: npm run deploy:staging' <<<"$flat" | cut -d: -f1)
+[ -n "$build_at" ] && [ -n "$deploy_at" ] && [ "$build_at" -lt "$deploy_at" ] && ok "the redactor is built before the deploy" || bad "no redactor build before the deploy"
+node -p 'require("./relay/package.json").scripts["predeploy:staging"]' | grep -qx 'npm run build:redact' && ok "predeploy:staging is only that build, which --ignore-scripts skips" || bad "predeploy:staging changed"
 others=$(grep 'secrets\.' <<<"$flat" | grep -v 'id: token' | grep -vc 'run: npm run deploy:staging')
 [ "$others" -eq 0 ] && ok "no other step gets a secret" || bad "$others other steps get a secret"
 grep 'uses: actions/checkout' <<<"$flat" | grep -q 'persist-credentials: false' && ok "checkout leaves no token on disk" || bad "checkout persists the GitHub token"

@@ -43,8 +43,14 @@ it("places local diagnostics on the sender, links Settings, and never turns a sa
   const commands = [...note.querySelectorAll('code')].map(n => n.textContent!);
   expect(commands).toEqual(["id -un", 'ls -ld "$HOME/.ssh" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"', "ssh-add -l"]);
   expect(commands.join('\n')).not.toMatch(/unsafe|touch|chmod|chown|StrictHostKeyChecking|ssh-keygen -R/);
-  [...note.querySelectorAll('button')].find(b => b.textContent === "Open Settings")!.click();
-  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+  const opened: string[] = [];
+  const listen = (e: Event) => opened.push(String((e as CustomEvent).detail));
+  window.addEventListener("yoke:open-settings", listen);
+  const guide = note.querySelector('details')!; guide.open = true;
+  note.querySelector<HTMLAnchorElement>('a.settings-link')!.click();
+  window.removeEventListener("yoke:open-settings", listen);
+  expect(opened).toEqual(["Tool paths on this Mac"]);
+  expect(guide.open).toBe(false);
 });
 it("distinguishes login help from local OS access and does not add unrelated repair actions", () => {
   const note = remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message: "Permission denied (publickey)" })!);

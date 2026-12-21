@@ -2,6 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
+import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
@@ -10,10 +11,10 @@ import { forgetList } from "./beadLists";
 import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
-import type { KitchenStatus, Project, UiError } from "./logic";
+import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
-import { channelTurns } from "./components/channelsPanel";
+import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
@@ -21,14 +22,16 @@ import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
+import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { needsName } from "./joinNameLogic";
+import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { invitationWords, type Invitation } from "./serverProjectLogic";
-import { parseInvitePath } from "./invitePath";
+import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
 import { icon } from "./components/icons";
@@ -85,9 +88,7 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  const [head] = link.trim().split("#", 1);
-  const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
-  const parsed = parseInvitePath(path.replace(/\/+$/, ""));
+  const parsed = parseInviteLink(link);
   const room = parsed?.room.toLowerCase();
   // Eight characters identify the room in logs without being redacted as a key.
   const prefix = room?.slice(0, 8) ?? "?";
@@ -106,15 +107,14 @@ export async function takeJoinLink() {
         detail: "It isn't letting you in right now. This invite asks to join it again.",
         yes: "Rejoin",
         from: null,
-        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+        act: () => void joinRoom(link, () => {}, (error) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't join the project." }))),
       });
       return;
     }
     const gone = state.joined?.deleted || state.joined?.left_org;
-    // The relay lets a removed person back in through a reusable link (it carries the room key,
-    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
-    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
-    if (state.joined?.removed && !gone && reusable) {
+    // The relay lets a removed person back in through a reusable link the host hasn't revoked;
+    // a single-use invite is spent once used.
+    if (state.joined?.removed && !gone && parsed?.kind === "reusable") {
       return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
     }
     return toast(state.joined?.removed || gone
@@ -142,6 +142,11 @@ export async function takeJoinLink() {
   linkField().value = link;
   invited = true;
   joinError = null;
+  if (browserGuest) {
+    // The invite comes before a project they once left to sign up for.
+    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+    webStep = "join";
+  }
   // The first launch's screen has the form; on a Mac that hosts it is on the Add project screen.
   if (state.role === "host") setMode({ kind: "add" });
   else render();
@@ -158,7 +163,7 @@ export async function watchJoinLinks() {
   await takeJoinLink();
 }
 
-const WEB_MAC = "Join a project here. To run agents or host a project, use Yoke for Mac.";
+const WEB_MAC = "Join or create a project here. To run agents, or keep a project on your Mac, use Yoke for Mac.";
 export function browserMacBanner() {
   if (isClosed("web-mac", WEB_MAC)) return null;
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
@@ -234,14 +239,33 @@ export async function openBrowserRoom(id: string, start?: () => void) {
     select(id);
     start?.();
   } catch (error) {
-    if (opening === browserOpen) toast((error as UiError).message);
+    if (opening === browserOpen) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
 }
 
+/** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
+async function saveName(name: string): Promise<string | null> {
+  const owner = signedInPerson()?.user_id;
+  if (!owner) return "You're signed out now. Sign in again, then join.";
+  try {
+    const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
+    personEdited(after);
+    return needsName(after) ? "Your name couldn't be saved. Try another." : null;
+  } catch (e) {
+    return accountFailure(e);
+  }
+}
+
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
   if (busy) return;
+  // The host learns who joined from the account's name, so one without a name adds it first.
+  if (needsName(signedInPerson())) {
+    busy = true;
+    const named = await askJoinName(saveName).finally(() => (busy = false));
+    if (!named) return;
+  }
   busy = true;
   joinError = null;
   render();
@@ -255,6 +279,9 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
       leaving = false;
       state.selected = room.room;
       state.mode = { kind: "view" };
+      // The invite is used: the start page, if they come back to it, starts over.
+      webStep = "choose";
+      linkField().value = "";
     }
     const card = cardOf(invite);
     if (card) {
@@ -308,7 +335,7 @@ function joinForm(joined: () => void): HTMLElement {
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
-  // The host sees the name from the guest's Clerk account; the guest doesn't type one.
+  // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
   const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
     if (retried || !signInAgain(error, "join this project", () => void submit(invite, true))) joinError = error.message;
@@ -335,22 +362,133 @@ export function welcome(start: () => void): HTMLElement {
     return h("main", { class: "form-view welcome web-welcome" }, img(logoUrl, "lockup", "Yoke"),
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
-        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"),
+          p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "A project kept on your own Mac shows only in Yoke on that Mac.")) : null,
-      joinForm(enter),
+        listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
+      webStartView(enter, !!person),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign in", startSignIn, "link"),
+        : button("Sign up or log in", () => void signInKeepingLink(), "link"),
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
   return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
     hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+}
+
+/** Where the web app's start page is: its two choices, then each step down from them. The words are
+ *  the Mac app's Add project's (On my Mac, or Hosted: on yoke.is or on my own Yoke server). */
+type WebStart = "choose" | "create" | "mac" | "hosted" | "yoke" | "own" | "join";
+let webStep: WebStart = "choose";
+let makingProject = false;
+/** The project name as typed, kept while the page is drawn again (a try that failed included). */
+let makeName = "";
+let makeError: string | null = null;
+/** Kept through the sign-in page, so the person comes back to naming their project: when they
+ *  left for it. A sign-in long after, or one they never finished, starts from the two choices. */
+const CREATE_AFTER_SIGN_IN = "yoke.web.createAfterSignIn";
+const SIGN_IN_WAIT = 30 * 60_000;
+
+function toStep(step: WebStart) {
+  webStep = step;
+  makeError = null;
+  render();
+}
+
+/** A big choice: what it is, and one line on what it means. */
+const choice = (label: string, note: string, step: WebStart, cls: string) =>
+  button([h("strong", {}, label), h("span", { class: "note" }, note)], () => toStep(step), `btn web-choice ${cls}`);
+const back = (step: WebStart) => button("Back", () => toStep(step), "link web-back");
+
+/** Sign in without joining. A link in the invite box is there again after the sign-in page. */
+async function signInKeepingLink() {
+  // Refused when the box holds no readable invite: then there is nothing to keep.
+  await call("web_prepare_invite", { link: linkField().value, join: false }).catch(() => {});
+  startSignIn();
+}
+
+function signUpForCreate() {
+  sessionStorage.setItem(CREATE_AFTER_SIGN_IN, String(Date.now()));
+  signedIn("make a project on yoke.is", () => toStep("yoke"));
+}
+
+function webStartView(enter: () => void, person: boolean): HTMLElement {
+  // Read only once someone is signed in: the page is drawn signed out on the way to sign-in and back.
+  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
+  if (person && left) {
+    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+    if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
+  }
+  const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
+  switch (webStep) {
+    case "choose": return section("Start", h("div", { class: "web-choices" },
+      choice("Create project", "A project of your own, for you and your agents.", "create", "web-create"),
+      choice("Join project", "Someone invited you, with a link or by email.", "join", "web-join")));
+    case "create": return section("Create project", h("div", { class: "web-choices" },
+      choice("On my Mac", "Just you. You can move it to a server later to share it.", "mac", "web-on-mac"),
+      choice("Hosted", "On a server, so you can share it.", "hosted", "web-hosted")), back("choose"));
+    case "mac": return section("Create it on your Mac",
+      h("p", { class: "note" }, "Yoke for Mac keeps the project and runs its agents on your Mac."), downloadMac(), back("create"));
+    case "hosted": return section("Hosted", h("div", { class: "web-choices" },
+      choice("On yoke.is", "The simplest: Yoke runs the server.", "yoke", "web-on-yoke"),
+      choice("On my own Yoke server", "A Yoke server you run yourself.", "own", "web-on-own")), back("create"));
+    case "own": return section("On your own Yoke server",
+      h("p", { class: "note" }, "This web app makes projects on yoke.is only. Make one on your own Yoke server from Yoke for Mac, connected to that server."), downloadMac(), back("hosted"));
+    case "yoke": {
+      if (!person) return section("Create it on yoke.is",
+        h("p", { class: "note" }, "Sign up or log in first: the project is made under your Yoke account."),
+        h("div", { class: "actions" }, button("Sign up or log in", signUpForCreate, "btn primary web-sign-up")), back("hosted"));
+      const name = h("input", { name: "project-name", "aria-label": "Project name", maxlength: "200", autocomplete: "off", required: "" }) as HTMLInputElement;
+      name.value = makeName;
+      name.addEventListener("input", () => { makeName = name.value; });
+      const make = h("button", { type: "submit", class: "btn primary web-make" }, makingProject ? "Creating…" : "Create project") as HTMLButtonElement;
+      make.disabled = name.disabled = makingProject;
+      const form = h("form", { class: `add-form web-start web-start-yoke` }, h("h2", {}, "Create it on yoke.is"),
+        h("label", {}, "Project name", name),
+        makeError ? h("p", { class: "error", role: "alert" }, makeError) : null,
+        h("div", { class: "actions" }, make), back("hosted"));
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); makeName = name.value; void makeProject(name.value, enter); });
+      return form;
+    }
+    // The invite box is a card of its own, so this step has no card around it.
+    case "join": return h("div", { class: "web-start web-start-join" }, joinForm(enter),
+      h("section", { class: "add-form web-invited" }, h("h2", {}, "Invited by email"),
+        person
+          ? h("p", { class: "note" }, "Projects you're invited to by the address you signed in with show above, ready to join.")
+          : h("p", { class: "note" }, "Sign up or log in with the address you were invited at to see the project."),
+        person ? null : h("div", { class: "actions" }, button("Sign up or log in", () => void signInKeepingLink(), "btn web-sign-up"))),
+      back("choose"));
+  }
+}
+
+async function makeProject(name: string, start: () => void) {
+  if (makingProject || busy) return;
+  makingProject = true;
+  makeError = null;
+  render();
+  try {
+    const room = await call<GuestView>("web_create_project", { name });
+    ++browserOpen;
+    openingRoom = null;
+    leaving = false;
+    webStep = "choose";
+    makeName = "";
+    becomeGuest(room);
+    state.selected = room.room;
+    state.mode = { kind: "view" };
+    if (watching) void loadProjects();
+    else start();
+  } catch (error) {
+    makeError = (error as UiError).message;
+  } finally {
+    makingProject = false;
+    render();
+  }
 }
 
 /** Opened from the Owner's Add project button before this copy of Yoke hosts any projects. */
@@ -402,7 +540,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
       ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
-        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
+        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
     return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
@@ -517,7 +655,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
-      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      ? "You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another."
       : v.not_let_in
       ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
@@ -536,7 +674,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
-  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
+  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn danger") : null;
   if (out) (out as HTMLButtonElement).disabled = leavePending;
   // Shut out, the notice is the way out, so it stays until they leave.
   return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
@@ -599,7 +737,7 @@ export function guestFacts(p?: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
     ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
@@ -706,7 +844,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     }
     return "left";
   } catch (e) {
-    toast((e as UiError).message);
+    toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
     return "failed";
   } finally {
     leavePending = false;
@@ -758,7 +896,7 @@ function ackLine(p: Pending, v: GuestView): string {
     case "waiting":
       return "Waiting for the host to let you in";
     case "held":
-      return "Waiting for the host's approval";
+      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the host's approval";
     case "refused":
       return `Not sent: ${p.ack.error ?? "the host refused it"}`;
     case "failed":
@@ -782,6 +920,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
   // One that didn't go shows in its channel, which the Channels panel marks.
   return channelTurns(p.id, v.outbox).map((m) => {
     const done = notSent(m);
+    // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
+    const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
     // Waiting for the host's Approve, it can still be taken back.
     const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
@@ -797,10 +937,11 @@ export function pendingTurns(p: Project): HTMLElement[] {
       h(
         "div",
         { class: "working note" },
+        was,
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
       ),
     );
   });
