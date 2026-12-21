@@ -1,5 +1,5 @@
 //! The Board's own writes to a project that moved to its server. bd there refuses writes, so each
-//! goes to the server, and the bd copy catches up on the mirror's next pass (`bd_mirror`). Each ask
+//! goes to the server, and the caller then brings the bd copy up to date (`beads::catch_up`). Each ask
 //! carries a request id (`Project::ask`), so one whose answer was lost runs once when sent again.
 
 use super::{Refusal, Server};
@@ -169,7 +169,7 @@ fn labels(task: &Value) -> Vec<String> {
 }
 
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
-/// Yoke's own words (the server couldn't be reached, or there was no sign-in to send); a code is
+/// Yoke's own words (the server couldn't be reached, or didn't take the sign-in); a code is
 /// the relay's, so each one gets words here and none reaches the person as it is.
 pub(crate) fn words(r: Refusal) -> String {
     let Some(code) = r.code.as_deref() else {
@@ -179,7 +179,6 @@ pub(crate) fn words(r: Refusal) -> String {
         "tasks_not_here" => "This project's tasks aren't on its server yet.",
         "viewer" => "Viewers can't change this project's tasks.",
         "no_task" => "The project server has no such task.",
-        "unauthorized" => "Yoke's sign-in has ended. Sign in again, then try once more.",
         "not_member" => "You're no longer in this project on its server.",
         "host_only" | "owner_only" => "Only the project's owner can change that.",
         "no_change" => "There was nothing for the project server to change.",

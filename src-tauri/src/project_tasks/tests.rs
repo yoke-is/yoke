@@ -1029,6 +1029,13 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     assert_eq!(r.code, None, "{r:?}");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+    // The person who made the change is told what to do about it, not the status.
+    let (server, _) = answering("401 Unauthorized", r#"{"error":"unauthorized"}"#);
+    assert_eq!(
+        board::priority(&server, "p-1", 1),
+        Err(SIGN_IN_AGAIN.to_string())
+    );
+
     let (server, _) = answering("404 Not Found", r#"{"error":"no_memory"}"#);
     let r = server
         .ask("POST", "/memories", Some(json!({})))

@@ -84,6 +84,10 @@ impl From<Refusal> for String {
     }
 }
 
+/// Said when the server doesn't take the sign-in Yoke sent.
+pub(crate) const SIGN_IN_AGAIN: &str =
+    "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
+
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
@@ -131,9 +135,7 @@ impl Server for Project {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
-                    return Err(unasked(
-                        "The project server didn't take Yoke's sign-in (401).".into(),
-                    ));
+                    return Err(unasked(SIGN_IN_AGAIN.into()));
                 }
                 // A timeout or a busy server is worth asking again, like a 5xx.
                 Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {

@@ -1310,8 +1310,8 @@ fn reaching<T>(b: &KitchenBridge, f: impl FnOnce(&Moved) -> T) -> T {
 /// Brings a moved project's bd copy up to date from its server now, waiting behind a pass already
 /// under way, rather than leaving the Board on the old copy until the loop's next pass
 /// (`bd_mirror::EVERY`). The change that asked for it returns only after this pass, so its time
-/// includes the pass's. A pass that fails leaves the copy as it was, says why in the app log, and
-/// the loop tries again.
+/// includes the pass's. A pass that fails can leave the copy behind the server; the app log says why
+/// (once while the same failure repeats), and the loop tries again.
 fn catch_up(b: &KitchenBridge, project: &Project) {
     let dir = b.store().dir();
     let running = || !dir.join(crate::stop::FILE).exists();
@@ -1584,7 +1584,7 @@ fn restore_on(
 }
 
 /// The project's memories, read from its server when it has moved there, since bd's copy of them
-/// catches up only on the mirror's next pass.
+/// can be behind it.
 fn saved(
     b: &KitchenBridge,
     project: &Project,
@@ -3877,10 +3877,6 @@ mod tests {
             (
                 "no_change",
                 "There was nothing for the project server to change.",
-            ),
-            (
-                "unauthorized",
-                "Yoke's sign-in has ended. Sign in again, then try once more.",
             ),
             (
                 "not_member",
