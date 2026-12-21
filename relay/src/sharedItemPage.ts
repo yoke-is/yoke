@@ -230,7 +230,7 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
   if (!policy || !token) return login;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const publishable = env.CLERK_PUBLISHABLE_KEY!;
-  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
+  const body = '<main><h1>Sign up or log in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
   const scripts = `<script nonce="${token}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
 <script type="module" nonce="${token}">const destinations = ${itemDestinations.toString()};
 const webApp = ${JSON.stringify(webApp).replace(/</g, "\\u003c")};
@@ -293,5 +293,5 @@ window.addEventListener('load', async () => {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }
 });</script>`;
-  return new Response(html("Sign in", body, scripts, token), { headers: headers(policy) });
+  return new Response(html("Sign up or log in", body, scripts, token), { headers: headers(policy) });
 }

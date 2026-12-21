@@ -794,6 +794,24 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Pin this Mac's Builder Index id for `username`, unless one is already pinned for it or
+    /// the username changed meanwhile. Returns the id to report with, or `None` when the
+    /// username is no longer the saved one.
+    pub fn pin_builder_index_client_id(&self, username: &str, id: &str) -> Result<Option<String>> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_username.as_deref() != Some(username) {
+            return Ok(None);
+        }
+        if let Some(pinned) = &config.builder_index_client_id {
+            return Ok(Some(pinned.clone()));
+        }
+        let mut next = config.clone();
+        next.builder_index_client_id = Some(id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(Some(id.to_string()))
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -808,6 +826,7 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_client_id = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -4556,10 +4575,9 @@ for a; do
   case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
   prev=$a
 done
-# For `ticket`, a `ticket-hook` script runs first with the same arguments, and a `ticket-fails`
-# file's text is then the error it fails with. Tests use these rather than editing this script.
+# For `ticket`, a `ticket-fails` file's text is the error it fails with. Tests use these rather
+# than editing this script.
 if [ "$1" = ticket ]; then
-  [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
   [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
@@ -6880,6 +6898,25 @@ esac
             .set_builder_index_account("ada", "bi_fake_key", &keys)
             .unwrap();
         assert_eq!(builder_index::ready(&bridge.config(), &keys), Ok(()));
+        assert_eq!(
+            bridge
+                .pin_builder_index_client_id("ada", "cid-1")
+                .unwrap()
+                .as_deref(),
+            Some("cid-1")
+        );
+        assert_eq!(
+            bridge
+                .pin_builder_index_client_id("ada", "cid-2")
+                .unwrap()
+                .as_deref(),
+            Some("cid-1"),
+            "pinned once"
+        );
+        assert_eq!(
+            bridge.pin_builder_index_client_id("lin", "cid-3").unwrap(),
+            None
+        );
 
         // A Keychain that can't delete the key forgets nothing.
         let broken = builder_index::tests::Fake {
@@ -6898,6 +6935,7 @@ esac
         assert!(!saved.builder_index);
         assert_eq!(saved.builder_index_username, None);
         assert_eq!(saved.builder_index_consented_at, None);
+        assert_eq!(saved.builder_index_client_id, None);
         assert_eq!(
             builder_index::ready(&saved, &keys),
             Err(builder_index::Skip::Off)

@@ -12,7 +12,7 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isRemote, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { autonomyLine } from "../agentAutonomyLogic";
-import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
+import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { isGuestIn, onServer } from "../role";
@@ -94,7 +94,10 @@ export function agentsPanel(p: Project): HTMLElement {
       // With more than one person's agents here, or the person's other Macs, each person gets a header
       // with their agents under it. The person's own come first: each of their Macs, this one first,
       // with its lead and that lead's agents nested under it.
-      const groups = ownerGroups(ordered, signedInPerson()?.user_id ?? null, isGuestIn(p.id));
+      const viewer = signedInPerson()?.user_id ?? null;
+      // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
+      const owned = ownerGroups(ordered, viewer, isGuestIn(p.id));
+      const groups = only ? owned : withViewerFirst(owned, !!viewer || isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });

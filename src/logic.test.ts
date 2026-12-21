@@ -22,8 +22,9 @@ describe("validateNewProject", () => {
   it("accepts a complete local project", () => {
     expect(validateNewProject(form)).toEqual([]);
   });
-  it("needs a name and a folder for local projects, never a kitchen: each gets its own", () => {
-    expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toHaveLength(2);
+  it("needs only a name for a local project, never a folder or a kitchen: each gets its own", () => {
+    expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toEqual(["Give the project a name."]);
+    expect(validateNewProject({ name: "Game", folder: " ", host: "local", kitchen: "" })).toEqual([]);
     expect(validateNewProject({ ...form, kitchen: "" })).toEqual([]);
   });
   it("requires an explicit remote folder so a project cannot share an arbitrary swarm", () => {
