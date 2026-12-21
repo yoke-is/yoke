@@ -26,6 +26,7 @@ command per block; flag such a step where an in-app button would do.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -100,6 +101,10 @@ gets declined.
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
    Needs you and Only you can do collapse from their heading, and Only you can do starts
    closed; the heading keeps the section's count, and an error notice in it stays shown.
+   A rule that clears or hides such a row on its own is replayed over the host's saved
+   history first, and the PR gives both counts: the rows it rightly clears and the rows it
+   would close while they are still owed. Evidence tied to the item, such as a marker
+   naming its id, beats inference from other activity in the chat.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
@@ -163,6 +168,13 @@ gets declined.
    sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
    own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
    their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
+13. **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
+   A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
+   `blocked_comments` in `src-tauri/src/beads.rs` answers `None` for a failed read and leaves out only the ids no read would help; it took three review rounds to get there.
+14. **A tracker or ssh read on a path someone waits on has a time budget.** A `bd` read can take 1 s or 42 s on the shared tracker, and a remote one rides ssh with a 120 s timeout.
+   A new call on a thread that also keeps a connection alive (the room's `gather`, `on_frame`) or before a ticket goes names its wall-clock budget, like `ASKS_FOR` in `src-tauri/src/room.rs` or `beads::list_within`, and its test gives the fake a delay (`read_takes`), since a fake that answers at once can't show the stall.
+15. **An unconfirmed peer shows as unconfirmed from the request.** When the other side answers only after doing the work (a node ends its agents, then acks a Stop), mark the state unconfirmed when the request goes out and clear it on the answer, not after the first failed try: until then the screen says done while the work still runs (`follow` in `src-tauri/src/node_local.rs`).
+   A peer that isn't running while its children can outlive it is "try again", not "done".
 
 ## Checks
 
