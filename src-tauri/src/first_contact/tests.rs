@@ -36,6 +36,11 @@ impl Fake {
             dir.path().join("ssh/known_hosts"),
             dir.path().join("ssh/known_hosts2"),
         ];
+        // ssh only gets as far as asking for a login once the host key is saved.
+        if step == ReachStep::Login {
+            std::fs::create_dir_all(dir.path().join("ssh")).unwrap();
+            std::fs::write(&user_files[0], format!("mini.local ssh-ed25519 {KEY}\n")).unwrap();
+        }
         Fake {
             user_files: RefCell::new(user_files),
             dir,
@@ -79,6 +84,7 @@ impl Link for Fake {
     }
     fn target(&self, address: &str) -> Result<Target> {
         Ok(Target {
+            user: None,
             host: address.to_lowercase(),
             port: 22,
             alias: None,
@@ -112,7 +118,13 @@ impl Link for Fake {
     fn public_key(&self) -> Result<(String, bool)> {
         Ok((PUBLIC.into(), self.made_key.get()))
     }
-    fn with_password(&self, _reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
+    fn with_password(
+        &self,
+        _reach: &WorkerReach,
+        _target: &Target,
+        password: &str,
+        script: &str,
+    ) -> Result<String> {
         if password != self.password {
             return Err(refused(&format!("{WRONG_PASSWORD}.")));
         }
@@ -341,6 +353,7 @@ fn a_mac_on_another_port_is_saved_under_the_name_ssh_checks() {
         alias: None,
     };
     let at = |port, alias: Option<&str>| Target {
+        user: None,
         host: "Mini.local".into(),
         port,
         alias: alias.map(str::to_string),
@@ -697,7 +710,7 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
         fn public_key(&self) -> Result<(String, bool)> {
             self.0.public_key()
         }
-        fn with_password(&self, _: &WorkerReach, _: &str, _: &str) -> Result<String> {
+        fn with_password(&self, _: &WorkerReach, _: &Target, _: &str, _: &str) -> Result<String> {
             Err(refused(&format!("{NO_PASSWORDS}.")))
         }
         fn batch(&self, h: &str, s: &str) -> Result<String> {
@@ -806,4 +819,30 @@ fn undo_says_nothing_to_undo_unless_a_step_stands() {
         matches!(e, BridgeError::Refused(ref m) if m.starts_with("Remove this Mac's key there first")),
         "{e:?}"
     );
+}
+
+#[test]
+fn the_password_is_not_used_through_another_machine_or_without_the_persons_own_saved_key() {
+    let f = Fake::new(ReachStep::Login);
+    f.proxied.set(true);
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("through another machine") && m.contains("I'll set up the key myself")),
+        "{e:?}"
+    );
+    let g = Fake::new(ReachStep::Login);
+    std::fs::remove_file(g.known_hosts()).unwrap();
+    g.write(
+        "etc/ssh_known_hosts",
+        &format!("mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let e = authorize(&g, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("shared list") && m.contains("I'll set up the key myself")),
+        "{e:?}"
+    );
+    for m in [&f, &g] {
+        assert!(m.authorized.borrow().is_empty(), "no login was tried");
+        assert_eq!(m.log_text(), "", "nothing was made or recorded");
+    }
 }
