@@ -5,7 +5,7 @@
 //! JSON answer from the pointer and length packed in its result, then hands both to `free`:
 //!
 //!   {"op": "redact" | "spans", "text": "...", "level": "none" | "floor" | "full",
-//!    "people": {"host": "..." | null, "names": [...], "agents": [...]}}
+//!    "people": {"host": "..." | null, "names": [...], "agents": [...], "whole": [...]}}
 //!
 //! `redact` answers `{"text": "..."}`; `spans` answers `{"spans": [[start, end, "kind"], ...]}`
 //! with UTF-16 offsets, as JavaScript indexes a string. A request it can't read answers
@@ -42,6 +42,8 @@ struct Who {
     names: Vec<String>,
     #[serde(default)]
     agents: Vec<String>,
+    #[serde(default)]
+    whole: Vec<String>,
 }
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -76,6 +78,7 @@ fn answer(input: &[u8]) -> serde_json::Value {
         host: req.people.host,
         names: req.people.names,
         agents: req.people.agents,
+        whole: req.people.whole,
     };
     match req.op.as_str() {
         "redact" => json!({ "text": redact::redact(&req.text, level, &people) }),

@@ -418,10 +418,12 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
-  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
+   *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
-    if (last && JSON.parse(last.data).role === role) return;
+    const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 

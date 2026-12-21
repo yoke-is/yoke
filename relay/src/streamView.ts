@@ -6,7 +6,7 @@
 // A stream reads the project as a member in no private channel would (`stream:<id>` is no one's id),
 // never sees comments, memories, invites or email addresses, and gets an item it can't project as
 // "withheld" rather than as it is.
-import { type Event, HISTORY_FIELDS, PAGE_CHARS, type Page, type ProjectLog, TASK_FIELDS, TEXT_MAX } from "./projectLog";
+import { type Event, GENERAL, HISTORY_FIELDS, PAGE_CHARS, type Page, type ProjectLog, TASK_FIELDS, TEXT_MAX } from "./projectLog";
 import { type Level, type People, placeholder, redact } from "./redact";
 
 /** What a withheld item says in place of its text. */
@@ -57,8 +57,24 @@ type Fields = Record<string, unknown>;
 
 class Withheld extends Error {}
 
+/** A name as the redactor is given it: as text is, without Yoke's markers or the placeholder
+ *  delimiters, which `hidden` takes out of the text it is matched in. */
+const clean = (name: string) => hidden(name);
+
 /** A name as names are compared: the Mac's `same_name` in src-tauri/src/redact.rs. */
 const bare = (name: string) => name.trim().replace(/^@+/, "").trim().toLowerCase();
+
+/** Statuses, kinds and link types the task trackers use, sent as they are: a member's name can be
+ *  one of these words, and hiding it would hide every task's. */
+/** The ids this server makes for tasks and channels: hex alone, which can't spell a name or a key. */
+const MINTED = /^[tc]-[0-9a-f]{10}$/;
+
+const VOCABULARY = new Set([
+  "open", "in_progress", "blocked", "deferred", "closed", "pinned", "hooked",
+  "task", "bug", "feature", "epic", "chore", "decision", "message",
+  "blocks", "related", "discovered-from", "parent-child", "tracks", "waits-for", "relates-to", "duplicates", "supersedes",
+  GENERAL,
+]);
 
 /** How one stream, at one level and with one set of people, turns the log's values into a viewer's. */
 export class Projection {
@@ -66,7 +82,8 @@ export class Projection {
   /** The names shown under Hide: the host's and the agents'. */
   private open: Set<string>;
 
-  constructor(readonly level: Level, readonly host: string, readonly people: People) {
+  /** `key`: what makes this stream's aliases of message and request ids its own (see `alias`). */
+  constructor(readonly level: Level, readonly host: string, readonly people: People, private key: readonly [bigint, bigint] = [0n, 0n]) {
     this.open = new Set([people.host ?? "", ...people.agents].map(bare).filter(Boolean));
   }
 
@@ -96,6 +113,27 @@ export class Projection {
     return !person && this.open.has(bare(value as string)) ? said : placeholder("person", [...(value as string)].length);
   }
 
+  /** A value of known shape, an id or a tracker's word, sent as it is: unless the redactor would
+   *  hide some of it, as a key, a phone number or a person's name made into an id. Then the item
+   *  holding it is withheld. Words joined by `_`, `-` or `.` are read apart too, so `dana_example`
+   *  is a name. */
+  code(value: unknown, ok: (v: unknown) => boolean): string {
+    if (!ok(value)) throw new Withheld("bad shape");
+    const v = value as string;
+    if (this.level === "none" || VOCABULARY.has(v) || MINTED.test(v)) return v;
+    if (this.text(v) !== v || this.text(v.replace(/[_.-]+/g, " ")) !== v.replace(/[_.-]+/g, " ")) throw new Withheld("hidden in a value");
+    return v;
+  }
+
+  /** A message's or a request's id. Apps make these as long random strings, which the redactor
+   *  takes for keys, so below `none` a viewer gets the same 16 hex digits for the same id instead,
+   *  from a keyed hash: nothing of the id itself, whatever a member's app put in it. */
+  alias(value: unknown): string {
+    if (!REQUEST(value)) throw new Withheld("bad shape");
+    if (this.level === "none") return value as string;
+    return sipHash(this.key, new TextEncoder().encode(value as string)).toString(16).padStart(16, "0");
+  }
+
   /** Someone's id, when the viewer may know it: under Hide only the host's and the server's are sent. */
   id(user: string): string | undefined {
     return this.level !== "full" || user === this.host || user === "server" ? user : undefined;
@@ -108,11 +146,58 @@ export class Projection {
  *  every pattern bounded so no text can make it take longer than its length allows. */
 export function hidden(text: string): string {
   let out = text.replace(/[\uE000\uE001]/g, "");
-  out = out.replace(/<!--\s*yoke:[\s\S]*?(?:-->|$)/g, "");
+  out = markers(out);
   out = attachments(out);
   out = out.replace(/!\[[^\]\r\n]{0,1000}\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "[Image omitted]");
+  // A picture whose alt text is longer than the line above reads: its address goes, the words stay.
+  out = out.replace(/\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "] [Image omitted]");
   out = out.replace(/\b(?:yoke-image:|data:[^,\s]{0,1000};base64,)[^\s)]+/gi, "[Image omitted]");
   return out.trim();
+}
+
+const MARKER = /<!--\s*yoke:[\s\S]*?(?:-->|$)/g;
+
+/** Text without Yoke's markers. Taking one out can join the text around it into another, as in
+ *  `<!-- <!-- yoke:a -->yoke:b -->`, so it looks again, a few times; text that still makes one after
+ *  that is cut at it, so the time stays linear in the text. */
+function markers(text: string): string {
+  let out = text;
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(MARKER, "");
+    if (next === out) return out;
+    out = next;
+  }
+  const at = out.search(/<!--\s*yoke:/);
+  return at < 0 ? out : out.slice(0, at);
+}
+
+/** SipHash-2-4 of `data` under the 128-bit `key`: a keyed hash, so a viewer who sees its output
+ *  can't tell what went in, nor test a guess at it. */
+export function sipHash(key: readonly [bigint, bigint], data: Uint8Array): bigint {
+  const M = (1n << 64n) - 1n;
+  const rotl = (x: bigint, b: bigint) => ((x << b) | (x >> (64n - b))) & M;
+  let v0 = key[0] ^ 0x736f6d6570736575n;
+  let v1 = key[1] ^ 0x646f72616e646f6dn;
+  let v2 = key[0] ^ 0x6c7967656e657261n;
+  let v3 = key[1] ^ 0x7465646279746573n;
+  const round = () => {
+    v0 = (v0 + v1) & M; v1 = rotl(v1, 13n) ^ v0; v0 = rotl(v0, 32n);
+    v2 = (v2 + v3) & M; v3 = rotl(v3, 16n) ^ v2;
+    v0 = (v0 + v3) & M; v3 = rotl(v3, 21n) ^ v0;
+    v2 = (v2 + v1) & M; v1 = rotl(v1, 17n) ^ v2; v2 = rotl(v2, 32n);
+  };
+  const word = (at: number, len: number) => {
+    let m = 0n;
+    for (let j = len - 1; j >= 0; j--) m = (m << 8n) | BigInt(data[at + j]);
+    return m;
+  };
+  const whole = data.length - (data.length % 8);
+  const block = (m: bigint) => { v3 ^= m; round(); round(); v0 ^= m; };
+  for (let at = 0; at < whole; at += 8) block(word(at, 8));
+  block(word(whole, data.length - whole) | (BigInt(data.length & 0xff) << 56n));
+  v2 ^= 0xffn;
+  round(); round(); round(); round();
+  return v0 ^ v1 ^ v2 ^ v3;
 }
 
 /** A line of a closing `Attached:` block that shows a picture, checked without backtracking. */
@@ -148,6 +233,9 @@ const known = (ok: (v: unknown) => boolean) => (_p: Projection, v: unknown) => {
   if (!ok(v)) throw new Withheld("bad shape");
   return v;
 };
+/** A value of known shape that a person or an app chose, so it may hold anything: see `code`. */
+const coded = (ok: (v: unknown) => boolean) => (p: Projection, v: unknown) => p.code(v, ok);
+const alias = (p: Projection, v: unknown) => p.alias(v);
 const free = (p: Projection, v: unknown) => p.text(v);
 const nameOrNull = (p: Projection, v: unknown) => (v === null ? null : p.name(v));
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -157,26 +245,31 @@ const REQUEST = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{16,64}$
 const PHOTO = (v: unknown) => typeof v === "string" && /^https:\/\/[^\s\uE000\uE001]{1,2000}$/.test(v);
 /** A role or a state: a word the server chose. */
 const WORD = (v: unknown) => typeof v === "string" && /^[a-z_]{1,32}$/.test(v);
+/** A tracker's word, as the log takes it: dependency types have hyphens. */
+const TRACKER_WORD = (v: unknown) => typeof v === "string" && /^[a-z][a-z_-]{0,31}$/.test(v);
 
 type Rule = ((p: Projection, v: unknown) => unknown) | null;
 
 /** Each field a task can have, and what a viewer gets of it. `null`: never sent. A field missing
  *  here isn't sent either, and the test that every field the log writes is ruled on fails. */
 export const TASK_RULES: Record<string, Rule> = {
-  id: known(isId),
+  id: coded(isId),
   seq: known(Number.isSafeInteger),
   title: free,
   description: free,
-  status: known(TASK_FIELDS.status),
-  issue_type: known(TASK_FIELDS.issue_type),
+  status: coded(TASK_FIELDS.status),
+  issue_type: coded(TASK_FIELDS.issue_type),
   priority: known(TASK_FIELDS.priority),
   assignee: nameOrNull,
   labels: (p, v) => {
     if (!Array.isArray(v)) throw new Withheld("bad shape");
     return v.map((l) => p.text(l));
   },
-  parent: known(TASK_FIELDS.parent),
-  dependencies: known(TASK_FIELDS.dependencies),
+  parent: (p, v) => (v === null ? null : coded(TASK_FIELDS.parent)(p, v)),
+  dependencies: (p, v) => {
+    if (!TASK_FIELDS.dependencies(v)) throw new Withheld("bad shape");
+    return (v as { depends_on_id: string; type: string }[]).map((d) => ({ depends_on_id: p.code(d.depends_on_id, isId), type: p.code(d.type, TRACKER_WORD) }));
+  },
   design: null,
   notes: null,
   acceptance_criteria: null,
@@ -219,17 +312,17 @@ export function projectTask(p: Projection, task: Fields): Fields {
     return fields(p, task);
   } catch (e) {
     failed("task", e);
-    return { ...(isId(task.id) && { id: task.id }), ...(Number.isSafeInteger(task.seq) && { seq: task.seq }), title: WITHHELD, withheld: true };
+    return { ...(shown(p, task.id) && { id: task.id }), ...(Number.isSafeInteger(task.seq) && { seq: task.seq }), title: WITHHELD, withheld: true };
   }
 }
 
 /** A channel the stream can read, without who it is for. */
 export function projectChannel(p: Projection, c: { id: string; name: string; agents: string[] | null }): Fields {
   try {
-    return { id: known(isId)(p, c.id), name: p.text(c.name), agents: c.agents && c.agents.map((a) => p.name(a)) };
+    return { id: p.code(c.id, isId), name: p.text(c.name), agents: c.agents && c.agents.map((a) => p.name(a)) };
   } catch (e) {
     failed("channel", e);
-    return { id: isId(c.id) ? c.id : "", name: WITHHELD, agents: [], withheld: true };
+    return { id: shown(p, c.id) ? c.id : "", name: WITHHELD, agents: [], withheld: true };
   }
 }
 
@@ -251,6 +344,16 @@ export function projectMember(p: Projection, m: Person): Fields {
   }
 }
 
+/** Whether an id may be sent with the item it names withheld. */
+function shown(p: Projection, id: unknown): boolean {
+  try {
+    p.code(id, isId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Event kinds and what a viewer gets of each. `null`: never sent, as a comment, a memory, or a
  *  channel's leaving, which only the one who left is told. A kind missing here is withheld. */
 export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) | null> = {
@@ -258,13 +361,13 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
     const to = data.to as { member?: string; agent?: string } | undefined;
     const member = to && typeof to.member === "string" ? p.id(to.member) : undefined;
     return {
-      id: known(REQUEST)(p, data.id),
+      id: alias(p, data.id),
       text: p.text(data.text),
-      ...(data.re !== undefined && { re: known(REQUEST)(p, data.re) }),
+      ...(data.re !== undefined && { re: alias(p, data.re) }),
       ...(to && { to: { ...(member && { member }), agent: p.name(to.agent) } }),
     };
   },
-  request: (p, { data }) => ({ id: known(REQUEST)(p, data.id), state: known(WORD)(p, data.state) }),
+  request: (p, { data }) => ({ id: alias(p, data.id), state: known(WORD)(p, data.state) }),
   channel: (p, { data }) => ({ name: p.text(data.name), agents: data.agents === null ? null : (data.agents as unknown[]).map((a) => p.name(a)) }),
   project: (p, { data }) => ({ name: p.text(data.name) }),
   member: (p, { ref, data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.name(data.name, ref !== p.host) }) }),
@@ -294,7 +397,7 @@ export function projectEvent(p: Projection, e: Event): StreamEvent | null {
   try {
     const data = rule(p, e);
     // A member event is about someone: their id is its ref.
-    const ref = e.kind === "member" ? p.id(e.ref) : e.kind === "stream" ? undefined : known(isId)(p, e.ref) as string;
+    const ref = e.kind === "member" ? p.id(e.ref) : e.kind === "stream" ? undefined : p.code(e.ref, isId);
     const by = p.id(e.by);
     return { seq: e.seq, at: e.at, kind: e.kind, ...(ref && { ref }), ...(by && { by }), ...(e.agent !== undefined && { agent: p.name(e.agent) }), data };
   } catch (err) {
@@ -318,8 +421,14 @@ export class StreamView {
   private events = new Map<number, StreamEvent | null>();
   private tasksSeen = new Map<string, { seq: number; task: Fields }>();
 
+  /** The key of this stream's aliases, from its id, which no viewer is sent: the same for every
+   *  read of the stream, and another stream's differ. */
+  private aliasKey: readonly [bigint, bigint];
+
   constructor(private log: ProjectLog, readonly stream: string) {
     this.user = `stream:${stream}`;
+    const from = (n: string) => sipHash([0n, 0n], new TextEncoder().encode(`${n}:${stream}`));
+    this.aliasKey = [from("k0"), from("k1")];
   }
 
   /** The projection for `ctx`, a fresh one, with nothing cached, once its level, its people or a
@@ -333,16 +442,23 @@ export class StreamView {
     // Kept once seen, so a name someone has since changed stays hidden.
     for (const m of ctx.members) if (m.id !== ctx.host.id) this.named.people.add(m.name);
     // An import's names don't say which are agents. One the creator named is, so the words of its
-    // name stay in view.
+    // name stay in view. One with no space is a handle, a person's or an agent's, so it is hidden
+    // only whole: `yoke-old` hides neither `yoke` nor a project id that starts with it. One that is
+    // the host's first name or handle is the host's own, under another tracker's name.
     const agents = new Set([...this.named.agents].map(bare));
-    const others = new Set([...this.named.people, ...[...this.named.imported].filter((n) => !agents.has(bare(n)))]);
-    others.delete(ctx.host.name);
-    const people: People = { host: ctx.host.name, names: [...others].sort(), agents: [...this.named.agents].sort() };
+    const hostWords = clean(ctx.host.name).toLowerCase().split(/\s+/).filter(Boolean);
+    const hostForms = new Set([hostWords[0] ?? "", hostWords.join("-")].filter(Boolean));
+    const imported = [...this.named.imported].map(clean).filter((n) => n && !agents.has(bare(n)) && !hostForms.has(bare(n)));
+    const others = new Set([...[...this.named.people].map(clean), ...imported.filter((n) => /\s/.test(n))]);
+    others.delete(clean(ctx.host.name));
+    others.delete("");
+    const whole = new Set(imported.filter((n) => !/\s/.test(n)));
+    const people: People = { host: clean(ctx.host.name), names: [...others].sort(), agents: [...this.named.agents].map(clean).filter(Boolean).sort(), whole: [...whole].sort() };
     const rooms = this.log.channels(ctx.host.id).map((c) => [c.id, c.people]);
     const key = JSON.stringify([ctx.level, ctx.host.id, people, rooms]);
     if (key !== this.key || !this.projection) {
       this.key = key;
-      this.projection = new Projection(ctx.level, ctx.host.id, people);
+      this.projection = new Projection(ctx.level, ctx.host.id, people, this.aliasKey);
       this.events.clear();
       this.tasksSeen.clear();
     }

@@ -35,11 +35,13 @@ export function letter(kind: Kind): string {
 /** How much is hidden: `floor` is what no outside audience ever gets; `full` adds every other kind. */
 export type Level = "none" | "floor" | "full";
 
-/** The people the project knows by name. `names` are hidden at `full`; the host's and the agents' are not. */
+/** The people the project knows by name. `names` are hidden at `full`, and `whole` too, only as
+ *  written, not by first name; the host's and the agents' are not. */
 export interface People {
   host?: string | null;
   names: string[];
   agents: string[];
+  whole?: string[];
 }
 
 /** A hidden part of the text, in UTF-16 offsets. */
@@ -96,6 +98,7 @@ const who = (people: People) => ({
   host: people.host == null ? null : whole(people.host),
   names: people.names.map(whole),
   agents: people.agents.map(whole),
+  whole: (people.whole ?? []).map(whole),
 });
 
 /** `text` with every span at `level` replaced by its placeholder, and the placeholder delimiters

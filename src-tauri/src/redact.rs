@@ -76,13 +76,16 @@ impl Level {
     }
 }
 
-/// The people the host's Mac knows by name. `names` are hidden at `Full`;
+/// The people the host's Mac knows by name. `names` are hidden at `Full`,
+/// by full and first name; `whole` only as written, as handles that may be a
+/// person's or an agent's (`yoke-old` hides neither `yoke` nor `yoke-26fvy`);
 /// the host's own name and the agents' names are not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
     pub names: Vec<String>,
     pub agents: Vec<String>,
+    pub whole: Vec<String>,
 }
 
 impl People {
@@ -591,7 +594,7 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
 /// The forms of the known people's names to hide: each full name and first
-/// name, longest first, without the host's or an agent's, without most case
+/// name, and each of `whole` as written, longest first, without the host's or an agent's, without most case
 /// duplicates and without any that hold no letter or digit.
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
@@ -606,6 +609,11 @@ fn name_forms(people: &People) -> Vec<String> {
         }
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
         forms.extend(crate::mention::handles(name));
+    }
+    for name in &people.whole {
+        let name = name.trim();
+        forms.push(name.to_string());
+        forms.extend(crate::mention::handles(name).into_iter().take(1));
     }
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
@@ -716,7 +724,12 @@ struct NamesCache {
 
 /// What a set of people weighs against the cache's bytes: its names' length.
 fn weight(people: &People) -> usize {
-    people.names.iter().map(String::len).sum()
+    people
+        .names
+        .iter()
+        .chain(&people.whole)
+        .map(String::len)
+        .sum()
 }
 
 impl NamesCache {
@@ -777,6 +790,7 @@ mod tests {
                 "Zoë Smith".into(),
             ],
             agents: vec!["maple".into(), "otter".into()],
+            ..People::default()
         }
     }
 
@@ -1139,6 +1153,7 @@ mod tests {
                 .map(|i| format!("Member{i:02} Surname{i:02}"))
                 .collect(),
             agents: vec!["maple".into(), "otter".into()],
+            ..People::default()
         };
         let filler = "The build on the staging branch passed after the retry; ".repeat(15);
         let before = BUILT.with(Cell::get);
@@ -1188,6 +1203,27 @@ mod tests {
         let out = redact("Otter Fakename asked otter", Level::Full, &people);
         let full = placeholder(Kind::Person, "Otter Fakename".len());
         assert_eq!(out, format!("{full} asked otter"));
+    }
+
+    #[test]
+    fn a_handle_named_whole_is_hidden_only_as_written() {
+        let people = People {
+            // An agent's name given whole is still the agent's.
+            whole: vec!["yoke-old".into(), "maple".into()],
+            ..people()
+        };
+        let out = redact(
+            "@yoke-old and yoke-old on yoke-26fvy: yoke is fine; maple too",
+            Level::Full,
+            &people,
+        );
+        assert_eq!(
+            out,
+            format!(
+                "@{0} and {0} on yoke-26fvy: yoke is fine; maple too",
+                placeholder(Kind::Person, 8)
+            )
+        );
     }
 
     #[test]

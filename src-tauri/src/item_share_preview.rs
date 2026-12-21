@@ -38,6 +38,7 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
             .into_iter()
             .chain(handles.into_iter().map(|m| m.name.clone()))
             .collect(),
+        ..People::default()
     }
 }
 
@@ -106,6 +107,7 @@ mod tests {
             host: Some("Dragon".into()),
             names: vec!["Dana Whitfield".into()],
             agents: vec!["AP".into()],
+            ..People::default()
         }
     }
 

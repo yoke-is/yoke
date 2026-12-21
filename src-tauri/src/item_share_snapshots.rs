@@ -25,7 +25,19 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
             .unwrap()
     });
-    let text = markers.replace_all(text, "");
+    // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
+    // so look again a few times, then cut the text at one still there, which keeps it linear.
+    let mut text = markers.replace_all(text, "").into_owned();
+    for _ in 0..3 {
+        let next = markers.replace_all(&text, "");
+        if next == text {
+            break;
+        }
+        text = next.into_owned();
+    }
+    if let Some(m) = markers.find(&text) {
+        text.truncate(m.start());
+    }
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
     let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
     media.replace_all(&text, "[Image omitted]").trim().into()
@@ -781,5 +793,21 @@ mod tests {
             shared_text(text),
             "Read https://example.test/guide and /tmp/private.txt."
         );
+    }
+
+    #[test]
+    fn a_marker_that_taking_another_out_makes_goes_too() {
+        assert_eq!(
+            shared_text("Hi <!-- <!-- yoke:a -->yoke:secret --> there"),
+            "Hi  there"
+        );
+        // Nested deeper than it looks again for: cut at the marker still there, so only the
+        // openings before it are left.
+        let deep = format!(
+            "Hi {}<!-- yoke:a -->{} there",
+            "<!-- ".repeat(6),
+            "yoke:b -->".repeat(6)
+        );
+        assert_eq!(shared_text(&deep), "Hi <!-- <!--");
     }
 }
