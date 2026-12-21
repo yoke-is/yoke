@@ -64,7 +64,7 @@ it("a task's move to the live server reads the room first, then moves it on the 
   let answer!: (r: unknown) => void;
   app.call.mockImplementation((cmd: string) => cmd === "room_view" ? new Promise((r) => (answer = r))
     : cmd === "room_move" ? Promise.resolve({ online: true, members: [], held: [], moved: true }) : Promise.resolve(null));
-  const p = { id: "staging-move", name: "Yoke" } as any;
+  const p = { id: "staging-move", name: "Yoke", kitchen: { host: "local" }, task_tracker: "beads" } as any;
   // While the room is being read there is nothing to press yet.
   expect([liveServerMove(p), liveServerMoveKey(p)]).toEqual([null, "unread"]);
   expect(app.call).toHaveBeenCalledWith("room_view", { id: "staging-move" });
@@ -92,12 +92,26 @@ it("a task's move to the live server reads the room first, then moves it on the 
 it("Share says that the move is of sharing, and that the project's tasks and chat stay here", () => {
   app.call.mockReset();
   app.call.mockResolvedValue({ online: true, members: [], held: [], movable: true });
-  const p = { id: "staging-share", name: "Yoke" } as any;
+  const p = { id: "staging-share", name: "Yoke", kitchen: { host: "local" }, task_tracker: "beads" } as any;
   roomFacts(p);
   return vi.waitFor(() => {
     const note = [...roomFacts(p).querySelectorAll(".room-note")].find((n) => n.textContent!.includes("test server"))!;
     expect(note.textContent).toBe("This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. The project's tasks and chat stay on this Mac. Move sharing to the live server");
   });
+});
+it("says the tasks and chat stay on this Mac only when that is where they are", async () => {
+  app.call.mockReset();
+  app.call.mockResolvedValue({ online: true, members: [], held: [], movable: true });
+  const words = async (id: string, host: string, task_tracker: string) => {
+    const p = { id, name: "Yoke", kitchen: { host }, task_tracker } as any;
+    liveServerMove(p);
+    await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("movable"));
+    return liveServerMove(p)!.textContent;
+  };
+  expect(await words("stays-here", "local", "beads")).toContain("The project's tasks and chat stay on this Mac.");
+  for (const [id, host, tracker] of [["on-imac", "imac", "beads"], ["in-linear", "local", "linear"], ["in-postgres", "local", "postgres"]]) {
+    expect(await words(id, host, tracker)).toBe("Move sharing to the live server The project's tasks and chat stay where they are.");
+  }
 });
 it("a task offers no move for a room that was never on the test server, or no room", async () => {
   app.call.mockReset();

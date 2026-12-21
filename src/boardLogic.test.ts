@@ -500,7 +500,7 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [c(note)])?.appAction).toBe("move-live");
     expect(unblockPlan(t, byId, [c("Unblock: move it to the live server.")])?.appAction).toBe("move-live");
     // The button's words since it said what moves, and an agent's own for the same ask.
-    for (const text of ["Unblock: open Share and choose Move sharing to the live server.", "Unblock: move sharing to Yoke's live server.", "Unblock: Move the project’s sharing to Yoke’s live server."]) {
+    for (const text of ["Unblock: open Share and choose Move sharing to the live server.", "Unblock: move sharing to Yoke's live server.", "Unblock: Move the project’s sharing to Yoke’s live server.", "Unblock: move its sharing to the live server."]) {
       expect(unblockPlan(t, byId, [c(text)])?.appAction).toBe("move-live");
     }
     expect(unblockPlan(t, byId, [c("Unblock: don't move sharing to Yoke's live server yet.")])?.appAction).toBeUndefined();

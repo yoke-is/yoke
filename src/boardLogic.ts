@@ -216,7 +216,7 @@ export interface UnblockPlan {
 
 /** An ask to move the project's sharing to the live server, as Share's button names it now or did
  *  before ("Move to the live server"). */
-const MOVE_LIVE = /\bmove (?:it |(?:the |this )project |(?:(?:the |this )project's )?sharing )?to (?:the|yoke's) live server\b/i;
+const MOVE_LIVE = /\bmove (?:it |(?:the |this )project |(?:(?:the |this )project's |its |the )?sharing )?to (?:the|yoke's) live server\b/i;
 /** Words that make an ask conditional or its opposite: the move can't be undone, so no button then. */
 const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 

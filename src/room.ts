@@ -7,7 +7,7 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import { refusedWhilePreparing, type Project, type UiError } from "./logic";
+import { LOCAL, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -696,15 +696,19 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
-/** What a move leaves where it is: people took it for the whole project moving. */
-const STAYS = "The project's tasks and chat stay on this Mac.";
+/** What a move leaves where it is: people took it for the whole project moving. Another Mac's
+ *  project, or one with its tasks in Linear or Postgres, isn't all on this Mac. */
+function whatStays(p: Project): string {
+  const here = p.kitchen.host === LOCAL && (p.task_tracker ?? "beads") === "beads";
+  return `The project's tasks and chat stay ${here ? "on this Mac" : "where they are"}.`;
+}
 
 /** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
   return h(
     "div",
     { class: "room-note" },
-    `This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ${STAYS} `,
+    `This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ${whatStays(p)} `,
     moveControls(p),
   );
 }
@@ -725,7 +729,7 @@ function moveControls(p: Project): HTMLElement {
         "span",
         {},
         "Only sharing moves. It can't be moved back. ",
-        withContext(button("Move sharing", go, "link"), controlContext("Move this project's sharing to Yoke's live server, keeping its members; its tasks and chat stay on this Mac", p)),
+        withContext(button("Move sharing", go, "link"), controlContext("Move this project's sharing to Yoke's live server, keeping its members; its tasks and chat don't move", p)),
         " · ",
         button("Cancel", () => (unconfirm(p.id), render()), "link"),
       )
@@ -742,8 +746,8 @@ export function liveServerMove(p: Project): HTMLElement | null {
   if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
   if (key === "unread" || key === "none") return null;
   return key === "moved"
-    ? h("span", { class: "muted" }, `Sharing moved to Yoke's live server. ${STAYS}`)
-    : h("span", {}, moveControls(p), " ", h("span", { class: "muted" }, STAYS));
+    ? h("span", { class: "muted" }, `Sharing moved to Yoke's live server. ${whatStays(p)}`)
+    : h("span", {}, moveControls(p), " ", h("span", { class: "muted" }, whatStays(p)));
 }
 
 /** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell
