@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AgentOwner, ownerGroups, ownerLine, ownerTitle, rowOwnerLine, workerLine, workersOf } from "./ownerLogic";
+import { type AgentOwner, ownerGroups, ownerLine, ownerTitle, rowOwnerLine, withViewerFirst, workerLine, workersOf } from "./ownerLogic";
 
 describe("owner line", () => {
   it("names the signed-in owner, and marks a name taken from this Mac", () => {
@@ -97,6 +97,17 @@ describe("agents grouped by person", () => {
   it("keeps two people who share a name apart by their sign-in", () => {
     const other = { name: "DROdio", user_id: "user_other", this_mac: false };
     expect(ownerGroups([a("a", dro), a("b", other)], null)).toHaveLength(2);
+  });
+
+  it("gives a known viewer their own group first while only another person's agents are here", () => {
+    const list = [a("sous", dro, "sous"), a("app", dro)];
+    const you = { key: "you", owner: null, you: true, agents: [] };
+    expect(withViewerFirst(ownerGroups(list, "user_erica"), true)).toEqual([you, ...ownerGroups(list, "user_erica")]);
+    // Not for a viewer nobody knows, once the viewer's own are listed, or when no owner is known.
+    expect(withViewerFirst(ownerGroups(list, null), false)).toEqual(ownerGroups(list, null));
+    expect(withViewerFirst(ownerGroups(list, "user_dro"), true)).toEqual(ownerGroups(list, "user_dro"));
+    expect(withViewerFirst(ownerGroups([a("x", null)], "user_erica"), true)).toHaveLength(1);
+    expect(withViewerFirst(ownerGroups([], "user_erica"), true)).toEqual([]);
   });
 
   it("treats a blank owner name as unknown", () => {
