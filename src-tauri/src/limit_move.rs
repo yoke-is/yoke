@@ -5827,5 +5827,10 @@ mod tests {
         }
         // Eng keeps working; qa, paused on Work, goes to Spare, not to the remembered login.
         assert_eq!(*l.0.moves.borrow(), vec!["qa w->s"]);
+
+        // With Spare full too, the remembered login still takes nobody.
+        l.0.truth.borrow_mut().insert("s".into(), (100.0, week));
+        move_next(&l, NOW, "auto").unwrap();
+        assert_eq!(*l.0.moves.borrow(), vec!["qa w->s"]);
     }
 }
