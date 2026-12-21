@@ -24,6 +24,12 @@ impl<W: Write> Live<W> {
         self.with(true, |s| s.send(text))
     }
 
+    /// Answer the tool call [`super::Event::Call`] `id`. A call may be answered from another
+    /// thread while [`Live::pump`] reads on.
+    pub fn answer(&self, id: &str, reply: Result<String, String>) -> io::Result<()> {
+        self.with(false, |s| s.answer(id, reply))
+    }
+
     pub fn interrupt(&self) -> io::Result<()> {
         // Nothing to end in an agent that can take nothing.
         self.with(false, Session::interrupt)
