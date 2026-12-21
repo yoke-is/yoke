@@ -34,7 +34,7 @@ fn ask(
 ) -> Result<Value, (u16, String)> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/links{link}"))
         .map_err(|_| (0, String::new()))?;
-    let token = token(base).map_err(|_| (401, String::new()))?;
+    let token = token(base).map_err(|e| (401, e))?;
     let read = |r: ureq::Response| -> Value {
         serde_json::from_reader(std::io::Read::take(r.into_reader(), 64 * 1024)).unwrap_or_default()
     };
@@ -81,7 +81,8 @@ pub fn make(
     if name.chars().count() > MAX_NAME {
         return Err(format!("Use a name of {MAX_NAME} characters or fewer."));
     }
-    let made = ask("POST", base, token, id, "").map_err(|(code, e)| not_made(code, &e))?;
+    let made = ask("POST", base, token, id, "")
+        .map_err(|(code, e)| crate::relay::token_refusal(e.clone(), &not_made(code, &e)))?;
     let (Some(link), Some(url)) = (
         made["id"].as_str().filter(|l| is_link_id(l)),
         made["url"].as_str().filter(|u| u.starts_with("https://")),
@@ -112,7 +113,7 @@ pub fn remove(
         // Gone already, such as one removed on another Mac.
         Err((404, e)) if e == "no_link" => {}
         Ok(_) => return Err(not_removed(200)),
-        Err((code, _)) => return Err(not_removed(code)),
+        Err((code, e)) => return Err(crate::relay::token_refusal(e, &not_removed(code))),
     }
     let name = names(store, id).remove(link);
     log(store, id, "remove_link", link, name.as_deref(), by)
@@ -285,6 +286,24 @@ mod tests {
             seen.lock().unwrap()[1].0,
             format!("DELETE /api/deploys/p/links/{ADA} HTTP/1.1")
         );
+    }
+
+    #[test]
+    fn a_link_refused_for_its_server_says_so() {
+        let (_dir, store) = store();
+        let refused: Token = std::sync::Arc::new(|server| {
+            Err(crate::auth::AuthError::NotCovered(server.into()).to_string())
+        });
+        let made = make(&store, NOWHERE, &refused, "p", "Ana", None).unwrap_err();
+        assert!(made.contains("isn't for http://127.0.0.1:9"), "{made}");
+        let removed = remove(&store, NOWHERE, &refused, "p", &"a".repeat(32), None).unwrap_err();
+        assert!(
+            removed.contains("isn't for http://127.0.0.1:9"),
+            "{removed}"
+        );
+        let other: Token = std::sync::Arc::new(|_| Err("signed out; sign in again".into()));
+        let made = make(&store, NOWHERE, &other, "p", "Ana", None).unwrap_err();
+        assert_eq!(made, "Log in to Yoke to add people.");
     }
 
     #[test]

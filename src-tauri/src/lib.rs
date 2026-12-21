@@ -1034,10 +1034,11 @@ impl From<auth::AuthError> for UiError {
                 message: SIGN_IN_UNAVAILABLE.into(),
             };
         }
-        // An account action's own words are written to be shown; the UI shows nothing else verbatim.
+        // An account action's own words are written to be shown, as is a refusal naming the
+        // server a sign-in isn't for; the UI shows nothing else verbatim.
         let kind = match e {
             auth::AuthError::Cancelled => "cancelled",
-            auth::AuthError::Account(_) => "account",
+            auth::AuthError::Account(_) | auth::AuthError::NotCovered(_) => "account",
             _ => "auth",
         };
         UiError {
@@ -9079,6 +9080,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
+        let e = super::UiError::from(super::auth::AuthError::NotCovered(
+            "https://my.server".into(),
+        ));
+        assert_eq!(e.kind, "account");
+        assert!(
+            e.message.contains("isn't for https://my.server"),
+            "{}",
+            e.message
+        );
+    }
+
     #[test]
     fn a_node_action_refused_for_its_server_names_it() {
         use super::{auth::AuthError, covered, BridgeError};
