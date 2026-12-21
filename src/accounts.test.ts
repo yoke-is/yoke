@@ -486,7 +486,7 @@ describe("accountsSection", () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
     const call = vi.fn(async (cmd: string, args: { id: string; label: string }) => {
-      if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      if (cmd === "account_rename" && fail) throw { kind: "store", message: "settings: Name the account" };
       if (cmd === "account_rename") list.find((x) => x.id === args.id)!.label = args.label;
       return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
     }) as never;
@@ -556,7 +556,7 @@ describe("accountsSection", () => {
     rename();
     field().value = "Nope";
     key("Enter");
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account."));
     expect(name()).toBe("Max");
     el.remove();
   });

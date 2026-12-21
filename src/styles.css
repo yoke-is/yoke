@@ -827,6 +827,11 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
+.words-for { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); font-size: 13px; color: var(--ink); }
+.words-for-said { margin: 0 0 6px; }
+.words-for .words-for-channel { padding: 5px 10px; background: var(--white); color: var(--ink); border: 1px solid var(--rule); }
+.words-for .words-for-channel:hover { background: var(--side); }
+.words-for-channels { display: flex; flex-wrap: wrap; gap: 6px; max-height: 30vh; overflow-y: auto; }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
 .vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto; width: min(360px, calc(100% - 20px)); box-sizing: border-box; }
@@ -1116,8 +1121,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }
 .limit-moved > span { min-width: 0; overflow-wrap: anywhere; }
+/* A move that worked is information: blue, even in a bar a pause or a failure colours. */
+.limit-bar:not(.limit-info) > .limit-moved { margin: 0 -10px; padding: 6px 10px; border-radius: 6px; }
 .limit-moved-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; white-space: nowrap; }
-.limit-move-details { color: inherit; font-weight: 600; text-decoration: underline; }
+.limit-move-details, .settings-link { color: inherit; font-weight: 600; text-decoration: underline; }
 .limit-move-dismiss { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-control); }
 .limit-move-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .limit-bar .limit-problem { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 12px; }

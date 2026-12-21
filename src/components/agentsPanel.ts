@@ -269,6 +269,18 @@ function macCounts(r: Project, panel: string): MarkCounts {
   return agentCounts(r, st && typeof st === "object" && "agents" in st ? st.agents : [], true, panel);
 }
 
+/** What `a` in `p` works on: its task's bead and the project that holds it, the ticket's first
+ *  line, and the words for it. `remote` and `panel` as for `row`. */
+export function agentWork(p: Project, a: AgentState, remote = false, panel: string | null = null) {
+  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
+  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const doing = isGuestIn(p.id) ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  return { task, bead, beadProject, first, named, doing };
+}
+
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
 function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
@@ -277,11 +289,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
-  const bead = task?.bead ?? null;
-  const beadProject = task?.project ?? p.id;
-  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
-  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const { task, bead, beadProject, first, named, doing } = agentWork(p, a, remote, panel);
   // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
   // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
   // screen isn't read.
@@ -296,7 +304,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const watchable = !guest;
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const tip = atTip(p, a.name);
   const held = heldLine(a, tip);
   const line = held || (previewing ? "" : doing);
@@ -424,7 +431,7 @@ function closedOnTask(caret: HTMLElement, shown: string, role: string, state: st
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
+export function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
   const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;

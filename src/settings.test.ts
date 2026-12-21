@@ -589,7 +589,7 @@ describe("Settings backlog sweep", () => {
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: saved, guidelines: "", instructions: "" };
       if (cmd === "set_backlog_sweep") {
-        if (args?.enabled === false) throw new Error("Everything is stopped");
+        if (args?.enabled === false) throw { kind: "stopped", message: "Everything is stopped" };
         saved = args?.enabled === true;
       }
       if (cmd === "accounts_list") return [];
