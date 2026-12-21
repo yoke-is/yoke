@@ -14,8 +14,8 @@
 .project-registry dd { margin: 0; white-space: pre-line; user-select: text; }
 .project-registry textarea { box-sizing: border-box; width: 100%; font: inherit; padding: 8px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; }
 .registry-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.registry-actions button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); color: var(--ink); background: var(--white); }
-.registry-actions .primary { background: #ffb200; border-color: #ffb200; }
+.registry-actions button { font: inherit; padding: 7px 12px; border-radius: 6px; background: var(--ink); color: var(--white); }
+.registry-actions .primary { background: var(--amber); color: var(--ink); }
 .project-registry summary { cursor: pointer; margin: 12px 0 8px; }
 .project-registry input[type="password"] { box-sizing: border-box; display: block; width: 100%; margin-top: 5px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 .project-registry .registry-actions { align-items: center; }

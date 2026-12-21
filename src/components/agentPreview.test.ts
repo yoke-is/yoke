@@ -275,6 +275,20 @@ describe("an agent row's live preview", () => {
     closeLive();
   });
 
+  it("starts an open row's line with a monitor icon that opens the agent's live view", async () => {
+    await panel();
+    const { pollPreviews } = await import("./agentPreview");
+    await pollPreviews();
+    await panel();
+    const icon = preview("app").parentElement!.firstElementChild!;
+    // Lucide's monitor: a screen on a stand.
+    expect([icon.tagName.toLowerCase(), [...icon.children].map((c) => c.tagName.toLowerCase())]).toEqual(["svg", ["rect", "line", "line"]]);
+    icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const { liveCook, closeLive } = await import("./liveView");
+    expect(liveCook()).toEqual({ project: "p", cook: "app" });
+    closeLive();
+  });
+
   it("keeps the live view one click away when there's nothing to show, and says when the screen can't be read", async () => {
     screens.app = [];
     screens.rev = [];

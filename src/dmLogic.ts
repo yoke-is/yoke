@@ -103,3 +103,16 @@ export function guestDmPick(lists: ReadonlyMap<string, DmList>): { project: stri
   }
   return best ? { project: best.project, with: best.c.with, unread } : null;
 }
+
+export interface DmRow {
+  with: string;
+  unread: number;
+  current: boolean;
+}
+
+/** A project's conversations as rows above its channels: newest first, the open one marked. */
+export function dmRows(list: DmList | undefined, open: string | null): DmRow[] {
+  return [...(list?.conversations ?? [])]
+    .sort((a, b) => b.last.when - a.last.when)
+    .map((c) => ({ with: c.with, unread: c.unread, current: c.with === open }));
+}

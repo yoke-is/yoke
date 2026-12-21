@@ -2,6 +2,8 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
+import { Leases, type LeaseEnv, type Lease, type Node, type Outcome } from "./leases";
+
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
   /** `task`: which of the tasks sent was refused, or the key of which memory. */
@@ -33,7 +35,7 @@ export interface Page {
 
 export interface Answer { status: number; body: unknown }
 
-export interface LogEnv {
+export interface LogEnv extends LeaseEnv {
   /** Days a request's id is remembered, so sending it again doesn't run it twice. */
   PROJECT_ID_DAYS?: string;
   /** Days a request to an agent waits to be taken before it expires, and has once taken to be done
@@ -138,6 +140,14 @@ const MEMORY_FIELDS: typeof TASK_FIELDS = {
   key: (v) => text(200, 1)(v) && !/\p{Cc}/u.test(v as string),
   text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
 };
+/** What a node may say about a task, and what each takes. */
+const FENCE = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
+const NODE_FIELDS = {
+  take: { task: TASK_ID, agent: NAME },
+  finish: { task: TASK_ID, fence: FENCE },
+  stopped: { task: TASK_ID, fence: FENCE, outcome: (v: unknown) => typeof v === "string" },
+} satisfies Record<string, typeof TASK_FIELDS>;
+export type NodeWork = keyof typeof NODE_FIELDS;
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
 const IN_CHANNEL = new Set(["channel", "message", "message_deleted", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
@@ -164,6 +174,8 @@ export const LOG_SCHEMA = `
     CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
+    CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
+    CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -178,11 +190,13 @@ export class ProjectLog {
   private sql: SqlStorage;
   /** Events of the write under way, told to clients once it is stored. */
   private fresh: Event[] = [];
+  private work: Leases;
 
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
     this.sql.exec(LOG_SCHEMA);
+    this.work = new Leases(storage, env, (by, kind, task, data) => this.leased(by, kind, task, data));
     // When it was taken. A project log made before the column gets it, and what it holds taken has
     // the whole wait from now, since when it was taken wasn't kept.
     // Asked of the column itself, as room.ts does, since this runs on every wake.
@@ -371,19 +385,21 @@ export class ProjectLog {
   }
 
   /** Expires what has waited too long, and ends as unconfirmed what was taken as long ago and
-   *  never done: its Mac may have stopped before saying so. Neither is ever sent again. */
+   *  never done: its Mac may have stopped before saying so. Neither is ever sent again. Tasks whose
+   *  lease ran out go back to the board. */
   expire(now: number) {
     const since = now - limits(this.env).wait;
     const late = this.each("(state = 'waiting' AND at <= ?1) OR (state = 'taken' AND coalesce(taken, at) <= ?1)", since);
     if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : "expired", "time")));
+    if ((this.work.next() ?? Infinity) <= now) this.commit(() => this.work.sweep());
   }
 
-  /** When the oldest waiting or taken request runs out of time, or Infinity. */
+  /** When the oldest waiting or taken request, or a task's lease, runs out of time, or Infinity. */
   due(): number {
     const { at } = this.sql
       .exec<{ at: number | null }>("SELECT min(CASE state WHEN 'taken' THEN coalesce(taken, at) ELSE at END) AS at FROM requests WHERE state IN ('waiting', 'taken')")
       .one();
-    return at === null ? Infinity : at + limits(this.env).wait;
+    return Math.min(at === null ? Infinity : at + limits(this.env).wait, this.work.next() ?? Infinity);
   }
 
   /** Adds a channel, or changes one its author can read. `members` is everyone in the project, those
@@ -427,7 +443,8 @@ export class ProjectLog {
   }
 
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
-   *  again, and settles their requests: nothing they asked for starts, and nothing waits for them. */
+   *  again, and settles their requests: nothing they asked for starts, and nothing waits for them.
+   *  What their Macs had taken goes back to the board. */
   forget(member: string) {
     this.commit(() => {
       for (const c of this.channels(this.host)) {
@@ -436,6 +453,7 @@ export class ProjectLog {
       for (const r of this.each("(state = 'waiting' AND by = ?1) OR (state IN ('waiting', 'taken') AND member = ?1)", member)) {
         this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : r.by === member ? "cancelled" : "expired", "removed");
       }
+      this.work.removed({ user: member });
     });
   }
 
@@ -490,7 +508,89 @@ export class ProjectLog {
       changes.closed_at = changes.status === "closed" ? now : null;
     }
     if (changes.status === "in_progress" && !task.started_at) changes.started_at = now;
+    if (changes.status === "open") this.work.reopened(id);
     return { status: 200, body: this.write(author, id, { ...task, ...changes }, changes) };
+  }
+
+  /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
+   *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
+  private leased(by: string, kind: string, task: string, data: Fields) {
+    const agent = data.agent as string;
+    const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
+    const author: Author = { user: by, ...(mine && { agent }) };
+    this.append(author, kind, task, data);
+    const now = this.read(task);
+    if (kind === "lease.done") {
+      if (now.status !== "closed") this.changeTask(author, task, { status: "closed" });
+    } else if (mine) {
+      this.changeTask(author, task, { status: "in_progress", assignee: agent });
+    } else if ((kind === "lease.ended" || kind === "stop.lifted") && now.status === "in_progress" && now.assignee === agent) {
+      this.changeTask(author, task, { status: "open", assignee: null });
+    }
+  }
+
+  leases() {
+    return this.work.list();
+  }
+
+  /** Stops the work on a task, for whoever put the task here or owns the agent on it. */
+  stopTask(author: Author, id: string, body: Fields): Answer {
+    checked(body, {});
+    this.read(id);
+    return { status: 200, body: this.work.stop(author.user, id) };
+  }
+
+  /** Lets stopped work be taken again. */
+  allowTask(author: Author, id: string, body: Fields): Answer {
+    checked(body, {});
+    this.read(id);
+    this.work.allow(author.user, id);
+    return { status: 200, body: { task: id } };
+  }
+
+  /** What a node says of a task: that one of its agents takes it, has finished it, or how its Stop
+   *  ended. Run once by its id, as a person's writes are. */
+  nodeWork(by: Node, type: NodeWork, id: unknown, body: Fields): Answer {
+    const fields = checked(body, NODE_FIELDS[type]);
+    for (const k of Object.keys(NODE_FIELDS[type])) if (fields[k] === undefined) throw new Refused(`bad_${k}`, 400);
+    const { task, agent, fence, outcome } = fields as { task: string; agent: string; fence: number; outcome: Outcome };
+    const answer = this.once({ user: by.user }, id, () => {
+      const { status } = this.read(task);
+      if (type === "take") {
+        this.work.mayTake(task);
+        if (status !== "open") throw new Refused("not_open", 409);
+        return { status: 200, body: this.work.take(by, task, agent, this.asker(task)) };
+      }
+      if (type === "finish") this.work.finish(by, task, fence);
+      else this.work.stopped(by, task, fence, outcome);
+      return { status: 200, body: { task } };
+    });
+    // A take sent again after its answer was lost may since have been stopped, or taken over: the
+    // first answer would have the node start work it no longer holds.
+    if (type !== "take") return answer;
+    if ((answer.body as Lease).task !== task) throw new Refused("id_used", 409);
+    return { ...answer, body: this.commit(() => this.work.mayStart(by, task, (answer.body as Lease).fence)) };
+  }
+
+  /** Who put `task` here, by the sign-in that wrote it: a node's word for who asked isn't taken, or it
+   *  could keep the work from being stopped. */
+  private asker(task: string): string {
+    return this.sql.exec<{ by: string }>("SELECT by FROM events WHERE kind = 'task' AND ref = ? ORDER BY seq LIMIT 1", task).one().by;
+  }
+
+  /** Renews what a node says it holds. `lost` are the tasks it no longer does. */
+  renew(by: Node, held: readonly Pick<Lease, "task" | "fence">[]) {
+    return this.commit(() => this.work.renew(by, held));
+  }
+
+  /** The Stops a node hasn't answered. */
+  stops(by: Node) {
+    return this.work.stops(by);
+  }
+
+  /** The node's key was revoked: it will never answer again. */
+  nodeRemoved(by: Node) {
+    this.commit(() => this.work.removed(by));
   }
 
   comment(author: Author, task: string, body: Fields): Answer {
