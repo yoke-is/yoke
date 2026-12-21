@@ -156,7 +156,7 @@ export async function watchJoinLinks() {
   await takeJoinLink();
 }
 
-const WEB_MAC = "Join a project here. To run agents or host a project, use Yoke for Mac.";
+const WEB_MAC = "Join or create a project here. To run agents, or keep a project on your Mac, use Yoke for Mac.";
 export function browserMacBanner() {
   if (isClosed("web-mac", WEB_MAC)) return null;
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
@@ -341,15 +341,118 @@ export function welcome(start: () => void): HTMLElement {
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
         listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
-      joinForm(enter),
+      webStartView(enter, !!person),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign in", startSignIn, "link"),
+        : button("Sign up or log in", startSignIn, "link"),
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
   return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
     hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+}
+
+/** Where the web app's start page is: its two choices, then each step down from them. The words are
+ *  the Mac app's Add project's (On my Mac, or Hosted: on yoke.is or on my own Yoke server). */
+type WebStart = "choose" | "create" | "mac" | "hosted" | "yoke" | "own" | "join";
+let webStep: WebStart = "choose";
+let makingProject = false;
+/** The project name as typed, kept while the page is drawn again (a try that failed included). */
+let makeName = "";
+let makeError: string | null = null;
+/** Kept through the sign-in page, so the person comes back to naming their project: when they
+ *  left for it. A sign-in long after, or one they never finished, starts from the two choices. */
+const CREATE_AFTER_SIGN_IN = "yoke.web.createAfterSignIn";
+const SIGN_IN_WAIT = 30 * 60_000;
+
+function toStep(step: WebStart) {
+  webStep = step;
+  makeError = null;
+  render();
+}
+
+/** A big choice: what it is, and one line on what it means. */
+const choice = (label: string, note: string, step: WebStart, cls: string) =>
+  button([h("strong", {}, label), h("span", { class: "note" }, note)], () => toStep(step), `btn web-choice ${cls}`);
+const back = (step: WebStart) => button("Back", () => toStep(step), "link web-back");
+
+function signUpForCreate() {
+  sessionStorage.setItem(CREATE_AFTER_SIGN_IN, String(Date.now()));
+  signedIn("make a project on yoke.is", () => toStep("yoke"));
+}
+
+function webStartView(enter: () => void, person: boolean): HTMLElement {
+  // Read only once someone is signed in: the page is drawn signed out on the way to sign-in and back.
+  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
+  if (person && left) {
+    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+    if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
+  }
+  const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
+  switch (webStep) {
+    case "choose": return section("Start", h("div", { class: "web-choices" },
+      choice("Create project", "A project of your own, for you and your agents.", "create", "web-create"),
+      choice("Join project", "Someone invited you, with a link or by email.", "join", "web-join")));
+    case "create": return section("Create project", h("div", { class: "web-choices" },
+      choice("On my Mac", "Just you. You can move it to a server later to share it.", "mac", "web-on-mac"),
+      choice("Hosted", "On a server, so you can share it.", "hosted", "web-hosted")), back("choose"));
+    case "mac": return section("Create it on your Mac",
+      h("p", { class: "note" }, "Yoke for Mac keeps the project and runs its agents on your Mac."), downloadMac(), back("create"));
+    case "hosted": return section("Hosted", h("div", { class: "web-choices" },
+      choice("On yoke.is", "The simplest: Yoke runs the server.", "yoke", "web-on-yoke"),
+      choice("On my own Yoke server", "A Yoke server you run yourself.", "own", "web-on-own")), back("create"));
+    case "own": return section("On your own Yoke server",
+      h("p", { class: "note" }, "This web app makes projects on yoke.is only. Make one on your own Yoke server from Yoke for Mac, connected to that server."), downloadMac(), back("hosted"));
+    case "yoke": {
+      if (!person) return section("Create it on yoke.is",
+        h("p", { class: "note" }, "Sign up or log in first: the project is made under your Yoke account."),
+        h("div", { class: "actions" }, button("Sign up or log in", signUpForCreate, "btn primary web-sign-up")), back("hosted"));
+      const name = h("input", { name: "project-name", "aria-label": "Project name", maxlength: "200", autocomplete: "off", required: "" }) as HTMLInputElement;
+      name.value = makeName;
+      name.addEventListener("input", () => { makeName = name.value; });
+      const make = h("button", { type: "submit", class: "btn primary web-make" }, makingProject ? "Creating…" : "Create project") as HTMLButtonElement;
+      make.disabled = name.disabled = makingProject;
+      const form = h("form", { class: `add-form web-start web-start-yoke` }, h("h2", {}, "Create it on yoke.is"),
+        h("label", {}, "Project name", name),
+        makeError ? h("p", { class: "error", role: "alert" }, makeError) : null,
+        h("div", { class: "actions" }, make), back("hosted"));
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); makeName = name.value; void makeProject(name.value, enter); });
+      return form;
+    }
+    // The invite box is a card of its own, so this step has no card around it.
+    case "join": return h("div", { class: "web-start web-start-join" }, joinForm(enter),
+      h("section", { class: "add-form web-invited" }, h("h2", {}, "Invited by email"),
+        person
+          ? h("p", { class: "note" }, "Projects you're invited to by the address you signed in with show above, ready to join.")
+          : h("p", { class: "note" }, "Sign up or log in with the address you were invited at to see the project."),
+        person ? null : h("div", { class: "actions" }, button("Sign up or log in", startSignIn, "btn web-sign-up"))),
+      back("choose"));
+  }
+}
+
+async function makeProject(name: string, start: () => void) {
+  if (makingProject || busy) return;
+  makingProject = true;
+  makeError = null;
+  render();
+  try {
+    const room = await call<GuestView>("web_create_project", { name });
+    ++browserOpen;
+    openingRoom = null;
+    leaving = false;
+    webStep = "choose";
+    makeName = "";
+    becomeGuest(room);
+    state.selected = room.room;
+    state.mode = { kind: "view" };
+    if (watching) void loadProjects();
+    else start();
+  } catch (error) {
+    makeError = (error as UiError).message;
+  } finally {
+    makingProject = false;
+    render();
+  }
 }
 
 /** Opened from the Owner's Add project button before this copy of Yoke hosts any projects. */
@@ -516,7 +619,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
-      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      ? "You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another."
       : v.not_let_in
       ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
