@@ -851,6 +851,41 @@ describe("a channel's settings panel", () => {
     await settle();
   });
 
+  it("doesn't send back agents someone else changed while a save goes on after its panel closed", async () => {
+    await openPlans();
+    drawBoth(trio);
+    tick('.channel-settings-panel .channel-person[value="m3"]', true);
+    let answer: (v: unknown) => void = () => undefined;
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementationOnce((cmd: string, a?: Record<string, unknown>) => (cmd === "channel_people" ? new Promise((yes) => { answer = () => yes(real(cmd, a)); }) : real(cmd, a)));
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    panel.closeChannelSettings();
+    await elsewhere({ agents: ["eng1"] });
+    answer(null);
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2", "m3"] });
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_agents")).toEqual([]);
+    await settle();
+  });
+
+  it("keeps a tick made before the next redraw when the channels are read again meanwhile", async () => {
+    await openPlans();
+    drawBoth(trio);
+    // A message placed in a channel on the server reads the channels again; nothing redraws yet.
+    told({ payload: "p" });
+    await flush();
+    const di = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m3"]')!;
+    di.checked = true;
+    di.dispatchEvent(new Event("change"));
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2", "m3"] });
+    await settle();
+  });
+
   it("gives the channel row's People form someone else's change too", async () => {
     await openPlans();
     panel.closeChannelSettings();

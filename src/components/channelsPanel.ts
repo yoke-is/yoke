@@ -48,7 +48,10 @@ type Part = "agents" | "people";
 let editing: { project: string; channel: string; part: Part; pick: Pick; opened: string[] | null; error?: string } | null = null;
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
 /** `opened`: the channel's agents and people as the panel last took them from the channel (`rebase`). */
-let settings: { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean } | null = null;
+type Settings = { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean };
+let settings: Settings | null = null;
+/** Settings whose save goes on, open or not: they follow the channel's changes until it ends. */
+const saving = new Set<Settings>();
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
 /** Each project's last change of a channel's agents or people (both, from one settings save), which
@@ -98,27 +101,33 @@ function take(project: string, view: ChannelsView | null) {
   noteNames(project, view);
   // Someone else removed the channel its Agents or People form is for.
   if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
-  // Someone else may have changed the channel an open form is for.
+  // Someone else may have changed the channel an open form is for, or one whose save goes on.
   const of = (channel: string) => view.channels.find((c) => c.id === channel);
   const form = editing?.project === project ? of(editing.channel) : undefined;
-  if (editing && form) ({ pick: editing.pick, opened: editing.opened } = rebase(editing.pick, editing.opened, form[editing.part] ?? null));
-  const open = settings?.project === project ? of(settings.channel) : undefined;
-  if (settings && open) {
-    for (const part of ["agents", "people"] as const) ({ pick: settings[part], opened: settings.opened[part] } = rebase(settings[part], settings.opened[part], open[part] ?? null));
+  if (editing && form) editing.opened = rebase(editing.pick, editing.opened, form[editing.part] ?? null);
+  for (const draft of new Set([settings, ...saving])) {
+    const open = draft?.project === project ? of(draft.channel) : undefined;
+    if (!draft || !open) continue;
+    for (const part of ["agents", "people"] as const) draft.opened[part] = rebase(draft[part], draft.opened[part], open[part] ?? null);
   }
 }
 
-/** A form's choice once the channel's list went from `opened` to `there`, changed elsewhere or by
- *  a save: left as it was, it takes the new list; changed here, it keeps the people or agents added
- *  and taken out here, on top of the new list, so Save never sends back what someone else changed.
- *  A choice of everyone, or a list chosen where everyone was, is the form's own and stays. */
-function rebase(pick: Pick, opened: string[] | null, there: string[] | null): { pick: Pick; opened: string[] | null } {
+/** Bring a form's choice up to the channel's list, which went from `opened` to `there`, changed
+ *  elsewhere or by a save, and give the list to remember instead of `opened`. Left as it was, the
+ *  choice takes the new list; changed here, it keeps the people or agents added and taken out here,
+ *  on top of the new list, so Save never sends back what someone else changed. A choice of everyone,
+ *  or a list chosen where everyone was, is the form's own and stays. `pick` is changed in place: the
+ *  boxes on screen write to it until the next redraw. */
+function rebase(pick: Pick, opened: string[] | null, there: string[] | null): string[] | null {
+  if (same(there, opened)) return opened;
   const mine = chosenOf(pick);
-  if (same(mine, opened)) return { pick: pickOf(there ?? undefined), opened: there };
-  if (mine === null || opened === null || there === null) return { pick, opened: there };
-  const added = mine.filter((x) => !opened.includes(x));
-  const kept = there.filter((x) => mine.includes(x) || !opened.includes(x));
-  return { pick: { every: false, picked: [...kept, ...added.filter((x) => !kept.includes(x))] }, opened: there };
+  if (same(mine, opened)) Object.assign(pick, pickOf(there ?? undefined));
+  else if (mine !== null && opened !== null && there !== null) {
+    const added = mine.filter((x) => !opened.includes(x));
+    const kept = there.filter((x) => mine.includes(x) || !opened.includes(x));
+    pick.picked = [...kept, ...added.filter((x) => !kept.includes(x))];
+  }
+  return there;
 }
 
 /** Read a project's channels again when someone else changes them on its server, or a message from
@@ -645,6 +654,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const save = async () => {
     if (now.saving) return;
     now.saving = true;
+    saving.add(now);
     delete now.error;
     render();
     const people = chosenOf(now.people);
@@ -673,6 +683,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
       // Even a save refused halfway offers Undo of the part it made.
       if (change.parts.length) changed.set(p.id, change);
       now.saving = false;
+      saving.delete(now);
       render();
     }
   };
