@@ -1,8 +1,9 @@
 // Settings' Paired Macs: each Mac the person paired with Yoke's server, online or when it was last
-// seen, with Pair for this Mac when it isn't paired and Unpair on its own row. Read when Settings
-// opens and every few seconds while it stays open.
+// seen, with Pair for this Mac when it isn't paired, Unpair on its own row and Remove, after a
+// confirm, on each other Mac's. Read when Settings opens and every few seconds while it stays open.
 import { button, h } from "../dom";
-import { offersPair, refusalText, yourMacRows, type NodeMac } from "../yourMacsLogic";
+import { offersPair, refusalText, removeDetail, yourMacRows, type NodeMac } from "../yourMacsLogic";
+import { confirmDialog } from "./confirmDialog";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -20,7 +21,9 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
   let readMacs: NodeMac[] | null = null;
   let readFailure: string | null = null;
   let actionError: string | null = null;
-  let pending: "node_pair" | "node_unpair" | null = null;
+  let pending: "node_pair" | "node_unpair" | "node_revoke" | null = null;
+  /** The Mac Remove is under way for. */
+  let removing: string | null = null;
   // The pending action ended, and the list is being read again.
   let updating = false;
   let stopped = false;
@@ -40,15 +43,27 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       if (!reading && !stopped) void read();
     }
     const rows = macs === null ? [] : yourMacRows(macs, now());
-    const key = JSON.stringify([macs === null, rows, readError, actionError, pending, updating]);
+    const key = JSON.stringify([macs === null, rows, readError, actionError, pending, removing, updating]);
     if (key === shown) return;
     shown = key;
     list.replaceChildren(
       ...rows.map((r) => {
-        let unpair: HTMLButtonElement | null = null;
+        // Unpair on this Mac's row, Remove on another's.
+        let action: HTMLButtonElement;
         if (r.thisMac) {
-          unpair = button(pending === "node_unpair" ? "Unpairing…" : "Unpair", () => void act("node_unpair"), "btn your-macs-unpair");
-          unpair.disabled = pending !== null;
+          action = button(pending === "node_unpair" ? "Unpairing…" : "Unpair", () => void act("node_unpair"), "btn your-macs-unpair");
+          action.disabled = pending !== null;
+        } else {
+          const remove: HTMLButtonElement = button(removing === r.id ? "Removing…" : "Remove", () => confirmDialog({
+            title: `Remove ${r.name}?`,
+            detail: removeDetail(r.name),
+            yes: `Remove ${r.name}`,
+            from: remove,
+            act: () => void act("node_revoke", r.id),
+          }), "btn your-macs-remove");
+          remove.disabled = pending !== null;
+          remove.setAttribute("aria-label", `${removing === r.id ? "Removing" : "Remove"} ${r.name}`);
+          action = remove;
         }
         return h(
           "li",
@@ -56,7 +71,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
           h("strong", {}, r.name),
           r.thisMac ? h("span", { class: "your-macs-this" }, "This Mac") : null,
           h("p", { class: `your-macs-status ${r.tone}` }, r.status),
-          unpair,
+          action,
         );
       }),
     );
@@ -101,14 +116,15 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     if (!stopped) await read();
   };
 
-  const act = async (cmd: "node_pair" | "node_unpair") => {
+  const act = async (cmd: "node_pair" | "node_unpair" | "node_revoke", id?: string) => {
     if (pending !== null) return;
     pending = cmd;
+    removing = id ?? null;
     actionError = null;
     draw();
     const asked = who();
     try {
-      await call(cmd);
+      await (id === undefined ? call(cmd) : call(cmd, { id }));
     } catch (e) {
       // Said to the account that asked, not to one signed in since.
       if (who() === asked) actionError = refusalText(e);
@@ -119,6 +135,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     if (!stopped) draw();
     await readAgain();
     pending = null;
+    removing = null;
     updating = false;
     if (!stopped) draw();
   };
@@ -131,7 +148,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       "section",
       { class: "your-macs-section" },
       h("h2", {}, "Paired Macs"),
-      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved."),
+      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved. Remove another Mac here when it's lost or you no longer use it."),
       list,
       note,
       failure,

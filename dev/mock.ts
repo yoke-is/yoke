@@ -92,6 +92,7 @@
 //   media               a reply carries pictures
 //   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
+//   noderevoke=fail     Settings → Paired Macs: Remove on another Mac fails and the Mac stays listed
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -1850,6 +1851,11 @@ mockIPC(async (cmd, args) => {
     }
     case "node_unpair": {
       mockNodeMacs = (mockNodeMacs ?? []).filter((m) => !m.this_mac);
+      return null;
+    }
+    case "node_revoke": {
+      if (params.get("noderevoke") === "fail") throw "Yoke couldn't remove that Mac. It is still paired. Try again.";
+      mockNodeMacs = (mockNodeMacs ?? []).filter((m) => m.this_mac || m.id !== a.id);
       return null;
     }
     case "machine_pair":

@@ -26,7 +26,7 @@ it("lists the person's Macs, online or last seen, and offers Pair while this Mac
   const s = yourMacsSection(call as never, () => NOW);
   stop = s.stop;
   await settle();
-  expect(texts(s.element)).toEqual(["StudioOnline", "AirLast seen 2 h ago"]);
+  expect(texts(s.element)).toEqual(["StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
   expect(s.element.querySelector(".help")!.textContent).toContain("until you unpair it: even while Yoke is closed, after you sign out");
   const pair = s.element.querySelector<HTMLButtonElement>(".your-macs-pair")!;
   expect(shown(pair)).toBe(true);
@@ -59,7 +59,7 @@ it("Unpair is on this Mac's row alone and calls node_unpair", async () => {
   await settle();
   await settle();
   expect(call).toHaveBeenCalledWith("node_unpair");
-  expect(texts(s.element)).toEqual(["StudioOnline"]);
+  expect(texts(s.element)).toEqual(["StudioOnlineRemove"]);
   expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
 });
 
@@ -87,7 +87,7 @@ it("a failed read drops the old rows and says why, without offering Pair", async
   const s = yourMacsSection(call as never, () => NOW);
   stop = s.stop;
   await vi.advanceTimersByTimeAsync(0);
-  expect(texts(s.element)).toEqual(["StudioOnline"]);
+  expect(texts(s.element)).toEqual(["StudioOnlineRemove"]);
   answer = () => { throw "Sign in to Yoke first, then try again."; };
   await vi.advanceTimersByTimeAsync(10_000);
   expect(texts(s.element)).toEqual([]);
@@ -175,7 +175,7 @@ it("a half-finished unpair keeps Unpair on this Mac's row, so it can be pressed 
   unpair()!.click();
   await settle();
   await settle();
-  expect(texts(s.element)).toEqual(["StudioOnline"]);
+  expect(texts(s.element)).toEqual(["StudioOnlineRemove"]);
   expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
 });
 
@@ -194,7 +194,7 @@ it("never shows one account's Macs to another: a read that answers after a switc
   expect(call).toHaveBeenCalledTimes(2);
   answer([air]);
   await settle();
-  expect(texts(s.element)).toEqual(["AirLast seen 2 h ago"]);
+  expect(texts(s.element)).toEqual(["AirLast seen 2 h agoRemove"]);
 });
 
 it("drops the list at the first draw after a sign-out, and reads again", async () => {
@@ -206,7 +206,7 @@ it("drops the list at the first draw after a sign-out, and reads again", async (
   const s = yourMacsSection(call as never, () => NOW, () => who);
   stop = s.stop;
   await settle();
-  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnline"]);
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove"]);
   who = null;
   s.redraw();
   expect(texts(s.element)).toEqual([]);
@@ -249,4 +249,68 @@ it("doesn't show the next account a refusal that came after the switch", async (
   await settle();
   await settle();
   expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
+});
+
+const removeOf = (el: HTMLElement, name: string) =>
+  [...el.querySelectorAll<HTMLLIElement>(".your-macs li")].find((li) => li.querySelector("strong")!.textContent === name)!.querySelector<HTMLButtonElement>(".your-macs-remove");
+
+it("Remove is on other Macs' rows, asks first naming the Mac, and removes nothing on Cancel", async () => {
+  let macs = [mine, studio, air];
+  const call = vi.fn(async (cmd: string, args?: { id: string }) => {
+    if (cmd === "node_revoke") {
+      macs = macs.filter((m) => m.id !== args!.id);
+      return null;
+    }
+    return macs;
+  });
+  const s = yourMacsSection(call as never, () => NOW);
+  stop = s.stop;
+  document.body.append(s.element);
+  await settle();
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
+  expect(s.element.querySelectorAll(".your-macs-remove")).toHaveLength(2);
+
+  removeOf(s.element, "Air")!.click();
+  const dialog = document.querySelector("dialog.confirm-dialog")!;
+  expect(dialog.querySelector("h2")!.textContent).toBe("Remove Air?");
+  expect(dialog.querySelector("p")!.textContent).toBe(
+    "Air stops receiving your projects and can't connect to Yoke's server again with its current key. What it already saved stays on it. To use it again, unpair and pair it from that Mac's Settings.",
+  );
+  dialog.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+  await settle();
+  expect(call.mock.calls.filter(([c]) => c === "node_revoke")).toEqual([]);
+  expect(texts(s.element)).toHaveLength(3);
+
+  removeOf(s.element, "Air")!.click();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+  expect(removeOf(s.element, "Air")!.textContent).toBe("Removing…");
+  expect(removeOf(s.element, "Studio")!.disabled).toBe(true);
+  await settle();
+  await settle();
+  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-a" });
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove"]);
+  expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
+  s.element.remove();
+});
+
+it.each([
+  ["refuses a Mac another account paired", "Yoke's server has no such Mac on your account, so nothing was removed. Read the list again."],
+  ["fails", "Yoke couldn't remove that Mac. It is still paired. Try again."],
+])("when the server %s, Remove says so and leaves the row as it was", async (_case, words) => {
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_revoke") throw words;
+    return [mine, studio, air];
+  });
+  const s = yourMacsSection(call as never, () => NOW);
+  stop = s.stop;
+  await settle();
+  removeOf(s.element, "Studio")!.click();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+  await settle();
+  await settle();
+  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-s" });
+  const alert = s.element.querySelector<HTMLElement>(".your-macs-error")!;
+  expect([alert.hidden, alert.textContent]).toEqual([false, words]);
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
+  expect(removeOf(s.element, "Studio")!.disabled).toBe(false);
 });

@@ -1,5 +1,6 @@
 // Headless check of Settings' Paired Macs in the mock: the person's Macs on Yoke's server, online or
-// last seen, Pair this Mac followed to its row, and Unpair back; then a list that can't be read.
+// last seen, Pair this Mac followed to its row, and Unpair back; Remove on another Mac, after its
+// confirm, and one the server refuses; then a list that can't be read.
 //   python3 scripts/check-ui.py -- node dev/settingsYourMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ try {
 
   const section = await open('');
   await rows(section).first().waitFor();
-  assert.deepEqual(await rows(section).allTextContents(), ['StudioOnline', 'MacBook AirLast seen 3 h ago']);
+  assert.deepEqual(await rows(section).allTextContents(), ['StudioOnlineRemove', 'MacBook AirLast seen 3 h agoRemove']);
   assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
   const sections = await page.locator('section > h2').allTextContents();
   assert.ok(sections.includes('Paired Macs'));
@@ -41,6 +42,23 @@ try {
   await section.locator('.your-macs-unpair').click();
   await section.locator('.your-macs-pair').waitFor();
   assert.equal(await rows(section).filter({ hasText: 'This Mac' }).count(), 0);
+
+  await section.locator('button.your-macs-remove[aria-label="Remove MacBook Air"]').click();
+  const confirm = page.locator('dialog.confirm-dialog');
+  await confirm.waitFor();
+  assert.equal(await confirm.locator('h2').textContent(), 'Remove MacBook Air?');
+  await page.screenshot({ path: `${out}/your-macs-6-remove-confirm.png` });
+  await confirm.locator('.confirm-dialog-yes').click();
+  await rows(section).filter({ hasText: 'MacBook Air' }).waitFor({ state: 'detached' });
+  assert.deepEqual(await rows(section).allTextContents(), ['StudioOnlineRemove']);
+
+  const refused = await open('&noderevoke=fail');
+  await refused.locator('button.your-macs-remove[aria-label="Remove Studio"]').click();
+  await page.locator('dialog.confirm-dialog .confirm-dialog-yes').click();
+  await refused.locator('.your-macs-error', { hasText: "couldn't remove that Mac" }).waitFor();
+  await refused.locator('button.your-macs-remove[aria-label="Remove Studio"]:not([disabled])').waitFor();
+  assert.deepEqual(await rows(refused).allTextContents(), ['StudioOnlineRemove', 'MacBook AirLast seen 3 h agoRemove']);
+  await page.screenshot({ path: `${out}/your-macs-7-remove-refused.png` });
 
   const revoked = await open('&nodemacs=revoked');
   await rows(revoked).filter({ hasText: "no longer accepts this Mac's key" }).waitFor();
