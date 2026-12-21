@@ -33,12 +33,12 @@ it("adds CORS to actual responses, including authentication failures", async () 
 it("names the commit the Worker was deployed from", async () => {
   const deployed = { ...env, BUILD_COMMIT: "0123456789abcdef0123456789abcdef01234567" } as Env;
   const r = await worker.fetch(new Request("https://relay.test/api/health"), deployed);
-  expect(await r.json()).toMatchObject({ service: "yoke-relay", protocol: 2, commit: "0123456789abcdef0123456789abcdef01234567" });
+  expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: "0123456789abcdef0123456789abcdef01234567", sign_in: { issuer: "https://clerk.yoke.test", client_id: "yoke-desktop-test" } });
 });
 it("names the sign-in a Mac uses with it: the Mac's own client when there is one, and none without an issuer", async () => {
   const health = async (e: Partial<Env>) => (await worker.fetch(new Request("https://relay.test/api/health"), { ...env, ...e } as Env)).json();
-  expect(await health({ CLERK_MAC_AUDIENCE: "yoke-mac-test" })).toMatchObject({ sign_in: { issuer: "https://clerk.yoke.test", client_id: "yoke-mac-test" } });
-  expect(await health({ CLERK_ISSUER: undefined })).not.toHaveProperty("sign_in");
+  expect(await health({ CLERK_MAC_AUDIENCE: "yoke-mac-test" })).toEqual({ service: "yoke-relay", protocol: 2, commit: null, sign_in: { issuer: "https://clerk.yoke.test", client_id: "yoke-mac-test" } });
+  expect(await health({ CLERK_ISSUER: undefined })).toEqual({ service: "yoke-relay", protocol: 2, commit: null });
 });
 it("grants a route's own method only, so a page that may delete the account can't read or rename it", async () => {
   for (const method of ["GET", "PATCH"]) {

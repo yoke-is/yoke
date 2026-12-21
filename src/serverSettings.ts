@@ -38,7 +38,9 @@ export function serverSection(call: Call): HTMLElement {
       act: () => void keep(c, `Now using ${c.address}. Sign in to it from the account menu.`),
     });
 
+  // Each save or Undo first takes away the last Undo, so one press undoes one change.
   const keep = async (choice: Choice | null, done: string) => {
+    notice.replaceChildren();
     try {
       await call("server_set", { choice });
       notice.replaceChildren(h("p", {}, done, " ", button("Undo", () => void undo())));
@@ -49,6 +51,7 @@ export function serverSection(call: Call): HTMLElement {
   };
 
   const undo = async () => {
+    notice.replaceChildren();
     try {
       const now = await call<Choice | null>("server_undo");
       notice.replaceChildren(h("p", {}, `Back to ${now?.address ?? "yoke.is"}.`));
@@ -76,28 +79,32 @@ export function serverSection(call: Call): HTMLElement {
   })());
   const useYoke = button("Use yoke.is", () => void keep(null, "Now using yoke.is."));
 
+  // Only the latest draw writes, so a slow check of a server the person just left says nothing.
+  let draws = 0;
   async function draw() {
-    let view: View;
+    const mine = ++draws;
+    let view: View | null;
     try {
-      view = await call<View>("server_get");
+      view = await call<View | null>("server_get");
     } catch (e) {
       shown.textContent = `Yoke couldn't read which server it uses: ${msg(e)}`;
       return;
     }
-    const c = view.chosen;
+    const c = view?.chosen ?? null;
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
-    if (view.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
+    if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
     useYoke.hidden = !c;
     if (!c) return;
     // A server that now names a different sign-in is asked about again before Yoke uses it.
     try {
       const now = await call<Choice>("server_check", { address: c.address });
+      if (mine !== draws) return;
       if (now.issuer !== c.issuer || now.client_id !== c.client_id) {
         const review = button("Review", () => confirm(now, review));
         notice.replaceChildren(h("p", { class: "notice" }, `${c.address} now asks you to sign in at ${host(now.issuer)}. `, review));
       }
-    } catch {
-      // Unreachable now: signing in says so, and nothing changes here.
+    } catch (e) {
+      if (mine === draws) notice.replaceChildren(h("p", { class: "notice" }, `Couldn't check ${c.address}'s sign-in just now: ${msg(e)}`));
     }
   }
 

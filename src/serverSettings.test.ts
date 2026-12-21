@@ -71,6 +71,39 @@ describe("Settings → Server", () => {
   it("says nothing changed when the chosen server still names the confirmed sign-in", async () => {
     const { el } = server(mine, mine);
     await flush();
+    expect(el.textContent).toContain("Using https://my.server, signing in at clerk.my.server.");
+    expect(el.textContent).not.toContain("now asks you");
+  });
+
+  it("reads no answer as yoke.is, and says when the chosen server can't be checked", async () => {
+    const el = serverSection(vi.fn(async () => null) as never);
+    await flush();
+    expect(el.textContent).toContain("Using yoke.is.");
+    const down = serverSection(vi.fn(async (cmd: string) => {
+      if (cmd === "server_get") return { chosen: mine, overridden_by: null };
+      throw { message: "Yoke couldn't reach https://my.server." };
+    }) as never);
+    await flush();
+    expect(down.textContent).toContain("Couldn't check https://my.server's sign-in just now");
+  });
+
+  it("drops a slow check of a server the person has already left", async () => {
+    let chosen: Choice | null = mine;
+    let answer: (c: Choice) => void = () => {};
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "server_get") return { chosen, overridden_by: null };
+      if (cmd === "server_check") return new Promise<Choice>((r) => (answer = r));
+      if (cmd === "server_set") chosen = a!.choice as Choice | null;
+      return null;
+    });
+    const el = serverSection(call as never);
+    await flush();
+    const slow = answer;
+    press(el, "Use yoke.is");
+    await flush();
+    slow({ ...mine, issuer: "https://login.elsewhere.example" });
+    await flush();
+    expect(el.textContent).toContain("Now using yoke.is.");
     expect(el.textContent).not.toContain("now asks you");
   });
 });
