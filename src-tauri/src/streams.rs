@@ -3,7 +3,7 @@
 //! and stops them. Each stream has a token made here: it travels only in the link's fragment, and
 //! the server gets only its SHA-256. Starting, changing and stopping go in the action log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -352,6 +352,8 @@ pub struct Streams {
     /// backup made while stopped can say paused for a stream its server has had live since, so
     /// after a launch while stopped each running stream is paused once more.
     fresh: AtomicBool,
+    /// The streams whose pause the server confirmed since launch, which that once more skips.
+    paused_since_launch: Mutex<HashSet<String>>,
 }
 
 /// The room a project's streams go to, and where its relay is.
@@ -368,13 +370,23 @@ impl Streams {
             changes: AtomicU64::new(0),
             viewers: Mutex::default(),
             fresh: AtomicBool::new(true),
+            paused_since_launch: Mutex::default(),
         }
     }
 
     /// `Saved::owes`, and after a launch while stopped every running stream once more.
     fn owed(&self, s: &Saved, stopped: bool) -> bool {
         s.owes(stopped)
-            || (stopped && self.fresh.load(Ordering::SeqCst) && s.confirmed && !s.stopping)
+            || (stopped
+                && self.fresh.load(Ordering::SeqCst)
+                && s.confirmed
+                && !s.stopping
+                && !self.paused_since(&s.id))
+    }
+
+    fn paused_since(&self, id: &str) -> bool {
+        let paused = self.paused_since_launch.lock();
+        paused.unwrap_or_else(|e| e.into_inner()).contains(id)
     }
 
     fn load(&self) -> Result<Vec<Saved>, String> {
@@ -622,6 +634,12 @@ impl Streams {
             } else {
                 s.resume(was, &api, is_stopped)
             };
+            if stopped && matches!(answer, Ok(Answer::Holds(_) | Answer::Late)) {
+                let paused = self.paused_since_launch.lock();
+                paused
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(s.id.clone());
+            }
             match answer {
                 Ok(Answer::Holds(n)) => {
                     s.paused = Some(stopped);
@@ -2432,5 +2450,37 @@ mod tests {
         assert!(again.pause_pending(true));
         assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(api.paused.borrow()[&view.id], "paused once it can be asked");
+    }
+
+    #[test]
+    fn after_a_launch_while_stopped_a_stream_paused_since_isnt_paused_again_for_another() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let first = start(&s, &api, Visibility::Anyone);
+        let second = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let backup = file(&dir);
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        fs::write(dir.path().join(FILE), backup).unwrap();
+        let again = Streams::new(dir.path().to_path_buf());
+        // The second stream's server can't be reached on the first pass, nor any on the next.
+        let asked = std::cell::Cell::new(0);
+        let reach = |n: usize| {
+            asked.set(0);
+            again.sync_paused(&|| true, |_, _| {
+                asked.set(asked.get() + 1);
+                if asked.get() <= n {
+                    Ok(&api)
+                } else {
+                    Err("unreachable".to_string())
+                }
+            })
+        };
+        assert!(reach(1));
+        assert!(api.paused.borrow()[&first.id]);
+        assert!(reach(0));
+        assert_eq!(asked.get(), 1, "only the second is asked again");
+        assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&second.id]);
     }
 }
