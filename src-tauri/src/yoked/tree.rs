@@ -229,14 +229,65 @@ fn info(pid: i32) -> Option<Proc> {
     };
     // SAFETY: getsid has no preconditions.
     let sid = unsafe { libc::getsid(pid) };
-    (got == size).then(|| {
-        Proc::new(
+    if got != size {
+        // The kernel gives this only for this user's own processes; one run as another user
+        // (through sudo) is still the agent's, so it is listed from what is open to anyone.
+        return across_users(pid, sid);
+    }
+    Some(Proc::new(
+        pid,
+        info.pbi_ppid as i32,
+        sid,
+        info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    ))
+}
+
+/// `pid` as any user may read it: its parent from its short BSD info, and when it started from
+/// its kinfo_proc, whose extern_proc starts with that time (a timeval, in a union).
+#[cfg(target_os = "macos")]
+fn across_users(pid: i32, sid: i32) -> Option<Proc> {
+    // SAFETY: a zeroed proc_bsdshortinfo is valid plain data, and proc_pidinfo writes at most
+    // its size.
+    let mut short: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
             pid,
-            info.pbi_ppid as i32,
-            sid,
-            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&mut short as *mut libc::proc_bsdshortinfo).cast(),
+            size,
         )
-    })
+    };
+    let (buf, len) = kinfo(pid)?;
+    if got != size || len < 12 {
+        return None;
+    }
+    let secs = i64::from_ne_bytes(buf[0..8].try_into().ok()?);
+    let usecs = i32::from_ne_bytes(buf[8..12].try_into().ok()?);
+    let start = u64::try_from(secs).ok()? * 1_000_000 + u64::try_from(usecs).ok()?;
+    Some(Proc::new(pid, short.pbsi_ppid as i32, sid, start))
+}
+
+/// `pid`'s kinfo_proc from sysctl, which libc doesn't declare, and how many bytes it holds.
+#[cfg(target_os = "macos")]
+fn kinfo(pid: i32) -> Option<([u8; 1024], usize)> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buf = [0u8; 1024];
+    let mut size = buf.len();
+    // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    // A pid that has gone answers with no bytes.
+    (r == 0 && size > 0).then_some((buf, size))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -415,26 +466,12 @@ fn end_in(procs: &dyn Fn() -> Vec<Proc>, root: i32, tag: Option<&str>, grace: Du
 pub fn zombie(pid: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc,
-        // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
-        // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
+        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc.
+        // Its extern_proc starts with a union of two pointers, then p_vmspace, p_sigacts and
+        // p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
         const P_STAT: usize = 36;
         const SZOMB: u8 = 5;
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let mut buf = [0u8; 1024];
-        let mut size = buf.len();
-        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
-        let r = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                4,
-                buf.as_mut_ptr().cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        r == 0 && size > P_STAT && buf[P_STAT] == SZOMB
+        kinfo(pid).is_some_and(|(buf, size)| size > P_STAT && buf[P_STAT] == SZOMB)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -688,6 +725,24 @@ int main(int argc, char **argv) {
             assert!(Instant::now() < until, "nothing wrote {file:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_users_process_is_listed_with_its_parent_and_start() {
+        // launchd runs as root, and its parent is the kernel.
+        let launchd = listed().unwrap().into_iter().find(|p| p.pid == 1);
+        let launchd = launchd.expect("the listing leaves out a process of another user");
+        assert_eq!(launchd.ppid, 0);
+        assert!(
+            launchd.start > 0,
+            "no start time for another user's process"
+        );
+        // Read both ways, this test's own process is the same.
+        let me = std::process::id() as i32;
+        let (mine, sid) = (info(me).unwrap(), unsafe { libc::getsid(me) });
+        let across = across_users(me, sid).unwrap();
+        assert_eq!((across.ppid, across.start), (mine.ppid, mine.start));
     }
 
     #[cfg(target_os = "macos")]
