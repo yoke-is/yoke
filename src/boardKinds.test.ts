@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import { boardFilters, boardView, stopBoard } from "./board";
 import { hiddenByKindText, readBoardKinds, toggleBoardKind } from "./boardKindsLogic";
 import { beads, room } from "./boardTestFixtures";
