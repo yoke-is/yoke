@@ -760,13 +760,17 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
+        change: u64,
     ) -> Result<(), String> {
-        self.patch_stream(id, serde_json::json!({ "visibility": visibility }))
+        self.patch_stream(
+            id,
+            serde_json::json!({ "visibility": visibility, "change": change }),
+        )
     }
 
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
+    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
         let state = if paused { "paused" } else { "live" };
-        let body = serde_json::json!({ "state": state });
+        let body = serde_json::json!({ "state": state, "change": change });
         match self.stream_request("PATCH", id)?.send_json(body) {
             Ok(r) if r.status() == 200 => Ok(true),
             // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.

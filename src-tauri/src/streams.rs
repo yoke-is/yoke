@@ -42,11 +42,16 @@ impl<T: StreamApi + ?Sized> StreamApi for &T {
     ) -> Result<Created, CreateError> {
         (**self).create_stream(id, visibility, hide, token_hash)
     }
-    fn set_stream_visibility(&self, id: &str, visibility: Visibility) -> Result<(), String> {
-        (**self).set_stream_visibility(id, visibility)
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        change: u64,
+    ) -> Result<(), String> {
+        (**self).set_stream_visibility(id, visibility, change)
     }
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
-        (**self).set_stream_paused(id, paused)
+    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+        (**self).set_stream_paused(id, paused, change)
     }
     fn end_stream(&self, id: &str) -> Result<(), String> {
         (**self).end_stream(id)
@@ -87,11 +92,17 @@ pub trait StreamApi {
         hide: bool,
         token_hash: &str,
     ) -> Result<Created, CreateError>;
-    /// Change who can watch it.
-    fn set_stream_visibility(&self, id: &str, visibility: Visibility) -> Result<(), String>;
+    /// Change who can watch it. `change` numbers this Mac's changes to the stream: the server
+    /// refuses one that arrives after a newer one.
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        change: u64,
+    ) -> Result<(), String>;
     /// Pause it, so nothing new reaches its viewers, or set it live again. False when the server
-    /// says it has ended: it reached its end, or its room is gone.
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String>;
+    /// says it has ended: it reached its end, or its room is gone. `change` as above.
+    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String>;
     /// End it. Ok when the server says it is ended or never had it.
     fn end_stream(&self, id: &str) -> Result<(), String>;
     /// The streams of the project the server still serves.
@@ -122,6 +133,9 @@ struct Saved {
     /// pause or resume is sent until its answer: the server may hold either, so it is asked again.
     #[serde(default)]
     paused: Option<bool>,
+    /// The number of the last change sent, so the server can refuse one that arrives late.
+    #[serde(default)]
+    change: u64,
     /// When the server ends it by itself, in ms since the epoch.
     #[serde(default)]
     ends_at: Option<u64>,
@@ -155,6 +169,13 @@ pub struct StreamView {
 }
 
 impl Saved {
+    /// The number for the next change: above the last, and from the clock, so one whose number
+    /// couldn't be saved is still below it.
+    fn next_change(&mut self) -> u64 {
+        self.change = crate::chat::now_ms().max(self.change + 1);
+        self.change
+    }
+
     fn view(&self, viewers: Option<u32>) -> StreamView {
         let live = !self.stopping && self.confirmed && self.token.is_some();
         StreamView {
@@ -304,6 +325,7 @@ impl Streams {
             stopping: false,
             confirmed: false,
             paused: Some(false),
+            change: 0,
             ends_at: None,
         };
         // Kept before the server hears of it, so a crash in between leaves a stream this Mac ends.
@@ -448,7 +470,7 @@ impl Streams {
             match api_at(&s.relay, &s.room) {
                 Ok(api) => {
                     s.paused = None;
-                    asking.push((at, api));
+                    asking.push((at, api, s.next_change()));
                 }
                 Err(e) => {
                     eprintln!("yoke: pausing or resuming a live stream: {e}");
@@ -467,9 +489,9 @@ impl Streams {
             }
         }
         let mut ended = Vec::new();
-        for (at, api) in asking {
+        for (at, api, change) in asking {
             let s = &mut streams[at];
-            match api.set_stream_paused(&s.id, stopped) {
+            match api.set_stream_paused(&s.id, stopped, change) {
                 Ok(true) => s.paused = Some(stopped),
                 // Ended on the server by itself: nothing is left to pause, so it is never asked again.
                 Ok(false) => ended.push(s.id.clone()),
@@ -549,12 +571,13 @@ impl Streams {
             }
         }
         streams[at].pending_visibility = Some(visibility);
+        let change = streams[at].next_change();
         let marked = self.save(&streams);
         // Ending exposure doesn't wait on this Mac's disk.
         if widening {
             marked?;
         }
-        api.set_stream_visibility(id, visibility)?;
+        api.set_stream_visibility(id, visibility, change)?;
         streams[at].visibility = visibility;
         streams[at].pending_visibility = None;
         self.save(&streams)?;
@@ -709,6 +732,12 @@ mod tests {
         /// What the server holds of each stream it was asked to change.
         paused: RefCell<HashMap<String, bool>>,
         visibility: RefCell<HashMap<String, Visibility>>,
+        /// With `hold`, a pause or resume is kept on its way instead of arriving.
+        hold: RefCell<bool>,
+        held: RefCell<Vec<(String, bool, u64)>>,
+        /// The newest change to each stream, and each number sent.
+        newest: RefCell<HashMap<String, u64>>,
+        changes: RefCell<Vec<u64>>,
         /// A file to read while the server is asked, and what it held then.
         reads: RefCell<Option<PathBuf>>,
         read: RefCell<String>,
@@ -725,6 +754,17 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        /// The server's rule: a change that isn't newer than the last is refused.
+        fn newer(&self, id: &str, change: u64) -> Result<(), String> {
+            let mut newest = self.newest.borrow_mut();
+            let last = newest.entry(id.into()).or_default();
+            if change <= *last {
+                return Err("late_change".into());
+            }
+            *last = change;
+            Ok(())
         }
 
         fn arrives(&self) -> Result<(), String> {
@@ -758,14 +798,27 @@ mod tests {
                 }),
             }
         }
-        fn set_stream_visibility(&self, id: &str, visibility: Visibility) -> Result<(), String> {
+        fn set_stream_visibility(
+            &self,
+            id: &str,
+            visibility: Visibility,
+            change: u64,
+        ) -> Result<(), String> {
+            self.changes.borrow_mut().push(change);
             let v = serde_json::to_string(&visibility).unwrap();
             self.answer(format!("PATCH {id} {v}"))?;
+            self.newer(id, change)?;
             self.visibility.borrow_mut().insert(id.into(), visibility);
             self.arrives()
         }
-        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
+        fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+            self.changes.borrow_mut().push(change);
             self.answer(format!("PATCH {id} paused={paused}"))?;
+            if *self.hold.borrow() {
+                self.held.borrow_mut().push((id.into(), paused, change));
+                return Err("timed out".into());
+            }
+            self.newer(id, change)?;
             self.paused.borrow_mut().insert(id.into(), paused);
             if let Some(path) = &*self.reads.borrow() {
                 *self.read.borrow_mut() = fs::read_to_string(path).unwrap();
@@ -833,6 +886,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "change",
                 "confirmed",
                 "ends_at",
                 "hide",
@@ -1204,11 +1258,16 @@ mod tests {
         ) -> Result<Created, CreateError> {
             self.api.create_stream(id, v, hide, hash)
         }
-        fn set_stream_visibility(&self, id: &str, v: Visibility) -> Result<(), String> {
-            self.api.set_stream_visibility(id, v)
+        fn set_stream_visibility(
+            &self,
+            id: &str,
+            v: Visibility,
+            change: u64,
+        ) -> Result<(), String> {
+            self.api.set_stream_visibility(id, v, change)
         }
-        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
-            self.api.set_stream_paused(id, paused)
+        fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+            self.api.set_stream_paused(id, paused, change)
         }
         fn end_stream(&self, id: &str) -> Result<(), String> {
             self.api.end_stream(id)
@@ -1340,6 +1399,52 @@ mod tests {
         assert!(again.pause_pending(true));
         assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(api.paused.borrow()[&view.id], "live through the Stop");
+    }
+
+    #[test]
+    fn a_resume_that_arrives_after_a_newer_stop_doesnt_set_the_stream_live() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        // Resume times out here, still on its way. Then Stop, which the server confirms.
+        *api.hold.borrow_mut() = true;
+        assert!(s.sync_paused(&|| false, |_, _| Ok(&api)));
+        *api.hold.borrow_mut() = false;
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let (id, paused, change) = api.held.borrow_mut().remove(0);
+        assert_eq!(
+            api.set_stream_paused(&id, paused, change),
+            Err("late_change".into())
+        );
+        assert!(api.paused.borrow()[&view.id], "live through the Stop");
+    }
+
+    #[test]
+    fn each_change_is_numbered_above_the_last_also_after_a_relaunch_or_a_save_that_failed() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        s.sync_paused(&|| true, |_, _| Ok(&api));
+        s.set_visibility("p", &id, Visibility::Members, &api, true)
+            .unwrap();
+        let again = Streams::new(dir.path().to_path_buf());
+        again.sync_paused(&|| false, |_, _| Ok(&api));
+        // The file as it was before that change, as when its saves failed.
+        let mut saved: Vec<serde_json::Value> = serde_json::from_str(&file(&dir)).unwrap();
+        saved[0]["change"] = 0.into();
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        again.sync_paused(&|| true, |_, _| Ok(&api));
+        // A clock set back doesn't take the numbers back.
+        saved[0]["change"] = 9_000_000_000_000_000_u64.into();
+        saved[0]["paused"] = true.into();
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        again.sync_paused(&|| false, |_, _| Ok(&api));
+        let changes = api.changes.borrow();
+        assert_eq!(changes.len(), 5);
+        assert!(changes.windows(2).all(|w| w[0] < w[1]), "{changes:?}");
+        assert_eq!(changes[4], 9_000_000_000_000_001);
     }
 
     #[test]
