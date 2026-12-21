@@ -544,6 +544,16 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     }
 }
 
+/// Whether an import finished, so the project is the server's. bd's own read-only line can't say: it
+/// is there from the import's start, and stays when the end of one couldn't be learned.
+pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
+    match server.ask("GET", "/import?after=0", None) {
+        Ok(_) => Ok(false),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => Ok(true),
+        Err(r) => Err(r.why),
+    }
+}
+
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });

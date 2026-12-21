@@ -14,7 +14,7 @@ pub(crate) struct Fake {
     events: RefCell<Vec<Value>>,
     moved: Cell<bool>,
     /// Damages what `GET /import` reads back.
-    spoil: Cell<bool>,
+    pub(crate) spoil: Cell<bool>,
     /// Takes nothing more, as when the network goes half way.
     offline: Cell<bool>,
     /// Finishes, and loses the answer.

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::channels;
 use crate::chat::{Author, Event, Role, Threads};
-use crate::project_tasks::{Refusal, Server};
+use crate::project_tasks::{self, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
 
 /// How often a moved project's chat is brought up to date both ways.
@@ -123,6 +123,9 @@ pub fn sync(
     });
     let mut place = match saved {
         Some(place) => place,
+        // bd is read-only from the start of a move, which can still fail: until the server says it
+        // finished, the chat is this Mac's.
+        None if !project_tasks::finished(server)? => return Ok(Place::default()),
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {

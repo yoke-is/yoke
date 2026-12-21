@@ -162,6 +162,8 @@
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
+//                       Yoke is starting its agents again, or couldn't; Try again then brings them back
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -320,6 +322,8 @@ if (params.has("members") && params.has("requests"))
   }
 };
 const unreachable = params.has("unreachable");
+/** `?restart=`: the local project's kitchen, as Yoke starts it again after it went down on its own. */
+let mockRestart = params.get("restart");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -954,9 +958,18 @@ let limitMoved = false;
 let lastMove: Record<string, unknown> | null = null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
+const onLiveServer = { relay: "https://yoke.is", test_server: false };
 let ownedRooms = [
-  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
-  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
+  {
+    room: "00112233445566778899aabbccddeeff",
+    created: Date.UTC(2026, 7, 3),
+    project: "p2",
+    name: "Arcanist",
+    relay: "https://relay-staging.yoke.is",
+    test_server: true,
+  },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -1693,6 +1706,10 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
+    case "retry_kitchen_restart":
+      if (mockRestart !== "failed") return "These agents are already starting again.";
+      mockRestart = null;
+      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -1944,6 +1961,8 @@ mockIPC(async (cmd, args) => {
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
+      if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
+      if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -2596,9 +2615,9 @@ mockIPC(async (cmd, args) => {
     case "room_old_link_revoke":
       oldLinks = oldLinks.filter((l) => l.id !== a.link);
       return null;
-    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
-      return { rooms: ownedRooms, quota: 50 };
+      return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
