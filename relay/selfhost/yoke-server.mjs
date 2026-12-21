@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Runs a Yoke server on workerd, the open-source Workers runtime, on your own machine:
+//
+//   node yoke-server.mjs [--print-config]
+//
+// Settings come from the environment, and from yoke-server.env next to this file when it exists (or
+// the file YOKE_ENV_FILE names). It refuses to start without its sign-in settings, listens on
+// 127.0.0.1:8787 unless YOKE_LISTEN says otherwise, and keeps its data in ./data (YOKE_DATA).
+// Only Node's own modules are used here; workerd comes from `npm install` in this folder or WORKERD.
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const say = (line) => console.log(`yoke-server: ${line}`);
+const fail = (why) => {
+  console.error(`yoke-server: ${why}`);
+  process.exit(2);
+};
+
+const envFile = process.env.YOKE_ENV_FILE || join(here, "yoke-server.env");
+if (existsSync(envFile)) {
+  if (process.platform !== "win32" && statSync(envFile).mode & 0o077) fail(`${envFile} holds secrets but others on this machine can read it: run chmod 600 on it.`);
+  process.loadEnvFile(envFile);
+} else if (process.env.YOKE_ENV_FILE) fail(`no settings file at ${envFile}.`);
+const env = process.env;
+
+// Sign-in is your own Clerk instance. Every one of these must be set, or nobody could sign in.
+const REQUIRED = {
+  CLERK_ISSUER: "your Clerk instance's Frontend API URL (https://...)",
+  CLERK_AUDIENCE: "the OAuth application's client id the Yoke app signs in with",
+  CLERK_SECRET_KEY: "the instance's secret key (sk_...), to look up people and organizations",
+  CLERK_PUBLISHABLE_KEY: "the instance's publishable key (pk_...), for the sign-in page",
+};
+// What else the server reads. Anything not listed (hosted Yoke's deploys, credits, Memory, speech) stays off.
+const OPTIONAL = [
+  "CLERK_JWT_KEY", "CLERK_MAC_AUDIENCE", "CLERK_API_URL",
+  "CLERK_ALT_ISSUER", "CLERK_ALT_AUDIENCE", "CLERK_ALT_JWT_KEY", "CLERK_ALT_MAC_AUDIENCE", "CLERK_ALT_SECRET_KEY", "CLERK_ALT_PUBLISHABLE_KEY",
+  "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC", "APNS_KEY",
+  "RESEND_API_KEY", "INVITE_FROM",
+  "PROJECT_REQUEST_DAYS", "PROJECT_ID_DAYS", "NODE_PING_SECONDS", "NODE_OFFLINE_SECONDS", "LEASE_MINUTES", "AUTH_TIMEOUT_MS",
+  "WEB_JOIN_RELAY", "NODE_SERVER_ORIGIN",
+];
+
+const missing = Object.keys(REQUIRED).filter((k) => !env[k]?.trim());
+if (missing.length) fail(`not starting: these sign-in settings are not set:\n${missing.map((k) => `  ${k}: ${REQUIRED[k]}`).join("\n")}\nPut them in ${envFile} (see yoke-server.env.example) or the environment.`);
+let issuer;
+try {
+  issuer = new URL(env.CLERK_ISSUER);
+} catch {
+  fail("CLERK_ISSUER is not a URL.");
+}
+if (issuer.protocol !== "https:") fail("CLERK_ISSUER must be an https:// address.");
+
+const listen = env.YOKE_LISTEN || "127.0.0.1:8787";
+const parsed = /^(?:\[([^\]]+)\]|([^:]+)):(\d{1,5})$/.exec(listen);
+if (!parsed || Number(parsed[3]) > 65535) fail(`YOKE_LISTEN should be host:port, as in 127.0.0.1:8787 or [::1]:8787, not ${listen}.`);
+const host = parsed[1] ?? parsed[2];
+const loopback = host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
+const [certFile, keyFile] = [env.YOKE_TLS_CERT, env.YOKE_TLS_KEY];
+if (!certFile !== !keyFile) fail("set both YOKE_TLS_CERT and YOKE_TLS_KEY, or neither.");
+const tls = !!certFile;
+const proxied = env.YOKE_TRUST_PROXY === "1";
+// Sign-in tokens travel with every request, so anything off this machine must reach the server over HTTPS.
+if (!loopback && !tls && !proxied)
+  fail(`not starting: ${listen} is reachable from other machines, and the Yoke app's sign-in tokens must not cross a network unencrypted. HTTPS is needed: set YOKE_TLS_CERT and YOKE_TLS_KEY, or put a reverse proxy that serves HTTPS in front of a loopback YOKE_LISTEN (or set YOKE_TRUST_PROXY=1 when that proxy reaches this server over a private network).`);
+
+const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platform === "win32" ? "workerd.cmd" : "workerd");
+if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
+
+const data = resolve(env.YOKE_DATA || join(here, "data"));
+mkdirSync(data, { recursive: true, mode: 0o700 });
+if (process.platform !== "win32") chmodSync(data, 0o700);
+
+const manifest = JSON.parse(readFileSync(join(here, "worker", "manifest.json"), "utf8"));
+const settings = [...Object.keys(REQUIRED), ...OPTIONAL].filter((k) => env[k]?.trim());
+const text = JSON.stringify;
+const modules = readdirSync(join(here, "worker")).filter((f) => f !== "index.js" && f !== "manifest.json" && f !== "ratelimit.js");
+// The forwarded-for address counts only from a proxy you run: from anyone else it would let one client
+// pose as many and escape the per-address limits, so it is dropped.
+const headers = proxied ? "" : `injectRequestHeaders = [(name = "cf-connecting-ip")]`;
+const http = `(${[headers, proxied && `forwardedProtoHeader = "x-forwarded-proto"`].filter(Boolean).join(", ")})`;
+// --print-config shows the config without running it, the TLS private key left out.
+const printOnly = process.argv.includes("--print-config");
+const socket = tls
+  ? `https = (options = ${http}, tlsOptions = (keypair = (privateKey = ${printOnly ? `"<YOKE_TLS_KEY>"` : text(readFileSync(keyFile, "utf8"))}, certificateChain = ${text(readFileSync(certFile, "utf8"))})))`
+  : `http = ${http}`;
+const outbound = env.YOKE_ALLOW_LOCAL_FETCH === "1" ? `["public", "private", "local"]` : `["public"]`;
+
+const config = `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = .server),
+    (name = "data", disk = (path = ${text(data)}, writable = true)),
+    (name = "internet", network = (allow = ${outbound}, tlsOptions = (trustBrowserCas = true))),
+  ],
+  sockets = [(name = "http", address = ${text(listen)}, ${socket}, service = "main")],
+  extensions = [(modules = [(name = "yoke-internal:ratelimit", esModule = embed "/ratelimit.js", internal = true)])],
+);
+const server :Workerd.Worker = (
+  compatibilityDate = ${text(manifest.compatibilityDate)},
+  modules = [
+    (name = "index.js", esModule = embed "/index.js"),
+    ${modules.map((f) => `(name = ${text(`./${f}`)}, text = embed ${text(`/${f}`)}),`).join("\n    ")}
+  ],
+  bindings = [
+    ${Object.entries(manifest.durableObjects).map(([name, c]) => `(name = ${text(name)}, durableObjectNamespace = ${text(c)}),`).join("\n    ")}
+    ${Object.entries(manifest.rateLimits).map(([name, { limit, period }]) => `(name = ${text(name)}, wrapped = (moduleName = "yoke-internal:ratelimit", innerBindings = [(name = "limit", json = "${limit}"), (name = "period", json = "${period}")])),`).join("\n    ")}
+    ${settings.map((k) => `(name = ${text(k)}, fromEnvironment = ${text(k)}),`).join("\n    ")}
+  ],
+  durableObjectNamespaces = [${Object.values(manifest.durableObjects).map((c) => `(className = ${text(c)}, uniqueKey = ${text(`yoke-${c}`)}, enableSql = true)`).join(", ")}],
+  durableObjectStorage = (localDisk = "data"),
+);
+`;
+if (printOnly) {
+  process.stdout.write(config);
+  process.exit(0);
+}
+// The config can hold the TLS private key, so it lives only in a private folder for this run.
+const run = mkdtempSync(join(tmpdir(), "yoke-server-"));
+writeFileSync(join(run, "config.capnp"), config, { mode: 0o600 });
+const clean = () => rmSync(run, { recursive: true, force: true });
+
+// workerd sees only what it serves: PATH, and the settings it binds.
+const childEnv = { PATH: env.PATH ?? "", ...Object.fromEntries(settings.map((k) => [k, env[k]])) };
+const child = spawn(workerd, ["serve", join(run, "config.capnp"), "-I", join(here, "worker")], { env: childEnv, stdio: "inherit" });
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+child.on("error", (e) => {
+  clean();
+  fail(`could not run workerd: ${e.message}`);
+});
+child.on("exit", (code, signal) => {
+  clean();
+  process.exit(code ?? (signal ? 0 : 1));
+});
+
+say(`Yoke server ${manifest.version} on ${tls ? "https" : "http"}://${listen}, data in ${data}`);
+say(`sign-in: ${issuer.origin}; settings set: ${settings.join(", ")}`);
+if (!tls) say(loopback
+  ? "only this machine can reach it. To let others in, serve it over HTTPS: a reverse proxy with a certificate, or YOKE_TLS_CERT and YOKE_TLS_KEY. Yoke apps and invite links need an https:// address."
+  : "plain HTTP behind the proxy you trust (YOKE_TRUST_PROXY=1): that proxy must serve HTTPS and set CF-Connecting-IP and X-Forwarded-Proto.");

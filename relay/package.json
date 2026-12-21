@@ -5,6 +5,8 @@
   "scripts": {
     "test": "vitest run",
     "test:workerd": "node scripts/workerd-local.mjs",
+    "test:selfhost": "node scripts/selfhost-local.mjs",
+    "package:selfhost": "node scripts/package-selfhost.mjs",
     "test:node": "node scripts/node-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
