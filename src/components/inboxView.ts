@@ -6,8 +6,8 @@ import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
-import { turns as turnsOf, type ChatEvent } from "../thread";
-import { firstLine } from "../attention";
+import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
+import { firstLine, REF_LINE } from "../attention";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
@@ -23,7 +23,7 @@ import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveTip, denyTip, heldTo } from "../heldLogic";
+import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -367,6 +367,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
+      const since = heldSince(x.held);
       return h(
         "li",
         { class: "inbox-request" },
@@ -375,7 +376,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
         h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
-        h("span", { class: "inbox-request-actions" }, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
+        h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
         why ? h("p", { class: "room-note", role: "alert" }, why) : null,
       );
     })),
@@ -534,7 +535,7 @@ function ago(at: number, now: number): string {
 /** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
  *  line is only the greeting ("@Dan" and the question below it), the next line. */
 export function inboxLine(text: string, names: readonly string[], max = 160): string {
-  const lines = text.split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map((l) => firstLine(l, max)).filter(Boolean);
   const greeting = (l: string) => names.some((n) => {
     const name = n.trim().replace(/^@/, "").toLowerCase();
     return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;

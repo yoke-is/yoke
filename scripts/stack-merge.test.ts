@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,6 +80,118 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
     expect(git("rev-list", "--parents", "-n", "1", "HEAD").split(" ")[2]).toBe(git("rev-parse", "main"));
     expect(spawnSync("git", ["merge-base", "--is-ancestor", before, "HEAD"], { cwd: dir, env }).status).toBe(0);
     expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("re-merges a file git merged with no conflict but with the base PR's lines twice", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  const commit = (data: string) => {
+    writeFileSync(join(dir, "notes.md"), data);
+    git("add", "notes.md");
+    git("commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    commit(lines("- A", "", "- C"));
+    git("switch", "-qc", "base");
+    const baseHead = commit(lines("- A", "", "- B", "", "- C"));
+    git("switch", "-qc", "stack");
+    commit(lines("- A", "- S", "", "- B", "", "- C"));
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    commit(lines("- A", "", "- B", "", "- C", "- X", ""));
+    git("switch", "-q", "stack");
+
+    // A plain merge sees two separate inserts of the bullet and keeps both, with no conflict.
+    git("merge", "-q", "--no-edit", "main");
+    expect(readFileSync(join(dir, "notes.md"), "utf8")).toBe(lines("- A", "- S", "", "- B", "", "- B", "", "- C", "- X", ""));
+    git("reset", "-q", "--hard", "HEAD^");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("re-merged against the base PR's head: notes.md");
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "notes.md"), "utf8")).toBe(lines("- A", "- S", "", "- B", "", "- C", "- X", ""));
+    expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("leaves a symlink the stack changed as git merged it, never writing through it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "old.txt"), "old\n");
+    writeFileSync(join(dir, "new.txt"), "outside the merge\n");
+    symlinkSync("old.txt", join(dir, "link"));
+    git("add", ".");
+    git("commit", "-qm", "start");
+    git("switch", "-qc", "base");
+    writeFileSync(join(dir, "base.ts"), "base\n");
+    git("add", "base.ts");
+    git("commit", "-qm", "base PR");
+    const baseHead = git("rev-parse", "HEAD");
+    git("switch", "-qc", "stack");
+    rmSync(join(dir, "link"));
+    symlinkSync("new.txt", join(dir, "link"));
+    git("add", "link");
+    git("commit", "-qm", "stack points the link elsewhere");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    writeFileSync(join(dir, "other.ts"), "other PR\n");
+    git("add", "other.ts");
+    git("commit", "-qm", "other PR");
+    git("switch", "-q", "stack");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "new.txt"), "utf8")).toBe("outside the merge\n");
+    expect(readlinkSync(join(dir, "link"))).toBe("new.txt");
+    expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("leaves a symlink both sides changed for a person, never writing through it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  const point = (to: string, why: string) => {
+    rmSync(join(dir, "link"));
+    symlinkSync(to, join(dir, "link"));
+    git("add", "link");
+    git("commit", "-qm", why);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    for (const f of ["old.txt", "mine.txt", "theirs.txt"]) writeFileSync(join(dir, f), `${f}\n`);
+    symlinkSync("old.txt", join(dir, "link"));
+    git("add", ".");
+    git("commit", "-qm", "start");
+    git("switch", "-qc", "base");
+    writeFileSync(join(dir, "base.ts"), "base\n");
+    git("add", "base.ts");
+    git("commit", "-qm", "base PR");
+    const baseHead = git("rev-parse", "HEAD");
+    git("switch", "-qc", "stack");
+    point("mine.txt", "stack");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    point("theirs.txt", "other PR");
+    git("switch", "-q", "stack");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("link (not a plain file: left as git left it)");
+    for (const f of ["old.txt", "mine.txt", "theirs.txt"]) expect(readFileSync(join(dir, f), "utf8")).toBe(`${f}\n`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -171,6 +283,63 @@ it("refuses to start over uncommitted changes, leaving them and HEAD as they wer
     expect(run.stdout).toContain("commit or set aside your changes first");
     expect(git("rev-parse", "HEAD")).toBe(before);
     expect(readFileSync(join(dir, "mock.ts"), "utf8")).toBe("half done\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Puts the checkout on a branch off the old main that holds copies of the base PR's two commits.
+function copyBase({ dir, git, baseHead }: ReturnType<typeof fixture>, ownFirst = false) {
+  const own = (path: string, from: string, to: string) => {
+    writeFileSync(join(dir, path), readFileSync(join(dir, path), "utf8").replace(from, to));
+    git("commit", "-qam", "own work");
+  };
+  git("switch", "-qc", "copied", "main~2");
+  if (ownFirst) own("src/keep.ts", "keep", "keep, mine");
+  git("cherry-pick", "-x", `${baseHead}~1`, baseHead);
+  const copy = git("rev-parse", "HEAD");
+  expect(copy).not.toBe(baseHead);
+  return { copy, own };
+}
+
+it.each([1, 2])("uses the branch's own copy of the base PR's head, with %i commits holding its files", (matches) => {
+  const made = fixture({ "mock.ts": "mock, other PR\n" });
+  const { dir, git, baseHead } = made;
+  try {
+    let { copy, own } = copyBase(made);
+    if (matches === 2) {
+      git("commit", "-q", "--allow-empty", "-m", "same files again");
+      copy = git("rev-parse", "HEAD");
+    }
+    own("board.ts", "  b\n", "  b, mine\n");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain(`using ${copy}, whose files are all the same`);
+    expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "board.ts"), "utf8")).toBe(
+      lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
+    );
+    expect(readFileSync(join(dir, "mock.ts"), "utf8")).toBe("mock, other PR\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("stops before merging when the branch's copies also hold its own work", () => {
+  const made = fixture({ "mock.ts": "mock, other PR\n" });
+  const { dir, git, baseHead } = made;
+  try {
+    const { copy, own } = copyBase(made, true);
+    const firstCopy = git("rev-parse", "HEAD~1");
+    own("board.ts", "  b\n", "  b, mine\n");
+    const before = git("rev-parse", "HEAD");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(2);
+    expect(run.stdout).toContain("stack-merge: nothing merged");
+    expect(run.stdout).toContain(`  ${firstCopy}\n  ${copy}\n`);
+    expect(git("rev-parse", "HEAD")).toBe(before);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, env }).status).not.toBe(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -25,7 +25,10 @@ try {
   const sitePrompt = await panel.locator('.remote-switch').count();
   // The Mac it shares imac with is listed under Site's agents too.
   assert.ok(await panel.locator('.remote-mac', { hasText: 'Pool House iMac' }).count() > 0, 'the Mac shows in Site');
-  await panel.locator('.remote-mac button.name').click();
+  // Its chat opens from the Mac row's menu.
+  await panel.locator('.remote-mac').hover();
+  await panel.locator('.remote-mac .more-btn').click();
+  await panel.locator('.remote-mac [role=menuitem][aria-label="Open its chat"]').click();
   await panel.locator('h2', { hasText: 'Agents in Pool House iMac' }).waitFor();
   const back = panel.locator('.remote-switch .back');
   await back.waitFor();
