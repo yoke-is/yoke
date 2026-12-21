@@ -219,6 +219,18 @@ impl Srv {
         a.answer()
     }
 
+    /// [`Rig::agent`], answering pings meanwhile: the node gives up on a server that says nothing
+    /// for a second, and a start can take longer.
+    fn starts(&mut self, r: &mut Rig, id: &str) -> Asker {
+        let (c, home, room) = (&mut r.c, r.home.path(), r.room.as_str());
+        // one-shot: one start, joined before the scope ends.
+        std::thread::scope(|scope| {
+            let started = scope.spawn(move || asker(c, home, room, id));
+            self.serve_until("the agent to start", &|| started.is_finished());
+            started.join().unwrap()
+        })
+    }
+
     /// Keep answering until none of `a` runs.
     fn sees_end(&mut self, a: &Asker) {
         self.serve_until("the agent's processes to end", &|| !a.runs());
@@ -501,7 +513,7 @@ fn an_agent_a_stop_is_ending_gets_no_task_though_all_is_resumed_at_once() {
         assert!(!saved.contains("t-2"), "the server is never asked for it");
         assert!(a.runs());
         // Another agent isn't kept from work.
-        let mut b = r.agent("b1");
+        let mut b = s.starts(&mut r, "b1");
         b.ask("take_task", json!({"task": "t-3"}));
         s.give(1);
         assert_eq!(s.hears(&b)["ok"], true);
@@ -561,7 +573,7 @@ fn a_stop_resumed_at_once_leaves_no_work_to_an_agent_at_work_or_one_still_starti
         "This agent was stopped, so it gets no task."
     );
     // One asked for after the Resume starts and works.
-    let mut c = r.agent("c1");
+    let mut c = s.starts(&mut r, "c1");
     c.ask("take_task", json!({"task": "t-1"}));
     s.give(1);
     assert_eq!(s.hears(&c)["ok"], true);
