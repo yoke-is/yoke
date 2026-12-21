@@ -274,6 +274,8 @@ export class Room extends DurableObject<RoomEnv> {
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
+  /** The room is being deleted: no project may finish moving here. */
+  private deleting = false;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -838,7 +840,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
-    if (pathname === "/" && method === "DELETE") return this.destroy();
+    if (pathname === "/" && method === "DELETE") {
+      // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
+      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
+      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
+      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      return this.destroy();
+    }
     const control = this.meta("kind") === "control";
     if (pathname === "/devices" || pathname.startsWith("/devices/")) {
       return control ? this.devices(request, pathname) : error("not_control_room", 409);
@@ -1184,6 +1192,7 @@ export class Room extends DurableObject<RoomEnv> {
     const head = this.log.head();
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
+      if (this.deleting) throw new Refused("room_deleting", 409);
       const done = this.log.finishImport(author, fields);
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
@@ -1515,6 +1524,15 @@ export class Room extends DurableObject<RoomEnv> {
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
+    this.deleting = true;
+    try {
+      return await this.erase();
+    } finally {
+      this.deleting = false;
+    }
+  }
+
+  private async erase(): Promise<Response> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();

@@ -111,6 +111,56 @@ describe("tasks on the server", () => {
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
   });
 
+  it("won't delete a room that holds a moved project unless the request says it means to", async () => {
+    const p = await project({ moved: false });
+    await p.move([{ id: "a", title: "Only copy" }]);
+    const ada = await p.member("ada");
+    for (const path of ["", "?erase=", "?erase=1"]) {
+      expect(await p.rooms("DELETE", path)).toMatchObject({ status: 409, body: { error: "tasks_on_server" } });
+    }
+    expect((await call(ada, "DELETE", `/api/rooms/${p.room}?erase=project`)).body).toEqual({ error: "host_only" });
+    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toMatchObject([{ id: "a", title: "Only copy" }]);
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    expect((await p.api(p.host, "GET", "/tasks")).status).toBe(404);
+  });
+
+  it("deletes a room whose project hasn't moved, a started import included, with no more asked", async () => {
+    const p = await project({ moved: false });
+    await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+  });
+
+  it("takes no move that would finish while its room is being deleted", async () => {
+    const p = await project({ moved: false });
+    const held = (await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true })).body;
+    let finish: { status: number; body: unknown } | undefined;
+    const slow = (then: () => Promise<void>) => runInDurableObject(p.stub, (room) => {
+      const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
+      const real = it.env.DIRECTORY;
+      const get = (id: DurableObjectId) => {
+        const directory = real.get(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+        return { accountDeleted: () => directory.accountDeleted(), releaseRoom: async (room: string) => { await then(); it.env = { ...it.env, DIRECTORY: real }; return directory.releaseRoom(room); } };
+      };
+      it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => real.idFromName(n), get } as unknown as DurableObjectNamespace };
+    });
+    await slow(async () => { finish = await p.api(p.host, "POST", "/import/finish", held); });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    expect(finish).toMatchObject({ status: 409, body: { error: "room_deleting" } });
+  });
+
+  it("takes the move once a deletion that failed is over", async () => {
+    const p = await project({ moved: false });
+    await runInDurableObject(p.stub, (room) => {
+      const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
+      const real = it.env.DIRECTORY;
+      const get = () => ({ releaseRoom: async () => { it.env = { ...it.env, DIRECTORY: real }; throw new Error("directory down"); } });
+      it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => real.idFromName(n), get } as unknown as DurableObjectNamespace };
+      return expect((room as unknown as { destroy(): Promise<Response> }).destroy()).rejects.toThrow("directory down");
+    });
+    await p.move([{ id: "a", title: "A" }]);
+    expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+  });
+
   it("refuses a finish that names no import, an older one, or counts it didn't receive, and keeps the sealed copy", async () => {
     const p = await project({ moved: false });
     const old = await socket(p.room, p.host, 0, false);
@@ -390,7 +440,7 @@ describe("who may read and write", () => {
     expect((await call(host, "GET", `/api/projects/${room}/tasks`)).status).toBe(404);
     const p = await project();
     await p.api(p.host, "POST", "/tasks", { title: "T" });
-    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
     expect((await p.api(p.host, "GET", "/tasks")).body).toEqual({ error: "no_room" });
     expect(await (await socket(p.room, p.host)).closed).toBe(4005);
   });

@@ -117,7 +117,7 @@ it("tells a following node when the project is deleted", async () => {
   const p = await project();
   const conn = await (await mac(p.host)).open();
   await conn.attach(p.room);
-  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
   expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
 });
 
