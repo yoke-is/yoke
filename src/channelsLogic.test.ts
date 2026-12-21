@@ -1,4 +1,4 @@
-import { channelGoneLine } from "./channelsLogic";
+import { joinedIn, channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
 import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
@@ -108,5 +108,19 @@ describe("channels", () => {
     expect(of(["app", "dev"])).toBe("dev isn't in this project any more.");
     expect(of(["dev", "app", "rev"])).toBe("dev and rev aren't in this project any more.");
     expect(of(["dev", "rev", "ops"])).toBe("dev, rev and ops aren't in this project any more.");
+  });
+});
+
+describe("who is in a public channel", () => {
+  it("is read from the host's list, and there is no joining a private one or one everyone is in", () => {
+    const v = readChannels({ channels: [
+      { id: "general", name: "General", at: 0 },
+      { id: "c1", name: "engineering", at: 1, joined: ["m1", 4] },
+      { id: "c2", name: "old", at: 2, joined: null },
+      { id: "c3", name: "plans", at: 3, people: ["m1"], joined: ["m1"] },
+    ], placed: {} })!;
+    expect(v.channels[1].joined).toEqual(["m1"]);
+    expect(v.channels.map((c) => joinedIn(c, "m1"))).toEqual([null, true, null, null]);
+    expect(joinedIn(v.channels[1], "m2")).toBe(false);
   });
 });

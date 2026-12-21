@@ -380,6 +380,103 @@ describe("an invited person's Channels panel", () => {
     expect(panel.waitingWords("r")).toBeNull();
   });
 
+  describe("a public channel", () => {
+    const eng = (mine: string[]) => ({ id: "c-eng", name: "engineering", at: 5, joined: mine });
+    const withEng = (mine: string[]) => joined({ ...shared, channels: [general, launch, ours, eng(mine)] });
+    const join = () => document.querySelector<HTMLButtonElement>(".channel-join");
+    const leave = () => document.querySelector<HTMLButtonElement>(".channel-leave");
+    const row = () => document.querySelector<HTMLButtonElement>('[data-channel="c-eng"]')!;
+    /** The host's answer to the next join or leave, held until the test gives it. */
+    const held = () => {
+      let done!: () => void, fail!: (e: unknown) => void;
+      const answer = new Promise<void>((ok, no) => { done = ok; fail = no; });
+      return { answer, done, fail };
+    };
+    const host = (answer: Promise<void>, view: unknown) => {
+      const usual = app.call.getMockImplementation()!;
+      app.call.mockImplementation(async (cmd, a) => (cmd === "guest_channel_join" ? answer : cmd === "guest_view" ? view : usual(cmd, a)));
+      return () => app.call.mockImplementation(usual);
+    };
+
+    it("they aren't in has Join by its name, which asks the host once and then offers Leave", async () => {
+      app.state.joined = withEng([]);
+      drawGuest();
+      // Only that one: not General, one everyone is in, or a private one.
+      expect(document.querySelectorAll(".channel-join")).toHaveLength(1);
+      expect(row().parentElement!.contains(join())).toBe(true);
+      expect(join()!.getAttribute("aria-label")).toBe("Join engineering");
+      app.call.mockClear();
+      const h = held(), back = host(h.answer, withEng(["sam"]));
+      join()!.click();
+      drawGuest();
+      expect([join()!.textContent, join()!.disabled]).toEqual(["Joining…", true]);
+      // The channel can be read meanwhile, and a second press asks nothing.
+      row().click();
+      join()!.disabled = false;
+      join()!.click();
+      drawGuest();
+      expect(leave()).toBeNull();
+      h.done();
+      await flush();
+      drawGuest();
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_channel_join")).toEqual([["guest_channel_join", { id: "r", channel: "c-eng", join: true }]]);
+      expect(join()).toBeNull();
+      expect(leave()!.textContent).toBe("Leave");
+      back();
+    });
+
+    it("offers Leave only on screen, and Leave brings Join back", async () => {
+      app.state.joined = withEng(["sam"]);
+      drawGuest();
+      app.call.mockClear();
+      const h = held(), back = host(h.answer, withEng([]));
+      leave()!.click();
+      h.done();
+      await flush();
+      drawGuest();
+      expect(app.call.mock.calls[0]).toEqual(["guest_channel_join", { id: "r", channel: "c-eng", join: false }]);
+      expect(leave()).toBeNull();
+      expect(join()).not.toBeNull();
+      back();
+      app.state.joined = withEng(["sam"]);
+      document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+      drawGuest();
+      expect([join(), leave()]).toEqual([null, null]);
+    });
+
+    it("says why the host didn't, keeps Join, and never puts back a project they left meanwhile", async () => {
+      app.state.joined = withEng([]);
+      drawGuest();
+      let h = held(), back = host(h.answer, null);
+      join()!.click();
+      h.fail({ kind: "invalid", message: "The host's Yoke didn't answer." });
+      await flush();
+      drawGuest();
+      expect(document.querySelector(".channel-error")!.textContent).toBe("engineering: The host's Yoke didn't answer.");
+      expect(join()!.disabled).toBe(false);
+      back();
+      h = held();
+      back = host(h.answer, withEng(["sam"]));
+      join()!.click();
+      app.state.joined = null;
+      h.done();
+      await flush();
+      expect(app.state.joined).toBeNull();
+      back();
+      app.state.joined = withEng([]);
+      drawGuest();
+      expect(document.querySelector(".channel-error")).toBeNull();
+    });
+
+    it("has no Join for the host, who is in every channel", () => {
+      app.state.joined = null;
+      saved = { ...saved, channels: [...saved.channels, eng([])] };
+      draw();
+      expect(join()).toBeNull();
+      saved = { ...saved, channels: saved.channels.filter((c) => c.id !== "c-eng") };
+    });
+  });
+
   it("isn't there when the host's Yoke doesn't share channels, and the thread is whole", () => {
     for (const none of [undefined, null]) {
       app.state.joined = joined(none);

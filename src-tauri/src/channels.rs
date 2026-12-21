@@ -434,7 +434,6 @@ pub fn set_agents(
     Ok((view_of(saved), before))
 }
 
-/// Whether `channel` is one `project` has, General included.
 /// Put room member `member` in public channel `id` of `project` (`leave` is its undo), as `by`.
 /// Joining one they are already in changes nothing and logs nothing.
 pub fn join(dir: &Path, project: &str, id: &str, member: &str, by: &str) -> Result<View> {
@@ -526,6 +525,7 @@ fn membership(
     Ok(view_of(saved))
 }
 
+/// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
 }
@@ -567,7 +567,7 @@ impl Channel {
 }
 
 /// The added channels of `view` that the room member `member` can read, each with only those of
-/// its people who are still `let_in`.
+/// its people who are still `let_in`. Of who joined a public one, it says only whether they did.
 pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> Vec<Channel> {
     (view.channels.iter())
         .filter(|c| c.id != GENERAL && c.open_to(member))
@@ -577,7 +577,7 @@ pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> 
                 people.retain(|p| let_in(p));
             }
             if let Some(joined) = &mut c.joined {
-                joined.retain(|p| let_in(p));
+                joined.retain(|p| p == member);
             }
             c
         })
@@ -964,6 +964,17 @@ mod tests {
         assert_eq!(got(&v).joined, Some(vec![]));
         assert!(log().contains("\"action\":\"channel_leave\""), "{}", log());
         assert_eq!(view(d.path(), "p1").unwrap(), v);
+    }
+
+    #[test]
+    fn someone_is_told_only_whether_they_joined_never_who_else_did() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Engineering", None, None, "Ana").unwrap();
+        join(d.path(), "p1", &c.id, "m1", "Bo").unwrap();
+        let v = join(d.path(), "p1", &c.id, "m2", "Cy").unwrap();
+        let told = |member: &str| shared_with(&v, member, |_| true)[0].joined.clone();
+        assert_eq!(told("m1"), Some(vec!["m1".to_string()]));
+        assert_eq!(told("m3"), Some(vec![]));
     }
 
     #[test]

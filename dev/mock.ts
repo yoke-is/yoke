@@ -73,6 +73,7 @@
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite              the Join form starts with an invite link
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
+//   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
@@ -716,7 +717,7 @@ if (params.has("leads")) {
 }
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
-type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
+type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[]; joined?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
@@ -730,7 +731,7 @@ const channelsView = (project: string) => {
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
   const { channels, placed } = channelsView(project);
-  const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
+  const open = (channels as MockChannel[]).filter((c) => !c.people || c.people.includes("user_sam")).map((c) => (c.joined ? { ...c, joined: c.joined.filter((m) => m === "user_sam") } : c));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
 /** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
@@ -1021,6 +1022,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-launch", name: "launch", at: 1 },
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
+    ...(params.has("joinchannel") ? [{ id: "c-engineering", name: "engineering", at: 5, joined: [] }] : []),
     ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
@@ -2104,7 +2106,7 @@ mockIPC(async (cmd, args) => {
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
       const people = (args as { people?: string[] }).people;
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}) };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : { joined: [] }) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }
@@ -2115,8 +2117,13 @@ mockIPC(async (cmd, args) => {
       const c = mockChannels(a.id).channels.find((x) => x.id === id);
       if (!c) throw { kind: "invalid", message: "That channel is gone." };
       const before = c.people ?? null;
-      if (people) c.people = [...new Set(people)];
-      else delete c.people;
+      if (people) {
+        c.people = [...new Set(people)];
+        delete c.joined;
+      } else {
+        if (c.people) c.joined = c.people;
+        delete c.people;
+      }
       return { view: channelsView(a.id), before };
     }
     // As channels.rs's set_agents: the agents the channel holds, and those it held before (for Undo).
@@ -2691,6 +2698,16 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // The mock host's app puts Sam in a public channel, or takes them out, as room.rs's set_joined.
+    case "guest_channel_join": {
+      const { channel: id, join } = args as { channel: string; join: boolean };
+      await new Promise((r) => setTimeout(r, 300));
+      if (cutOff) throw CUT_OFF;
+      const c = mockChannels(a.id).channels.find((x) => x.id === id && (!x.people || x.people.includes("user_sam")));
+      if (!c) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
+      if (c.joined) c.joined = [...c.joined.filter((m) => m !== "user_sam"), ...(join ? ["user_sam"] : [])];
+      return null;
+    }
     // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
     case "guest_hire": {
       await new Promise((r) => setTimeout(r, 600));
