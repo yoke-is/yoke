@@ -87,6 +87,7 @@ export function serverSection(call: Call): HTMLElement {
     if (leaving) confirmDialog({ title: "Use yoke.is?", detail: leaving.trim(), yes: "Use yoke.is", from: useYoke, act: go });
     else go();
   });
+  useYoke.hidden = true; // until the first draw knows the choice and what leaving it costs
 
   // Only the latest draw writes, so a slow check of a server the person just left says nothing.
   let draws = 0;
