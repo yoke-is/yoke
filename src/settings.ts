@@ -9,7 +9,7 @@ import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import type { UiError } from "./logic";
+import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
@@ -105,7 +105,6 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 /** The yoke.is docs section on who answers for agent work and what YOLO means. */
 const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
 
-const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
@@ -229,7 +228,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     try {
       data = await call<SettingsData>("get_settings");
     } catch (e) {
-      status = `Can't load settings: ${msg(e)}`;
+      status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     settingsLoaded = true;
     beforeDraw?.();
@@ -241,7 +240,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       await fn();
       status = done;
     } catch (e) {
-      status = msg(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
     await load(beforeDraw);
   };
@@ -419,7 +418,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           replacements!.splice(i, 1);
           drawReplacements();
           saveReplacements();
-        });
+        }, "danger");
         remove.setAttribute("aria-label", `Remove row ${i + 1}`);
         return h("tr", {}, cell("heard", "Heard"), cell("write", "Write"), h("td", {}, remove));
       }),
@@ -620,7 +619,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ? btn("Turn off and forget", () => {
           builderKey.value = "";
           void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
-        }, "builder-index-forget")
+        }, "builder-index-forget danger")
       : null;
     const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
 
@@ -645,7 +644,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
           h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
-          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;
 
