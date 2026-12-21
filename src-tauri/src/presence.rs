@@ -141,7 +141,7 @@ impl Saved {
         let stale = |j: &Job| {
             j.pending() && (j.here || j.link.is_some()) && routed != Some(j.project.as_str())
         };
-        for job in self.jobs.iter_mut().filter(|j| stale(j)) {
+        for job in self.jobs.iter_mut().filter(|j| stale(&**j)) {
             job.dismissed |= job.here;
             job.link = None;
         }
