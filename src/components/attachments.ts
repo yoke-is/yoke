@@ -14,7 +14,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { currentChannel, wroteIn } from "./channelsPanel";
+import { UNPLACED, currentChannel, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -252,6 +252,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
     const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
+    const reopen = () => load().then((saved) => {
+      if (draftInProgress(saved)) sketchedIn.set(p.id, saved!.channel ?? UNPLACED);
+      return saved;
+    });
     // A sketch already under way stays the channel's it was started in.
     if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, channel);
     let seed: SketchDraft | null = null;
@@ -264,9 +269,13 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       else seed = { scene: start, note: "" };
     }
     openInlineSketch(p.id, {
-      load: () => (seed ? Promise.resolve(seed) : load()),
+      load: () => (seed ? Promise.resolve(seed) : reopen()),
       seeded: !!seed,
-      save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      save: draft => {
+        const drawnIn = sketchedIn.get(p.id);
+        const kept = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
+        return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
+      },
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,

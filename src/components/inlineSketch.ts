@@ -6,7 +6,8 @@ import { confirmDialog } from "./confirmDialog";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
 
-export interface SketchDraft { scene: string; note: string }
+/** `channel` is the chat channel it was drawn in, kept with the draft on this Mac. */
+export interface SketchDraft { scene: string; note: string; channel?: string }
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
   save(draft: SketchDraft | null): Promise<unknown>;

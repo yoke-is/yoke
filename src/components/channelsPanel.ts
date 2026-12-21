@@ -151,6 +151,10 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
   return gone || channel !== now ? { channel, gone } : null;
 }
 
+/** Where something in the message box was written when nobody knows: a sketch kept on this Mac
+ *  before its channel was kept with it. No channel has this id, so Send asks where it goes. */
+export const UNPLACED = "";
+
 /** Something in the message box was written in `channel`. */
 export function wroteIn(project: string, channel = currentChannel(project)) {
   const all = written.get(project) ?? [];
@@ -175,7 +179,9 @@ function moveTo(project: string, channel: string) {
 /** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
 export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
   const name = channelName(project, was.channel);
-  const said = was.gone
+  const said = was.channel === UNPLACED
+    ? "This sketch was kept before Yoke saved which channel it was drawn in. Choose where it goes:"
+    : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
   const channels = (known(project) ?? ONLY_GENERAL).channels;

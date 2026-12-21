@@ -10527,6 +10527,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            channel: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();
         crate::sketch::draft(store.dir(), &id, Some(kept.clone()), false).unwrap();
