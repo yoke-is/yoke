@@ -105,9 +105,11 @@ export function requestCapField(call: Call, project: string): HTMLElement {
   // Reads can overlap (a redraw's retry, an open, a refused save's re-read): only the latest
   // one's answer is shown.
   let reads = 0;
+  let pending = 0;
   const read = () => {
     const mine = ++reads;
-    return call<RequestCapView>("request_cap", { project }).then(
+    pending++;
+    return call<RequestCapView>("request_cap", { project }).finally(() => { pending--; }).then(
       (v) => {
         if (mine !== reads) return;
         if (note.textContent?.startsWith("Couldn't read")) note.textContent = "";
@@ -121,7 +123,8 @@ export function requestCapField(call: Call, project: string): HTMLElement {
       },
     );
   };
-  refreshers.set(field, () => void read());
+  // A retry or an open waits for a read already on its way, so redraws can't starve it.
+  refreshers.set(field, () => { if (pending === 0) void read(); });
   void read();
   return field;
 }
