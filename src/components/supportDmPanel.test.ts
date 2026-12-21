@@ -77,5 +77,17 @@ describe("the Yoke team panel", () => {
     panel();
     expect(s.unreadSupportMessages()).toHaveLength(1);
   });
+
+  it("keeps what was typed before the sign-in was known", async () => {
+    const s = await import("../supportDm");
+    let id: string | null = null;
+    s.setSupportAccount(() => id);
+    const { supportDmPanel } = await import("./supportDmPanel");
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("");
+    supportDmPanel()!.querySelector("textarea")!.value = "typed early";
+    id = "user_ada";
+    expect(supportDmPanel()!.querySelector("textarea")!.value).toBe("typed early");
+  });
 });
 

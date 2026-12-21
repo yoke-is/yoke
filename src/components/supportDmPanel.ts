@@ -100,6 +100,8 @@ export function supportDmPanel(): HTMLElement | null {
   // The same panel, with what is typed in it, only while it is the same conversation: found once the
   // team list came, or made by the site on the first send to that member.
   const mine = (k: string) => `${supportAccount()}:${k}`;
+  // One drawn before anyone was known is the signed-in person's own once they are.
+  if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) drawn = make(key, o.prefill);
