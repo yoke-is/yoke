@@ -30,13 +30,12 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
-/// What an agent may do without asking. No one is there to answer a permission prompt, so what
-/// would ask is refused.
 /// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down: the
 /// node stops the agent rather than let it go on with more than its level allows.
 pub const LOWER_REFUSED: &str = "Its permissions couldn't be lowered";
 
-/// Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
+/// What an agent may do without asking. No one is there to answer a permission prompt, so what
+/// would ask is refused. Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     /// Read and run what needs no approval: no edits, and no command that would ask.
