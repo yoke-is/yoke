@@ -53,7 +53,7 @@ describe("the stop bar's errors", () => {
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();
-    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: no reply");
+    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: something went wrong. Try again, and use Report a problem if it keeps happening.");
     call.mockResolvedValueOnce(running);
     await loadStop();
     expect(stopBar()).toBeNull();
@@ -63,7 +63,7 @@ describe("the stop bar's errors", () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await stopAll("button");
     const bar = stopBar()!;
-    expect(bar.textContent).toContain("Couldn't stop: no reply");
+    expect(bar.textContent).toContain("Couldn't stop: something went wrong. Try again, and use Report a problem if it keeps happening.");
     [...bar.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
     expect(stop.error).toBe("");
     expect(stopBar()).toBeNull();
