@@ -94,7 +94,7 @@ export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[]
   const out = new Set<string>();
   for (const a of addresses ?? []) {
     if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "") || TEST_ADDRESS.test(a.email_address)) continue;
-    const d = addressDomain(a.email_address);
+    const d = addressDomain(inviteAddress(a.email_address) ?? "");
     if (d) out.add(d);
   }
   return [...out];
@@ -118,6 +118,11 @@ export function photoOf(user: { has_image?: unknown; image_url?: unknown }): str
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
 export class ClerkUnavailable extends Error {}
+
+/** The instance asked answered, but its word doesn't settle this: it doesn't count for domains, or it
+ *  isn't the one that knew the member here. Nobody is taken out for it, and nobody keeps access by it:
+ *  whoever carries on through an outage must stop here. */
+export class NotItsWord extends ClerkUnavailable {}
 
 /** Preview grants and shared-item reads can use a primary Clerk browser session with its
  * authorized party pinned to the relay. Mutations use desktop OAuth credentials. */

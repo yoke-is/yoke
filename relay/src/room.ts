@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, inviteAddress, membership, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -502,7 +502,13 @@ export class Room extends DurableObject<RoomEnv> {
       .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
       .toArray()[0];
     // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
-    return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
+    if (member?.admitted !== 1) return false;
+    try {
+      return !!await this.person(user, member.issuer || undefined);
+    } catch (e) {
+      if (e instanceof NotItsWord) return false;
+      throw e;
+    }
   }
 
   /** This project as deleting its creator's account would erase it, or null when the server's log
@@ -600,7 +606,7 @@ export class Room extends DurableObject<RoomEnv> {
     const via = this.sql.exec<{ domain: string | null }>("SELECT domain FROM members WHERE id = ?", user).toArray()[0]?.domain;
     if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
       if (gone()) return null;
-      if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new ClerkUnavailable("another instance's word on a domain");
+      if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
       await this.leftDomain(user, via);
       return null;
     }
@@ -1593,6 +1599,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
+      if (e instanceof NotItsWord) return undefined;
       // Clerk is unreachable: its last answer stands, so an outage can't keep a Stop from a node.
       if (e instanceof ClerkUnavailable) return last?.role;
       throw e;
@@ -2066,14 +2073,17 @@ export class Room extends DurableObject<RoomEnv> {
     // as a retried alarm finds the invites already gone.
     await this.unnote(ranOut);
     for (const [user, issuer] of recheck) {
+      // Told to try again unless they are out: they may be let in with another sign-in.
+      let end: [number, string] = [4004, "not a member"];
       try {
         if (await this.person(user, issuer)) continue;
       } catch (e) {
+        if (e instanceof NotItsWord) end = [4013, "identity unavailable"];
         // Clerk is unreachable: an authenticated socket stays open until Clerk answers again.
-        if (e instanceof ClerkUnavailable) continue;
-        throw e;
+        else if (e instanceof ClerkUnavailable) continue;
+        else throw e;
       }
-      for (const ws of this.sockets(user)) shut(ws, 4004, "not a member");
+      for (const ws of this.sockets(user)) shut(ws, ...end);
     }
     await this.schedule();
   }

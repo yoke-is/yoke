@@ -5,7 +5,9 @@ import { exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
-import { addresses, clerk, gone, mockClerk, person, project, type Msg, type Someone } from "./projectFixture";
+import type { Room } from "../src/room";
+import { connect, nodeKey, pair } from "./nodeFixture";
+import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 const NEXT = "https://clerk.next.test";
 const FIRST = env.CLERK_ISSUER;
@@ -152,6 +154,91 @@ describe("the membership refresh", () => {
     expect((await p.tasks(ada)).body).toEqual({ error: "not_member" });
   });
 });
+
+describe("once a member's instance no longer counts", () => {
+  const member = async () => {
+    const p = await open(FIRST);
+    const ada = await person("ada");
+    holds(ada, "ada@ibm.com");
+    expect((await p.join(ada)).status).toBe(201);
+    return { p, ada };
+  };
+  const withRoom = <T,>(p: { stub: DurableObjectStub }, run: (room: Room) => Promise<T>) =>
+    runInDurableObject(p.stub as never, (room) => run(room as unknown as Room));
+
+  it("their node reads, takes and holds nothing, while an outage leaves it all three", async () => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = async () => (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const [first, second, third] = [await task(), await task(), await task()];
+    const take = (id: string, n: string) => withRoom(p, (room) => room.nodeWork(ada.user, "n1", "take", n.repeat(20), { task: id, agent: "app" }));
+    const lease = (await take(first, "a")).body as { fence: number };
+    const held = [{ task: first, fence: lease.fence }];
+
+    await p.stale(ada);
+    clerk.answers = 0;
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
+    expect((await take(second, "b")).status).toBeLessThan(300);
+    expect((await withRoom(p, (room) => room.nodeRenew(ada.user, "n1", held))).lost).toEqual([]);
+
+    clerk.answers = Infinity;
+    await p.set(undefined);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
+    expect(await take(third, "c")).toEqual({ status: 403, body: { error: "not_member" } });
+    expect(await withRoom(p, (room) => room.nodeRenew(ada.user, "n1", held))).toEqual({ lost: [first], stops: [] });
+    expect(await p.joined()).toBe(1);
+
+    await p.set(FIRST);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
+  });
+
+  it("their connected Mac is let go of the project over its own socket", async () => {
+    const { p, ada } = await member();
+    const k = await nodeKey();
+    const { body: { node } } = await pair(ada, k);
+    const mac = await connect(ada.user, node.id, k);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    await mac.until("live");
+    await p.set(undefined);
+    await p.stale(ada);
+    await p.api(p.host, "POST", "/tasks", { title: "After" });
+    expect(await mac.until("detached")).toMatchObject({ project: p.room, reason: "not_member" });
+    expect(JSON.stringify(mac.got)).not.toContain("After");
+  });
+
+  it("their open sockets close, to try again, while an outage leaves them open", async () => {
+    const { p, ada } = await member();
+    const log = await socket(p.room, ada, 0), frames = await socket(p.room, ada, 0, false);
+    await log.until((m) => m.type === "live");
+    await frames.until((m) => m.type === "hello");
+    await p.stale(ada);
+    clerk.answers = 0;
+    await withRoom(p, (room) => room.alarm());
+    await log.ws.send(JSON.stringify({ type: "ping" }));
+    expect([log.ws.readyState, frames.ws.readyState]).toEqual([WebSocket.OPEN, WebSocket.OPEN]);
+    clerk.answers = Infinity;
+    await p.set(undefined);
+    await withRoom(p, (room) => room.alarm());
+    expect(await Promise.all([log.closed, frames.closed])).toEqual([4013, 4013]);
+    expect(await p.joined()).toBe(1);
+  });
+
+  it("a preview says they can't open it, rather than failing, so a link to it still can", async () => {
+    const { p, ada } = await member();
+    const can = () => withRoom(p, (room) => room.canViewDeploy(p.host.user, ada.user));
+    expect(await can()).toBe(true);
+    await p.stale(ada);
+    await p.set(undefined);
+    expect(await can()).toBe(false);
+    clerk.answers = 0;
+    await expect(can()).rejects.toThrow();
+  });
+});
+
+it.each(["eve@evil.example,x@ibm.com", "eve@evil.example x@ibm.com", "<eve@evil.example>x@ibm.com", "eve@evil.example@ibm.com", "@ibm.com"])(
+  "never counts %s, which isn't one plain address", (email_address) => {
+    expect(verifiedDomains([{ id: "a", email_address, verification: { status: "verified", strategy: "email_code" } }])).toEqual([]);
+  });
 
 it.each(["eve+clerk_test@ibm.com", "eve+CLERK_Test@IBM.com", "eve+a+clerk_test2@ibm.com", "\"+clerk_test@x\"@ibm.com", "eve+clerk_te\u017ft@ibm.com"])(
   "never counts %s, from an instance that counts", async (address) => {
