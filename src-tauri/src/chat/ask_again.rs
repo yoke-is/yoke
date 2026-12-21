@@ -93,12 +93,20 @@ impl Threads {
             (true, text.to_string())
         };
         let me = bridge.host_author();
+        // The reminder is Yoke's word about the person's message, not a message from them: sent as
+        // theirs, it would count as their new ask wherever their messages are kept apart (a
+        // waiting list keeps one entry per message id, which the reminder's words would replace).
+        let yoke = Author {
+            role: Role::Notice,
+            name: "Yoke".into(),
+            ..Author::default()
+        };
         let sent = bridge.send_ticket_in_thread(
             &project,
             &agent,
             &words,
             if resent { context } else { None },
-            &me,
+            if resent { &me } else { &yoke },
             message,
             thread,
             self,
@@ -185,6 +193,8 @@ mod tests {
             assert!(!resent(&e), "{status}");
             let sent = tickets(&s);
             assert_eq!(sent.len(), 1, "{status}");
+            // Yoke's word about the message, not the person's new ask.
+            assert!(sent[0].contains("This message is from Yoke,"), "{status}");
             assert!(
                 sent[0].contains("Reminder: msg-m1, sent 60 min ago, is still waiting for your answer. This is that same message, not a new request"),
                 "{status}: {}",
@@ -214,6 +224,7 @@ mod tests {
             assert_eq!(sent.len(), 1, "{status}");
             assert!(sent[0].contains("Fix the login page"), "{status}");
             assert!(!sent[0].contains("Reminder:"), "{status}");
+            assert!(!sent[0].contains("This message is from Yoke,"), "{status}");
             // Its words went under the message's own id, so the answer lands on it.
             assert!(sent[0].contains("m1"), "{status}");
             assert_eq!(
