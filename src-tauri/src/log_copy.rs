@@ -612,7 +612,7 @@ mod tests {
         let locked = d.path().join("threads/P1.jsonl");
         std::fs::write(&locked, r#"{"text":"secret merger talks"}"#).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert!(gather(d.path(), &[], &|_| Vec::new(), None).is_err());
         assert!(copy_text("1", "mac", &lines, &known, None, d.path()).is_err());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
