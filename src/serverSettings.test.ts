@@ -107,6 +107,42 @@ describe("Settings → Server", () => {
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(true);
   });
 
+  it("says a saved setting that can't be used isn't used", async () => {
+    const problem = "Yoke's saved server setting can't be used (bad), so Yoke is using yoke.is. Choose your server again.";
+    const el = serverSection(vi.fn(async (cmd: string) => (cmd === "server_get" ? { chosen: null, overridden_by: null, problem } : null)) as never);
+    await flush();
+    expect(el.textContent).toContain("Using yoke.is.");
+    expect(el.textContent).toContain(problem);
+  });
+
+  it("warns before leaving a server that still has shared projects, and deletes nothing", async () => {
+    const other: Choice = { address: "https://other.server", issuer: "https://clerk.other.server", client_id: "mac" };
+    let chosen: Choice | null = mine;
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "server_get") return { chosen, overridden_by: null, shared_here: 2 };
+      if (cmd === "server_check") return a!.address === mine.address ? mine : other;
+      if (cmd === "server_set") chosen = a!.choice as Choice | null;
+      return null;
+    });
+    const el = serverSection(call as never);
+    document.body.append(el);
+    await flush();
+    el.querySelector<HTMLInputElement>('[aria-label="Server address"]')!.value = other.address;
+    press(el, "Use this server");
+    await flush();
+    const warning = "2 projects you shared on https://my.server will stop working until you choose it again. Nothing is deleted.";
+    expect(document.querySelector("dialog")!.textContent).toContain(warning);
+    press(document.querySelector("dialog")!, "Cancel");
+    await flush();
+    press(el, "Use yoke.is");
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "server_set")).toHaveLength(0);
+    expect(document.querySelector("dialog")!.textContent).toContain(warning);
+    press(document.querySelector("dialog")!, "Use yoke.is");
+    await flush();
+    expect(call).toHaveBeenCalledWith("server_set", { choice: null });
+  });
+
   it("drops a slow check of a server the person has already left", async () => {
     let chosen: Choice | null = mine;
     let answer: (c: Choice) => void = () => {};

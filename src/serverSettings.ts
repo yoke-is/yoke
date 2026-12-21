@@ -7,7 +7,7 @@ import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 export type Choice = { address: string; issuer: string; client_id: string };
-type View = { chosen: Choice | null; overridden_by: string | null };
+type View = { chosen: Choice | null; overridden_by: string | null; problem?: string | null; shared_here?: number };
 
 function msg(e: unknown): string {
   return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
@@ -31,10 +31,13 @@ export function serverSection(call: Call): HTMLElement {
   let busy = false;
 
   // Asks the person to confirm `c`, then keeps it, with Undo.
+  // What leaving the chosen server costs: its shared projects wait until it is chosen again.
+  let current: string | null = null;
+  let leaving = "";
   const confirm = (c: Choice, from: HTMLElement) =>
     confirmDialog({
       title: `Use ${c.address}?`,
-      detail: `Projects you share, invites, credits and your sign-in will go to ${c.address}. You'll sign in on a page at ${host(c.issuer)}, which that server names. Continue only if you run this server or trust who does.`,
+      detail: `Projects you share, invites, credits and your sign-in will go to ${c.address}. You'll sign in on a page at ${host(c.issuer)}, which that server names. Continue only if you run this server or trust who does.${c.address === current ? "" : leaving}`,
       yes: "Use this server",
       from,
       act: () => void keep(c, `Now using ${c.address}. Sign in to it from the account menu.`),
@@ -79,7 +82,11 @@ export function serverSection(call: Call): HTMLElement {
       check.disabled = false;
     }
   })());
-  const useYoke = button("Use yoke.is", () => void keep(null, "Now using yoke.is."));
+  const useYoke = button("Use yoke.is", () => {
+    const go = () => void keep(null, "Now using yoke.is.");
+    if (leaving) confirmDialog({ title: "Use yoke.is?", detail: leaving.trim(), yes: "Use yoke.is", from: useYoke, act: go });
+    else go();
+  });
 
   // Only the latest draw writes, so a slow check of a server the person just left says nothing.
   let draws = 0;
@@ -95,6 +102,10 @@ export function serverSection(call: Call): HTMLElement {
     if (mine !== draws) return;
     checked.replaceChildren();
     const c = view?.chosen ?? null;
+    current = c?.address ?? null;
+    const n = c ? view?.shared_here ?? 0 : 0;
+    leaving = n ? ` ${n === 1 ? "A project" : `${n} projects`} you shared on ${c!.address} will stop working until you choose it again. Nothing is deleted.` : "";
+    if (view?.problem) checked.replaceChildren(h("p", { class: "notice" }, view.problem));
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
     useYoke.hidden = !c;

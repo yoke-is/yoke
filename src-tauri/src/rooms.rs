@@ -1567,6 +1567,20 @@ fn shown_requests(h: &HostRoom) -> impl Iterator<Item = &room::JoinRequest> {
     })
 }
 
+/// How many projects in `dir` are shared on `relay`: rooms there need its sign-in.
+pub fn on_relay(dir: &Path, relay: &str) -> usize {
+    let names = std::fs::read_dir(dir.join("rooms"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    names
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".json")?.to_string()))
+        .filter(
+            |p| matches!(HostRoom::load(dir, p), Ok(Some(h)) if same_relay(&h.room.relay, relay)),
+        )
+        .count()
+}
+
 fn same_relay(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
     norm(a) == norm(b)
@@ -2041,6 +2055,20 @@ mod tests {
         );
         assert!(!promoted.room.item_shares_only);
         assert_eq!(promoted.shown(), 1, "pre-share chat stays on the host");
+    }
+
+    #[test]
+    fn projects_shared_on_a_server_are_counted_for_the_warning_before_leaving_it() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(on_relay(d.path(), "https://my.server"), 0);
+        for (p, relay) in [
+            ("a", "https://my.server"),
+            ("b", "https://My.Server/"),
+            ("c", relay::PRODUCTION_RELAY),
+        ] {
+            HostRoom::new(d.path(), room::new_room(p, relay, ROOM, "org_1", 0)).unwrap();
+        }
+        assert_eq!(on_relay(d.path(), "https://my.server"), 2);
     }
 
     #[test]
