@@ -14,9 +14,10 @@ import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
-import { closeDm, dmLists, dmName, openDm, refreshDms } from "../dm";
+import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
@@ -402,9 +403,9 @@ const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.p
 
 function openSupport(i: SupportInboxItem) {
   setMode({ kind: "view" });
-  // It belongs to no project, but shows beside one.
+  // It belongs to no project, but shows beside one when there is one.
   if (!state.selected && state.projects[0]) select(state.projects[0].id);
-  closeDm();
+  clearForSupport();
   openSupportConversation(i.conversation);
   render();
 }
@@ -679,7 +680,8 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
-  const support = supportMessages(f);
+  // All of them count and are marked read; a filter for one project only leaves them unlisted.
+  const support = supportMessages();
   const held = requests();
   const unread = inboxUnread(inbox) + news.length + dms.length + support.length;
   // It reads every item, so under a filter it says it reaches the hidden ones too.
@@ -716,7 +718,7 @@ export function inboxView(): HTMLElement {
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     requestsSection(held, f),
     dmSection(dms, now, f),
-    supportSection(support, now),
+    supportSection(supportMessages(f), now),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);

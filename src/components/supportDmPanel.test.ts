@@ -67,4 +67,15 @@ describe("the Yoke team panel", () => {
     expect(panel().querySelector(".support-dm-notice")!.textContent).toBe(
       "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.");
   });
+
+  it("leaves a conversation unread while the window is in the background", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    panel();
+    expect(s.unreadSupportMessages()).toHaveLength(1);
+  });
 });
+

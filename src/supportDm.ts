@@ -60,12 +60,19 @@ function sameAccount(): string | null {
     member = null;
     readError = null;
     owner = who;
-    // A new account reads its messages now, not at the next tick.
-    if (who) queueMicrotask(kick);
+    // A new account reads its messages now, not at the next tick, and a Send DM that couldn't find
+    // the team while no one was known looks again.
+    if (who) {
+      queueMicrotask(kick);
+      const o = open;
+      if (o && !o.to && o.conversation === null) queueMicrotask(() => { if (open === o) void writeToFounder(o.prefill); });
+    }
   }
   return who;
 }
 export const supportMember = (): string | null => member;
+/** The account the messages in memory belong to. */
+export const supportAccount = (): string | null => owner ?? null;
 
 /** What the panel shows, for the account signed in now. */
 export function supportOpen(): SupportOpen | null {
@@ -131,19 +138,31 @@ let polling = false;
 /** A read now, when polling runs. */
 let kick: () => void = () => {};
 
-/** Read every half minute; a slow read is never stacked on. Signed out, nothing leaves the Mac: the
- *  Rust side has no token to send. While everything is stopped, Stop refuses the read (stop.rs). */
 /** Whose messages these are: the signed-in person's user id, or null. */
 export function setSupportAccount(account: () => string | null): void {
   accountOf = account;
 }
 
+/** Read every half minute; a slow read is never stacked on, but one asked for meanwhile runs after it.
+ *  Signed out, nothing leaves the Mac: the Rust side has no token to send. While everything is
+ *  stopped, Stop refuses the read (stop.rs). */
+
 export function startSupportPolling(account: () => string | null): void {
   setSupportAccount(account);
+  let again = false;
   const tick = () => {
-    if (polling) return;
+    if (polling) {
+      again = true;
+      return;
+    }
     polling = true;
-    void refreshSupport().then(() => render()).finally(() => { polling = false; });
+    void refreshSupport().then(() => render()).finally(() => {
+      polling = false;
+      if (again) {
+        again = false;
+        tick();
+      }
+    });
   };
   kick = tick;
   tick();
@@ -219,6 +238,9 @@ export async function blockSupport(on: boolean): Promise<string | null> {
 }
 
 /** Help's greeting offers Send DM once this works. */
-export function offerSupportDm(): void {
-  provideHelpOffer("dm", (_p, prefill) => void writeToFounder(prefill));
+export function offerSupportDm(clear: () => void): void {
+  provideHelpOffer("dm", (_p, prefill) => {
+    clear();
+    void writeToFounder(prefill);
+  });
 }

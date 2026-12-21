@@ -3,7 +3,11 @@
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
-import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportOpen, supportReadError } from "../supportDm";
+import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
+import { closeDm } from "../dm";
+import { hideAgentChatLog } from "./agentChatLogPanel";
+import { closeAgentPanel } from "./agentPanel";
+import { closePersonPanel } from "./personPanel";
 import type { SupportConversation, SupportMessage } from "../supportDmLogic";
 import { sidePanel } from "./sidePanel";
 
@@ -75,6 +79,14 @@ function make(key: string, prefill: string): Drawn {
   return d;
 }
 
+/** Close the side panels that would stand in front of this one, before it opens. */
+export function clearForSupport(): void {
+  hideAgentChatLog();
+  closePersonPanel();
+  closeDm();
+  closeAgentPanel();
+}
+
 /** The open conversation with the Yoke team, beside whichever project is on screen. */
 export function supportDmPanel(): HTMLElement | null {
   const o = supportOpen();
@@ -83,11 +95,13 @@ export function supportDmPanel(): HTMLElement | null {
     return null;
   }
   const c = openConversation();
-  const key = c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding";
+  // Tied to the account, so one person's unsent words never show for the next.
+  const key = `${supportAccount()}:${c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding"}`;
   // The same panel, with what is typed in it, only while it is the same conversation: found once the
   // team list came, or made by the site on the first send to that member.
-  const same = drawn && (drawn.key === key || drawn.key === "finding" && o.to !== null
-    || (drawn.key === `to${o.to?.handle}` && c?.as === "user" && c.with.handle === o.to?.handle));
+  const mine = (k: string) => `${supportAccount()}:${k}`;
+  const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
+    || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) drawn = make(key, o.prefill);
   const d = drawn!;
   d.key = key;

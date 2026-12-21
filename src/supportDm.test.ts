@@ -41,11 +41,14 @@ describe("messages with the Yoke team", () => {
     const s = await load();
     help.provideHelpOffer("dm", null);
     expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("dm");
-    s.offerSupportDm();
+    const cleared = vi.fn();
+    s.offerSupportDm(cleared);
     const dm = help.readyHelpOffers().find((o) => o.key === "dm")!;
     app.call.mockResolvedValueOnce({ ok: true, members: [{ handle: "cs_00000000000000aa", name: "Mark Ku" }, DRODIO] });
     dm.open({ id: "p" } as never, dm.prefill);
     await settle();
+    // The panels that would stand in front of it close first.
+    expect(cleared).toHaveBeenCalledOnce();
     expect(app.call).toHaveBeenCalledWith("support_dm_team");
     expect(s.supportOpen()).toMatchObject({ conversation: null, to: DRODIO, prefill: "Hey @DROdio, I wanted to share this with you...", error: null });
   });
@@ -237,6 +240,49 @@ describe("messages with the Yoke team", () => {
     app.call.mockResolvedValueOnce(page([], 0));
     await s.refreshSupport();
     expect(s.supportReadError()).toBeNull();
+  });
+
+  it("a Send DM pressed while signed out looks for the team again once someone signs in", async () => {
+    who.id = null;
+    const s = await load();
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "Sign in first." });
+    await s.writeToFounder("Hey");
+    expect(s.supportOpen()).toMatchObject({ to: null, error: "Sign in first." });
+    who.id = "user_ada";
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    s.supportOpen();
+    await settle();
+    expect(s.supportOpen()).toMatchObject({ to: DRODIO, prefill: "Hey", error: null });
+  });
+
+  it("polling reads at once for an account that becomes known, and runs a read asked for while one is out", async () => {
+    vi.useFakeTimers();
+    try {
+      who.id = null;
+      const s = await import("./supportDm");
+      s.startSupportPolling(() => who.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.call).not.toHaveBeenCalled();
+      // Known: the read goes now, not 30 s on.
+      const out = held();
+      app.call.mockReturnValueOnce(out.p);
+      who.id = "user_ada";
+      s.supportOpen();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.call).toHaveBeenCalledTimes(1);
+      // Another account while that read is out: its read runs once the first ends.
+      app.call.mockResolvedValueOnce(page([], 0));
+      who.id = "user_bob";
+      s.supportOpen();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.call).toHaveBeenCalledTimes(1);
+      out.answer(page([], 0));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.call).toHaveBeenCalledTimes(2);
+      expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
