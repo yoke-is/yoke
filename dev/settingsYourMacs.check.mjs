@@ -1,4 +1,4 @@
-// Headless check of Settings' Your Macs in the mock: the person's Macs on Yoke's server, online or
+// Headless check of Settings' Paired Macs in the mock: the person's Macs on Yoke's server, online or
 // last seen, Pair this Mac followed to its row, and Unpair back; then a list that can't be read.
 //   python3 scripts/check-ui.py -- node dev/settingsYourMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -25,6 +25,9 @@ try {
   await rows(section).first().waitFor();
   assert.deepEqual(await rows(section).allTextContents(), ['StudioOnline', 'MacBook AirLast seen 3 h ago']);
   assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
+  const sections = await page.locator('section > h2').allTextContents();
+  assert.ok(sections.includes('Paired Macs'));
+  assert.deepEqual(sections.filter((name, i) => sections.indexOf(name) !== i), [], 'no two sections share a name');
   await page.screenshot({ path: `${out}/your-macs-1-list.png` });
 
   await section.locator('.your-macs-pair').click();
@@ -53,7 +56,7 @@ try {
   await page.screenshot({ path: `${out}/your-macs-4-unreadable.png` });
 
   assert.deepEqual(errors, []);
-  console.log('Your Macs: ok');
+  console.log('Paired Macs: ok');
 } finally {
   await browser.close();
 }

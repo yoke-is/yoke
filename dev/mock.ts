@@ -90,7 +90,7 @@
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
-//   nodemacs=paired|revoked|fail  Settings → Your Macs (with signedin): this Mac is already paired, its
+//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
@@ -235,7 +235,7 @@ let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
-// Settings → Your Macs: the person's Macs on Yoke's server (`?nodemacs=`).
+// Settings → Paired Macs: the person's Macs on Yoke's server (`?nodemacs=`).
 let mockNodeMacs: Record<string, unknown>[] | null = null;
 const MOCK_THIS_MAC = { id: "node-this", name: "Ana's MacBook Pro", online: true, seen: Date.now(), this_mac: true };
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).

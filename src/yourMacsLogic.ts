@@ -1,4 +1,4 @@
-// What Settings → Your Macs says about each Mac the person paired with Yoke's server (the Rust
+// What Settings → Paired Macs says about each Mac the person paired with Yoke's server (the Rust
 // `node_server::Mac`, from `node_macs`).
 import { ago } from "./agoLogic";
 

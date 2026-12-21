@@ -1,4 +1,4 @@
-// Settings' Your Macs: each Mac the person paired with Yoke's server, online or when it was last
+// Settings' Paired Macs: each Mac the person paired with Yoke's server, online or when it was last
 // seen, with Pair for this Mac when it isn't paired and Unpair on its own row. Read when Settings
 // opens and every few seconds while it stays open.
 import { button, h } from "../dom";
@@ -113,7 +113,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     element: h(
       "section",
       { class: "your-macs-section" },
-      h("h2", {}, "Your Macs"),
+      h("h2", {}, "Paired Macs"),
       h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password."),
       list,
       note,
