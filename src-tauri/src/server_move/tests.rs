@@ -123,7 +123,13 @@ impl Rig {
             },
             running: &|| self.running.get(),
             now: &|| 1_800_000_000_000,
-            start_chat: &|| crate::project_chat::start(self.dir(), &self.threads, ID),
+            said: &|| {
+                self.threads
+                    .load(ID)
+                    .map(|e| e.len())
+                    .map_err(|e| e.to_string())
+            },
+            start_chat: &|from| crate::project_chat::start(self.dir(), &self.threads, ID, from),
         }
         .run()
     }
@@ -209,7 +215,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
     assert_eq!(
         saved,
         json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
-            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "owner": "user_ada" })
+            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "owner": "user_ada",
+            "chat_from": 1 })
     );
     assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
     assert_eq!(project_tasks::room_of(rig.dir(), ID).as_deref(), Some("r1"));
@@ -275,7 +282,7 @@ fn what_was_said_before_a_later_move_stays_here_after_an_earlier_one_failed() {
     });
     rig.run(&fails).unwrap_err();
     // Even a place kept from some earlier try doesn't count.
-    crate::project_chat::start(rig.dir(), &rig.threads, ID).unwrap();
+    crate::project_chat::start(rig.dir(), &rig.threads, ID, None).unwrap();
     rig.say("only on this Mac");
     rig.run(&fake).unwrap();
     let place = crate::project_chat::read(rig.dir(), ID).unwrap();
@@ -331,6 +338,73 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
 }
 
 #[test]
+fn what_is_said_while_a_moves_end_is_unknown_goes_to_the_server() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    // The finish gets there, but its answer and every later one are lost.
+    let fake = Fake::default();
+    let away = Cell::new(false);
+    let server = Seen::new(&fake, |what, fake| {
+        if what == "POST /import/finish" {
+            away.set(true);
+            let held = json!({ "import": "run-1", "tasks": 3, "comments": 1, "memories": 0 });
+            fake.ask("POST", "/import/finish", Some(held)).unwrap();
+        }
+        away.get().then(|| Err(refusal(None, "offline")))
+    });
+    assert!(rig.run(&server).unwrap_err().starts_with(UNSURE));
+    rig.say("in between");
+
+    // Still out of reach at the next try, which mustn't forget where the chat starts.
+    assert!(rig.run(&server).unwrap_err().starts_with(UNSURE));
+    rig.say("later");
+    away.set(false);
+    rig.run(&server).unwrap();
+    let place = crate::project_chat::read(rig.dir(), ID).unwrap();
+    assert_eq!((place.start, place.posted), (1, 1));
+}
+
+#[test]
+fn a_finish_that_moved_nothing_doesnt_say_where_the_chat_of_the_next_one_starts() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let fake = Fake::default();
+    let away = Cell::new(false);
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import/finish" {
+            away.set(true);
+        }
+        away.get().then(|| Err(refusal(None, "offline")))
+    });
+    assert!(rig.run(&server).unwrap_err().starts_with(UNSURE));
+    // Said while the project was still only here.
+    rig.say("in between");
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import/finish" {
+            rig.say("while it finishes");
+        }
+        None
+    });
+    rig.run(&server).unwrap();
+    let place = crate::project_chat::read(rig.dir(), ID).unwrap();
+    assert_eq!((place.start, place.posted), (2, 2));
+}
+
+#[test]
+fn a_move_that_cant_keep_where_its_chat_starts_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let thread = rig.dir().join("threads").join(format!("{ID}.jsonl"));
+    std::fs::create_dir_all(&thread).unwrap();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    let why = rig.run(&server).unwrap_err();
+    assert!(why.contains("couldn't read the project's chat"), "{why}");
+    assert!(!server.finished());
+    rig.unmoved(&config);
+}
+
+#[test]
 fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
     let Some(rig) = Rig::new() else { return };
     let config = rig.config();
@@ -342,6 +416,7 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
         moved: None,
         owner: None,
         nothing_there: false,
+        chat_from: None,
     };
     write(rig.dir(), ID, &binding).unwrap();
     rig.bd.lock().unwrap();
@@ -410,6 +485,7 @@ fn a_bd_another_moved_project_uses_is_never_opened_or_moved_again() {
         moved: None,
         owner: None,
         nothing_there: false,
+        chat_from: None,
     };
     for before in [None, Some(left)] {
         if let Some(b) = &before {
@@ -440,6 +516,31 @@ fn a_bd_shut_by_a_move_whose_record_was_lost_stays_shut_until_the_server_answers
 }
 
 #[test]
+fn a_first_move_that_fails_leaves_a_bd_with_no_settings_file_free_to_move() {
+    let Some(rig) = Rig::new() else { return };
+    std::fs::remove_file(rig._folder.path().join(".beads/config.yaml")).unwrap();
+    let away = Says(Err(refusal(None, "offline")));
+    assert_eq!(rig.run(&away).unwrap_err(), "offline");
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(rig.bd_takes_writes());
+    rig.run(&Fake::default()).unwrap();
+    assert!(!rig.bd_takes_writes());
+}
+
+#[test]
+fn bd_settings_that_cant_be_read_are_never_replaced() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig._folder.path().join(".beads/config.yaml");
+    let mut theirs = std::fs::read(&config).unwrap();
+    theirs.extend(b"# caf\xe9\n");
+    std::fs::write(&config, &theirs).unwrap();
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert!(why.contains("config.yaml"), "{why}");
+    assert_eq!(std::fs::read(&config).unwrap(), theirs);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+}
+
+#[test]
 fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     let Some(mut rig) = Rig::new() else { return };
     let config = rig.config();
@@ -451,6 +552,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
         moved: None,
         owner: None,
         nothing_there: false,
+        chat_from: None,
     };
     write(rig.dir(), ID, &binding).unwrap();
     rig.bd.lock().unwrap();
@@ -483,6 +585,7 @@ fn a_try_again_signed_in_as_someone_else_keeps_bd_shut_and_whose_it_is() {
             moved: None,
             owner: owner.clone(),
             nothing_there: false,
+            chat_from: None,
         };
         write(rig.dir(), ID, &binding).unwrap();
         rig.bd.lock().unwrap();
@@ -551,6 +654,7 @@ fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
         moved: None,
         owner: None,
         nothing_there: false,
+        chat_from: None,
     };
     write(app.path(), ID, &binding).unwrap();
     target(app.path(), ID, Some(room())).unwrap_err();
@@ -751,6 +855,7 @@ fn a_record_with_no_account_is_known_by_the_room_the_person_was_shown() {
             moved,
             owner: None,
             nothing_there: false,
+            chat_from: None,
         };
         write(rig.dir(), ID, &binding).unwrap();
         rig.bd.lock().unwrap();
@@ -943,4 +1048,76 @@ fn a_deletion_yoke_couldnt_finish_is_finished_later() {
     assert!(rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
     assert!(deleted(rig.dir()).unwrap().is_empty());
+}
+
+#[test]
+fn whose_a_move_is_and_where_its_chat_starts_outlast_a_lost_answer_and_every_retry() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let kept = |moved| {
+        // Read from the disk, as Yoke does when it opens again.
+        let b = read(rig.dir(), ID).unwrap().unwrap();
+        assert_eq!(b.owner.as_deref(), Some("user_ada"));
+        assert_eq!((b.chat_from, b.moved.is_some()), (Some(1), moved));
+    };
+    // The finish gets there, but its answer and every later one are lost.
+    let fake = Fake::default();
+    let away = Cell::new(false);
+    let server = Seen::new(&fake, |what, fake| {
+        if what == "POST /import/finish" {
+            away.set(true);
+            let held = json!({ "import": "run-1", "tasks": 3, "comments": 1, "memories": 0 });
+            fake.ask("POST", "/import/finish", Some(held)).unwrap();
+        }
+        away.get().then(|| Err(refusal(None, "offline")))
+    });
+    rig.run(&server).unwrap_err();
+    kept(false);
+    rig.say("in between");
+    rig.run(&server).unwrap_err();
+    kept(false);
+    rig.owner.set("user_bo");
+    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    rig.run(&not_theirs).unwrap_err();
+    kept(false);
+
+    rig.owner.set("user_ada");
+    away.set(false);
+    rig.run(&server).unwrap();
+    kept(true);
+    assert_eq!(
+        crate::project_chat::read(rig.dir(), ID).unwrap().start,
+        1,
+        "the chat's start"
+    );
+}
+
+#[test]
+fn a_record_from_before_owners_and_chat_starts_still_counts() {
+    let Some(rig) = Rig::new() else { return };
+    let old = |more: &str| {
+        let text = format!(
+            r#"{{ "relay": "https://yoke.is", "room": "r1", "by": "Ada", "asked": 1{more} }}"#
+        );
+        std::fs::create_dir_all(rig.dir().join(DIR)).unwrap();
+        std::fs::write(path(rig.dir(), ID), text).unwrap();
+    };
+    old(r#", "moved": 2"#);
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+
+    // One that isn't settled takes neither from someone the server refuses, and both from Ada.
+    old("");
+    rig.bd.lock().unwrap();
+    rig.say("before");
+    rig.owner.set("user_bo");
+    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    rig.run(&not_theirs).unwrap_err();
+    let b = read(rig.dir(), ID).unwrap().unwrap();
+    assert_eq!((b.owner, b.chat_from), (None, None));
+    rig.owner.set("user_ada");
+    let b = rig.run(&Fake::default()).unwrap();
+    assert_eq!(
+        (b.owner.as_deref(), b.chat_from),
+        (Some("user_ada"), Some(1))
+    );
 }

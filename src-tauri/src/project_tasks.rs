@@ -256,9 +256,25 @@ impl Bd {
         Ok(Path::new(at).join("config.yaml"))
     }
 
+    /// bd's settings file and what it says: nothing when bd does without it. One that can't be read
+    /// is an error, so it is never taken for empty and written over.
+    fn settings(&self) -> Result<(PathBuf, String), String> {
+        let config = self.config()?;
+        match std::fs::read_to_string(&config) {
+            Ok(now) => Ok((config, now)),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && config.parent().is_some_and(Path::is_dir) =>
+            {
+                Ok((config, String::new()))
+            }
+            Err(e) => Err(format!("{}: {e}", config.display())),
+        }
+    }
+
     /// Whether bd refuses writes because it was shut for this project.
     fn shut_here(&self) -> Result<bool, String> {
-        let config = std::fs::read_to_string(self.config()?).unwrap_or_default();
+        let (_, config) = self.settings()?;
         Ok(config
             .lines()
             .any(|l| l.trim_end() == lock_line(&self.room)))
@@ -267,8 +283,7 @@ impl Bd {
     /// Makes bd refuse writes for this project, and checks that it does. A bd shut for another one is
     /// refused.
     pub(crate) fn lock(&self) -> Result<(), String> {
-        let config = self.config()?;
-        let now = std::fs::read_to_string(&config).unwrap_or_default();
+        let (config, now) = self.settings()?;
         if let Some(locked) = locked(&now, &self.room)? {
             std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
         }
@@ -281,9 +296,7 @@ impl Bd {
 
     /// Lets bd take writes again, if it was shut for this project.
     pub(crate) fn unlock(&self) -> Result<(), String> {
-        let config = self.config()?;
-        let now =
-            std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+        let (config, now) = self.settings()?;
         let open: String = now
             .split_inclusive('\n')
             .filter(|l| l.trim_end() != lock_line(&self.room))
