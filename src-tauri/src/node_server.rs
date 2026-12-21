@@ -405,7 +405,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
             assert_eq!(
-                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                unpair("https://yoke.is", "t", home.path(), bad, "user_a").unwrap_err(),
                 NOT_UNPAIRED
             );
         }
