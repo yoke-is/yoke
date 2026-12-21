@@ -3654,8 +3654,10 @@ fn a_start_being_spawned_when_all_is_stopped_and_resumed_is_ended() {
     let life = || n.shared.lock().agents.get("a1").map(|a| a.life.clone());
     wait_for("the start", &|| life() == Some(Life::Starting));
     let mut c = Client::connected(&n);
-    c.ask("s1", "stop", json!({}));
-    c.ask("s2", "resume", json!({}));
+    for (id, method) in [("s1", "stop"), ("s2", "resume")] {
+        let r = c.ask(id, method, json!({}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    }
     drop(fs::read(held.join("settings.json")).unwrap());
     let r = started.join().unwrap();
     assert_eq!(
