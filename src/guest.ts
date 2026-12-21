@@ -325,7 +325,7 @@ function joinForm(joined: () => void): HTMLElement {
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
     if (browserGuest) {
-      try { await call("web_prepare_invite", { link: invite }); }
+      try { await call("web_prepare_invite", { link: invite }); joinError = null; }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
     signedIn("join this project", () => void submit(invite));

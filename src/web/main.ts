@@ -88,8 +88,9 @@ async function bootWeb() {
       resumeJoin = invite;
       sharedItem = invite || link ? null : item;
       client.restoreInvite(link);
-    } catch {
-      notice("Sign-in didn't finish. Try signing in again.");
+    } catch (error) {
+      const e = error as { declined?: boolean; message: string };
+      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
       client.restoreInvite(invite ?? link);
     } finally {
       finishing = false;

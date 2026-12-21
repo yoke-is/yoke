@@ -262,7 +262,7 @@ async function check(name, browser, viewport) {
       await page.locator('.web-welcome').waitFor();
       await page.waitForLoadState('networkidle');
       await holds(page, `${when}, back on the page`);
-      await page.getByText("Sign-in didn't finish.").waitFor();
+      await page.getByText("Sign-in didn't finish. Choose Use a different account on the sign-in page to log in as Margo, or use another browser profile.").waitFor();
       assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).count(), 0, `${when}: signed out`);
       await shot(page, 'invite-switch-declined');
       kept(seen, when);

@@ -38,7 +38,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
       }
       if (!await confirm(`This browser has ${outcome.old!.name}'s projects. Signing in as ${person.name} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {
         stale = true; await auth.answer('auth_sign_out');
-        throw { kind: 'auth', message: `Choose Use a different account on the sign-in page to log in as ${outcome.old!.name}, or use another browser profile.` };
+        throw { kind: 'auth', declined: true, message: `Choose Use a different account on the sign-in page to log in as ${outcome.old!.name}, or use another browser profile.` };
       }
       expected = outcome.confirm;
     }

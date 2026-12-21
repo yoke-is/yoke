@@ -151,6 +151,16 @@ describe("the web app's start page", () => {
     expect(box()!.value).toContain("elsewhere");
     const { resetSignIn, signInOverlay } = await import("./signin");
     expect(signInOverlay()).toBeNull();
+    // A good link pasted instead, and Join: the old reason goes, also when the sign-in is closed.
+    const refuse = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async () => true);
+    box()!.value = INVITE;
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+    expect(welcome(start).querySelector(".error")).toBeNull();
+    resetSignIn();
+    await signIn(null);
+    app.call.mockImplementation(refuse);
     box()!.value = " ";
     press("Sign up or log in");
     await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
