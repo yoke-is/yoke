@@ -429,5 +429,8 @@ it("a paste that began as the host's still settles when the window becomes a gue
   const file=new File([Uint8Array.from(atob(png),(b)=>b.charCodeAt(0))],"shot.png");
   const settled=await Promise.race([at.attachPngFiles(p as never,[file]).then(()=>"settled"),new Promise((r)=>setTimeout(()=>r("stuck"),2000))]);
   expect(settled).toBe("settled");
+  // Kept as a guest's picture, inside the message, with no error note.
+  expect(at.messageFor(p.id,"").sent.map(f=>[f.name,f.path])).toEqual([["shot.png",undefined]]);
+  expect(at.attachmentNote(p as never)).toBeNull();
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
