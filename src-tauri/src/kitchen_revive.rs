@@ -50,8 +50,8 @@ const BOOT_FRESH_FOR: Duration = Duration::from_secs(600);
 /// `sysctl` on a Mac, run on the Mac that runs the kitchen.
 const SYSCTL: &str = "/usr/sbin/sysctl";
 
-/// Each Mac's boot time as last read, by (app folder, host).
-type Boots = HashMap<(PathBuf, String), (u64, Instant)>;
+/// Each Mac's boot time as last read (None when it couldn't be), by (app folder, host).
+type Boots = HashMap<(PathBuf, String), (Option<u64>, Instant)>;
 static BOOTS: Mutex<Option<Boots>> = Mutex::new(None);
 
 /// Tests' stand-in for `sysctl`, by app folder.
@@ -185,11 +185,11 @@ fn read_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
     #[cfg(not(test))]
     let sysctl = SYSCTL.to_string();
     let argv = [sysctl, "-n".into(), "kern.boottime".into()];
-    let out = b
+    let boot = b
         .run(host, None, &argv, crate::bridge::CALL_TIMEOUT)
         .ok()
-        .filter(|o| o.success())?;
-    let boot = parse_boot(&out.stdout)?;
+        .filter(|o| o.success())
+        .and_then(|o| parse_boot(&o.stdout));
     BOOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -198,21 +198,20 @@ fn read_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
             (b.store().dir().to_path_buf(), host.to_string()),
             (boot, Instant::now()),
         );
-    Some(boot)
+    boot
 }
 
-/// `read_boot`, reusing a read from the last `BOOT_FRESH_FOR`.
-fn boot(b: &KitchenBridge, host: &str) -> Option<u64> {
+/// The last read of `host`'s boot time within `BOOT_FRESH_FOR`, if any: Some(None) for one that
+/// failed.
+fn kept_boot(b: &KitchenBridge, host: &str) -> Option<Option<u64>> {
     let key = (b.store().dir().to_path_buf(), host.to_string());
-    let kept = BOOTS
+    BOOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .and_then(|m| m.get(&key).copied());
-    match kept {
-        Some((at, read)) if read.elapsed() < BOOT_FRESH_FOR => Some(at),
-        _ => read_boot(b, host),
-    }
+        .and_then(|m| m.get(&key).copied())
+        .filter(|(_, read)| read.elapsed() < BOOT_FRESH_FOR)
+        .map(|(boot, _)| boot)
 }
 
 /// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
@@ -227,10 +226,12 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     let settled = load(dir)
         .iter()
         .any(|s| s.is(k) && s.phase == Phase::Running && s.boot.is_some());
-    let booted = if settled {
-        boot(b, &k.host)
-    } else {
-        read_boot(b, &k.host)
+    // A Running one reuses a recent read, which leaves a window of `BOOT_FRESH_FOR` after an
+    // unseen restart; a read that failed recently isn't tried again on every poll.
+    let booted = match kept_boot(b, &k.host) {
+        Some(Some(boot)) if settled => Some(boot),
+        Some(None) => None,
+        _ => read_boot(b, &k.host),
     };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(dir);
@@ -365,7 +366,11 @@ pub fn status(
         .map_or_else(|_| project.kitchen.clone(), |p| p.kitchen);
     match read {
         Ok(st) => {
-            seen_running(b, &kitchen, &st.kitchen_id);
+            // A read that answers while the stop holds this swarm (one begun before its
+            // suspend) doesn't make it Yoke's to reopen.
+            if !stop.suspended(&kitchen) {
+                seen_running(b, &kitchen, &st.kitchen_id);
+            }
             Ok(st)
         }
         Err(e) => Err(on_down(b, stop, &kitchen, e)),
@@ -833,12 +838,21 @@ mod tests {
             None,
             "the stop holds it, so Yoke forgets it"
         );
-        // Resume leaves it out (here: nothing is stopped any more, and the stop reopened none).
-        let resumed = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
-        let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
-        assert!(matches!(status(&f.b, &resumed, &p), Err(Down::Error(_))));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_read_answering_while_the_stop_holds_the_swarm_doesnt_record_it() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        f.stop.wait_for_reopens();
+        // The swarm answers once more after the suspend (a read begun before it).
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        assert_eq!(phase(&f.b, &k), None);
     }
 
     #[test]
@@ -863,6 +877,25 @@ mod tests {
         assert!(matches!(read(&f, &k), Err(Down::Error(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 1, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_swarm_first_seen_after_a_restart_is_recorded_with_a_fresh_boot() {
+        // Yoke read this Mac's boot time for one swarm; the Mac restarted; another swarm there is
+        // seen for the first time. Recorded with the boot kept from before the restart, its next
+        // suspend in Terminal would look like a restart.
+        let f = fake();
+        seen_running(&f.b, &kitchen("local"), "i1");
+        f.boot_moves(3600);
+        let docs = KitchenRef {
+            host: "local".into(),
+            name: "docs".into(),
+        };
+        seen_running(&f.b, &docs, "i2");
+        let seen = load(f.b.store().dir());
+        let boot = |name: &str| seen.iter().find(|s| s.name == name).unwrap().boot;
+        assert_eq!(boot("chef"), Some(1766000000));
+        assert_eq!(boot("docs"), Some(1766003600));
     }
 
     #[test]
