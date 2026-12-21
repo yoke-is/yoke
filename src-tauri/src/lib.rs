@@ -193,6 +193,7 @@ const HOST_ONLY: &[&str] = &[
     "node_agents",
     "node_macs",
     "node_pair",
+    "node_revoke",
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
@@ -7467,6 +7468,39 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Removes another of the signed-in person's Macs from Yoke's server after they confirm in
+/// Settings: the server revokes that node's key, and only if their account paired it. `account`
+/// is who the row was listed for and confirmed by; a sign-in to anyone else since removes
+/// nothing. Logged in `node-pairing.jsonl`; there is no undo on the server, so that Mac comes
+/// back by pairing again.
+#[tauri::command]
+async fn node_revoke(b: State<'_, Bridge>, id: String, account: Option<String>) -> R<()> {
+    blocking(&b, move |b| {
+        // One at a time with Pair and Unpair, which change this Mac's key and pairing.
+        let _held = node_pairing_held()?;
+        let token = auth::access_token()
+            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        // The account the server acts for is the one this token names.
+        let user = auth::sub_claim(&token)
+            .ok_or_else(|| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        if account.as_deref() != Some(user.as_str()) {
+            return Err(BridgeError::Refused(node_server::ACCOUNT_CHANGED.into()).into());
+        }
+        let home = store::home();
+        let this_key =
+            node_local::this_key(&yoked::contract::dir(&home), || node_local::ensure(&home))
+                .map_err(BridgeError::Refused)?;
+        node_server::revoke(&relay::base(), &token, &id, &this_key).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "revoked", &user, &id) {
+            applog::write(&format!(
+                "a removed Mac not noted in node-pairing.jsonl: {e}"
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
@@ -8829,6 +8863,7 @@ pub fn run() {
             node_agent_start,
             node_macs,
             node_pair,
+            node_revoke,
             node_unpair,
             node_agent_stop,
             node_agents,

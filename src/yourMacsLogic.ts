@@ -45,9 +45,19 @@ export function yourMacRows(macs: NodeMac[], now: number): YourMacRow[] {
     }));
 }
 
+/** Remove's words when the account signed in now isn't the one its confirm was given for (the
+ *  backend's are the same). */
+export const ACCOUNT_CHANGED = "You're signed in to a different account than when you chose Remove, so nothing was removed.";
+
+/** What Remove asks before it removes another Mac: there is no undo on the server, which never
+ *  takes a removed Mac's key again. */
+export function removeDetail(name: string): string {
+  return `${name} stops receiving your projects and can't connect to Yoke's server again with its current key. What it already saved stays on it. To use it again, unpair and pair it from that Mac's Settings.`;
+}
+
 /** Pair is offered once the list was read and this Mac isn't on it: one whose key was revoked has
  *  to be unpaired first, as the server never takes that key again. Unpair is only on this Mac's
- *  row, since the app can unpair only its own node. */
+ *  row, since the app can unpair only its own node; other Macs' rows have Remove. */
 export function offersPair(macs: NodeMac[] | null): boolean {
   return macs !== null && !macs.some((m) => m.this_mac);
 }

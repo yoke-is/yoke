@@ -114,10 +114,7 @@ pub fn unpair(
     node: &str,
     user: &str,
 ) -> Result<(), String> {
-    if !node.starts_with("n-")
-        || node.len() != 18
-        || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if !node_id(node) {
         return Err(NOT_UNPAIRED.into());
     }
     answer(
@@ -126,6 +123,56 @@ pub fn unpair(
     )?;
     let dir = crate::yoked::contract::dir(home);
     crate::node_local::ask(&dir, "node.unpaired", json!({ "user": user })).map(|_| ())
+}
+
+/// A node id as the server makes them: `n-` and 16 hex digits.
+fn node_id(node: &str) -> bool {
+    node.starts_with("n-") && node.len() == 18 && node[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Revokes another of the person's Macs: the server stops taking its key, and it stops receiving
+/// their projects. The server lists and revokes only nodes of the account `token` signs in, so
+/// another account's node is refused there. Which row is this Mac is told by `this_key`, its
+/// node's public key, not by any pairing it saved: a row holding that key, or one whose key the
+/// server doesn't say, is refused here, as Unpair is how this Mac leaves. There is no undo on
+/// the server, which never takes a revoked key again: that Mac pairs again.
+pub fn revoke(base: &str, token: &str, node: &str, this_key: &str) -> Result<(), String> {
+    if !node_id(node) {
+        return Err(NOT_REVOKED.into());
+    }
+    let list = answer(
+        request("GET", base, "/api/nodes", token)?.call(),
+        NOT_REVOKED,
+    )?;
+    let row = list["nodes"]
+        .as_array()
+        .and_then(|all| all.iter().find(|n| n["id"].as_str() == Some(node)))
+        .ok_or(NOT_YOURS)?;
+    match row["key"].as_str() {
+        Some(key) if key == this_key => return Err(USE_UNPAIR.into()),
+        Some(_) => {}
+        None => return Err(NOT_TOLD.into()),
+    }
+    match request("DELETE", base, &format!("/api/nodes/{node}"), token)?.call() {
+        // Only the server's word that this node is now revoked counts; an answer that doesn't
+        // say so leaves it unknown whether it was.
+        Ok(r) => {
+            let v: Option<Value> =
+                serde_json::from_reader(std::io::Read::take(r.into_reader(), 256 * 1024)).ok();
+            match v {
+                Some(v)
+                    if v["node"]["id"].as_str() == Some(node)
+                        && v["node"]["revoked"].is_object() =>
+                {
+                    Ok(())
+                }
+                _ => Err(NOT_CONFIRMED.into()),
+            }
+        }
+        refused => Err(answer(refused, NOT_REVOKED)
+            .err()
+            .unwrap_or_else(|| NOT_REVOKED.into())),
+    }
 }
 
 /// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
@@ -276,7 +323,8 @@ fn refusal<'a>(status: u16, code: Option<&str>, failed: &'a str) -> &'a str {
         (429, _) => TOO_MANY,
         (409, Some("key_revoked")) => KEY_REVOKED,
         (409, Some("too_many_nodes")) => TOO_MANY_MACS,
-        (404 | 405, Some("not_found") | None) => NOT_YET,
+        (404, Some("no_node")) if failed == NOT_REVOKED => NOT_YOURS,
+        (404 | 405, Some("not_found") | None) if failed != NOT_REVOKED => NOT_YET,
         _ => failed,
     }
 }
@@ -284,6 +332,16 @@ fn refusal<'a>(status: u16, code: Option<&str>, failed: &'a str) -> &'a str {
 const FAILED: &str = "Yoke couldn't pair this Mac. Try again.";
 const UNREADABLE: &str = "Yoke couldn't read your list of Macs. Try again.";
 const NOT_UNPAIRED: &str = "Yoke couldn't unpair this Mac. Try again.";
+const NOT_REVOKED: &str = "Yoke couldn't remove that Mac. It is still paired. Try again.";
+const NOT_YOURS: &str =
+    "Yoke's server has no such Mac on your account, so nothing was removed. Read the list again.";
+const USE_UNPAIR: &str = "That's this Mac. Use Unpair on its row instead.";
+/// What Remove says when the account signed in now isn't the one the row was confirmed for.
+pub const ACCOUNT_CHANGED: &str =
+    "You're signed in to a different account than when you chose Remove, so nothing was removed.";
+const NOT_CONFIRMED: &str = "Yoke couldn't confirm that Mac was removed. Check the list again.";
+const NOT_TOLD: &str =
+    "Yoke couldn't tell whether that Mac is this one, so nothing was removed. Try again.";
 /// What the app says when the person's sign-in can't be had.
 pub const SIGN_IN_FIRST: &str = "Sign in to Yoke first, then try again.";
 const UNREACHABLE: &str = "Yoke couldn't reach its server. Check your connection and try again.";
@@ -411,6 +469,151 @@ mod tests {
         }
         assert!(request("GET", "http://yoke.is", "/api/nodes", "t").is_err());
         assert!(request("GET", "http://127.0.0.1:9", "/api/nodes", "t").is_ok());
+    }
+
+    /// A stand-in for the server answering one request per entry of `answers`, a status line and
+    /// a body each, in order; the head of each request comes back on the channel.
+    fn serve(answers: &[(&str, &str)]) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let responses: Vec<String> = answers
+            .iter()
+            .map(|(code, body)| format!(
+                "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ))
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // one-shot: answers its requests and ends.
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut head = Vec::new();
+                let mut chunk = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut chunk).unwrap();
+                    assert!(n > 0, "the client closed before finishing its request");
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                tx.send(String::from_utf8(head).unwrap()).unwrap();
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (base, rx)
+    }
+
+    const OTHER: &str = "n-00000000000000aa";
+    const THIS_KEY: &str = "key-of-this-mac";
+    /// The account's list: the other Mac, and this one under an id no pairing of its names.
+    const LISTED: &str = r#"{"nodes":[{"id":"n-00000000000000aa","key":"key-of-the-air","name":"Air"},{"id":"n-00000000000000bb","key":"key-of-this-mac","name":"Studio"}]}"#;
+    const REVOKED_OK: &str = r#"{"node":{"id":"n-00000000000000aa","name":"Air","revoked":{"at":5,"reason":"revoked"}}}"#;
+    const STILL: &str = "Yoke couldn't remove that Mac. It is still paired. Try again.";
+
+    #[test]
+    fn removing_another_mac_revokes_it_with_the_persons_sign_in() {
+        let (base, got) = serve(&[("200 OK", LISTED), ("200 OK", REVOKED_OK)]);
+        revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap();
+        let list = got.recv().unwrap();
+        assert!(list.starts_with("GET /api/nodes HTTP/1.1\r\n"), "{list}");
+        let head = got.recv().unwrap();
+        assert!(
+            head.starts_with("DELETE /api/nodes/n-00000000000000aa HTTP/1.1\r\n"),
+            "{head}"
+        );
+        for h in [list, head] {
+            assert!(
+                h.to_ascii_lowercase()
+                    .contains("authorization: bearer tok-1\r\n"),
+                "{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_server_refuses_a_node_another_account_paired_and_the_app_says_so() {
+        let not_yours = "Yoke's server has no such Mac on your account, so nothing was removed. Read the list again.";
+        // The server's hub is the signed-in account's: another account's node isn't in it...
+        let (base, got) = serve(&[("200 OK", r#"{"nodes":[]}"#)]);
+        assert_eq!(
+            revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(),
+            not_yours
+        );
+        assert!(got.recv().unwrap().starts_with("GET "));
+        // ...and nor can it be revoked there, should the list have named it a moment before.
+        let (base, _got) = serve(&[
+            ("200 OK", LISTED),
+            ("404 Not Found", r#"{"error":"no_node"}"#),
+        ]);
+        assert_eq!(
+            revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(),
+            not_yours
+        );
+    }
+
+    #[test]
+    fn a_failed_revoke_says_the_mac_is_still_paired_and_an_unconfirmed_one_says_so() {
+        let (base, _got) = serve(&[
+            ("200 OK", LISTED),
+            ("500 Internal Server Error", r#"{"error":"boom"}"#),
+        ]);
+        assert_eq!(revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(), STILL);
+        // A server without the route doesn't say it can't pair.
+        let (base, _got) = serve(&[
+            ("200 OK", LISTED),
+            ("404 Not Found", r#"{"error":"not_found"}"#),
+        ]);
+        assert_eq!(revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(), STILL);
+        // A list that can't be read removes nothing.
+        let (base, _got) = serve(&[("500 Internal Server Error", "")]);
+        assert_eq!(revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(), STILL);
+        // The delete went through but its answer doesn't say this node is revoked.
+        let unconfirmed = "Yoke couldn't confirm that Mac was removed. Check the list again.";
+        for answer in [
+            "not json",
+            r#"{"node":{"id":"n-00000000000000aa"}}"#,
+            r#"{"node":{"id":"n-00000000000000cc","revoked":{"at":5,"reason":"revoked"}}}"#,
+        ] {
+            let (base, _got) = serve(&[("200 OK", LISTED), ("200 OK", answer)]);
+            assert_eq!(
+                revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(),
+                unconfirmed,
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn this_macs_own_node_is_known_by_its_key_and_never_removed() {
+        let unpair = "That's this Mac. Use Unpair on its row instead.";
+        // Listed under an id no pairing on this Mac names (one that failed to save): its key says.
+        let (base, got) = serve(&[("200 OK", LISTED)]);
+        assert_eq!(
+            revoke(&base, "tok-1", "n-00000000000000bb", THIS_KEY).unwrap_err(),
+            unpair
+        );
+        got.recv().unwrap();
+        assert!(got.try_recv().is_err(), "no DELETE was sent");
+        // A row whose key the server doesn't give can't be told apart from this Mac.
+        let (base, _got) = serve(&[(
+            "200 OK",
+            r#"{"nodes":[{"id":"n-00000000000000aa","name":"Air"}]}"#,
+        )]);
+        assert_eq!(
+            revoke(&base, "tok-1", OTHER, THIS_KEY).unwrap_err(),
+            "Yoke couldn't tell whether that Mac is this one, so nothing was removed. Try again."
+        );
+        // Nothing listens there: a bad id is refused before any request.
+        for bad in ["../x", "n-xyz", "n-00000000000000aa/x", ""] {
+            assert_eq!(
+                revoke("http://127.0.0.1:9", "t", bad, THIS_KEY).unwrap_err(),
+                STILL
+            );
+        }
+        assert!(revoke("http://yoke.is", "t", OTHER, THIS_KEY).is_err());
     }
 
     #[test]
