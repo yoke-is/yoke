@@ -2031,14 +2031,7 @@ mod tests {
             )
             .unwrap();
         r.halted.store(true, Ordering::SeqCst);
-        let told = || {
-            crate::node_server::TOLD
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|t| t.as_path() == d.path())
-                .count()
-        };
+        let told = || crate::node_server::told(d.path());
         let before = told();
         r.create("p").unwrap();
         assert_eq!(told(), before + 1, "the node is told to follow the project");
@@ -2403,9 +2396,8 @@ mod tests {
             format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1")
         );
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
-        let told = crate::node_server::TOLD.lock().unwrap();
-        let told = told.iter().any(|t| t.as_path() == d.path());
-        assert!(told, "the node is told what this Mac still hosts");
+        let told = crate::node_server::told(d.path());
+        assert_eq!(told, 1, "the node is told what this Mac still hosts");
     }
 
     /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.

@@ -182,7 +182,14 @@ pub fn follow_later(app_dir: std::path::PathBuf) {
 
 /// The app folders [`follow_later`] was called for, in tests.
 #[cfg(test)]
-pub static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How often [`follow_later`] was called for `app_dir`, in tests.
+#[cfg(test)]
+pub fn told(app_dir: &std::path::Path) -> usize {
+    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    told.iter().filter(|t| t.as_path() == app_dir).count()
+}
 
 /// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
 /// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
