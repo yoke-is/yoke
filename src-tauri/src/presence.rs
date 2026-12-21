@@ -45,6 +45,13 @@ struct Job {
     dismissed: bool,
     parts: Vec<Attempt>,
     error: Option<String>,
+    /// "Responding here", for the host's iMessage while they're Here: the one text that goes
+    /// while Here, and only then.
+    #[serde(default)]
+    here: bool,
+    /// The Yoke link of the host's iMessage this answers, at the end of what goes.
+    #[serde(default)]
+    link: Option<String>,
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
@@ -112,14 +119,17 @@ impl Saved {
             problem: None,
         }
     }
-    fn acknowledge(&mut self, at: u64) {
+    /// The host wrote in Yoke at `at`. `routing`: Yoke routes the Concierge's answers by where the
+    /// host wrote (`imessage_inbound::setting`), so writing in Yoke brings them Here even from an
+    /// Away they chose.
+    fn acknowledge(&mut self, at: u64, routing: bool) {
         self.human_at = self.human_at.max(at);
         for job in &mut self.jobs {
             if job.at <= at {
                 job.dismissed = true;
             }
         }
-        if self.automatic {
+        if self.automatic || routing {
             self.mode = Mode::Here;
             self.automatic = false;
         }
@@ -136,6 +146,8 @@ pub struct Snapshot {
     pub last_delivery: Option<String>,
     pub stopped: bool,
     pub can_retry: bool,
+    /// Yoke routes the Concierge's answers by where the host wrote (`imessage_inbound::setting`).
+    pub routing: bool,
 }
 fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
     let unresolved = s.jobs.iter().rev().find(|j| {
@@ -146,11 +158,12 @@ fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
     });
     Snapshot {
         mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
-        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending() && !j.here).count(),
         problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
-        last_delivery: s.jobs.iter().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
+        last_delivery: s.jobs.iter().rev().find(|j| !j.here && !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
         stopped,
         can_retry: s.jobs.iter().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+        routing: false,
     }
 }
 
@@ -162,6 +175,12 @@ pub struct Presence {
     unobserved: AtomicBool,
 }
 impl Presence {
+    fn snapshot(&self, s: &Saved, stopped: bool) -> Snapshot {
+        Snapshot {
+            routing: crate::imessage_inbound::setting(&self.dir).is_some(),
+            ..snapshot(s, stopped)
+        }
+    }
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -246,7 +265,7 @@ impl Presence {
     }
 
     pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
-        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
+        let mut snap = self.edit(now, |s| Ok(self.snapshot(s, stopped)))?;
         // While stopped nothing ticks, so an old failure says nothing about now.
         if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
             snap.problem =
@@ -262,11 +281,11 @@ impl Presence {
                 ));
             }
             if mode == Mode::Here {
-                s.acknowledge(now);
+                s.acknowledge(now, false);
             }
             s.mode = mode;
             s.automatic = false;
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     pub fn destinations(b: &KitchenBridge) -> Result<Vec<Destination>> {
@@ -322,7 +341,7 @@ impl Presence {
                 s.mode = Mode::Here;
                 s.automatic = false;
             }
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     pub fn retry(&self, now: u64, stopped: bool) -> Result<Snapshot> {
@@ -337,11 +356,12 @@ impl Presence {
                     job.error = None;
                 }
             }
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     fn observe(&self, b: &KitchenBridge, threads: &Threads, now: u64) -> Result<()> {
         let projects = b.store().load_projects()?.unwrap_or_default();
+        let routing = crate::imessage_inbound::setting(&self.dir).is_some();
         self.edit(now, |s| {
             s.problem = None;
             let ids: HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
@@ -377,9 +397,15 @@ impl Presence {
                         if let Some(at) =
                             host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
                         {
-                            s.acknowledge(at.min(now));
+                            s.acknowledge(at.min(now), routing);
                         }
                         if let Some(feedback) = feedback(&p.id, &events, event) {
+                            let here = feedback.key.starts_with(HERE_KEY);
+                            // "Responding here" only while routing and Here: Away answers in
+                            // iMessage instead, with the link.
+                            if here && !(routing && s.mode == Mode::Here) {
+                                continue;
+                            }
                             if feedback.at >= s.began
                                 && feedback.at > s.human_at
                                 && !s
@@ -397,6 +423,10 @@ impl Presence {
                                     dismissed: false,
                                     parts: Vec::new(),
                                     error: None,
+                                    here,
+                                    link: routing
+                                        .then(|| imessage_link(&p.id, &events, event))
+                                        .flatten(),
                                 });
                             }
                         }
@@ -423,7 +453,10 @@ impl Presence {
                 );
             }
             if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
-                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                if let Some(first) = (s.jobs.iter().filter(|j| j.pending() && !j.here))
+                    .map(|j| j.at)
+                    .min()
+                {
                     if now.saturating_sub(first.max(s.human_at))
                         >= u64::from(s.auto_after_minutes) * 60_000
                     {
@@ -470,7 +503,13 @@ impl Presence {
         now: u64,
         allowed: &impl Fn() -> bool,
     ) -> Result<bool> {
-        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        // An answer to the host's iMessage goes whole, with its link.
+        let untouched = |j: &Job| {
+            j.pending()
+                && j.link.is_none()
+                && !j.here
+                && j.parts.iter().all(|p| *p == Attempt::Pending)
+        };
         let chosen = self.edit(now, |s| {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
@@ -607,11 +646,11 @@ impl Presence {
             )),
         }
         let chosen = self.edit(now, |s| {
-            Ok(if s.mode == Mode::Away && allowed() {
+            Ok(if allowed() {
                 s.recipient.clone().and_then(|dest| {
                     s.jobs
                         .iter()
-                        .find(|j| j.pending())
+                        .find(|j| j.pending() && j.here == (s.mode == Mode::Here))
                         .cloned()
                         .map(|job| (dest, job, s.plow_home.clone()))
                 })
@@ -643,7 +682,17 @@ impl Presence {
                         "This update is no longer in the saved chat.".into(),
                     ));
                 };
-                let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
+                let media = match (&job.link, job.here) {
+                    (Some(link), true) => {
+                        Media::from_markdown(&self.dir, &format!("Responding here: {link}"))?
+                    }
+                    (Some(link), false) => {
+                        let mut media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
+                        media.text = format!("{}\n\n{link}", media.text.trim_end());
+                        media
+                    }
+                    (None, _) => Media::from_markdown(&self.dir, &copy_text(&item.text))?,
+                };
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -667,7 +716,9 @@ impl Presence {
                     }
                     let files = &media.files[(part * 4).min(media.files.len())
                         ..((part + 1) * 4).min(media.files.len())];
-                    let text = if part == 0 {
+                    let text = if part == 0 && job.here {
+                        media.text.clone()
+                    } else if part == 0 {
                         format!("{} · Yoke\n{}", job.name, media.text)
                     } else {
                         format!(
@@ -680,7 +731,7 @@ impl Presence {
                     let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
                             if !allowed()
-                                || s.mode != Mode::Away
+                                || (s.mode == Mode::Here) != job.here
                                 || s.recipient.as_ref() != Some(&dest)
                                 || s.plow_home != home
                             {
@@ -758,6 +809,20 @@ struct Feedback<'a> {
 }
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
+/// What the key of a "Responding here" for the host's iMessage starts with.
+const HERE_KEY: &str = "here:";
+
+/// The Yoke link of the host's iMessage that `e` is, or answers (`https://yoke.is/m/…`).
+fn imessage_link(project: &str, events: &[Event], e: &Event) -> Option<String> {
+    let id = match e {
+        Event::Sent { id, .. } | Event::Reply { id, .. } => id,
+        _ => return None,
+    };
+    events
+        .iter()
+        .any(|x| matches!(x, Event::Sent { id: m, .. } if m == id && crate::chat::private_to_host(x)))
+        .then(|| format!("{}/m/{project}/{id}", crate::relay::base()))
+}
 fn host_response(e: &Event) -> Option<u64> {
     // The host's iMessage brought into the thread isn't them writing in Yoke.
     if crate::chat::private_to_host(e) {
@@ -890,6 +955,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
         Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        Event::Sent { id, at, .. } if crate::chat::private_to_host(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, text: "".into() }),
         Event::AgentChat { id, at, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
@@ -2060,6 +2126,173 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         add(&s, &e);
         let snap = tick(&s, 2_000 + 12 * 60_000, true);
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+    }
+
+    /// Turns on Yoke's routing for the project (`imessage-inbound.json`).
+    fn route(s: &Setup) {
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        let on = serde_json::json!({"on": true, "project": s.project});
+        fs::write(dir.join(crate::imessage_inbound::SETTING), on.to_string()).unwrap();
+    }
+
+    /// The host's iMessage `id` from Plow chat `chat`, as Yoke brought it into the thread.
+    fn imessage(s: &Setup, id: &str, at: u64, chat: &str) {
+        let from = crate::chat::FromImessage {
+            chat: chat.into(),
+            message: format!("msg_{id}"),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": id, "at": at, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "Is it done?")
+        }))
+        .unwrap();
+        add(s, &e);
+    }
+
+    fn answer(s: &Setup, id: &str, at: u64, text: &str) {
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"reply", "id": id, "at": at, "file": format!("{id}.md"), "seq": null,
+            "is_final": true, "text": text
+        }))
+        .unwrap();
+        add(s, &e);
+    }
+
+    #[test]
+    fn here_an_imessage_gets_one_responding_here_with_its_link_in_the_hosts_own_chat() {
+        let s = setup();
+        route(&s);
+        // From the group chat: the text goes to the host's private chat, never to the group.
+        imessage(&s, "M1", 2_000, "cht_group");
+        tick(&s, 3_000, true);
+        let link = format!("https://yoke.is/m/{}/M1", s.project);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].0.starts_with("chat|send|cht_me|"), "{}", sent[0].0);
+        assert_eq!(sent[0].1, format!("Responding here: {link}"));
+        // The answer itself stays in Yoke while Here.
+        answer(&s, "M1", 4_000, "Yes, it shipped.");
+        let snap = tick(&s, 5_000, true);
+        tick(&s, 6_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "once, and the answer stays in Yoke"
+        );
+        assert_eq!(snap.mode, Mode::Here);
+        assert!(snap.routing);
+        assert_eq!(
+            snap.last_delivery, None,
+            "a Responding here is no update copied"
+        );
+    }
+
+    #[test]
+    fn away_an_imessage_is_answered_in_imessage_with_its_link_last() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, "M1", 2_000, "cht_me");
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "no Responding here while Away");
+        answer(&s, "M1", 4_000, "Yes, it shipped.");
+        // Another update waits too: the answer still goes whole, not in a digest.
+        post(&s, "o1", 4_100, "Can I merge?");
+        tick(&s, 5_000, true);
+        tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        let link = format!("https://yoke.is/m/{}/M1", s.project);
+        assert!(
+            sent.iter()
+                .any(|(_, t)| *t == format!("Yoke · Yoke\nYes, it shipped.\n\n{link}")),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|(_, t)| t.contains("Responding here")),
+            "{sent:?}"
+        );
+        assert_eq!(sent.len(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn routing_off_an_imessage_gets_no_text_and_an_answer_no_link() {
+        let s = setup();
+        imessage(&s, "M1", 2_000, "cht_me");
+        assert!(!tick(&s, 3_000, true).routing);
+        assert!(sends(&s.plow).is_empty());
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        answer(&s, "M1", 4_000, "Yes, it shipped.");
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1, "Yoke · Yoke\nYes, it shipped.");
+    }
+
+    #[test]
+    fn while_routing_writing_in_yoke_ends_an_away_the_host_chose_and_the_answer_stays_in_yoke() {
+        for (routing, mode) in [(true, Mode::Here), (false, Mode::Away)] {
+            let s = setup();
+            if routing {
+                route(&s);
+            }
+            s.presence.set(Mode::Away, 1_500, false).unwrap();
+            host_says(&s, "h1", 2_000);
+            let snap = tick(&s, 3_000, true);
+            assert_eq!(snap.mode, mode, "routing {routing}");
+            answer(&s, "h1", 4_000, "Done.");
+            tick(&s, 5_000, true);
+            assert_eq!(
+                sends(&s.plow).len(),
+                usize::from(!routing),
+                "routing {routing}"
+            );
+        }
+    }
+
+    #[test]
+    fn responding_here_waits_out_a_stop_and_an_unconfirmed_one_never_goes_again() {
+        let s = setup();
+        route(&s);
+        imessage(&s, "M1", 2_000, "cht_me");
+        let snap = tick(&s, 3_000, false);
+        assert!(sends(&s.plow).is_empty(), "nothing while stopped");
+        assert_eq!(
+            snap.pending, 0,
+            "a Responding here is no update since the last reply"
+        );
+        // Held by a Stop, it is no update the host left unanswered: it doesn't turn Away.
+        let held = tick(&s, 2_000 + 11 * 60_000, false);
+        assert_eq!(held.mode, Mode::Here);
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        // As after a restart: a new reader of the same saved state.
+        let again = Presence::new(s.rig.bridge.store().dir().to_path_buf());
+        again
+            .tick(&s.rig.bridge, &s.threads, 2_000 + 13 * 60_000, &|| true)
+            .unwrap();
+        tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "an unconfirmed send is never sent again"
+        );
+    }
+
+    #[test]
+    fn going_away_drops_a_responding_here_not_yet_tried() {
+        let s = setup();
+        route(&s);
+        imessage(&s, "M1", 2_000, "cht_me");
+        tick(&s, 3_000, false);
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        tick(&s, 4_000, true);
+        // Back Here, it isn't sent late either.
+        s.presence.set(Mode::Here, 4_500, false).unwrap();
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
     #[test]

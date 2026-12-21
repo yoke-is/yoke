@@ -27,7 +27,7 @@ describe("a message link in the window", () => {
     expect(openSharedItem({ ...message, project: "01MZZZZZZZZZZZZZZZZZZZZZZZ" })).toBe(false);
     expect(select).not.toHaveBeenCalled();
     expect(showInChat).not.toHaveBeenCalled();
-    expect(notHere(message)).toBe("That message is in a project that isn't in Yoke on this Mac.");
+    expect(notHere(message)).toBe("That message is in a project this Mac doesn't host.");
     expect(notHere({ ...message, kind: "task" })).toBe("Open this project before opening the shared item.");
   });
 });

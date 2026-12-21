@@ -27,6 +27,14 @@ describe("Here / Away", () => {
     expect(named).toEqual([["Here", true, "Here"], ["Away", true, "Away"]]);
   });
 
+  it("says how Yoke answers an iMessage only while it routes them", () => {
+    availability.open = true;
+    const said = () => availabilityControl()!.querySelector(".availability-routing")?.textContent ?? null;
+    expect(said()).toBeNull();
+    availability.value = { ...here, routing: true } as Availability;
+    expect(said()).toBe("When you write from iMessage, Here texts you a link to the answer in Yoke, and Away texts the answer with its link. Writing in Yoke brings you back Here.");
+  });
+
   it("shows which is chosen and switches to Away", async () => {
     const el = availabilityControl()!;
     const pressed = [...el.querySelectorAll(".availability-modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);

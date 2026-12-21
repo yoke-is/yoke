@@ -23,7 +23,7 @@ export function openSharedItem({ project, kind, id }: SharedItemDestination): bo
 
 /** What to say when a link names a project this Mac's Yoke doesn't have open. */
 export function notHere({ kind }: SharedItemDestination): string {
-  return kind === "message" ? "That message is in a project that isn't in Yoke on this Mac." : "Open this project before opening the shared item.";
+  return kind === "message" ? "That message is in a project this Mac doesn't host." : "Open this project before opening the shared item.";
 }
 
 /** Listen before taking the launch link so an opening during startup is picked up too. */
