@@ -10,12 +10,38 @@ describe("allocation", () => {
     for (let n = 1; n <= 12; n++) expect(sum(equalShares(Array.from({ length: n }, (_, i) => `p${i}`)))).toBe(100);
   });
 
-  it("keeps a saved split only while it fits the same projects", () => {
+  it("keeps a saved split, and splits equally only when nothing usable was saved", () => {
     expect(sharesFor(["a", "b"], { a: 70, b: 30 })).toEqual({ a: 70, b: 30 });
-    expect(sharesFor(["a", "b", "c"], { a: 70, b: 30 })).toEqual(equalShares(["a", "b", "c"]));
-    expect(sharesFor(["a"], { a: 70, b: 30 })).toEqual({ a: 100 });
-    expect(sharesFor(["a", "b"], { a: 70, b: 20 })).toEqual({ a: 50, b: 50 });
     expect(sharesFor(["a", "b"], undefined)).toEqual({ a: 50, b: 50 });
+    expect(sharesFor(["a", "b"], {})).toEqual({ a: 50, b: 50 });
+    expect(sharesFor(["a", "b"], { a: 70, b: 40 })).toEqual({ a: 50, b: 50 });
+  });
+
+  it("starts a new project at 1%, taken from the largest share, and changes nothing else", () => {
+    const was = { a: 88, b: 5, c: 4, d: 3 };
+    expect(sharesFor(["a", "b", "c", "d", "e"], was)).toEqual({ a: 87, b: 5, c: 4, d: 3, e: 1 });
+    // The largest wherever it sits in the sidebar; the first of two equal ones.
+    expect(sharesFor(["a", "b", "c"], { a: 30, b: 70 })).toEqual({ a: 30, b: 69, c: 1 });
+    expect(sharesFor(["a", "b", "c"], { a: 50, b: 50 })).toEqual({ a: 49, b: 50, c: 1 });
+    // Two at once: each takes 1 from whichever is largest then.
+    expect(sharesFor(["a", "b", "c", "d"], { a: 50, b: 50 })).toEqual({ a: 49, b: 49, c: 1, d: 1 });
+    // In the sidebar's order, wherever the new one is listed.
+    expect(Object.keys(sharesFor(["n", "a", "b"], { a: 60, b: 40 }))).toEqual(["n", "a", "b"]);
+  });
+
+  it("gives a new project unallocated room first, and the rest of the room to the largest", () => {
+    expect(sharesFor(["a", "b", "c"], { a: 70, b: 20 })).toEqual({ a: 79, b: 20, c: 1 });
+    expect(sharesFor(["a", "b", "c"], { a: 70, b: 29 })).toEqual({ a: 70, b: 29, c: 1 });
+    // A share saved as something other than a whole number counts as a project added since.
+    expect(sharesFor(["a", "b", "c"], { a: 60, b: -1, c: 40 })).toEqual({ a: 59, b: 1, c: 40 });
+    expect(sharesFor(["constructor", "a"], { a: 100 })).toEqual({ constructor: 1, a: 99 });
+  });
+
+  it("hands a removed project's share to the largest, and lowers no one", () => {
+    expect(sharesFor(["a"], { a: 70, b: 30 })).toEqual({ a: 100 });
+    expect(sharesFor(["a", "c"], { a: 60, b: 30, c: 10 })).toEqual({ a: 90, c: 10 });
+    expect(sharesFor(["a", "b"], { a: 70, b: 20 })).toEqual({ a: 80, b: 20 });
+    for (const ids of [["a"], ["a", "c"], ["a", "c", "x", "y"]]) expect(sum(sharesFor(ids, { a: 60, b: 30, c: 10 }))).toBe(100);
   });
 
   it("moves only the two projects beside a divider, clamped at 0", () => {

@@ -1,9 +1,35 @@
 import { secretFor, verifyToken } from "./clerk";
 import { CloudflareError, takeDownAll } from "./deploy";
+import { jsonWithin } from "./body";
 import type { Env } from "./index";
+import type { ErasedProject } from "./room";
 
 const answer = (error: string, status: number) =>
   new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+/** The projects whose log goes with `user`'s account, or throws when a room can't say. None once a
+ *  deletion has begun: by then the logs are going, and a retry must be able to finish. */
+async function erasedWith(env: Env, user: string): Promise<ErasedProject[]> {
+  const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
+  if (await directory.accountDeleted()) return [];
+  const made = (await directory.rooms()).filter((r) => r.kind === "project");
+  const asked = await Promise.all(made.map(({ room }) => env.ROOMS.get(env.ROOMS.idFromName(room)).erasedWith(user, room)));
+  return asked.filter((p) => p !== null);
+}
+
+/** `GET /api/account/projects`: what deleting the caller's account would erase for everyone, and
+ *  how many other people are in each. It never leaves one out: if a room can't answer, neither does this. */
+export async function accountProjects(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return answer("method_not_allowed", 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return answer("unauthorized", 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `account-projects:${person.user}` })).success) return answer("rate_limited", 429);
+  try {
+    return Response.json({ projects: await erasedWith(env, person.user) }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return answer("projects_unavailable", 503);
+  }
+}
 
 /** Delete the signed-in person's account: their Memory first, then their live previews and what
  * the relay kept for their deploys, then the item links shared from their rooms, then their Macs'
@@ -26,6 +52,16 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("account_deletion_unavailable", 503);
   }
   if (clerk.protocol !== "https:" || clerk.username || clerk.password || clerk.search || clerk.hash) return answer("account_deletion_unavailable", 503);
+  // Nothing goes until the person has been shown each project this erases for others: an app that
+  // doesn't name one, because it is older or the project is newer than its list, is refused.
+  const read = request.body ? await jsonWithin<{ erases?: unknown }>(request) : null;
+  if (read instanceof Response) return read;
+  const shown = Array.isArray(read?.body?.erases) ? read.body.erases : [];
+  try {
+    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return answer("projects_not_confirmed", 409);
+  } catch {
+    return answer("projects_unavailable", 503);
+  }
   try {
     const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
     if ("error" in purged) return answer("memory_purge_failed", 502);

@@ -1,5 +1,5 @@
 // python3 scripts/check-ui.py -- node dev/dm.check.mjs OUT_DIR
-// Direct messages: the Inbox lists unread ones and opening one reads it; the person card's
+// Direct messages: the Inbox lists unread ones and opening one reads it; the person panel's
 // Message opens the conversation, which warns before the first send that it can't be recalled;
 // a sent message says Delivered, or Not delivered yet with Send again. Delete my copy takes the
 // conversation off this Mac, and Undo brings it back.
@@ -69,11 +69,11 @@ try {
   assert.equal(await first.innerText(), 'Delivered');
   await page.screenshot({ path: join(output, `dm-conversation${tag}.png`) });
 
-  // The person card on Priya's chat line offers Message, which opens the same conversation.
+  // Priya's pill on her chat line opens her panel, whose Message opens the same conversation.
   await panel.locator('.side-panel-close').click();
   await panel.waitFor({ state: 'detached' });
   await page.locator('.person-pill', { hasText: 'Priya Nair' }).first().click();
-  const card = page.locator('.person-card');
+  const card = page.locator('aside.person-panel');
   await card.locator('.person-message').click();
   await panel.waitFor();
   assert.equal(await panel.locator('.dm-line').count(), 4);

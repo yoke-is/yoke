@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
+mod remote;
+pub use remote::{remote_accounts, remote_hosts, Remote};
+
 const LOG: &str = "limit-moves.jsonl";
 const TICKET_ROUTES: &str = "limit-move-tickets.json";
 /// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents

@@ -4,7 +4,8 @@ import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
-import { agentReferences, repaintAgentPills } from "./agentReference";
+import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
+import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
@@ -24,14 +25,14 @@ import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { agentName, conciergeName } from "../agentLogic";
+import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
-import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -60,7 +61,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom } from "../attention";
+import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -181,6 +182,7 @@ export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPers
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
 export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
+showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
  *  In a project this Mac runs, it opens their page in People. */
@@ -193,23 +195,31 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   return pill;
 }
 
-/** The pill of the project's agent named by `written` (its @name), or null when no agent has it.
- *  A name in another case finds the agent when only one has it, and the pill shows its own name. */
+/** What an @name in `p` can name, as the window knows it now. */
+export function mentionWorld(p: Project): MentionWorld {
+  return {
+    projects: state.projects,
+    known: knownMentions(p),
+    roster: (id) => {
+      const status = state.status.get(id);
+      return status && typeof status === "object" && "agents" in status ? status.agents : [];
+    },
+    aliases: (id) => agents.aliases[id],
+    bots: Object.keys(chat.bots.aliases),
+  };
+}
+
+/** The pill of the agent named by `written` (its @name), or null when it names no agent: one of
+ *  `p`'s, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
+ *  its runtime's icon and its name, the name it goes by in whatever case it was typed. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  // Each name it goes by, its runtime name and the name shown for it, with the agent it is.
-  const names = roster.flatMap((a): [string, string][] => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]);
-  const typed = written.slice(1);
-  let name: string | undefined = names.find(([n]) => n === typed)?.[0];
-  if (!name) {
-    const loose = names.filter(([n]) => n.toLowerCase() === typed.toLowerCase());
-    if (new Set(loose.map(([, agent]) => agent)).size !== 1) return null;
-    name = loose[0][0];
-  }
-  const said = `@${name}`;
-  const [run] = agentRuns(p, [said]);
-  return run instanceof HTMLElement && run.dataset.said === said ? run : null;
+  const found = mentionedAgent(p, written, mentionWorld(p));
+  if (!found) return null;
+  const said = `@${found.name}`;
+  const project = state.projects.find((x) => x.id === found.project);
+  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
+  return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
 
 type TurnGroup = [Turn, ...Turn[]];
@@ -409,7 +419,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       let at = t.at;
       const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
       let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster);
+      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster, projectRoster);
       else {
         const after: Replay[] = [];
         k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
@@ -455,6 +465,12 @@ const identity = (o: object | undefined) => {
 function rosterOf(p: Project): AgentState[] {
   const status = state.status.get(p.id);
   return status && typeof status === "object" && "agents" in status ? status.agents : [];
+}
+
+/** A project by its id, with its roster: for an agent pill of another project's agent. */
+function projectRoster(id: string): [Project, AgentState[]] | undefined {
+  const q = state.projects.find((x) => x.id === id);
+  return q ? [q, rosterOf(q)] : undefined;
 }
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
@@ -561,7 +577,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
-  } else repaintAgentPills(p, [summary], rosterOf(p));
+  } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
   const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
@@ -809,7 +825,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author, `${p.id}:${t.id}`), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1103,17 +1119,42 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
     .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
 }
 
+/** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
+ *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
+ *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
+function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+  return runs.flatMap((run) => {
+    if (typeof run !== "string" || !run.includes("@")) return [run];
+    const people = known().filter(isPersonMention);
+    return spacedNameRuns(run, people).flatMap((spaced) => {
+      if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
+      return splitMentions(spaced, known()).map(({ text, mention }) => {
+        if (!mention) return text;
+        const handle = text.slice(1);
+        const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
+        if (person) return personMentionPill(p, person, text);
+        const group = known().filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
+        if (group) return h("span", { class: "mention", title: group.label }, text);
+        // An agent the roster names is drawn below, by name with or without its @.
+        return agentMentionPill(p, text) ?? text;
+      });
+    });
+  });
+}
+
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
+  let mentions: Mentionable[] | undefined;
+  const known = () => (mentions ??= knownMentions(p));
   return markdown(
     text,
     withArci((t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
-      agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
+      agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      )))),
+      )), known))),
     runAction(p),
     scope,
     images,

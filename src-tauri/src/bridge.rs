@@ -3084,7 +3084,7 @@ pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
 
 /// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
 /// of it, else that name.
-fn parse_usage(
+pub(crate) fn parse_usage(
     stdout: &str,
     saved: &BTreeMap<String, String>,
 ) -> Vec<(Option<String>, serde_json::Value)> {
@@ -4156,6 +4156,10 @@ case "$1" in
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
+  # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
+  move) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.

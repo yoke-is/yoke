@@ -206,6 +206,7 @@ impl Bench {
             model: None,
             effort: None,
             resume,
+            access: yoke_lib::adapters::Access::Ask,
         };
         let launch = self.adapter.launch(&self.home, &want)?;
         let session = Session::new(self.adapter.protocol(&want));

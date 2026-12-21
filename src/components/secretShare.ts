@@ -69,6 +69,16 @@ export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link stil
 /** An action that ended well and has already said so in the status line. */
 class Settled extends Error {}
 
+/** The reason the Mac gave for refusing a command, written for the person, as a command's error
+ *  reaches the window (`{ kind, message }`); anything else, such as a script error, has none. A
+ *  sentence or two fits the status line: a longer one is no reason written for it. */
+function macReason(error: unknown): string | null {
+  if (!error || typeof error !== "object") return null;
+  const { kind, message } = error as { kind?: unknown; message?: unknown };
+  const said = typeof kind === "string" && typeof message === "string" ? message.trim() : "";
+  return said && said.length <= 300 ? said : null;
+}
+
 export function openSecretShare(item: SecretShareItem, actions: SecretShareActions, opening: SecretShareOpening = {}): HTMLDialogElement {
   let link = item.link;
   let justCopied = false;
@@ -295,7 +305,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       await action();
       if (dialog.open && success) status.textContent = success;
     } catch (error) {
-      if (dialog.open && !(error instanceof Settled)) status.textContent = failure;
+      if (dialog.open && !(error instanceof Settled)) status.textContent = macReason(error) ?? failure;
     } finally {
       busy = false;
       if (dialog.open) {
