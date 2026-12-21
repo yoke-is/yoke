@@ -1736,6 +1736,10 @@ pub fn act(
                 if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                     return Err(failed("Worker setup stopped."));
                 }
+                // Its Concierge hears the project's id now, before anyone tickets it.
+                if let Err(e) = crate::concierge_brief::brief(&b, &project, &|| stop.is_stopped()) {
+                    crate::applog::write(&format!("Concierge brief for {}: {e}", project.name));
+                }
                 step.set("finishing setup");
                 clear_cleanup(&b, &target)?;
                 new_engine.armed = false;
