@@ -172,7 +172,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   const seen = new Set<string>();
   // Messages their sender deleted before any agent replied: shown to no one here.
-  const deleted = new Set<string>();
+  const deleted = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -182,11 +182,12 @@ export function turns(events: ChatEvent[]): Turn[] {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
       if (c && e.deleted) c.deleted = true;
-      if (e.deleted) deleted.add(e.id);
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
+    // An answer read from the project's server and deleted there, named as `project_chat.rs` does.
+    if (e.file.startsWith("server:") && deleted.has(`s-${e.file.slice("server:".length)}`)) continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);

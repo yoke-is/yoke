@@ -407,6 +407,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
+                if crate::project_chat::deleted_answer(file, &deleted) {
+                    continue;
+                }
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())

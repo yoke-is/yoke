@@ -332,6 +332,12 @@ describe("turns", () => {
     expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
   });
 
+  it("drops an answer deleted on the project's server, and keeps the others", () => {
+    const answer = (n: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file: `server:${n}`, seq: null, is_final: true, text: n });
+    const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "s-gone", at: 4, deleted: true }];
+    expect(turns(all).map((t) => t.replies.map((r) => r.text))).toEqual([["kept"]]);
+  });
+
   it("drops a message its sender deleted, for everyone, and only that one", () => {
     const events: ChatEvent[] = [
       { type: "sent", id: "a", group_id: "g", at: 0, text: "@ap @dragon hi", to: "I", label: "AP" },

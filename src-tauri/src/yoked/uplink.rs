@@ -352,7 +352,7 @@ fn session(
 
 /// Append `event` to the project's events in `projects/<id>.jsonl`, the node's plain copy of what
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
-/// again never skips one the node didn't keep.
+/// again never skips one the node didn't keep. A message deleted on the server goes from the copy.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     use std::io::Write;
     if !valid_project(project) {
@@ -360,12 +360,39 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     }
     let folder = dir.join("projects");
     std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{project}.jsonl"));
+    if event["kind"] == "message_deleted" {
+        drop_message(&path, &event["data"]["id"])?;
+    }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(folder.join(format!("{project}.jsonl")))?;
+        .open(path)?;
     writeln!(f, "{event}")?;
     f.sync_data()
+}
+
+/// Take message `id` out of the copy at `path`, in one step, so a crash leaves the old copy or the
+/// new one.
+fn drop_message(path: &Path, id: &Value) -> std::io::Result<()> {
+    let kept = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => r?,
+    };
+    let is_it = |line: &str| {
+        serde_json::from_str::<Value>(line)
+            .is_ok_and(|e| e["kind"] == "message" && e["data"]["id"] == *id)
+    };
+    if !kept.lines().any(is_it) {
+        return Ok(());
+    }
+    let left: String = (kept.split_inclusive('\n').filter(|l| !is_it(l))).collect();
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, left.as_bytes())?;
+        f.sync_data()
+    })?;
+    std::fs::rename(&tmp, path)
 }
 
 /// Attach each followed project since its number, then keep the connection: ping, keep events,
@@ -522,6 +549,21 @@ mod tests {
         assert!(keep(dir.path(), "../outside", &event).is_err());
         assert!(!dir.path().join("outside.jsonl").exists());
         keep(dir.path(), &"a".repeat(32), &event).unwrap();
+    }
+
+    #[test]
+    fn a_message_deleted_on_the_server_goes_from_the_nodes_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let message = |id: &str, text: &str| json!({"type": "event", "kind": "message", "data": {"id": id, "text": text}});
+        keep(dir.path(), &project, &message("m1", "my password")).unwrap();
+        keep(dir.path(), &project, &message("m2", "stays")).unwrap();
+        let gone = json!({"type": "event", "kind": "message_deleted", "data": {"id": "m1"}});
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept =
+            std::fs::read_to_string(dir.path().join(format!("projects/{project}.jsonl"))).unwrap();
+        assert_eq!(kept, format!("{}\n{gone}\n", message("m2", "stays")));
+        keep(dir.path(), &"b".repeat(32), &gone).unwrap();
     }
 
     #[test]

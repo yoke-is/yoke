@@ -13,6 +13,11 @@ pub(crate) struct Log {
     /// Each request's state, and every change of one, in order.
     requests: RefCell<HashMap<String, String>>,
     changes: RefCell<Vec<(String, String)>>,
+    /// The next message posted gets no answer, and isn't there yet.
+    lose_post: Cell<bool>,
+    /// The messages asked to be deleted, and what the next asks to are refused with.
+    deletes: RefCell<Vec<String>>,
+    refuse_delete: RefCell<Option<&'static str>>,
     /// The next answer to a channel's adding is lost on its way.
     pub(crate) lose_answer: Cell<bool>,
     page: usize,
@@ -30,6 +35,9 @@ impl Log {
             added: RefCell::default(),
             requests: RefCell::default(),
             changes: RefCell::default(),
+            lose_post: Cell::new(false),
+            deletes: RefCell::default(),
+            refuse_delete: RefCell::default(),
             lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
@@ -142,6 +150,10 @@ impl Server for Log {
             });
         }
         match (method, path) {
+            ("POST", "/messages") if self.lose_post.replace(false) => Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            }),
             ("POST", "/messages") => {
                 let mut body = body.unwrap();
                 self.posted.borrow_mut().push(body.clone());
@@ -170,11 +182,44 @@ impl Server for Log {
                 self.events.borrow_mut().push(e);
                 Ok(json!({ "seq": seq }))
             }
+            ("DELETE", p) if p.starts_with("/messages/") => {
+                let id = &p["/messages/".len()..];
+                self.deletes.borrow_mut().push(id.into());
+                let no = |code: &str| {
+                    Err(Refusal {
+                        code: Some(code.into()),
+                        why: code.into(),
+                    })
+                };
+                if let Some(code) = *self.refuse_delete.borrow() {
+                    return no(code);
+                }
+                let mut events = self.events.borrow_mut();
+                let it = |e: &&mut Value| e["kind"] == "message" && e["data"]["id"] == id;
+                let Some(e) = events.iter_mut().find(it) else {
+                    return no("no_message");
+                };
+                // Its words go, and one naming only its id comes at the end.
+                let (by, at) = (e["by"].clone(), e["ref"].clone());
+                e["kind"] = json!("gone");
+                e["data"] = json!({});
+                let seq = events.len() + 1;
+                events.push(
+                    json!({"seq": seq, "at": 9, "by": by, "kind": "message_deleted",
+                    "ref": at, "data": {"id": id}}),
+                );
+                Ok(json!({ "id": id, "seq": seq }))
+            }
             ("PATCH", p) if p.starts_with("/requests/") => {
                 let id = &p["/requests/".len()..];
                 let to = body.unwrap()["state"].as_str().unwrap().to_string();
                 let mut requests = self.requests.borrow_mut();
-                let is = requests.get_mut(id).unwrap();
+                let Some(is) = requests.get_mut(id) else {
+                    return Err(Refusal {
+                        code: Some("no_request".into()),
+                        why: "no_request".into(),
+                    });
+                };
                 let from: &[&str] = match to.as_str() {
                     "taken" => &["waiting"],
                     "done" => &["taken"],
@@ -1542,6 +1587,26 @@ fn a_request_that_isnt_this_accounts_to_change_doesnt_hold_up_the_chat() {
 
 #[test]
 fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
+
+fn delete(threads: &Threads, id: &str) {
+    let gone = Event::Cancelled {
+        id: id.into(),
+        at: 1,
+        deleted: true,
+    };
+    threads.add_from_server(PROJECT, &[gone]).unwrap();
+}
+
+/// The words of every message the server still holds.
+fn held(log: &Log) -> Vec<Value> {
+    (log.events.borrow().iter())
+        .filter(|e| e["kind"] == "message")
+        .map(|e| e["data"]["text"].clone())
+        .collect()
+}
+
+#[test]
+fn a_hosts_delete_takes_the_message_off_the_server_without_a_word() {
     let dir = tempfile::tempdir().unwrap();
     moved(dir.path());
     let threads = Threads::new(dir.path());
@@ -1555,5 +1620,208 @@ fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
     assert!(
         said[0].contains("isn't in that channel any more"),
         "{said:?}"
+
+    let (other, never) = ("01HOSTMESSAGE0000000000002", "01HOSTMESSAGE0000000000003");
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "my password", Some("ada")),
+                host_message(other, "stays", None),
+            ],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    changes(&log);
+    delete(&threads, ASKED);
+    // One deleted before it was posted never was there.
+    threads
+        .add_from_server(PROJECT, &[host_message(never, "never sent", None)])
+        .unwrap();
+    delete(&threads, never);
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(held(&log), ["stays"]);
+    assert_eq!(*log.deletes.borrow(), [ASKED]);
+    assert_eq!(changes(&log), to("cancelled"));
+    assert!(notices(&threads).is_empty());
+    // Its own delete read back adds no second line.
+    let lines = threads.load(PROJECT).unwrap();
+    assert_eq!(lines.len(), 5, "{lines:?}");
+}
+
+#[test]
+fn the_host_is_told_when_the_server_wont_delete_a_message() {
+    for code in ["not_found", "not_yours", "viewer"] {
+        let dir = tempfile::tempdir().unwrap();
+        moved(dir.path());
+        let threads = Threads::new(dir.path());
+        let log = Log::new();
+        threads
+            .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+            .unwrap();
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        delete(&threads, ASKED);
+        *log.refuse_delete.borrow_mut() = Some(code);
+        for _ in 0..2 {
+            sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        }
+        assert_eq!(notices(&threads), [NOT_DELETED], "{code}");
+        assert_eq!(log.deletes.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn a_delete_that_couldnt_be_made_yet_goes_again_and_the_host_hears_both_times() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    delete(&threads, ASKED);
+    *log.refuse_delete.borrow_mut() = Some("rate_limited");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+        waited(dir.path());
+    }
+    assert_eq!(notices(&threads), [NOT_YET_DELETED]);
+    *log.refuse_delete.borrow_mut() = None;
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(notices(&threads), [NOT_YET_DELETED, NOW_DELETED]);
+    assert!(held(&log).is_empty());
+}
+
+#[test]
+fn a_message_whose_post_got_no_answer_may_still_arrive_after_its_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    log.lose_post.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    waited(dir.path());
+    delete(&threads, ASKED);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.posted.borrow().is_empty());
+    assert_eq!(*log.deletes.borrow(), [ASKED]);
+    assert_eq!(notices(&threads), [NOT_DELETED]);
+
+    // Posted again and answered, it is there or gone: once gone, there is nothing to say.
+    let next = "01HOSTMESSAGE0000000000002";
+    threads
+        .add_from_server(PROJECT, &[host_message(next, "again", None)])
+        .unwrap();
+    log.lose_post.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(held(&log), ["again"]);
+    log.events.borrow_mut().clear();
+    delete(&threads, next);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.deletes.borrow().len(), 2);
+    assert_eq!(notices(&threads), [NOT_DELETED]);
+}
+
+#[test]
+fn a_message_the_server_never_took_needs_no_delete_there() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    *log.refuse.borrow_mut() = Some("body_too_large");
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "huge", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    delete(&threads, ASKED);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.deletes.borrow().is_empty());
+    assert_eq!(notices(&threads).len(), 1, "only that it was set aside");
+}
+
+#[test]
+fn a_message_to_several_agents_is_deleted_once_every_send_of_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let second = "01HOSTMESSAGE0000000000002";
+    let mut sends = [
+        host_message(ASKED, "both", Some("ada")),
+        host_message(second, "both", Some("bo")),
+    ];
+    for e in &mut sends {
+        if let Event::Sent { group_id, .. } = e {
+            *group_id = Some("g1".into());
+        }
+    }
+    threads.add_from_server(PROJECT, &sends).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    delete(&threads, ASKED);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        held(&log),
+        ["both"],
+        "the window still shows it, open for bo"
+    );
+    delete(&threads, second);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(held(&log).is_empty());
+    assert!(notices(&threads).is_empty());
+}
+
+#[test]
+fn a_message_deleted_on_the_server_goes_from_the_thread_here() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let (ask, answer) = ("01WEBMESSAGE00000000000001", "01WEBMESSAGE00000000000002");
+    let bo = json!({"id": ask, "text": "Bo?", "to": {"member": "user_web", "agent": "bo"}});
+    log.say("user_web", None, "general", bo);
+    log.say(
+        "user_web",
+        Some("bo"),
+        "general",
+        json!({"id": answer, "text": "Yes", "re": ask}),
+    );
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(texts(&threads), ["Bo?", "Yes"]);
+    for id in [answer, ask, "01NEVERREAD000000000000001"] {
+        log.raw(json!({"at": 9, "by": "user_web", "kind": "message_deleted", "ref": "general", "data": {"id": id}}));
+    }
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        // Read again from the start, it is recorded once.
+        let mut place = read(dir.path(), PROJECT).unwrap();
+        place.seq = 2;
+        write_json(&path(dir.path(), PROJECT), &place).unwrap();
+    }
+    let thread = threads.load(PROJECT).unwrap();
+    let gone: Vec<&str> = (thread.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gone, [format!("s-{answer}"), format!("s-{ask}")]);
+    let deleted = gone.iter().copied().collect();
+    assert!(deleted_answer(&format!("server:{answer}"), &deleted));
+    assert!(!deleted_answer("server:another", &deleted));
+    assert!(
+        log.deletes.borrow().is_empty(),
+        "only the host's own are deleted there"
     );
 }
