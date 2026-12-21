@@ -355,17 +355,20 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     // Compared with the access it runs with, not its saved level, which a raise changed without
     // touching the running agent: a lower must never raise it.
     let lower = agents::access(Some(to));
-    let talk = shared.talks().get(id).cloned();
-    let was = talk
-        .as_ref()
+    // One lower at a time per node, held from reading the running access to recording the new
+    // one, so two can't both pass on the old value or reach the runtime out of order.
+    let mut talks = shared.talks();
+    let was = talks
+        .get(id)
         .map_or(agents::access(now), |(_, running)| *running);
     if lower < was {
-        let done = talk.as_ref().map(|(t, _)| t.lower(lower));
+        let done = talks.get(id).map(|(t, _)| t.lower(lower));
         if matches!(done, Some(Ok(true))) {
-            if let Some(entry) = shared.talks().get_mut(id) {
+            if let Some(entry) = talks.get_mut(id) {
                 entry.1 = entry.1.min(lower);
             }
         } else {
+            drop(talks);
             stop_agent(shared, id);
             let why = format!("{} was stopped: its runtime can't drop to {} while it works. Start it again to go on at {}.", a.name, to.name(), to.name());
             let _ = shared.lock().record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "why": why}));
