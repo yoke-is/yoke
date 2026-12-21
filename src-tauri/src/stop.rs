@@ -1204,6 +1204,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_start", "use voice"),
+    ("voice_transcribe", "use voice"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
     (
         "canvas_stamp",

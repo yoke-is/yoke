@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a) }));
+
+import { observeStop, stopped } from "./stopSignal";
+import { cancelVoiceNote, resetVoiceNote, startVoiceNote, stopVoiceNote, voiceNote, voiceOutcome } from "./voiceNote";
+import type { Project } from "./logic";
+
+const project = { id: "P1", name: "Site" } as Project;
+const KEY = "chat:P1";
+
+/** A stand-in recorder: one chunk of `bytes` arrives when it stops. */
+class FakeRecorder extends EventTarget {
+  static last: FakeRecorder | null = null;
+  static bytes = 1000;
+  state: "inactive" | "recording" = "inactive";
+  mimeType = "audio/mp4";
+  options: MediaRecorderOptions | undefined;
+  constructor(_s: MediaStream, options?: MediaRecorderOptions) {
+    super();
+    this.options = options;
+    FakeRecorder.last = this;
+  }
+  start() {
+    this.state = "recording";
+  }
+  stop() {
+    this.state = "inactive";
+    const e = new Event("dataavailable") as Event & { data: Blob };
+    e.data = new Blob([new Uint8Array(FakeRecorder.bytes)], { type: "audio/mp4" });
+    this.dispatchEvent(e);
+    this.dispatchEvent(new Event("stop"));
+  }
+}
+
+/** 45 s of sound at the speech model's rate: three pieces. */
+class FakeOffline {
+  constructor(_c: number, _l: number, _r: number) {}
+  async decodeAudioData() {
+    const ch = new Float32Array(45 * 16000).fill(0.2);
+    return { numberOfChannels: 1, length: ch.length, getChannelData: () => ch };
+  }
+}
+
+const track = { stop: vi.fn() };
+const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }) as unknown as MediaStream);
+
+/** Lets the save and transcription's awaits run. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetVoiceNote();
+  observeStop(false);
+  call.mockReset();
+  getUserMedia.mockClear();
+  track.stop.mockClear();
+  FakeRecorder.last = null;
+  FakeRecorder.bytes = 1000;
+  vi.stubGlobal("MediaRecorder", FakeRecorder);
+  vi.stubGlobal("OfflineAudioContext", FakeOffline);
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  call.mockImplementation(async (cmd: string) => {
+    if (cmd === "library_add") return { id: "01NOTE", kind: "audio", title: "Voice note", mime: "audio/mp4", size: 1000 };
+    if (cmd === "voice_transcribe") return " ship it ";
+    throw new Error(`unexpected ${cmd}`);
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("a voice note", () => {
+  it("is kept in the Library, transcribed piece by piece, and put in the box with its pill", async () => {
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    expect(voiceNote()?.phase.kind).toBe("recording");
+    expect(FakeRecorder.last?.options?.audioBitsPerSecond).toBe(64_000);
+    await vi.advanceTimersByTimeAsync(65_000);
+    stopVoiceNote();
+    await settle();
+    const add = call.mock.calls.find((c) => c[0] === "library_add");
+    expect(add?.[1]).toMatchObject({ id: "P1", item: { kind: "audio", title: "Voice note 1:05", mime: "audio/mp4" } });
+    expect(call.mock.calls.filter((c) => c[0] === "voice_transcribe")).toHaveLength(3);
+    expect(insert).toHaveBeenCalledWith("lib-01NOTE ship it ship it ship it");
+    expect(voiceNote()).toBeNull();
+    expect(voiceOutcome(KEY)).toBeNull();
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("stops at 30 minutes, keeps what was recorded and says why it stopped", async () => {
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 58_000);
+    expect(FakeRecorder.last?.state).toBe("recording");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeRecorder.last?.state).toBe("inactive");
+    await settle();
+    expect(call.mock.calls.find((c) => c[0] === "library_add")?.[1]).toMatchObject({ item: { title: "Voice note 30:00" } });
+    expect(insert).toHaveBeenCalledWith("lib-01NOTE ship it ship it ship it");
+    expect(voiceOutcome(KEY)).toBe("Recording stopped at the 30-minute limit.");
+  });
+
+  it("is dropped by Stop: the mic goes off and nothing is kept", async () => {
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    stopped();
+    await settle();
+    expect(call).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
+    expect(voiceNote()).toBeNull();
+  });
+
+  it("doesn't start while everything is stopped", async () => {
+    stopped();
+    await startVoiceNote(KEY, project, vi.fn());
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(voiceOutcome(KEY)).toBe("Stopped. Resume before recording.");
+  });
+
+  it("is dropped by Cancel", async () => {
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    cancelVoiceNote();
+    await settle();
+    expect(call).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(voiceNote()).toBeNull();
+  });
+
+  it("is kept without a transcript when the speech model isn't on the Mac, and says so", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_add") return { id: "01NOTE" };
+      throw { kind: "model", message: "Yoke's speech model isn't on this Mac yet." };
+    });
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    stopVoiceNote();
+    await settle();
+    expect(insert).toHaveBeenCalledWith("lib-01NOTE ");
+    expect(voiceOutcome(KEY)).toBe("Kept without a transcript. Yoke's speech model isn't on this Mac yet.");
+  });
+
+  it("isn't kept when the Library can't take it, and says why", async () => {
+    FakeRecorder.bytes = 25 * 1024 * 1024 + 1;
+    const insert = vi.fn();
+    await startVoiceNote(KEY, project, insert);
+    stopVoiceNote();
+    await settle();
+    expect(call).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(voiceOutcome(KEY)).toBe("That note is too big for the Library (25 MB at most).");
+  });
+
+  it("records one at a time", async () => {
+    await startVoiceNote(KEY, project, vi.fn());
+    await startVoiceNote("card:P1:yoke-1", project, vi.fn());
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(voiceNote()?.key).toBe(KEY);
+  });
+});

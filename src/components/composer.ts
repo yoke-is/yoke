@@ -49,6 +49,7 @@ import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role"
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
+import { voiceNoteButton } from "./voiceNoteButton";
 
 type Choice = MentionItem;
 
@@ -208,6 +209,8 @@ interface Built {
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
+  /** Draws the voice note control again, for the project now on screen. */
+  voice: () => void;
   attach: HTMLButtonElement[];
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
   ref: HTMLElement;
@@ -331,6 +334,7 @@ export function composer(p: Project): HTMLElement {
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
+  built.voice();
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
@@ -672,6 +676,15 @@ function keptOf(before: string, now: string): number {
   return start + end;
 }
 
+/** Add `words` to the end of project `id`'s draft, on screen or kept for later. */
+function addToDraft(id: string, words: string) {
+  const join = (had: string) => (had.trim() ? `${had.trimEnd()} ${words}` : words);
+  if (built && current?.id === id) {
+    setDraft(built, join(built.text.value));
+    built.text.focus();
+  } else drafts.set(id, join(drafts.get(id) ?? ""));
+}
+
 function setDraft(b: Built, text: string) {
   before = b.text.value;
   b.text.value = text;
@@ -733,6 +746,13 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  // The web app has no speech model and no Library recording: no voice notes there.
+  const voiceControl = browserGuest ? null : voiceNoteButton(() => {
+    // The note's words go to the project it was recorded in, whichever is on screen when it's done.
+    const p = shown;
+    return p ? { key: `chat:${p.id}`, project: p, insert: (words: string) => addToDraft(p.id, words) } : null;
+  });
+  const voice = voiceControl ? [voiceControl] : [];
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
@@ -740,7 +760,7 @@ function build(): Built {
   /** Where each draft Undo can bring back was written. */
   const wroteAs = new Map<string, readonly string[]>();
   const vc = createVoiceComposer({
-    tools: browserGuest ? [] : [...attach, terminal],
+    tools: browserGuest ? [] : [...voice, ...attach, terminal],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
@@ -1130,6 +1150,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el, voiceControl?.said ?? null)), note, to, where, vc, text, terminal, voice: () => voiceControl?.refresh(), attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

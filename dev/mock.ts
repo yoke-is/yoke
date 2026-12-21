@@ -197,6 +197,8 @@
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
 //                       the person's or not checked
+//   voicenote=nomodel   voice notes find no speech model on this Mac (otherwise every piece of a
+//                       recording transcribes as the same sample sentence)
 //   waiting=NAME:N,...  N people waiting to join each project, beside anyone members admitted;
 //                       with members, waiting=viewer makes the waiting person a Viewer, and
 //                       waiting=again one let in before who is asking to join again
@@ -1526,6 +1528,10 @@ mockIPC(async (cmd, args) => {
   const availability = availabilityMock(cmd, a);
   if (availability !== undefined) return availability;
   if (cmd.startsWith("tts_")) return ttsMock(cmd, args as Record<string, unknown>);
+  if (cmd === "voice_transcribe") {
+    if (params.get("voicenote") === "nomodel") throw { kind: "model", message: "Yoke's speech model isn't on this Mac yet. To get it, choose \"to talk\" under the chat's message box." };
+    return "Ship the Library audio player before the release.";
+  }
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":

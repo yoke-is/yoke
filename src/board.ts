@@ -150,6 +150,10 @@ export interface ChatLinks {
   discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
+  /** The voice note control for a card's Discussion box; `insert` adds the note's words to it. */
+  voiceNote?: (id: string, insert: (words: string) => void) => (HTMLElement & { said: HTMLElement }) | null;
+  /** `text` with each Library reference as its pill (a recording's plays where it is). */
+  library?: (text: string) => (HTMLElement | string)[];
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -1993,7 +1997,10 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    const library = this.links.library;
+    const withLibrary = (plain: string, rest: (s: string) => (HTMLElement | string)[]): (HTMLElement | string)[] =>
+      library ? library(plain).flatMap((x) => (typeof x === "string" ? rest(x) : [x])) : rest(plain);
+    return codeRuns(text, (plain) => withLibrary(plain, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       if (run.kind === "pr") {
@@ -2003,7 +2010,7 @@ class Board {
       const pill = this.identityPill(byId.get(run.text)!, byId);
       pill.classList.add("task-reference");
       return pill;
-    }), this.project.id), this.call));
+    }), this.project.id), this.call)));
   }
 
   /** One task's card. `refresh()` draws the lanes again only when its `changed` check sees a
@@ -2911,7 +2918,18 @@ class Board {
     const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
     send.disabled = this.discussing;
     const why = this.discussionErrors.get(id);
-    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
+    const voice = this.links.voiceNote?.(id, (words) => {
+      // The box may have been drawn again meanwhile: add to the draft and to whichever box shows it.
+      const had = this.discussionDrafts.get(id) ?? "";
+      const next = had.trim() ? `${had.trimEnd()} ${words}` : words;
+      this.discussionDrafts.set(id, next);
+      const shown = this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
+      if (shown && this.detail?.id === id) {
+        shown.value = next;
+        shown.focus();
+      }
+    }) ?? null;
+    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, voice?.said ?? null, h("div", {}, voice, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
     const submit = async () => {
       const words = text.value;
       if (this.discussing || !words.trim()) return;

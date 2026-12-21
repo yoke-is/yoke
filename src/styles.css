@@ -1019,8 +1019,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Composer tools: icons just left of Send, drawn like the window's other icon buttons */
 .vc-tools { display: inline-flex; align-items: center; gap: 2px; }
 .vc-tools:empty { display: none; }
-.vc-tool { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
-.vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.vc-tool, .voice-note-mic, .voice-note-cancel { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.vc-tool:hover, .voice-note-mic:hover, .voice-note-cancel:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
 .vc-tool[hidden] { display: none; }
 .attach-slot:empty, .attach-note-slot:empty, .ref-slot:empty { display: none; }
@@ -1173,7 +1173,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-retry { padding: 1px 8px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 12px; }
 
 .msg-pill { display: inline-flex; align-items: center; gap: 4px; }
-.board-view .chip.mem-pill::before, .board-view .chip.msg-pill::before { content: none; }
+.board-view .chip.mem-pill::before, .board-view .chip.msg-pill::before, .board-view .chip.lib-pill::before { content: none; }
 
 .memory .mem-pill { font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); margin: 4px 6px 4px 0; }
 .memory button.mem-pill { cursor: pointer; }
@@ -1652,3 +1652,19 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
+
+/* A voice note beside a message box: the mic, then while recording a timer with Stop and Cancel. */
+.voice-note { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.voice-note:empty { display: none; }
+.voice-note-mic:disabled { opacity: 0.4; cursor: default; }
+.voice-note-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber-strong); animation: voice-note-pulse 1.2s ease-in-out infinite; }
+@keyframes voice-note-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .voice-note-dot { animation: none; } }
+.voice-note-clock { font-variant-numeric: tabular-nums; color: var(--ink); }
+.voice-note-stop { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; }
+.voice-note-said { margin: 4px 4px 0; font-size: 12px; color: var(--muted); line-height: 1.35; }
+.voice-note-said[hidden] { display: none; }
+/* A recording named in a message: its pill, then Play, which becomes a player. */
+.lib-audio { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.lib-audio-play { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; }
+.lib-audio-player { height: 28px; max-width: 260px; }

@@ -7,6 +7,7 @@
 //! `level`, `speaking`, `partial`, `speech-end`, `final`, `warning`, `model-progress`, `error`.
 
 pub mod capture;
+pub mod clip;
 pub mod dsp;
 pub mod engine;
 pub mod model;
@@ -600,6 +601,17 @@ impl crate::stop::Halt for VoiceState {
     fn resume(&self) {}
 }
 
+/// The words in one piece of a voice note (base64 16 kHz mono 16-bit PCM), decoded on this Mac.
+#[tauri::command]
+async fn voice_transcribe(pcm: String) -> Result<String, UiError> {
+    // one-shot: decodes one piece of a recording the person made
+    tauri::async_runtime::spawn_blocking(move || {
+        clip::transcribe_piece(&pcm).map_err(|(kind, m)| err(kind, m))
+    })
+    .await
+    .map_err(|e| err("failed", e.to_string()))?
+}
+
 pub fn state() -> Arc<VoiceState> {
     Arc::new(VoiceState::default())
 }
@@ -616,7 +628,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_log,
         voice_voiceprint,
         voice_enroll,
-        voice_forget
+        voice_forget,
+        voice_transcribe
     ]
 }
 
