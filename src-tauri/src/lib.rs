@@ -2336,7 +2336,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     match saved {
         Some(h) if h.room.relay != relay::base() => Err(UiError {
             kind: "failed".into(),
-            message: "This project's sharing uses another relay.".into(),
+            message: "This project's sharing uses another server.".into(),
         }),
         Some(h) if !h.is_closed() => Ok(Some(h.room.room)),
         _ => Ok(None),
@@ -10312,7 +10312,7 @@ mod tests {
                 ("auth", message.as_str())
             );
         }
-        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        let other = super::from_room::<()>(Err("Yoke's server answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 

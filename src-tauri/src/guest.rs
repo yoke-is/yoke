@@ -239,7 +239,7 @@ const KEY_ASK_ID: &str = "keyask";
 
 /// The relay refused the access token on redeem; the window asks the person to sign in again.
 pub const REDEEM_SIGN_IN_REFUSED: &str =
-    "Yoke's relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
@@ -718,7 +718,7 @@ impl GuestRoom {
         // The redeem and every socket carry the person's Clerk token: only to a relay Yoke trusts.
         if !crate::relay::trusted(&i.relay, default_relay) {
             return Err(format!(
-                "This invite points at a relay Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
+                "This invite points at a server Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
                 i.relay
             ));
         }
