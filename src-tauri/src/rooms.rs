@@ -344,8 +344,10 @@ impl Rooms {
                 if let Err(e) = shut_saved(&dir, &relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
+                crate::node_server::follow_later(dir);
             });
         }
+        crate::node_server::follow_later(self.dir.clone());
     }
 
     fn start(&self, mut h: HostRoom) {
@@ -530,6 +532,7 @@ impl Rooms {
         };
         log_link(&self.dir, project, "moved", &id, None, MOVE_UNDO, None);
         self.start(h);
+        crate::node_server::follow_later(self.dir.clone());
         self.forward_later(project);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
@@ -560,6 +563,7 @@ impl Rooms {
                     h.enable_project_sharing(shown).map_err(|e| e.to_string())?;
                 }
                 self.start(h);
+                crate::node_server::follow_later(self.dir.clone());
                 return self
                     .view(project)
                     .ok_or_else(|| "the room didn't start".into());
@@ -577,6 +581,7 @@ impl Rooms {
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
+        crate::node_server::follow_later(self.dir.clone());
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
     }
@@ -900,6 +905,7 @@ impl Rooms {
                 }
             }
         }
+        crate::node_server::follow_later(self.dir.clone());
         if let Some(n) = self.notify.get() {
             for p in project.iter().chain(&held) {
                 n(p);
@@ -1422,7 +1428,9 @@ impl Rooms {
         }
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
-        self.close_project_room(project, removed, shares).and(items)
+        let closed = self.close_project_room(project, removed, shares);
+        crate::node_server::follow_later(self.dir.clone());
+        closed.and(items)
     }
 
     fn close_project_room(
@@ -2136,7 +2144,10 @@ mod tests {
             )
             .unwrap();
         r.halted.store(true, Ordering::SeqCst);
+        let told = || crate::node_server::told(d.path());
+        let before = told();
         r.create("p").unwrap();
+        assert_eq!(told(), before + 1, "the node is told to follow the project");
         let promoted = HostRoom::load(d.path(), "p").unwrap().unwrap();
         assert_eq!(
             promoted.room.room, ROOM,
@@ -2728,6 +2739,8 @@ mod tests {
             format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1")
         );
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
+        let told = crate::node_server::told(d.path());
+        assert_eq!(told, 1, "the node is told what this Mac still hosts");
     }
 
     /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.
@@ -3555,7 +3568,9 @@ mod tests {
         assert!(!r.running(&p.id), "its connection stops");
         assert!(r.view(&p.id).is_none());
         assert!(!room::path(d.path(), &p.id).exists());
+        let told = crate::node_server::told(d.path());
         r.forget("saved-room");
+        assert_eq!(crate::node_server::told(d.path()), told + 1);
         assert!(!room::path(d.path(), "Q").exists());
         assert!(!q_members.exists(), "its member-list read goes with it");
         r.forget("no-such-room");
