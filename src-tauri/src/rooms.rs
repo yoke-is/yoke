@@ -486,21 +486,23 @@ impl Rooms {
             return Err("Everything is stopped. Resume to move this project.".into());
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        // One server for the whole move, even if Settings changes it meanwhile.
+        let base = self.relay();
         let (room, _, _) = self.live(project).ok_or("this project has no room")?;
         let (old, me) = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project has no room".into());
             }
-            if !movable(&h.room, &self.relay()) {
+            if !movable(&h.room, &base) {
                 return Err(NOT_MOVABLE.into());
             }
             let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
             (h.room.clone(), me)
         };
         let picked = signed_in_org()?;
-        let (id, org) = relay::share_project(&self.relay(), &self.token, picked.as_deref())?;
-        let moved = old.moved_to(&self.relay(), &id, &org, &me, crate::chat::now_ms());
+        let (id, org) = relay::share_project(&base, &self.token, picked.as_deref())?;
+        let moved = old.moved_to(&base, &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
         let retired = {
             let mut live = self.live.lock().unwrap();
@@ -514,7 +516,7 @@ impl Rooms {
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,
             Err(e) => {
-                if relay::delete_room(&self.relay(), &self.token, &id).is_err() {
+                if relay::delete_room(&base, &self.token, &id).is_err() {
                     eprintln!("yoke: couldn't remove a new room that wasn't saved");
                 }
                 drop(retired);
@@ -650,11 +652,12 @@ impl Rooms {
         if !can_create() {
             return Err("Everything is stopped. Resume to share this item.".into());
         }
-        let (id, org) = relay::share_project(&self.relay(), &self.token, picked.as_deref())?;
-        let mut room = room::new_room(project, &self.relay(), &id, &org, 0);
+        let base = self.relay();
+        let (id, org) = relay::share_project(&base, &self.token, picked.as_deref())?;
+        let mut room = room::new_room(project, &base, &id, &org, 0);
         room.item_shares_only = true;
         save(room).map_err(|error| {
-            if relay::delete_room(&self.relay(), &self.token, &id).is_err() {
+            if relay::delete_room(&base, &self.token, &id).is_err() {
                 eprintln!("yoke: couldn't remove an item-sharing room that wasn't saved");
             }
             error.to_string()
@@ -1567,20 +1570,6 @@ fn shown_requests(h: &HostRoom) -> impl Iterator<Item = &room::JoinRequest> {
     })
 }
 
-/// How many projects in `dir` are shared on `relay`: rooms there need its sign-in.
-pub fn on_relay(dir: &Path, relay: &str) -> usize {
-    let names = std::fs::read_dir(dir.join("rooms"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    names
-        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".json")?.to_string()))
-        .filter(
-            |p| matches!(HostRoom::load(dir, p), Ok(Some(h)) if same_relay(&h.room.relay, relay)),
-        )
-        .count()
-}
-
 fn same_relay(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
     norm(a) == norm(b)
@@ -2055,20 +2044,6 @@ mod tests {
         );
         assert!(!promoted.room.item_shares_only);
         assert_eq!(promoted.shown(), 1, "pre-share chat stays on the host");
-    }
-
-    #[test]
-    fn projects_shared_on_a_server_are_counted_for_the_warning_before_leaving_it() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(on_relay(d.path(), "https://my.server"), 0);
-        for (p, relay) in [
-            ("a", "https://my.server"),
-            ("b", "https://My.Server/"),
-            ("c", relay::PRODUCTION_RELAY),
-        ] {
-            HostRoom::new(d.path(), room::new_room(p, relay, ROOM, "org_1", 0)).unwrap();
-        }
-        assert_eq!(on_relay(d.path(), "https://my.server"), 2);
     }
 
     #[test]

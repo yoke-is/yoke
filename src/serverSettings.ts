@@ -7,7 +7,7 @@ import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 export type Choice = { address: string; issuer: string; client_id: string };
-type View = { chosen: Choice | null; overridden_by: string | null; problem?: string | null; shared_here?: number };
+type View = { chosen: Choice | null; overridden_by: string | null; problem?: string | null };
 
 function msg(e: unknown): string {
   return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
@@ -30,10 +30,10 @@ export function serverSection(call: Call): HTMLElement {
   const checked = h("div", {});
   let busy = false;
 
-  // Asks the person to confirm `c`, then keeps it, with Undo.
-  // What leaving the chosen server costs: its shared projects wait until it is chosen again.
+  // What leaving the chosen server costs: what is shared there waits until it is chosen again.
   let current: string | null = null;
   let leaving = "";
+  // Asks the person to confirm `c`, then keeps it, with Undo.
   const confirm = (c: Choice, from: HTMLElement) =>
     confirmDialog({
       title: `Use ${c.address}?`,
@@ -103,8 +103,7 @@ export function serverSection(call: Call): HTMLElement {
     checked.replaceChildren();
     const c = view?.chosen ?? null;
     current = c?.address ?? null;
-    const n = c ? view?.shared_here ?? 0 : 0;
-    leaving = n ? ` ${n === 1 ? "A project" : `${n} projects`} you shared on ${c!.address} will stop working until you choose it again. Nothing is deleted.` : "";
+    leaving = c ? ` Anything shared on ${c.address} stops working until you choose it again. Nothing is deleted.` : "";
     if (view?.problem) checked.replaceChildren(h("p", { class: "notice" }, view.problem));
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;

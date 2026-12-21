@@ -1133,15 +1133,13 @@ fn auth_cancel_sign_in() {
     auth::cancel_sign_in();
 }
 
-/// The server chosen in Settings (none: yoke.is), the one `YOKE_RELAY` names instead, why a
-/// saved choice can't be used, and how many shared projects are on the chosen server: they
-/// need its sign-in, so they stop working while another server is chosen.
+/// The server chosen in Settings (none: yoke.is), the one `YOKE_RELAY` names instead, and why
+/// a saved choice can't be used.
 #[derive(Serialize)]
 struct ServerView {
     chosen: Option<server::Choice>,
     overridden_by: Option<String>,
     problem: Option<String>,
-    shared_here: usize,
 }
 
 fn server_error(message: String) -> UiError {
@@ -1152,19 +1150,12 @@ fn server_error(message: String) -> UiError {
 }
 
 #[tauri::command]
-async fn server_get(b: State<'_, Bridge>) -> R<ServerView> {
-    blocking(&b, |b| {
-        let chosen = server::chosen();
-        Ok(ServerView {
-            shared_here: chosen
-                .as_ref()
-                .map_or(0, |c| rooms::on_relay(b.store().dir(), &c.address)),
-            chosen,
-            overridden_by: std::env::var("YOKE_RELAY").ok(),
-            problem: server::problem(&store::Store::default_dir()),
-        })
-    })
-    .await
+fn server_get() -> ServerView {
+    ServerView {
+        chosen: server::chosen(),
+        overridden_by: std::env::var("YOKE_RELAY").ok(),
+        problem: server::problem(&store::Store::default_dir()),
+    }
 }
 
 /// What the server at `address` says its sign-in is, for the person to confirm.

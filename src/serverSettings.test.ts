@@ -115,11 +115,11 @@ describe("Settings → Server", () => {
     expect(el.textContent).toContain(problem);
   });
 
-  it("warns before leaving a server that still has shared projects, and deletes nothing", async () => {
+  it("warns before leaving a chosen server that what is shared there stops working, and deletes nothing", async () => {
     const other: Choice = { address: "https://other.server", issuer: "https://clerk.other.server", client_id: "mac" };
     let chosen: Choice | null = mine;
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "server_get") return { chosen, overridden_by: null, shared_here: 2 };
+      if (cmd === "server_get") return { chosen, overridden_by: null };
       if (cmd === "server_check") return a!.address === mine.address ? mine : other;
       if (cmd === "server_set") chosen = a!.choice as Choice | null;
       return null;
@@ -130,7 +130,7 @@ describe("Settings → Server", () => {
     el.querySelector<HTMLInputElement>('[aria-label="Server address"]')!.value = other.address;
     press(el, "Use this server");
     await flush();
-    const warning = "2 projects you shared on https://my.server will stop working until you choose it again. Nothing is deleted.";
+    const warning = "Anything shared on https://my.server stops working until you choose it again. Nothing is deleted.";
     expect(document.querySelector("dialog")!.textContent).toContain(warning);
     press(document.querySelector("dialog")!, "Cancel");
     await flush();
@@ -155,7 +155,9 @@ describe("Settings → Server", () => {
     const el = serverSection(call as never);
     await flush();
     const slow = answer;
+    document.body.append(el);
     press(el, "Use yoke.is");
+    press(document.querySelector("dialog")!, "Use yoke.is");
     await flush();
     slow({ ...mine, issuer: "https://login.elsewhere.example" });
     await flush();
