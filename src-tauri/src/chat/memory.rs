@@ -20,10 +20,29 @@ struct Request {
     forget: bool,
 }
 
+/// Why a memory request wasn't carried out.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Unsaved {
+    /// The server, or this Mac, said no for good: the chat is told, and the file is taken.
+    Refused(String),
+    /// Nothing answered (no network, no sign-in, no room file yet): the file waits for the next
+    /// read, which sends the same write again under the same id.
+    NoAnswer(String),
+}
+
 /// Saves `text` under `key` for `agent`, or forgets `key` when `text` is none, as one write named by
-/// `id`. Errs with what to tell the chat.
+/// `id`.
 pub(super) type Save<'a> =
-    dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), String> + 'a;
+    dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), Unsaved> + 'a;
+
+/// What `remember` answered, as a memory request reads it: a refusal the server named is final, and
+/// one it couldn't be asked for (`code` none) is worth asking again.
+pub(super) fn unsaved(r: crate::project_tasks::Refusal) -> Unsaved {
+    match r.code {
+        Some(_) => Unsaved::Refused(r.why),
+        None => Unsaved::NoAnswer(r.why),
+    }
+}
 
 /// The request id for an outbox file: the same file read again is the same write.
 fn request_id(project: &str, post: &Outgoing) -> String {
@@ -39,7 +58,8 @@ fn request_id(project: &str, post: &Outgoing) -> String {
 impl Threads {
     /// Carries out an agent's memory request from `project`'s outbox and says in `thread` how it
     /// ended. `known` says whether its `from` is an agent of the project (`agent::member`); an error
-    /// is "couldn't check", returned so the file waits for the next read.
+    /// is "couldn't check", returned so the file waits for the next read, as is a save nothing
+    /// answered (`Unsaved::NoAnswer`).
     pub(super) fn agent_memory(
         &self,
         thread: &str,
@@ -67,12 +87,22 @@ impl Threads {
                         (Some(text), false) => {
                             match save(&request_id(project, post), &from, &key, Some(&text)) {
                                 Ok(()) => format!("Saved mem-{key} for @{from}."),
-                                Err(why) => format!("Not saved: mem-{key} for @{from}. {why}"),
+                                Err(Unsaved::Refused(why)) => {
+                                    format!("Not saved: mem-{key} for @{from}. {why}")
+                                }
+                                Err(Unsaved::NoAnswer(why)) => {
+                                    return Err(BridgeError::Failed(why))
+                                }
                             }
                         }
                         (None, true) => match save(&request_id(project, post), &from, &key, None) {
                             Ok(()) => format!("Forgot mem-{key} for @{from}."),
-                            Err(why) => format!("Not forgotten: mem-{key} for @{from}. {why}"),
+                            Err(Unsaved::Refused(why)) => {
+                                format!("Not forgotten: mem-{key} for @{from}. {why}")
+                            }
+                            Err(Unsaved::NoAnswer(why)) => {
+                                return Err(BridgeError::Failed(why))
+                            }
                         },
                         _ => format!("Not saved: @{from}'s memory request needs either text or \"forget\": true."),
                     }
@@ -86,17 +116,26 @@ impl Threads {
 }
 
 /// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
-/// Errs unless the project kept its memories in bd and has moved, so nothing goes to a server that
-/// doesn't hold them.
+/// Refuses unless the project kept its memories in bd and has moved, so nothing goes to a server
+/// that doesn't hold them, and for a server Yoke doesn't trust. A room file not there yet is no
+/// answer: the request waits for it.
 pub(super) fn server_of(
     dir: &Path,
     project: &str,
     brief: &crate::storage::Brief,
-) -> std::result::Result<crate::project_tasks::Project, String> {
+) -> std::result::Result<crate::project_tasks::Project, Unsaved> {
     if !brief.server_memory {
-        return Err("This project's memories aren't on its server.".into());
+        return Err(Unsaved::Refused(
+            "This project's memories aren't on its server.".into(),
+        ));
     }
-    crate::project_tasks::server_for(dir, project)
+    crate::project_tasks::server_for(dir, project).map_err(|why| {
+        if why == crate::rooms::UNTRUSTED {
+            Unsaved::Refused(why)
+        } else {
+            Unsaved::NoAnswer(why)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -124,7 +163,16 @@ mod tests {
             .collect()
     }
 
-    fn run(t: &Threads, post: &Outgoing, calls: &Calls, answer: std::result::Result<(), String>) {
+    fn run(t: &Threads, post: &Outgoing, calls: &Calls, answer: std::result::Result<(), Unsaved>) {
+        try_run(t, post, calls, answer).unwrap();
+    }
+
+    fn try_run(
+        t: &Threads,
+        post: &Outgoing,
+        calls: &Calls,
+        answer: std::result::Result<(), Unsaved>,
+    ) -> Result<()> {
         let atlas = |name: &str| Ok(name == "atlas");
         let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
             calls.borrow_mut().push((
@@ -135,7 +183,7 @@ mod tests {
             ));
             answer.clone()
         };
-        t.agent_memory("P", "P", post, &atlas, &save).unwrap();
+        t.agent_memory("P", "P", post, &atlas, &save)
     }
 
     #[test]
@@ -199,12 +247,53 @@ mod tests {
             &t,
             &p,
             &calls,
-            Err("No memory is saved under mem-gone.".into()),
+            Err(Unsaved::Refused(
+                "No memory is saved under mem-gone.".into(),
+            )),
         );
         assert_eq!(
             notes(&t),
             ["Not forgotten: mem-gone for @atlas. No memory is saved under mem-gone."]
         );
+    }
+
+    #[test]
+    fn a_save_nothing_answered_says_nothing_and_errs_so_the_file_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        for (file, body) in [
+            ("memory.n1.md", r#"{"from":"atlas","key":"k","text":"v"}"#),
+            (
+                "memory.n2.md",
+                r#"{"from":"atlas","key":"k","forget":true}"#,
+            ),
+        ] {
+            let answer = Err(Unsaved::NoAnswer(
+                "Yoke can't reach the project server: timed out.".into(),
+            ));
+            assert!(try_run(&t, &post(file, body), &calls, answer).is_err());
+        }
+        assert_eq!(calls.take().len(), 2);
+        assert!(notes(&t).is_empty(), "{:?}", notes(&t));
+    }
+
+    #[test]
+    fn only_a_refusal_the_server_named_is_final() {
+        use crate::project_tasks::Refusal;
+        let named = Refusal {
+            code: Some("viewer".into()),
+            why: "Viewers can't save memories.".into(),
+        };
+        assert_eq!(
+            unsaved(named),
+            Unsaved::Refused("Viewers can't save memories.".into())
+        );
+        let unasked = Refusal {
+            code: None,
+            why: "Yoke can't reach the project server: timed out.".into(),
+        };
+        assert!(matches!(unsaved(unasked), Unsaved::NoAnswer(_)));
     }
 
     #[test]
@@ -290,6 +379,34 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_request_that_waits_holds_back_the_ones_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The other Mac's roster can't be read, so checking "ghost" fails and the first request
+        // waits; the second, from the chief, needs no roster and would be refused at once if read.
+        let rig = crate::bridge::tests::Rig::with_status("not a roster");
+        let p = rig.project("box", "ad", dir.path().to_str().unwrap());
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&out).unwrap();
+        for (file, from) in [("memory.a1.md", "ghost"), ("memory.a2.md", "AD")] {
+            let body = serde_json::json!({"from": from, "key": "deploy-day", "text": "Fridays"});
+            fs::write(out.join(file), format!("{MARKER}\n{body}")).unwrap();
+        }
+        let polled = t.outbox(&rig.bridge, &p.id).unwrap();
+        assert!(!polled.errors.is_empty(), "the first request didn't wait");
+        let posted = t
+            .load(&p.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Posted { .. }))
+            .count();
+        assert_eq!(posted, 0, "a request after a waiting one was carried out");
+        assert!(out.join("claimed/memory.a1.md").exists());
+        assert!(out.join("claimed/memory.a2.md").exists());
+    }
+
+    #[test]
     fn the_outbox_says_why_an_unmoved_project_saved_nothing_and_takes_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let (notes, waiting) = from_the_outbox(dir.path());
@@ -307,7 +424,9 @@ mod tests {
             server_memory: true,
             ..Default::default()
         };
-        let why = server_of(dir.path(), "P", &moved).err().unwrap();
+        let Some(Unsaved::NoAnswer(why)) = server_of(dir.path(), "P", &moved).err() else {
+            panic!("a missing room file is no answer");
+        };
         assert!(why.contains("doesn't keep the project's room"), "{why}");
         let room = crate::room::path(dir.path(), "P");
         fs::create_dir_all(room.parent().unwrap()).unwrap();
@@ -334,17 +453,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            server_of(dir.path(), "P", &moved).err().as_deref(),
-            Some(crate::rooms::UNTRUSTED)
+            server_of(dir.path(), "P", &moved).err(),
+            Some(Unsaved::Refused(crate::rooms::UNTRUSTED.into()))
         );
     }
 
     #[test]
     fn no_server_is_asked_for_a_project_that_hasnt_moved() {
         let dir = tempfile::tempdir().unwrap();
-        let why = server_of(dir.path(), "P", &Default::default())
-            .err()
-            .unwrap();
+        let Some(Unsaved::Refused(why)) = server_of(dir.path(), "P", &Default::default()).err()
+        else {
+            panic!("an unmoved project is refused");
+        };
         assert!(why.contains("aren't on its server"), "{why}");
     }
 }
