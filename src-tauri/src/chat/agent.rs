@@ -36,7 +36,7 @@ fn chief(project: &Project) -> &str {
     }
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -986,7 +986,8 @@ impl Threads {
     }
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), "Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.")
+        let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
+        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
     }
 }
 
@@ -1309,7 +1310,7 @@ mod tests {
         assert_eq!(transport.0.get(), 1);
         let events = threads.load(&source.id).unwrap();
         assert!(
-            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.contains("could not confirm delivery"))
+            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.starts_with("<!-- yoke:urgent -->\nYoke could not confirm delivery"))
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }

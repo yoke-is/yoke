@@ -123,11 +123,11 @@ async function guard(request, env) {
   if (url.pathname === "/__yoke/access") {
     const token = url.searchParams.get("grant") || "";
     const access = /^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(token) ? await permitted(env, token, true) : null;
-    if (!access?.session || !/^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(access.session)) return new Response("Sign in to Yoke to open this preview.", { status: 403, headers: { "cache-control": "no-store" } });
+    if (!access?.session || !/^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(access.session)) return new Response("Sign up or log in to Yoke to open this preview.", { status: 403, headers: { "cache-control": "no-store" } });
     return new Response(null, { status: 303, headers: { location: destination(url.searchParams.get("return")), "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": COOKIE + "=" + access.session + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${PREVIEW_SESSION_MS / 1000}" } });
   }
   const token = (request.headers.get("cookie") || "").split(";").map(s => s.trim()).find(s => s.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1) || "";
-  if (!((await permitted(env, token))?.ok)) return new Response('<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="' + env.YOKE_LOGIN_ORIGIN + '/preview/' + env.YOKE_PREVIEW + '#return=' + encodeURIComponent(url.pathname + url.search) + '">Sign in to open</a>', { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
+  if (!((await permitted(env, token))?.ok)) return new Response('<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="' + env.YOKE_LOGIN_ORIGIN + '/preview/' + env.YOKE_PREVIEW + '#return=' + encodeURIComponent(url.pathname + url.search) + '">Sign up or log in to open</a>', { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
   return null;
 }
 `;
