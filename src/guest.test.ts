@@ -879,6 +879,16 @@ describe("pending turns", () => {
     expect(line).toBe("Waiting for the host's approval");
   });
 
+  it("says why a held message waits when its agent took its day's requests from other people", async () => {
+    app.state.role = "guest";
+    const now = Date.now();
+    const error = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held", error } }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    expect(line).toBe("Waiting: app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.");
+  });
+
   it.each([
     ["held", "collaborator", true],
     ["held", "owner", true],
