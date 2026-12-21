@@ -65,9 +65,9 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
 /** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
-export const CARD_PREVIEW_NOTE = "Its pasted preview card, with the sender and first 140 characters, isn't encrypted: anyone who sees the link can read it.";
+export const CARD_PREVIEW_NOTE = "Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.";
 export const CARD_PREVIEW_DETAIL =
-  "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
+  "Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 
 /** An action that ended well and has already said so in the status line. */
@@ -395,6 +395,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const hand = () => { if (!lifetime.signal.aborted) opening.made?.(link && !link.pending ? link.url : null); };
   if (opening.create && !link) {
     void run("creating a link", "", "Couldn't create the link.", async () => {
+      making = "Making the link…";
+      refresh();
       link = await actions.createLink(visibility, hide, lifetime.signal);
       visibility = link.visibility;
       hide = link.hide ?? hide;
