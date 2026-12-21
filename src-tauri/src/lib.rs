@@ -8205,16 +8205,27 @@ fn page_preview_open(
     ))
 }
 
+/// The id of the project a sketch command names: the project this Mac joined, when its room is
+/// `id`, which isn't kept with this Mac's own projects; else one of those. Not found otherwise.
+fn sketch_project(store: &Store, g: &guest::Guest, id: &str) -> std::io::Result<String> {
+    if !id.is_empty() && g.with(id, |_| ()).is_ok() {
+        return Ok(id.to_string());
+    }
+    Ok(store.get_project(id)?.id)
+}
+
 #[tauri::command]
 async fn sketch_draft(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
     draft: Option<sketch::Draft>,
     clear: bool,
 ) -> R<Option<sketch::Draft>> {
+    let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
-        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch::draft(b.store().dir(), &project, draft, clear)?)
     })
     .await
 }
@@ -10332,6 +10343,38 @@ mod tests {
         assert!(!super::own_image(&g, "mine", &image("other")));
         assert!(!super::own_image(&g, "", &image("mine")));
         assert!(!super::own_image(&g, "mine", "mine.0.0.100"));
+    }
+
+    #[test]
+    fn a_guest_with_no_projects_of_its_own_keeps_and_reopens_a_sketch_of_the_joined_project() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, dir) = crate::guest::tests::guest_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let store = crate::store::Store::new(dir.clone());
+        assert!(!dir.join("projects.json").exists());
+        assert_eq!(super::sketch_project(&store, &g, room).unwrap(), room);
+        let kept = crate::sketch::Draft {
+            scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
+            note: "Move the heading".into(),
+        };
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        crate::sketch::draft(store.dir(), &id, Some(kept.clone()), false).unwrap();
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        assert_eq!(
+            crate::sketch::draft(store.dir(), &id, None, false).unwrap(),
+            Some(kept)
+        );
+        // Neither another room nor a project this Mac doesn't keep is found, nor an empty id.
+        for other in ["fedcba9876543210fedcba9876543210", ""] {
+            assert_eq!(
+                super::sketch_project(&store, &g, other).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound,
+                "{other:?}"
+            );
+        }
+        // This Mac's own project is still found once it keeps one.
+        crate::store::keep_test_project(&dir, "mine");
+        assert_eq!(super::sketch_project(&store, &g, "mine").unwrap(), "mine");
     }
 
     #[test]

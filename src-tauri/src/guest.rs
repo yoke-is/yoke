@@ -7555,6 +7555,17 @@ pub(crate) mod tests {
         (g, dir)
     }
 
+    /// A Mac with no projects of its own that joined a room, and the folder it keeps them in.
+    pub(crate) fn guest_that_joined(d: &Path) -> (Guest, PathBuf) {
+        let room = joined_room(d);
+        let dir = d.join("guest");
+        assert!(!dir.join("projects.json").exists());
+        let g = opened(&dir);
+        g.connect(room);
+        assert_eq!(g.mode_in(ROOM), Mode::Guest);
+        (g, dir)
+    }
+
     #[test]
     fn a_mac_that_hosts_stays_a_host_when_it_joins_at_the_next_launch_and_after_leaving() {
         let d = tempfile::tempdir().unwrap();
