@@ -641,6 +641,9 @@ describe("a channel's settings panel", () => {
   });
   it("sets back both who can see it and its agents with one Undo after a save that changed both", async () => {
     saved = { channels: [general, launch], placed: {} };
+    // What the panel last read too, not only what the next read will say.
+    told({ payload: "p" });
+    await flush();
     panel.choose("p", launch.id);
     drawBoth();
     document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
@@ -673,6 +676,9 @@ describe("a channel's settings panel", () => {
   });
   it("keeps Undo of who can see it when setting that back is refused after the agents were", async () => {
     saved = { channels: [general, launch], placed: {} };
+    // What the panel last read too, not only what the next read will say.
+    told({ payload: "p" });
+    await flush();
     panel.choose("p", launch.id);
     drawBoth();
     document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
@@ -762,6 +768,118 @@ describe("a channel's settings panel", () => {
     saved = { channels: [general, launch], placed: {} };
     told({ payload: "p" });
     await flush();
+  });
+  /** A private channel for Bo and Cy on the project's server, its settings open. */
+  const openPlans = async () => {
+    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] }], placed: {}, on_server: ["c-plans"] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", "c-plans");
+    panel.openChannelSettings("p", "c-plans");
+  };
+  /** Someone else changes the channel on the project's server. */
+  const elsewhere = async (change: Record<string, unknown>) => {
+    saved = { ...saved, channels: saved.channels.map((c) => (c.id === "c-plans" ? { ...c, ...change } : c)) } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+  };
+  const tick = (selector: string, on: boolean) => {
+    const box = document.querySelector<HTMLInputElement>(selector)!;
+    box.checked = on;
+    box.dispatchEvent(new Event("change"));
+    drawBoth(trio);
+  };
+  const trio = [...people, { id: "m3", label: "Di" }];
+  const settle = async () => {
+    panel.closeChannelSettings();
+    saved = { channels: [general, launch], placed: {} };
+    told({ payload: "p" });
+    await flush();
+  };
+
+  it("sends back nothing someone else changed while a refused save waited, when it is pressed again", async () => {
+    await openPlans();
+    drawBoth(trio);
+    tick(".channel-settings-panel .channel-every", false);
+    tick('.channel-settings-panel .channel-agent[value="ana"]', true);
+    let refuse: (e: unknown) => void = () => undefined;
+    app.call.mockImplementationOnce((cmd: string) => (cmd === "channel_agents" ? new Promise((_, no) => { refuse = no; }) : Promise.resolve(null)));
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    await elsewhere({ people: ["m1"] });
+    refuse({ kind: "failed", message: "The project's server didn't answer." });
+    await flush();
+    drawBoth(trio);
+    expect(document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m2"]')!.checked).toBe(false);
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "p", channel: "c-plans", agents: ["ana"] });
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_people")).toEqual([]);
+    await settle();
+  });
+
+  it("keeps who was added here and who was taken out elsewhere, when both change the people", async () => {
+    await openPlans();
+    drawBoth(trio);
+    tick('.channel-settings-panel .channel-person[value="m3"]', true);
+    await elsewhere({ people: ["m1"] });
+    drawBoth(trio);
+    expect(["m1", "m2", "m3"].map((m) => document.querySelector<HTMLInputElement>(`.channel-settings-panel .channel-person[value="${m}"]`)!.checked)).toEqual([true, false, true]);
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m3"] });
+    await settle();
+  });
+
+  it("doesn't send back agents someone else changed while who can see it was being saved", async () => {
+    await openPlans();
+    drawBoth(trio);
+    tick('.channel-settings-panel .channel-person[value="m3"]', true);
+    let answer: (v: unknown) => void = () => undefined;
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementationOnce((cmd: string, a?: Record<string, unknown>) => (cmd === "channel_people" ? new Promise((yes) => { answer = () => yes(real(cmd, a)); }) : real(cmd, a)));
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    await elsewhere({ agents: ["eng1"] });
+    answer(null);
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2", "m3"] });
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_agents")).toEqual([]);
+    await settle();
+  });
+
+  it("gives the channel row's People form someone else's change too", async () => {
+    await openPlans();
+    panel.closeChannelSettings();
+    drawBoth(trio);
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawBoth(trio);
+    await elsewhere({ people: ["m1"] });
+    drawBoth(trio);
+    expect(document.querySelector<HTMLInputElement>('.channel-people-form .channel-person[value="m2"]')!.checked).toBe(false);
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_people")).toEqual([]);
+    await settle();
+  });
+
+  it("lists the people of a channel someone else made private in the row's People form", async () => {
+    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4 }], placed: {}, on_server: ["c-plans"] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", "c-plans");
+    drawBoth(trio);
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawBoth(trio);
+    await elsewhere({ people: ["m1"] });
+    drawBoth(trio);
+    expect(document.querySelector(".channel-people-form .channel-everyone")).toBeNull();
+    expect(document.querySelector<HTMLInputElement>('.channel-people-form .channel-person[value="m1"]')!.checked).toBe(true);
+    await settle();
   });
 });
 

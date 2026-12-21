@@ -44,10 +44,10 @@ let adding: { project: string; draft: string; agents: Pick; people: Pick; error?
 /** What of a channel can be changed: the agents it holds, or the people it is for. */
 type Part = "agents" | "people";
 /** The channel whose agents or people are being changed, the choice and why the last change was refused. */
-let editing: { project: string; channel: string; part: Part; pick: Pick; error?: string } | null = null;
+/** `opened`: the list the form last took from the channel (`rebase`). */
+let editing: { project: string; channel: string; part: Part; pick: Pick; opened: string[] | null; error?: string } | null = null;
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
-/** `opened`: the channel's agents and people as the panel last took them from the channel, to tell a
- *  part changed here from one someone else changed. */
+/** `opened`: the channel's agents and people as the panel last took them from the channel (`rebase`). */
 let settings: { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean } | null = null;
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
@@ -98,17 +98,27 @@ function take(project: string, view: ChannelsView | null) {
   noteNames(project, view);
   // Someone else removed the channel its Agents or People form is for.
   if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
-  // A part of the open settings left as it was follows a change made elsewhere, so Save never sends
-  // back what someone else just changed. A part changed here keeps what was chosen.
-  const open = settings?.project === project ? view.channels.find((c) => c.id === settings!.channel) : undefined;
-  for (const part of ["agents", "people"] as const) {
-    if (!settings || !open || settings.saving) break;
-    const there = open[part] ?? null;
-    if (same(chosenOf(settings[part]), settings.opened[part]) && !same(there, settings.opened[part])) {
-      settings[part] = pickOf(there ?? undefined);
-      settings.opened[part] = there;
-    }
+  // Someone else may have changed the channel an open form is for.
+  const of = (channel: string) => view.channels.find((c) => c.id === channel);
+  const form = editing?.project === project ? of(editing.channel) : undefined;
+  if (editing && form) ({ pick: editing.pick, opened: editing.opened } = rebase(editing.pick, editing.opened, form[editing.part] ?? null));
+  const open = settings?.project === project ? of(settings.channel) : undefined;
+  if (settings && open) {
+    for (const part of ["agents", "people"] as const) ({ pick: settings[part], opened: settings.opened[part] } = rebase(settings[part], settings.opened[part], open[part] ?? null));
   }
+}
+
+/** A form's choice once the channel's list went from `opened` to `there`, changed elsewhere or by
+ *  a save: left as it was, it takes the new list; changed here, it keeps the people or agents added
+ *  and taken out here, on top of the new list, so Save never sends back what someone else changed.
+ *  A choice of everyone, or a list chosen where everyone was, is the form's own and stays. */
+function rebase(pick: Pick, opened: string[] | null, there: string[] | null): { pick: Pick; opened: string[] | null } {
+  const mine = chosenOf(pick);
+  if (same(mine, opened)) return { pick: pickOf(there ?? undefined), opened: there };
+  if (mine === null || opened === null || there === null) return { pick, opened: there };
+  const added = mine.filter((x) => !opened.includes(x));
+  const kept = there.filter((x) => mine.includes(x) || !opened.includes(x));
+  return { pick: { every: false, picked: [...kept, ...added.filter((x) => !kept.includes(x))] }, opened: there };
 }
 
 /** Read a project's channels again when someone else changes them on its server, or a message from
@@ -421,7 +431,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
     const last = changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
-      editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]) };
+      editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]), opened: c[part] ?? null };
       if (adding?.project === p.id) adding = null;
       render();
     }, `link channel-${part}-edit`) : null;
@@ -638,7 +648,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     delete now.error;
     render();
     const people = chosenOf(now.people);
-    const parts: [Part, string[] | null][] = [["people", people], ["agents", chosenOf(now.agents)]];
+    const parts: Part[] = ["people", "agents"];
     // Said only when who can see it really changed before the agents were refused.
     const peopleChange = !same(views.get(p.id)?.channels.find((c) => c.id === now.channel)?.people ?? null, people);
     let savedPeople = false;
@@ -650,8 +660,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
       else problems.set(p.id, `${channel.name}: ${said}`);
     };
     try {
-      for (const [part, list] of parts) {
-        const why = await setPart(p.id, now.channel, part, list, false, true, change);
+      for (const part of parts) {
+        const why = await setPart(p.id, now.channel, part, chosenOf(now[part]), false, true, change);
         if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
