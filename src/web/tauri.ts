@@ -21,6 +21,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const api = new ProjectApi(env, relay);
   let mine: { person: string; at: number; list: MyProjects } | null = null;
   let asking: { person: string; until: number; done: Promise<boolean> } | null = null;
+  /** The room a try at making a project made before it failed, so trying again finishes that one. */
+  let creating: { person: string; room: string } | null = null;
   /** This person's server projects and invites, as last read when the server doesn't answer. It never
    *  holds up the window for longer than LIST_WAIT: the projects kept in this browser open without it. */
   async function listMine(person: string): Promise<MyProjects & { failed?: boolean }> {
@@ -189,7 +191,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
     if (room && !records.length && !await store.valid(person)) {
       if (person === sub()) { drop(); env.stale(); }
-      throw { kind: 'auth', message: 'Sign in again.' };
+      throw { kind: 'auth', message: 'Log in again.' };
     }
     verifyRooms(records);
     /** A room this browser holds the key to, on a relay it goes to. */
@@ -200,7 +202,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
@@ -231,6 +233,19 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const others = <T extends { project: string }>(list: T[]) => list.filter(p => p.project !== invite.project);
         mine = { person, at: env.now(), list: { projects: [...others(had.projects), joined], invites: others(had.invites) } };
         result = (await openServer(joined, person)).view(); break;
+      }
+      case 'web_create_project': {
+        const name = String(args.name ?? '').trim();
+        if (!person) throw { kind: 'auth', message: 'Sign in to make a project on yoke.is.' };
+        if (!name) throw { kind: 'project', message: 'Give the project a name.' };
+        const made = await api.create(name, creating?.person === person ? creating.room : undefined, room => { creating = { person, room }; });
+        creating = null;
+        if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+        const listed: Listed = { project: made, name, role: 'owner', admitted: true, host: (await store.snapshot()).record?.name ?? '' };
+        asking = null;
+        const had = mine?.person === person ? mine.list : { projects: [], invites: [] };
+        mine = { person, at: env.now(), list: { ...had, projects: [...had.projects.filter(p => p.project !== made), listed] } };
+        result = (await openServer(listed, person)).view(); break;
       }
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
