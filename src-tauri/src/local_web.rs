@@ -148,7 +148,7 @@ impl Host {
             "sync" => {
                 let tracker =
                     serde_json::from_value(a["tracker"].clone()).map_err(|_| unavailable())?;
-                Ok(json!(beads::sync_project(b, id, tracker)?))
+                Ok(json!(beads::sync_project(b, id, tracker)?.issues))
             }
             _ => Err(unavailable()),
         }

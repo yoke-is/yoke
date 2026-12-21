@@ -1621,9 +1621,122 @@ fn assignee_arg(assignee: &str) -> Result<String> {
 /// and an open task keep showing their last good copy while it runs.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long Yoke waits for `bd github sync`. It holds the swarm lock meanwhile, so a longer
+/// wait would hold up every other change to the project's agents.
+const GITHUB_SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What a sync did: how many issues the Board has after it and, for a GitHub sync, what Beads
+/// reported moving each way.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SyncOutcome {
+    pub issues: usize,
+    pub github: Option<GithubSync>,
+}
+
+/// The counts `bd github sync` prints on its summary lines; a line it leaves out is 0.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct GithubSync {
+    pub pulled: usize,
+    pub created: usize,
+    pub updated: usize,
+    pub pushed: usize,
+    pub conflicts: usize,
+}
+
+/// bd 1.2.2 prints its summary as text even with `--json`: `✓ Pulled 3 issues (2 created,
+/// 1 updated)`, `✓ Pushed 4 issues`, `→ Resolved 1 conflicts`.
+fn github_counts(stdout: &str) -> GithubSync {
+    let numbers = |line: &str| -> Vec<usize> {
+        line.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    let mut counts = GithubSync::default();
+    for line in stdout.lines().map(str::trim) {
+        let n = numbers(line);
+        if line.contains("Pulled ") {
+            counts.pulled = n.first().copied().unwrap_or(0);
+            counts.created = n.get(1).copied().unwrap_or(0);
+            counts.updated = n.get(2).copied().unwrap_or(0);
+        } else if line.contains("Pushed ") {
+            counts.pushed = n.first().copied().unwrap_or(0);
+        } else if line.contains("Resolved ") && line.contains("conflict") {
+            counts.conflicts = n.first().copied().unwrap_or(0);
+        }
+    }
+    counts
+}
+
+/// Why bd stopped, in one line of its own words: its `Error:` line, else its first line.
+fn github_stop_reason(out: &crate::exec::Output) -> Option<String> {
+    let text = format!("{}\n{}", out.stderr, out.stdout);
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines()
+        .find_map(|l| l.strip_prefix("Error:"))
+        .or_else(|| lines().next())?
+        .trim();
+    let mut reason: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        reason.push('…');
+    }
+    (!reason.is_empty()).then_some(reason)
+}
+
+/// A wait as a person says it: "2 minutes", "1 minute", "3 seconds".
+fn spoken(wait: Duration) -> String {
+    let (n, unit) = match wait.as_secs() {
+        s if s >= 60 && s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<GithubSync> {
+    let argv = bd_argv(project, &["github", "sync", "--json"])?;
+    let out = match b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        wait,
+    ) {
+        Ok(out) => out,
+        Err(BridgeError::Timeout(_)) => {
+            return Err(BridgeError::Refused(format!(
+                "GitHub sync didn't finish within {}, so Yoke stopped it. Beads may have made some of its changes: press GitHub sync again to finish.",
+                spoken(wait)
+            )))
+        }
+        Err(_) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync couldn't start bd for this project. Check that Beads is installed where the project is.".into(),
+            ))
+        }
+    };
+    if !out.success() {
+        return Err(BridgeError::Refused(match github_stop_reason(&out) {
+            Some(reason) => format!("GitHub sync stopped: {reason}"),
+            None => "GitHub sync stopped before it finished. Check bd github status.".into(),
+        }));
+    }
+    Ok(github_counts(&out.stdout))
+}
+
 /// The Linear Board already writes through. Its sync is a fresh scoped read.
 /// GitHub sync is a separate, explicit two-way operation in Beads.
-pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks) -> Result<usize> {
+pub(crate) fn sync_project(
+    b: &KitchenBridge,
+    id: &str,
+    tracker: storage::Tasks,
+) -> Result<SyncOutcome> {
+    sync_within(b, id, tracker, GITHUB_SYNC_TIMEOUT)
+}
+
+fn sync_within(
+    b: &KitchenBridge,
+    id: &str,
+    tracker: storage::Tasks,
+    wait: Duration,
+) -> Result<SyncOutcome> {
     let _guard = b.swarm_lock();
     let project = b.store().get_project(id)?;
     if b.store().storage(id)?.tasks != tracker
@@ -1633,18 +1746,15 @@ pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks)
             "Tracker changed or Yoke stopped. Refresh your Board.".into(),
         ));
     }
-    if tracker == storage::Tasks::Beads {
-        let answer=bd_within(b,&project,&["github","sync","--json"],Duration::from_secs(120))
-            .map_err(|_|BridgeError::Refused("GitHub sync failed. Check the Beads GitHub repository and token with bd github status. Review any partial changes before retrying.".into()))?;
-        if serde_json::from_str::<serde_json::Value>(&answer)
-            .is_ok_and(|v| v.get("error").is_some_and(|e| !e.is_null()))
-        {
-            return Err(BridgeError::Refused(
-                "Beads reported a GitHub sync error. Check bd github status.".into(),
-            ));
-        }
-    }
-    Ok(list(b, &project)?.len())
+    let github = if tracker == storage::Tasks::Beads {
+        Some(github_sync(b, &project, wait)?)
+    } else {
+        None
+    };
+    Ok(SyncOutcome {
+        issues: list(b, &project)?.len(),
+        github,
+    })
 }
 
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
@@ -3253,5 +3363,87 @@ mod tests {
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
         assert!(read(hour).is_empty());
         assert_eq!(asked(), 2);
+    }
+
+    #[test]
+    fn a_github_sync_says_what_moved_or_why_it_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // A stand-in bd: `github` runs the script in `answer`; `list` gives two issues.
+        let answer = tmp.path().join("answer");
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = github ]; then . '{}'; fi\necho '[{{\"id\":\"t-1\"}},{{\"id\":\"t-2\"}}]'\n",
+                answer.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer_with = |script: &str| std::fs::write(&answer, script).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let project = b
+            .store()
+            .add_project(
+                "p",
+                tmp.path().to_str().unwrap(),
+                crate::store::KitchenRef {
+                    host: crate::store::LOCAL.into(),
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        let sync = |wait| sync_within(&b, &project.id, storage::Tasks::Beads, wait);
+        let long = Duration::from_secs(60);
+
+        answer_with(
+            "echo '  Fetching issues from GitHub...'\necho '✓ Pulled 3 issues (2 created, 1 updated)'\necho '✓ Pushed 4 issues'\necho '→ Resolved 1 conflicts'\nexit 0\n",
+        );
+        assert_eq!(
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: Some(GithubSync {
+                    pulled: 3,
+                    created: 2,
+                    updated: 1,
+                    pushed: 4,
+                    conflicts: 1,
+                }),
+            }
+        );
+
+        // Nothing to move: bd prints no summary line, and every count is 0.
+        answer_with("exit 0\n");
+        assert_eq!(sync(long).unwrap().github, Some(GithubSync::default()));
+
+        // bd's own reason, from its `Error:` line, not a warning before it.
+        answer_with(
+            "echo 'Warning: rate limit low' >&2\necho 'Error: GitHub token not configured (set github.token)' >&2\nexit 1\n",
+        );
+        let stopped = sync(long).unwrap_err().to_string();
+        assert!(
+            stopped.contains("GitHub sync stopped: GitHub token not configured (set github.token)"),
+            "{stopped}"
+        );
+
+        // A sync that runs past the wait is stopped, and says so.
+        answer_with("sleep 5\n");
+        let slow = sync(Duration::from_secs(1)).unwrap_err().to_string();
+        assert!(
+            slow.contains("GitHub sync didn't finish within 1 second, so Yoke stopped it."),
+            "{slow}"
+        );
+    }
+
+    #[test]
+    fn a_wait_is_said_in_whole_minutes_or_in_seconds() {
+        assert_eq!(spoken(Duration::from_secs(120)), "2 minutes");
+        assert_eq!(spoken(Duration::from_secs(60)), "1 minute");
+        assert_eq!(spoken(Duration::from_secs(1)), "1 second");
+        assert_eq!(spoken(Duration::from_secs(90)), "90 seconds");
     }
 }
