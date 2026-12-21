@@ -766,8 +766,9 @@ impl Served {
 
     /// Answer tool call `id` over the agent's own stdin and stdout, as [`Served::handle`] does.
     /// The runtime makes up a new id for every call, so a start goes under the new agent's name
-    /// instead, numbered when that is used, and the same start again (its name and prompt) while
-    /// the first is under way or its agent is live is that one, not another.
+    /// instead: in lower case, as a Mac's disk ignores case in its folder, and numbered when that
+    /// is used. The same start again (its name and prompt) while the first is under way or its
+    /// agent is live is that one, not another.
     pub fn call(
         &self,
         id: String,
@@ -795,7 +796,7 @@ impl Served {
                 return self.handle(start, method, params, later);
             }
             let start = (1..)
-                .map(|n| numbered(&name, n))
+                .map(|n| numbered(&name.to_ascii_lowercase(), n))
                 .find(|id| called.iter().all(|c| c.id != *id) && used(id).is_none())
                 .expect("numbers don't run out");
             called.push(Called {

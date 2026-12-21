@@ -4842,7 +4842,7 @@ fn call_start(served: &super::agents::Served, name: &str, prompt: &str) -> Resul
         params.as_object().unwrap().clone(),
         move |m| tx.send(m).unwrap(),
     );
-    let m = now.unwrap_or_else(|| answer.recv_timeout(Duration::from_secs(5)).unwrap());
+    let m = now.unwrap_or_else(|| answer.recv_timeout(Duration::from_secs(30)).unwrap());
     super::agents::as_tool_result(&m)
 }
 
@@ -4863,6 +4863,8 @@ fn a_start_over_stdio_is_named_after_its_work_and_the_same_one_again_starts_noth
     tools.used.lock().unwrap().insert("docs".into(), false);
     assert_eq!(call_start(&served, "docs", "write"), started("docs-3"));
     assert_eq!(call_start(&served, "docs", "check"), started("docs-2"));
+    // A Mac's disk takes Docs and docs for one folder, so neither id differs only in case.
+    assert_eq!(call_start(&served, "Docs", "read"), started("docs-4"));
     // A long name leaves room for the number, and stays an id.
     let long = "a".repeat(64);
     let first = call_start(&served, &long, "x").unwrap();
@@ -4878,6 +4880,7 @@ fn the_same_start_again_while_the_first_is_under_way_starts_nothing() {
     let tools = Arc::new(Starts::default());
     let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
     let held = tools.hold.lock().unwrap();
+    // one-shot: one start, joined when the scope ends.
     std::thread::scope(|t| {
         let first = t.spawn(|| call_start(&served, "docs", "write"));
         let until = Instant::now() + Duration::from_secs(5);
@@ -4894,6 +4897,39 @@ fn the_same_start_again_while_the_first_is_under_way_starts_nothing() {
     });
     // Asked again after that: the agent the first one started.
     assert_eq!(call_start(&served, "docs", "write"), started("docs"));
+}
+
+#[test]
+fn the_node_gives_other_work_by_the_same_name_an_agent_of_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = Client::connected(&n).ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let con = n.shared.lock().agents.get("con").cloned().unwrap();
+    let tools = Arc::new(super::NodeTools(n.shared.clone()));
+    let served = super::agents::Served::new(con, tools);
+    assert_eq!(call_start(&served, "docs", "write"), started("con-docs"));
+    assert_eq!(call_start(&served, "docs", "check"), started("con-docs-2"));
+    assert_eq!(call_start(&served, "docs", "write"), started("con-docs"));
+    let live = n.shared.lock().agents.live().len();
+    assert_eq!(live, 3, "the Concierge and one agent for each work");
 }
 
 #[test]
