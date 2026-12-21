@@ -126,6 +126,8 @@ classify_case merge_group src/components/toolbar.ts false true
 classify_case merge_group package-lock.json true true
 classify_case merge_group scripts/check-app-bar-fit.mjs true true
 classify_case merge_group docs/ci.md false false
+classify_case merge_group AGENTS.md false false
+classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.

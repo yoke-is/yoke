@@ -3615,14 +3615,6 @@ mod tests {
     }
 
     #[test]
-    fn agents_md_names_the_wait_the_watcher_keeps() {
-        // Settings' copy is checked in src/settingsLimitWait.test.ts: embedding it here would
-        // make every Settings change run the macOS legs.
-        let wait = format!("resets within {} minutes", RESETS_SOON / 60);
-        assert!(include_str!("../../AGENTS.md").contains(&wait), "{wait}");
-    }
-
-    #[test]
     fn an_agent_kept_paused_never_moves() {
         let mut f = fake(false, false);
         f.kept = [("p".to_string(), "eng".to_string())].into();
