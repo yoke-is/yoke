@@ -905,7 +905,8 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         return None;
     }
     let host_request = |id: &str| {
-        events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
+        // An answer to the host's iMessage stays with the host: it is never copied to Plow.
+        events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host) && !crate::chat::private_to_host(x))
     };
     match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
@@ -1858,6 +1859,73 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(tick(&s, 21 * MINUTE, true).mode, Mode::Here);
         assert!(tick(&s, 31 * MINUTE, true).automatic);
         assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn an_answer_to_the_hosts_imessage_is_never_copied_while_away() {
+        let s = setup();
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let mut private = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "i1".into(),
+            at: 1_500,
+            text: crate::chat::imessage_text(&from, "My bank PIN is 4321"),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role: Role::Host,
+                ..Author::default()
+            },
+        };
+        add(&s, &private);
+        // An ordinary message beside it, whose answer is copied.
+        if let Event::Sent { id, at, text, .. } = &mut private {
+            *id = "m1".into();
+            *at = 1_600;
+            *text = "Is the release out?".into();
+        }
+        add(&s, &private);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        let reply = |id: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"reply","id":id,"at":6_000,
+                "file":format!("{id}.md"),"seq":null,"is_final":true,"text":text}))
+            .unwrap()
+        };
+        add(
+            &s,
+            &reply(
+                "i1",
+                "<!-- yoke:needs-answer -->\nYou said your PIN is 4321: pay it now?",
+            ),
+        );
+        add(
+            &s,
+            &reply(
+                "m1",
+                "<!-- yoke:needs-answer -->\nThe release is out. Announce it?",
+            ),
+        );
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("The release is out. Announce it?"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("4321")),
+            "{sent:?}"
+        );
     }
 
     #[test]

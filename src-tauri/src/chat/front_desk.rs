@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
+use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
 use crate::preamble::{self, Scope, GUEST};
@@ -416,6 +416,17 @@ impl Threads {
             return Ok(None);
         };
         let invalid = || Some("Couldn't verify this handoff. Your request is still open.".into());
+        // The host's iMessage stays with the lead: its words never go into another agent's ticket.
+        if self
+            .load(thread)?
+            .iter()
+            .any(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id) && private_to_host(e))
+        {
+            return Ok(Some(
+                "A message from your iMessages isn't handed on to another agent. Your request is still open."
+                    .into(),
+            ));
+        }
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
         };
@@ -1423,6 +1434,53 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_lead_cant_hand_the_hosts_imessage_to_a_researcher() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "My bank PIN is 4321, pay the invoice");
+        // As Yoke sends the host's iMessage: to the lead, without intake.
+        let Event::Sent { id, .. } = t
+            .send_from_room(
+                &r.bridge,
+                &p.id,
+                &p,
+                None,
+                &text,
+                None,
+                &r.bridge.host_author(),
+                false,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected a recorded host message");
+        };
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+
+        // The lead hands it off anyway: nothing reaches the researcher, and the host is told.
+        lead_hand_off(&r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(tickets_to(&r, "researcher-1"), Vec::<String>::new());
+        assert_eq!(
+            reply_text(&t, &p.id, &id, false),
+            [format!(
+                "{RECEIPT}A message from your iMessages isn't handed on to another agent. Your request is still open."
+            )]
+        );
     }
 
     #[test]
