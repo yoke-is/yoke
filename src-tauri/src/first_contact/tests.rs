@@ -23,6 +23,7 @@ struct Fake {
     /// Stop is pressed while the password login runs.
     stops_midway: Cell<bool>,
     proxied: Cell<bool>,
+    port: Cell<u16>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -55,6 +56,7 @@ impl Fake {
             batches: Cell::new(0),
             stops_midway: Cell::new(false),
             proxied: Cell::new(false),
+            port: Cell::new(22),
             silent: Cell::new(false),
         }
     }
@@ -86,7 +88,7 @@ impl Link for Fake {
         Ok(Target {
             user: None,
             host: address.to_lowercase(),
-            port: 22,
+            port: self.port.get(),
             alias: None,
             proxied: self.proxied.get(),
             user_files: self.user_files.borrow().clone(),
@@ -845,4 +847,17 @@ fn the_password_is_not_used_through_another_machine_or_without_the_persons_own_s
         assert!(m.authorized.borrow().is_empty(), "no login was tried");
         assert_eq!(m.log_text(), "", "nothing was made or recorded");
     }
+}
+
+#[test]
+fn a_key_saved_under_the_bare_name_lets_the_password_reach_another_port_as_ssh_does() {
+    let f = Fake::new(ReachStep::Login);
+    f.port.set(2222);
+    assert_eq!(
+        f.hosts(),
+        format!("mini.local ssh-ed25519 {KEY}\n"),
+        "no line names the port"
+    );
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!(c.step, "ready");
 }

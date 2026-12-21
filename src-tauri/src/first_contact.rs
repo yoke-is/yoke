@@ -95,6 +95,18 @@ fn known_name(reach: &WorkerReach, target: &Target) -> String {
     }
 }
 
+/// Whether the person's own files hold a key ssh would check this Mac by. On a port other than 22
+/// with no alias, ssh also accepts a matching key saved under the bare host name.
+fn saved_by_person(link: &dyn Link, reach: &WorkerReach, target: &Target) -> Result<bool> {
+    if link.known(&known_name(reach, target), &target.user_files)? {
+        return Ok(true);
+    }
+    let aliased = reach.alias.is_some() || target.alias.is_some();
+    Ok(!aliased
+        && target.port != 22
+        && link.known(&target.host.to_ascii_lowercase(), &target.user_files)?)
+}
+
 /// What the authorize script prints when it added the line, so a line already there is never
 /// claimed as Yoke's.
 const ADDED: &str = "yoke-added";
@@ -367,7 +379,7 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
     if target.proxied {
         return Err(refused(PASSWORD_PROXIED));
     }
-    if !link.known(&known_name(&reach, &target), &target.user_files)? {
+    if !saved_by_person(link, &reach, &target)? {
         return Err(refused(PASSWORD_NOT_OWN_KEY));
     }
     // The add must be recordable before anything changes there, or it couldn't be undone.
