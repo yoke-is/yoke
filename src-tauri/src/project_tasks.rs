@@ -496,48 +496,100 @@ pub struct Moved {
     pub seq: u64,
 }
 
+/// How an import that didn't go through ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failed {
+    /// Nothing moved, and nothing sent so far can still finish it. bd is as it was.
+    Unmoved {
+        why: String,
+        /// Whether copies already sent may still be on the server, out of every member's sight.
+        left: bool,
+        /// bd couldn't be opened again, which `why` says.
+        shut: bool,
+    },
+    /// The server has the tasks: this import's answer was lost, or an earlier one finished. bd is
+    /// read-only.
+    OnServer,
+    /// Only the server knows, and it can't be asked. bd is read-only, since two places that both
+    /// take writes is what must not happen.
+    Unknown,
+}
+
 /// Moves the project's tasks and memories from bd to the server, once. bd is made read-only first, so nothing changes
 /// under it, and stays so. The server's copy is compared with bd before it counts; when anything
-/// fails before that, bd is as it was and the import can be run again.
-pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
-    // Asked before bd is touched: it may have moved already, or the server be out of reach.
-    server.ask("GET", "/import?after=0", None)?;
-    let held = match bd.lock().and_then(|()| bring(bd, server)) {
-        Ok(held) => held,
-        Err(e) => {
-            return Err(match bd.unlock() {
-                Ok(()) => e,
-                Err(shut) => format!("{e} bd is still read-only: {shut}"),
-            });
+/// fails before that, bd is as it was and the import can be run again. `earlier` is whether an import
+/// was started before and how it ended isn't known.
+pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Failed> {
+    let mut sent = false;
+    let mut finishing = false;
+    let why = match try_import(bd, server, &mut sent, &mut finishing) {
+        Ok(moved) => return Ok(moved),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+            return Err(keep_shut(bd, Failed::OnServer))
         }
+        Err(r) => r.why,
     };
-    let count = |of: &str| held[of].as_u64().unwrap_or_default();
-    let (tasks, comments, memories) = (count("tasks"), count("comments"), count("memories"));
-    match server.ask("POST", "/import/finish", Some(held)) {
-        Ok(done) => Ok(Moved {
-            tasks,
-            comments,
-            memories,
-            seq: done["seq"].as_u64().unwrap_or_default(),
-        }),
-        Err(e) => {
-            // Only the server knows whether it finished. Unless it says the tasks are still bd's, bd stays
-            // shut, since two places that both take writes is what must not happen.
-            if server.ask("GET", "/import?after=0", None).is_ok() {
-                bd.unlock()?;
+    let unsure = earlier || finishing;
+    let mut left = false;
+    if unsure || sent {
+        // An empty first batch drops what was sent and the import it belonged to. So once it is
+        // taken, a finish still on its way finds nothing to finish.
+        match server.ask("POST", "/import", Some(json!({ "first": true }))) {
+            Ok(_) => {}
+            Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+                return Err(keep_shut(bd, Failed::OnServer))
             }
-            Err(e.why)
+            Err(_) if unsure => return Err(keep_shut(bd, Failed::Unknown)),
+            Err(_) => left = true,
         }
     }
+    let (why, shut) = match bd.unlock() {
+        Ok(()) => (why, false),
+        Err(e) => (format!("{why} bd is still read-only: {e}"), true),
+    };
+    Err(Failed::Unmoved { why, left, shut })
+}
+
+/// `end`, with bd read-only.
+fn keep_shut(bd: &Bd, end: Failed) -> Failed {
+    if let Err(e) = bd.lock() {
+        crate::applog::write(&format!("bd in {}: {e}", bd.folder.display()));
+    }
+    end
+}
+
+/// The import itself. `sent` is set once anything was sent, `finishing` once the finish was asked for.
+fn try_import(
+    bd: &Bd,
+    server: &dyn Server,
+    sent: &mut bool,
+    finishing: &mut bool,
+) -> Result<Moved, Refusal> {
+    let here = |why| Refusal { code: None, why };
+    // Asked before bd is touched: it may have moved already, or the server be out of reach.
+    server.ask("GET", "/import?after=0", None)?;
+    bd.lock().map_err(here)?;
+    let held = bring(bd, server, sent).map_err(here)?;
+    let count = |of: &str| held[of].as_u64().unwrap_or_default();
+    let (tasks, comments, memories) = (count("tasks"), count("comments"), count("memories"));
+    *finishing = true;
+    let done = server.ask("POST", "/import/finish", Some(held))?;
+    Ok(Moved {
+        tasks,
+        comments,
+        memories,
+        seq: done["seq"].as_u64().unwrap_or_default(),
+    })
 }
 
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
-fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
+fn bring(bd: &Bd, server: &dyn Server, sent: &mut bool) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
     let (tasks, memories) = bd.export()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
+    *sent = true;
     for (n, batch) in batches(&tasks).into_iter().enumerate() {
         let mut body = json!({ "tasks": batch });
         if n == 0 {

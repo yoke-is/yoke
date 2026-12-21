@@ -6,7 +6,9 @@ import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import { isGuestIn } from "./role";
+import { isShared } from "./room";
 import { moveQuestion, moveRow, type ServerMove } from "./serverMoveLogic";
+import { connectionsRunning } from "./stopSignal";
 
 const known = new Map<string, ServerMove>();
 const asking = new Set<string>();
@@ -15,9 +17,15 @@ const failed = new Map<string, string>();
 
 const redraw = (id: string) => { if (state.selected === id) render(); };
 
-/** Ask where the project stands: when Project details opens, since its server is asked who made it. */
-export function readServerMove(p: Project) {
-  if (isGuestIn(p.id) || asking.has(p.id) || moving.has(p.id)) return;
+/** What each project's last read was made under: whether it was shared, and whether Yoke was running. */
+const readAs = new Map<string, string>();
+
+/** Ask where the project stands, for Project details while it is open: when it opens (`opened`), and
+ * when sharing or Stop changes what the answer is. Its server is asked who made it, so not at each draw. */
+export function readServerMove(p: Project, opened = false) {
+  const as = `${isShared(p.id)} ${connectionsRunning()}`;
+  if (isGuestIn(p.id) || asking.has(p.id) || moving.has(p.id) || (!opened && readAs.get(p.id) === as)) return;
+  readAs.set(p.id, as);
   asking.add(p.id);
   call<ServerMove>("server_move_state", { id: p.id })
     .then((m) => {
@@ -41,7 +49,7 @@ async function move(p: Project) {
     failed.set(p.id, (e as UiError).message);
   } finally {
     moving.delete(p.id);
-    if (failed.has(p.id)) readServerMove(p);
+    if (failed.has(p.id)) readServerMove(p, true);
     redraw(p.id);
   }
 }
@@ -53,7 +61,7 @@ export function serverMoveFact(p: Project): HTMLElement[] {
   if (!row) return [];
   const busy = moving.has(p.id);
   const ask = (from: HTMLElement) => {
-    const q = moveQuestion(p.name, m?.state === "ready" ? m.people : 0);
+    const q = moveQuestion(p.name, m?.state === "ready" || m?.state === "unfinished" ? m.people : 0);
     confirmDialog({ title: q.title, detail: q.detail, yes: "Move it for good", from, act: () => void move(p) });
   };
   const press = row.button ? focusKeyed(button(busy ? "Moving…" : row.button, () => ask(press!), "link server-move"), "server-move") : null;

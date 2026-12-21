@@ -379,11 +379,11 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
 /** This Mac's node agents, as node_agents lists them: each one Add starts. */
 const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] = [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
-/** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const serverMoveMode = params.get("servermove");
 let mockServerMove: Record<string, unknown> = serverMoveMode === null ? { state: "hidden" }
-  : ["share_first", "live_server_first", "unfinished"].includes(serverMoveMode) ? { state: serverMoveMode }
+  : ["share_first", "live_server_first", "unfinished"].includes(serverMoveMode) ? { state: serverMoveMode, people: 2 }
   : { state: "ready", people: 2 };
+/** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
   ? { seq: 12, matched: Date.now(), put_back: ["yoke-a1"], only_in_bd: ["yoke-b2", "yoke-b3"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
   : null;
@@ -2569,6 +2569,7 @@ mockIPC(async (cmd, args) => {
     }
     // ?servermove: where Project details says the first project stands; pressing the move moves it.
     case "server_move_state":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped." };
       return a.id === "01SEEDLOCAL" ? mockServerMove : { state: "hidden" };
     case "server_move": {
       await new Promise((r) => setTimeout(r, 400));

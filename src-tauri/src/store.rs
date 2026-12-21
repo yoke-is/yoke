@@ -723,6 +723,7 @@ impl Store {
     }
 
     fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
+        crate::server_move::keep_room(self.dir(), id).map_err(io::Error::other)?;
         // Take these in the same order as a provider change. A write in progress
         // must finish before its plan and Keychain entry go away.
         let memory = self.memory_lock(id);

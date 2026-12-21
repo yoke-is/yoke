@@ -307,7 +307,7 @@ mod tests {
             return;
         };
         let fake = Rc::new(Fake::default());
-        let moved = project_tasks::import(&bd, fake.as_ref()).unwrap();
+        let moved = project_tasks::import(&bd, fake.as_ref(), false).unwrap();
         assert_eq!(moved.seq, 4);
         fake.change(
             "tt-3",

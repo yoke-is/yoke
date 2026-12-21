@@ -755,6 +755,7 @@ impl Rooms {
         if let Some(project) = self.here().get(room) {
             crate::server_move::keep_room(&self.dir, project)?;
         }
+        crate::server_move::keep_room_id(&self.dir, room)?;
         relay::delete_room(&self.relay, &relay::clerk_token(), room)?;
         self.forget(room);
         Ok(())
@@ -3532,6 +3533,8 @@ mod tests {
         assert_eq!(r.close("P", false, &shares), kept);
         assert_eq!(r.close("P", true, &shares), kept);
         assert_eq!(r.delete(ROOM), kept);
+        // Known by the move's own record too, which names its room.
+        assert_eq!(r.delete("room"), kept);
         assert_eq!(r.move_room("P").map(|_| ()), kept);
         assert_eq!(r.keep_server("P"), kept);
         assert_eq!(r.keep_server("Q"), Ok(()));

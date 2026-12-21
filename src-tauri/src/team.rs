@@ -834,6 +834,17 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
     }
+
+    #[test]
+    fn undoing_an_add_never_forgets_a_project_that_moved_to_its_server() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
+        let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::KEPT), "{why}");
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+    }
 }
 
 #[cfg(test)]

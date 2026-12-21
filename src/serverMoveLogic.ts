@@ -2,8 +2,8 @@
 
 /** Where the project stands, as `server_move_state` gives it. */
 export type ServerMove =
-  | { state: "hidden" | "share_first" | "live_server_first" | "unfinished" }
-  | { state: "ready"; people: number }
+  | { state: "hidden" | "share_first" | "live_server_first" }
+  | { state: "ready" | "unfinished"; people: number }
   | { state: "moved"; by: string; at: number };
 
 /** What the row says, and its button when there is something to press; none when nothing shows. */

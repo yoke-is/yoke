@@ -12,7 +12,13 @@ const open = async (query) => {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin${query}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.locator('summary', { hasText: 'Project details' }).click();
+  // A redraw as the page loads can undo the first press, so press until it stays open.
+  const details = page.locator('details.project-facts');
+  for (let i = 0; i < 5; i++) {
+    if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
+    await page.waitForTimeout(200);
+  }
+  assert.ok(await details.evaluate((d) => d.open), 'Project details is open');
   return { page, row: page.locator('.facts dt:has-text("Project server") + dd') };
 };
 try {
@@ -49,6 +55,14 @@ try {
 
   const unsure = await open('&servermove=unfinished');
   await unsure.page.locator('button.server-move', { hasText: 'Finish the move' }).waitFor();
+
+  // Opened while everything is stopped, it is asked for again on Resume, with the details still open.
+  const stopped = await open('&servermove&stopped');
+  await stopped.page.waitForTimeout(500);
+  assert.equal(await stopped.row.count(), 0, 'nothing is offered before the server has said who made the project');
+  await stopped.page.getByRole('button', { name: 'Resume', exact: true }).first().click();
+  await stopped.row.waitFor();
+  assert.equal(await stopped.page.getByRole('button', { name: 'Resume', exact: true }).count(), 0, 'drawing the row stops nothing');
   assert.deepEqual(errors, []);
   console.log('server move check: ok');
 } finally {

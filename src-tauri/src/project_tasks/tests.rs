@@ -113,6 +113,14 @@ impl Fake {
     }
 }
 
+/// A first import, with why it didn't go through.
+fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
+    super::import(bd, server, false).map_err(|f| match f {
+        Failed::Unmoved { why, .. } => why,
+        end => format!("{end:?}"),
+    })
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -838,7 +846,7 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
 
     // Run again, it moves. When the answer to that is lost, bd stays shut.
     server.lose_answer.set(true);
-    assert_eq!(import(&bd, &server).unwrap_err(), "lost");
+    assert_eq!(import(&bd, &server).unwrap_err(), "OnServer");
     assert!(server.moved.get());
     assert!(bd
         .run(&["close", "tt-3"], None)
@@ -957,7 +965,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     };
     assert_eq!(done, nothing);
     let again = import(&bd, &server).unwrap_err();
-    assert!(again.contains("tasks_on_server"), "{again}");
+    assert_eq!(again, "OnServer");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
 }

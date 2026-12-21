@@ -8,7 +8,7 @@ it("shows nothing before the server has said who made the project, or when it ca
 
 it("offers the move only when it can be made", () => {
   expect(moveRow({ state: "ready", people: 0 })?.button).toBe("Move to a project server");
-  expect(moveRow({ state: "unfinished" })?.button).toBe("Finish the move");
+  expect(moveRow({ state: "unfinished", people: 0 })?.button).toBe("Finish the move");
   expect(moveRow({ state: "share_first" })?.button).toBeUndefined();
   expect(moveRow({ state: "live_server_first" })?.button).toBeUndefined();
   const moved = moveRow({ state: "moved", by: "Ada", at: Date.UTC(2026, 11, 20, 12) });

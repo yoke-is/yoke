@@ -158,10 +158,8 @@ impl Rig {
         assert!(!crate::project_chat::synced(self.dir(), ID));
         assert!(keep_room(self.dir(), ID).is_ok());
         let end = self.log().pop().unwrap().2;
-        assert_eq!(
-            end,
-            "The move to the project server didn't go through, and nothing was moved"
-        );
+        let nothing = "The move to the project server didn't go through, and nothing was moved";
+        assert!(end.starts_with(nothing), "{end}");
     }
 }
 
@@ -213,16 +211,25 @@ fn a_refused_or_failed_move_leaves_everything_as_it_was() {
     let Some(rig) = Rig::new() else { return };
     let config = rig.config();
     // Refused at once, refused part way, and cut off while it is compared.
-    for (at, code) in [
-        ("GET /import?after=0", Some("host_only")),
-        ("POST /import", Some("bad_title")),
-        ("GET /import?after=1", None),
+    for (at, code, left) in [
+        ("GET /import?after=0", Some("host_only"), false),
+        ("POST /import", Some("bad_title"), true),
+        ("GET /import?after=1", None, false),
     ] {
         let fake = Fake::default();
         let server = Seen::new(&fake, |what, _| {
             (what == at).then(|| Err(refusal(code, "the server said no")))
         });
-        assert_eq!(rig.run(&server).unwrap_err(), "the server said no", "{at}");
+        let why = rig.run(&server).unwrap_err();
+        let said = match left {
+            true => format!("the server said no {LEFT}"),
+            false => "the server said no".to_string(),
+        };
+        assert_eq!(why, said, "{at}");
+        assert_eq!(rig.log().pop().unwrap().2.contains(LEFT), left, "{at}");
+        // What was sent is taken off the server again.
+        let held = fake.ask("GET", "/import?after=0", None).unwrap();
+        assert_eq!(held["tasks"], json!([]), "{at}");
         // Only the finish deletes the room's sealed copy, and it was never asked for.
         assert!(!server.finished(), "{at}");
         rig.unmoved(&config);
@@ -270,14 +277,25 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
     assert!(!rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap().unwrap().moved, None);
     assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
-    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
-    let look = |s: &dyn Fn(&Room) -> Box<dyn Server>| {
-        look(rig.dir(), &rig.project, true, Some(&room()), s)
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), MAYBE_KEPT);
+    // It is offered to be finished whatever its room is like now, without asking any server.
+    let see = |room: Option<&Room>| {
+        look(rig.dir(), &rig.project, true, room, &|_| {
+            unreachable!("its server was asked")
+        })
     };
-    let away = Says(Err(refusal(None, "offline")));
-    assert_eq!(look(&|_| Box::new(away.clone())), Ok(State::Unfinished));
-    let there = Says(Err(refusal(Some("tasks_on_server"), "there")));
-    assert_eq!(look(&|_| Box::new(there.clone())), Ok(State::Unfinished));
+    let other = Room {
+        room: "r2".into(),
+        on_test_server: true,
+        ..room()
+    };
+    assert_eq!(see(None), Ok(State::Unfinished { people: 0 }));
+    assert_eq!(see(Some(&other)), Ok(State::Unfinished { people: 2 }));
+    // And only in the room it went to.
+    for live in [None, Some(other)] {
+        let to = target(rig.dir(), ID, live).unwrap();
+        assert_eq!((&*to.relay, &*to.room), ("https://yoke.is", "r1"));
+    }
 
     // Reached again, it says the project is there.
     rig.run(&fake).unwrap();
@@ -313,6 +331,52 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
 }
 
 #[test]
+fn a_lost_finish_the_server_never_took_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        (what == "POST /import/finish").then(|| Err(refusal(None, "offline")))
+    });
+    let why = rig.run(&server).unwrap_err();
+    assert_eq!(why, "offline");
+    rig.unmoved(&config);
+    // Nor can that finish move anything by getting there late, now that bd takes writes.
+    let held = json!({ "import": "run-1", "tasks": 3, "comments": 1, "memories": 0 });
+    let late = fake.ask("POST", "/import/finish", Some(held)).unwrap_err();
+    assert_eq!(late.code.as_deref(), Some("import_unknown"));
+}
+
+#[test]
+fn a_project_the_server_already_has_is_moved_even_with_no_record_of_it_here() {
+    let Some(rig) = Rig::new() else { return };
+    let fake = Fake::default();
+    rig.run(&fake).unwrap();
+    std::fs::remove_file(path(rig.dir(), ID)).unwrap();
+    rig.run(&fake).unwrap();
+    assert!(!rig.bd_takes_writes());
+    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(
+        rig.log().pop().unwrap().2,
+        "Moved the project to its project server. This can't be undone"
+    );
+}
+
+#[test]
+fn a_first_move_goes_to_the_projects_own_room_on_the_live_server() {
+    let app = tempfile::tempdir().unwrap();
+    assert_eq!(target(app.path(), ID, Some(room())), Ok(room()));
+    let staging = Room {
+        on_test_server: true,
+        ..room()
+    };
+    for live in [None, Some(staging)] {
+        let why = target(app.path(), ID, live).unwrap_err();
+        assert_eq!(why, "Share this project on Yoke's live server first.");
+    }
+}
+
+#[test]
 fn stop_ends_a_move_before_its_finish_and_moves_nothing() {
     let Some(rig) = Rig::new() else { return };
     let config = rig.config();
@@ -323,7 +387,10 @@ fn stop_ends_a_move_before_its_finish_and_moves_nothing() {
         }
         None
     });
-    assert_eq!(rig.run(&server).unwrap_err(), STOPPED);
+    // Nothing goes out to take back what was sent, so it is said to be there.
+    let why = rig.run(&server).unwrap_err();
+    assert_eq!(why, format!("{STOPPED} {LEFT}"));
+    assert_eq!(*server.asked.borrow().last().unwrap(), "POST /import");
     assert!(!server.finished());
     rig.unmoved(&config);
     let asked = server.asked.borrow().len();
@@ -404,6 +471,12 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
     assert_eq!(
         see(&here, true, Some(&staging), &yes),
         Ok(State::LiveServerFirst)
+    );
+    // Moved from elsewhere, with no record of it on this Mac.
+    let there = says(Err(refusal(Some("tasks_on_server"), "there")));
+    assert_eq!(
+        see(&here, true, Some(&room()), &there),
+        Ok(State::Unfinished { people: 2 })
     );
     // Not knowing who made it isn't an offer.
     let away = says(Err(refusal(None, "Yoke can't reach the project server.")));

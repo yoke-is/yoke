@@ -6403,12 +6403,7 @@ async fn server_move(
             )
             .into());
         }
-        let room = r
-            .as_server(&id)
-            .filter(|room| !room.on_test_server)
-            .ok_or_else(|| {
-                BridgeError::Refused("Share this project on Yoke's live server first.".into())
-            })?;
+        let room = server_move::target(dir, &id, r.as_server(&id)).map_err(BridgeError::Refused)?;
         let bd = project_tasks::Bd {
             folder: project.folder.clone().into(),
             path: b.local_search_path()?,
