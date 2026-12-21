@@ -476,6 +476,25 @@ it("a reply in a project on the server goes in words once the relay says so, und
   expect(replyBox().value).toBe("");
 });
 
+it("a reply whose id someone else used goes under another on the next Post", async () => {
+  await signedInMember();
+  replyBox().value = "Mine now";
+  const refused = (error: string, status = 409) => () => new Response(JSON.stringify({ error }), { status });
+  answers = [refused("tasks_on_server"), refused("id_used")];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Your reply didn't send. Try again."));
+  const used = JSON.parse(requests.at(-1)!.body!).id;
+  answers = [refused("tasks_on_server"), () => new Response(JSON.stringify({ status: "posted" }), { status: 201 })];
+  postButton().click();
+  await vi.waitFor(() => expect(sent()).toEqual(["Mine now"]));
+  expect(JSON.parse(requests.at(-1)!.body!).id).not.toBe(used);
+  // Refused in words for another reason, the page says that one.
+  replyBox().value = "Again";
+  answers = [refused("tasks_on_server"), refused("viewer", 403)];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Viewers can't post in this project. Your draft is kept here to copy."));
+});
+
 it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open the item in Yoke", async () => {
   await signedInMember();
   replyBox().value = "Only for links";

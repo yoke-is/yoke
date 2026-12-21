@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANNELS_MAX, MESSAGES_PAGE } from "../src/projectLog";
-import { call, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { call, clerk, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => vi.restoreAllMocks());
@@ -161,6 +161,29 @@ describe("a reply from a shared item's page", () => {
     expect((await p.reply(p.host, { ...words, sealed })).status).toBe(400);
     expect((await p.rooms("DELETE", `/shares/${share}`)).status).toBe(204);
     expect((await p.reply(p.host, words)).status).toBe(404);
+    expect(await p.said()).toEqual([]);
+  });
+
+  it("is refused when the link is revoked, or its writer made a Viewer or removed, while Clerk is asked who they are", async () => {
+    const p = await shared(true);
+    const during = async (who: Someone, change: () => Promise<unknown>) => {
+      // Asked again only once what Clerk said last is old.
+      await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0"));
+      let open = () => {};
+      clerk.gate = new Promise<void>((r) => { open = r; });
+      const asked = clerk.asked;
+      const answer = p.reply(who, { id: "reply-0000000001", text: "Hello" });
+      await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(asked));
+      clerk.gate = null;
+      await change();
+      open();
+      return answer;
+    };
+    const ada = await p.member("ada");
+    const bo = await p.member("bo");
+    expect(await during(ada, () => p.join(ada, "viewer"))).toEqual({ status: 403, body: { error: "viewer" } });
+    expect(await during(bo, () => p.rooms("DELETE", `/members/${bo.user}`))).toMatchObject({ status: 403 });
+    expect(await during(p.host, () => p.rooms("DELETE", `/shares/${share}`))).toMatchObject({ status: 404 });
     expect(await p.said()).toEqual([]);
   });
 

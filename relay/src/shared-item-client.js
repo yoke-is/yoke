@@ -909,6 +909,8 @@ async function post(key) {
     if (error === 'bad_reply') return replyNote(TOO_LONG);
     if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
     if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
+    // Another account's reply from this page went under this id: the next Post takes a new one.
+    if (error === 'id_used') posting = null;
     replyNote('Your reply didn\'t send. Try again.');
   } catch {
     replyNote('Your reply didn\'t send. Try again.');
