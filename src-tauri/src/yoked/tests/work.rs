@@ -496,6 +496,8 @@ fn an_agent_a_stop_is_ending_gets_no_task_though_all_is_resumed_at_once() {
             s.hears(&a)["error"],
             "This agent was stopped, so it gets no task."
         );
+        let saved = fs::read_to_string(r.n.dir.join(work::WORK_FILE)).unwrap();
+        assert!(!saved.contains("t-2"), "the server is never asked for it");
         assert!(a.runs());
         // Another agent isn't kept from work.
         let mut b = r.agent("b1");
