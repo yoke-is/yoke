@@ -1136,19 +1136,46 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 }
 
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
-/// cache here and sign out. A failed deletion leaves everything as it was, to retry.
+/// cache here and sign out, and let bd take writes again for each project whose server copy went
+/// with the account. A failed deletion leaves everything as it was, to retry.
 #[tauri::command]
 async fn auth_delete_account(
     b: State<'_, Bridge>,
     expected_user: String,
     erases: Vec<String>,
 ) -> R<()> {
-    let store = b.store().dir().to_path_buf();
+    let b = Arc::clone(b.inner());
     on_auth(move || {
-        auth::delete_account(
-            &expected_user,
-            |token| yoke_account::delete(&relay::base(), token, &erases),
-            |user| memory_store::clear_deleted(&store, user),
+        let dir = b.store().dir();
+        let relay = relay::base();
+        let still = server_move::no_moves().map_err(auth::AuthError::Account)?;
+        server_move::with_account(
+            |gone| {
+                auth::delete_account(
+                    &expected_user,
+                    |token| {
+                        yoke_account::delete(&relay, token, &erases)?;
+                        gone();
+                        Ok(())
+                    },
+                    |user| memory_store::clear_deleted(dir, user),
+                )
+            },
+            || {
+                server_move::Deleted {
+                    dir,
+                    user: &expected_user,
+                    relay: &relay,
+                    rooms: &erases,
+                    projects: (b.store().load_projects())
+                        .map(Option::unwrap_or_default)
+                        .map_err(|e| e.to_string()),
+                    path: b.local_search_path().unwrap_or_default(),
+                    by: audit::Actor::person(&b.host_author()),
+                    now: chat::now_ms(),
+                }
+                .open(&still)
+            },
         )
     })
     .await
@@ -1660,6 +1687,8 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
+        // Kept until its room is closed below, so it can't start moving in between.
+        let hold = server_move::hold(b.store().dir(), &id).map_err(BridgeError::Refused)?;
         server_move::keep_room(b.store().dir(), &id).map_err(BridgeError::Refused)?;
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
@@ -1709,7 +1738,7 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true, &shares) {
+            if let Err(e) = r.close(&hold, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
@@ -6395,6 +6424,7 @@ async fn server_move(
     );
     blocking(&b, move |b| {
         let dir = b.store().dir();
+        let hold = server_move::hold(dir, &id).map_err(BridgeError::Refused)?;
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let plan = b.store().storage(&id).map_err(BridgeError::from)?;
         // One that was started is settled wherever the project's tasks are kept since.
@@ -6414,6 +6444,11 @@ async fn server_move(
         let done = server_move::Move {
             dir,
             project: &project,
+            hold: &hold,
+            owner: match auth::local_user() {
+                auth::LocalUser::Known(user) => Some(user),
+                _ => None,
+            },
             bd: &bd,
             server: &r.server(&room),
             room: &room,
@@ -7205,9 +7240,10 @@ async fn room_act(
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            let hold = r.hold(&id)?;
             r.keep_server(&id)?;
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false, &shares)?;
+            r.close(&hold, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {

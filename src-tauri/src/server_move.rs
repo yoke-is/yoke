@@ -4,14 +4,16 @@
 //! only once the server has finished, so a move under way, or one that failed, never reads as moved.
 //! `project_tasks::import` does the moving; there is no way back from it.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::audit::{self, Actor, Fact};
+use crate::auth::AuthError;
 use crate::project_tasks::{self, Bd, Failed, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
 
@@ -35,8 +37,11 @@ pub struct Binding {
     /// When the server had it all, in ms. None while a move is under way or its end isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<u64>,
-    /// The server said it holds nothing of the project, and the record is kept only until bd here
-    /// takes writes again.
+    /// The account that moved it. Deleting that account erases the project's server copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The server holds nothing of the project, and the record is kept only until bd here takes
+    /// writes again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_there: bool,
 }
@@ -69,6 +74,9 @@ pub const KEPT: &str = "This project is on its project server, which holds the o
 /// Said instead while a move isn't known to have ended.
 pub const MAYBE_KEPT: &str = "A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first.";
 
+/// Said when a project with a record would take its tasks out of bd.
+pub const ELSEWHERE: &str = "This project moved to its project server, or a move there isn't settled, so its tasks can't go to Linear. If Project details offers Finish the move, do that first.";
+
 /// Refuses to go on with what would delete `project`'s room, or lose track of it, while its server is
 /// there, or may be: a move not known to have ended, or a record that can't be read, counts.
 pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
@@ -86,25 +94,63 @@ pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
 /// `keep_room` for the room with id `room`, whichever project's record names it. A record that can't
 /// be read could name any.
 pub fn keep_room_id(dir: &Path, room: &str) -> Result<(), String> {
+    for project in recorded(dir)? {
+        if !matches!(read(dir, &project), Ok(Some(b)) if b.room != room) {
+            keep_room(dir, &project)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every project with a record.
+fn recorded(dir: &Path) -> Result<Vec<String>, String> {
     let files = match std::fs::read_dir(dir.join(DIR)) {
         Ok(files) => files,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
             return Err(format!(
                 "Yoke can't read {DIR} in its data folder, which says which projects moved: {e}"
             ))
         }
     };
-    for file in files.flatten() {
-        let name = file.file_name().to_string_lossy().to_string();
-        let Some(project) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if !matches!(read(dir, project), Ok(Some(b)) if b.room != room) {
-            keep_room(dir, project)?;
-        }
+    let names = files.flatten().map(|f| f.file_name());
+    Ok(names
+        .filter_map(|n| Some(n.to_string_lossy().strip_suffix(".json")?.to_string()))
+        .collect())
+}
+
+/// Said when a project is asked to move, stop being shared or change trackers while one of those is
+/// under way.
+pub const BUSY: &str = "Yoke is still moving this project, or changing how it's shared or where its tasks are kept. Try again once that's done.";
+
+/// The projects held, by Yoke's folder and project id.
+static HELD: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+
+/// A project nothing else may move, stop sharing or change the tracker of until this is dropped.
+/// Each of those looks at what the others change, then acts after a while on the network.
+#[derive(Debug)]
+pub struct Hold(PathBuf, String);
+
+impl Hold {
+    pub fn project(&self) -> &str {
+        &self.1
     }
-    Ok(())
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.remove(&(self.0.clone(), self.1.clone()));
+    }
+}
+
+/// Holds `project`, or refuses while something else does.
+pub fn hold(dir: &Path, project: &str) -> Result<Hold, String> {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.insert((dir.into(), project.into())) {
+        // RED
+    }
+    Ok(Hold(dir.into(), project.into()))
 }
 
 /// The project's room, as a server to move to.
@@ -208,6 +254,10 @@ pub fn target(dir: &Path, project: &str, live: Option<Room>) -> Result<Room, Str
 pub struct Move<'a> {
     pub dir: &'a Path,
     pub project: &'a Project,
+    /// The project's, taken before anything about it was looked at.
+    pub hold: &'a Hold,
+    /// The account signed in, when known.
+    pub owner: Option<String>,
     pub bd: &'a Bd,
     pub server: &'a dyn Server,
     pub room: &'a Room,
@@ -224,6 +274,7 @@ const STOPPED: &str = "Everything was stopped, so nothing was moved.";
 const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
+const ERASED: &str = "The project server's copy of the project went with the account that moved it. bd on this Mac is the project's tasks again, and takes writes";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
 /// The server, asked nothing more once everything is stopped. After the finish, which alone is asked
@@ -256,6 +307,54 @@ impl Server for WhileRunning<'_> {
 /// One move at a time on this Mac, so a second press never runs beside the first.
 static ONE_MOVE: Mutex<()> = Mutex::new(());
 
+/// While kept, no project on this Mac moves.
+pub struct NoMoves(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+pub fn no_moves() -> Result<NoMoves, String> {
+    match ONE_MOVE.try_lock() {
+        Ok(g) => Ok(NoMoves(g)),
+        Err(TryLockError::Poisoned(e)) => Ok(NoMoves(e.into_inner())),
+        Err(TryLockError::WouldBlock) => {
+            Err("A project is already moving. Wait until it's done.".into())
+        }
+    }
+}
+
+/// An account that was deleted, and with it the server copy of every project it moved.
+pub struct Deleted<'a> {
+    pub dir: &'a Path,
+    pub user: &'a str,
+    /// The relay it was deleted on.
+    pub relay: &'a str,
+    /// The rooms the person was shown as going with it.
+    pub rooms: &'a [String],
+    /// The projects on this Mac, or why they can't be read.
+    pub projects: Result<Vec<Project>, String>,
+    /// PATH for bd.
+    pub path: String,
+    pub by: Actor,
+    pub now: u64,
+}
+
+impl Deleted<'_> {
+    /// Lets each of those projects' bd take writes again, now that it is the only copy, and drops
+    /// its record. Returns what couldn't be done, for the person.
+    pub fn open(&self, _still: &NoMoves) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Runs `delete`, which says through what it is given once the account is gone, and only then
+/// `open`. That runs after `delete` returned: a pass over a bd copy may be waiting for the sign-in
+/// `delete` holds, and `open` waits for that pass.
+pub fn with_account(
+    delete: impl FnOnce(&dyn Fn()) -> Result<(), AuthError>,
+    open: impl FnOnce() -> Vec<String>,
+) -> Result<(), AuthError> {
+    let _ = open;
+    delete(&|| ())
+}
+
 impl Move<'_> {
     fn log(&self, action: &str) -> io::Result<()> {
         let fact = Fact::new((self.now)(), "server_move", action.into(), self.by.clone());
@@ -276,13 +375,8 @@ impl Move<'_> {
     /// it was, unless only the server knows whether it finished: then bd stays read-only, and the
     /// record stays, so this can be run again to find out.
     pub fn run(&self) -> Result<Binding, String> {
-        let _one = match ONE_MOVE.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return Err("A project is already moving. Wait until it's done.".into())
-            }
-        };
+        let _one = no_moves()?;
+        debug_assert_eq!(self.hold.project(), self.project.id);
         if !OFFERED {
             return Err("This version of Yoke can't move a project to a server yet.".into());
         }
@@ -302,6 +396,7 @@ impl Move<'_> {
             by: self.by.name.clone(),
             asked: (self.now)(),
             moved: None,
+            owner: self.owner.clone(),
             nothing_there: false,
         };
         write(self.dir, id, &binding)?;
@@ -382,9 +477,15 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
         by: "Ada".into(),
         asked: 1,
         moved: Some(2),
+        owner: None,
         nothing_there: false,
     };
     write(dir, project, &binding).unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn forget_move(dir: &Path, project: &str) {
+    std::fs::remove_file(path(dir, project)).unwrap();
 }
 
 #[cfg(test)]

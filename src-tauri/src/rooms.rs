@@ -482,6 +482,7 @@ impl Rooms {
         if self.halted.load(Ordering::SeqCst) {
             return Err("Everything is stopped. Resume to move this project.".into());
         }
+        let _hold = crate::server_move::hold(&self.dir, project)?;
         crate::server_move::keep_room(&self.dir, project)?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project has no room")?;
@@ -752,6 +753,10 @@ impl Rooms {
     /// Delete one of the host's rooms on the relay for good (its guests are cut off and its
     /// links stop working), then forget it here: its project can open a new room.
     pub fn delete(&self, room: &str) -> Result<(), String> {
+        let project = self.here().remove(room);
+        let _hold = project
+            .map(|p| crate::server_move::hold(&self.dir, &p))
+            .transpose()?;
         crate::server_move::keep_room_id(&self.dir, room)?;
         relay::delete_room(&self.relay, &relay::clerk_token(), room)?;
         self.forget(room);
@@ -914,6 +919,11 @@ impl Rooms {
                 })
                 .collect(),
         })
+    }
+
+    /// Keeps `project` from moving, or its room from being closed or left, by anything else.
+    pub fn hold(&self, project: &str) -> Result<crate::server_move::Hold, String> {
+        crate::server_move::hold(&self.dir, project)
     }
 
     /// Refuses when `project`'s room is its server, which stopping sharing would erase.
@@ -1321,10 +1331,11 @@ impl Rooms {
     /// finishes the close.
     pub fn close(
         &self,
-        project: &str,
+        hold: &crate::server_move::Hold,
         removed: bool,
         shares: &crate::item_shares::Shares,
     ) -> Result<(), String> {
+        let project = hold.project();
         crate::server_move::keep_room(&self.dir, project)?;
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
@@ -1873,6 +1884,10 @@ mod tests {
         r
     }
 
+    fn held(r: &Rooms, project: &str) -> crate::server_move::Hold {
+        crate::server_move::hold(&r.dir, project).unwrap()
+    }
+
     /// A relay address nothing listens on: every call fails at once.
     const NOWHERE: &str = "http://127.0.0.1:9";
 
@@ -2409,7 +2424,7 @@ mod tests {
         item.item_shares_only = true;
         save_item_room(d.path(), &item).unwrap();
 
-        r.close("p", true, &shares(d.path())).unwrap();
+        r.close(&held(&r, "p"), true, &shares(d.path())).unwrap();
         assert_eq!(
             requests
                 .recv_timeout(std::time::Duration::from_secs(4))
@@ -3282,20 +3297,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = rooms(d.path());
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
-        assert!(r.close("P", true, &shares(d.path())).is_err());
+        assert!(r.close(&held(&r, "P"), true, &shares(d.path())).is_err());
         assert!(room::path(d.path(), "P").exists(), "the relay wasn't told");
         std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
-        assert!(r.close("P", true, &shares(d.path())).is_err());
+        assert!(r.close(&held(&r, "P"), true, &shares(d.path())).is_err());
         assert!(
             room::path(d.path(), "P").exists(),
             "a removed project's unreadable record waits"
         );
-        r.close("P", false, &shares(d.path())).unwrap();
+        r.close(&held(&r, "P"), false, &shares(d.path())).unwrap();
         assert!(
             !room::path(d.path(), "P").exists(),
             "the host's confirmed forget"
         );
-        r.close("P", false, &shares(d.path())).unwrap();
+        r.close(&held(&r, "P"), false, &shares(d.path())).unwrap();
     }
 
     fn shares(dir: &Path) -> crate::item_shares::Shares {
@@ -3358,14 +3373,14 @@ mod tests {
         std::fs::create_dir_all(d.path().join("rooms")).unwrap();
         std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
 
-        assert!(r.close("P", false, &shares(d.path())).is_err());
+        assert!(r.close(&held(&r, "P"), false, &shares(d.path())).is_err());
         assert!(
             room::path(d.path(), "P").exists(),
             "kept, so Forget can try again"
         );
         assert!(shares(d.path()).get("P", &task, &room).unwrap().is_some());
 
-        r.close("P", false, &shares(d.path())).unwrap();
+        r.close(&held(&r, "P"), false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists());
         assert!(shares(d.path()).get("P", &task, &room).unwrap().is_none());
         let asked = asked.lock().unwrap();
@@ -3457,7 +3472,7 @@ mod tests {
             room::path(d.path(), "P").exists(),
             "kept until the host forgets it"
         );
-        r.close("P", false, &shares(d.path())).unwrap();
+        r.close(&held(&r, "P"), false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists(), "the host's forget");
         assert!(untouched(&l), "the old relay was never called");
     }
@@ -3468,7 +3483,7 @@ mod tests {
         let (old, l) = old_relay();
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         let r = rooms(d.path());
-        r.close("GONE", true, &shares(d.path())).unwrap();
+        r.close(&held(&r, "GONE"), true, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "GONE").exists());
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         // At launch: the project list no longer has it.
@@ -3527,8 +3542,8 @@ mod tests {
         let r = rooms(d.path());
         let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
         let kept = Err(crate::server_move::KEPT.to_string());
-        assert_eq!(r.close("P", false, &shares), kept);
-        assert_eq!(r.close("P", true, &shares), kept);
+        assert_eq!(r.close(&held(&r, "P"), false, &shares), kept);
+        assert_eq!(r.close(&held(&r, "P"), true, &shares), kept);
         // Known by the move's own record, which names its room.
         assert_eq!(r.delete("room"), kept);
         assert_eq!(r.move_room("P").map(|_| ()), kept);
@@ -3537,6 +3552,23 @@ mod tests {
         // Nor closed at launch when the project isn't on this Mac's list.
         let (start, close) = saved(d.path(), Ok(Some(Vec::new())), NOWHERE);
         assert!(start.is_empty() && close.is_empty());
+        assert!(room::path(d.path(), "P").exists());
+    }
+
+    #[test]
+    fn a_room_isnt_deleted_or_left_while_its_project_moves() {
+        let d = tempfile::tempdir().unwrap();
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, ROOM, "t", 0)).unwrap();
+        let r = rooms(d.path());
+        // The move holds the project from before it writes its record.
+        let moving = held(&r, "P");
+        let busy = Err(crate::server_move::BUSY.to_string());
+        assert_eq!(r.delete(ROOM), busy);
+        assert_eq!(r.move_room("P").map(|_| ()), busy);
+        drop(moving);
+        // Then each goes as far as asking the relay, which nothing answers here.
+        assert_ne!(r.delete(ROOM), busy);
+        assert_ne!(r.move_room("P").map(|_| ()), busy);
         assert!(room::path(d.path(), "P").exists());
     }
 }

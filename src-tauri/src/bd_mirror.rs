@@ -66,6 +66,12 @@ static ONE_PASS: Mutex<()> = Mutex::new(());
 /// The files in `bd-mirror/`, held only while one is read and written, never across a pass.
 static FILES: Mutex<()> = Mutex::new(());
 
+/// Runs `f` with no pass under way, and none starting until it is done.
+pub(crate) fn between_passes<T>(f: impl FnOnce() -> T) -> T {
+    let _one = hold(&ONE_PASS);
+    f()
+}
+
 fn hold(m: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

@@ -108,6 +108,8 @@ impl Rig {
         Move {
             dir: self.dir(),
             project: &self.project,
+            hold: &hold(self.dir(), ID).unwrap(),
+            owner: Some("user_ada".into()),
             bd: &self.bd,
             server,
             room: &room(),
@@ -180,6 +182,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
         if what == "POST /import" {
             assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
             assert!(keep_room(rig.dir(), ID).is_err());
+            // Nor can its room be closed under it, whatever a check just before the move said.
+            assert_eq!(hold(rig.dir(), ID).unwrap_err(), BUSY);
         }
         None
     });
@@ -195,7 +199,7 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
     assert_eq!(
         saved,
         json!({ "relay": "https://yoke.is", "room": "r1", "by": "Ada",
-            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64 })
+            "asked": 1_800_000_000_000_u64, "moved": 1_800_000_000_000_u64, "owner": "user_ada" })
     );
     assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
     assert_eq!(project_tasks::room_of(rig.dir(), ID).as_deref(), Some("r1"));
@@ -326,6 +330,7 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
@@ -393,6 +398,7 @@ fn a_bd_another_moved_project_uses_is_never_opened_or_moved_again() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
     };
     for before in [None, Some(left)] {
@@ -433,6 +439,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
@@ -465,6 +472,7 @@ fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
@@ -517,6 +525,7 @@ fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        owner: None,
         nothing_there: false,
     };
     write(app.path(), ID, &binding).unwrap();
@@ -658,4 +667,166 @@ fn only_the_creator_of_a_shared_project_in_bd_on_this_mac_is_offered_the_move() 
             at: 2
         })
     );
+}
+
+impl Rig {
+    fn deleted(&self, user: &str, relay: &str, rooms: &[&str]) -> Vec<String> {
+        let rooms: Vec<String> = rooms.iter().map(|r| r.to_string()).collect();
+        Deleted {
+            dir: self.dir(),
+            user,
+            relay,
+            rooms: &rooms,
+            projects: Ok(vec![self.project.clone()]),
+            path: self.bd.path.clone(),
+            by: Actor {
+                name: "Ada".into(),
+                kind: "person".into(),
+                id: None,
+            },
+            now: 5,
+        }
+        .open(&no_moves().unwrap())
+    }
+}
+
+#[test]
+fn deleting_the_account_that_moved_a_project_opens_its_bd_and_forgets_the_move() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    rig.run(&Fake::default()).unwrap();
+    // Someone else's account, or the same person's on another relay, leaves the server's copy.
+    assert!(rig
+        .deleted("user_bo", "https://yoke.is", &["r2"])
+        .is_empty());
+    assert!(rig
+        .deleted("user_ada", "https://elsewhere.example", &["r1"])
+        .is_empty());
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), KEPT);
+
+    // A second try at deleting lists no rooms: the first one had begun erasing them.
+    assert!(rig.deleted("user_ada", "https://yoke.is/", &[]).is_empty());
+    assert!(rig.bd_takes_writes());
+    assert_eq!(rig.config(), config);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(keep_room(rig.dir(), ID).is_ok());
+    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    assert_eq!(rig.log().pop().unwrap(), (5, "Ada".into(), ERASED.into()));
+}
+
+#[test]
+fn a_record_with_no_account_is_known_by_the_room_the_person_was_shown() {
+    let Some(rig) = Rig::new() else { return };
+    for moved in [Some(2), None] {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved,
+            owner: None,
+            nothing_there: false,
+        };
+        write(rig.dir(), ID, &binding).unwrap();
+        rig.bd.lock().unwrap();
+        assert!(rig
+            .deleted("user_ada", "https://yoke.is", &["r2"])
+            .is_empty());
+        assert!(!rig.bd_takes_writes());
+        assert!(rig
+            .deleted("user_ada", "https://yoke.is", &["r1"])
+            .is_empty());
+        assert!(rig.bd_takes_writes());
+        assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_bd_that_cant_be_opened_after_the_account_is_gone_is_said_and_opened_later() {
+    let Some(mut rig) = Rig::new() else { return };
+    rig.run(&Fake::default()).unwrap();
+    let home = std::mem::replace(&mut rig.project.folder, "/no/such/folder".into());
+    let said = rig.deleted("user_ada", "https://yoke.is", &[]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Site") && said[0].contains("Finish the move"),
+        "{said:?}"
+    );
+    // Nothing holds the project back: its server has no copy left to lose.
+    assert!(keep_room(rig.dir(), ID).is_ok());
+    assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+    rig.project.folder = home;
+    assert!(!rig.bd_takes_writes());
+    // Its server answers nothing now, and bd opens all the same.
+    let gone = Says(Err(refusal(Some("no_room"), "no such room")));
+    assert_eq!(rig.run(&gone).unwrap_err(), "no such room");
+    assert!(rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+}
+
+#[test]
+fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone() {
+    let app = tempfile::tempdir().unwrap();
+    let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
+    keep_moved(app.path(), ID);
+    let relay = crate::relay::base();
+    let open = |projects| {
+        Deleted {
+            dir: app.path(),
+            user: "user_ada",
+            relay: &relay,
+            rooms: &["room".into()],
+            projects,
+            path: String::new(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        }
+        .open(&no_moves().unwrap())
+    };
+    let said = open(Err("projects.json is torn".into()));
+    assert!(said[0].contains("projects.json is torn"), "{said:?}");
+    assert!(read(app.path(), ID).unwrap().unwrap().nothing_there);
+    assert!(open(Ok(Vec::new())).is_empty());
+    assert_eq!(read(app.path(), ID).unwrap(), None);
+}
+
+#[test]
+fn bd_opens_only_after_the_account_is_gone_and_says_what_it_couldnt() {
+    let account = |m: &str| Err(AuthError::Account(m.into()));
+    // Refused: nothing is opened.
+    let refused = with_account(|_| account("Try again."), || panic!("opened bd"));
+    assert_eq!(refused, account("Try again."));
+    // Gone, though the last local step failed.
+    let left = with_account(
+        |gone| {
+            gone();
+            account("Your account was deleted. A file stayed.")
+        },
+        || vec!["bd stayed shut.".into()],
+    );
+    assert_eq!(
+        left,
+        account("Your account was deleted. A file stayed. bd stayed shut.")
+    );
+    let left = with_account(
+        |gone| {
+            gone();
+            Ok(())
+        },
+        || vec!["bd stayed shut.".into()],
+    );
+    assert_eq!(left, account("Your account was deleted. bd stayed shut."));
+    let opened = Cell::new(false);
+    let fine = with_account(
+        |gone| {
+            gone();
+            Ok(())
+        },
+        || {
+            opened.set(true);
+            Vec::new()
+        },
+    );
+    assert_eq!((fine, opened.get()), (Ok(()), true));
 }
