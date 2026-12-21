@@ -1021,42 +1021,15 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
     written
 }
 
-/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
-/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
-/// in its own line or in the lines glued end to end; a glued word across a line break is hidden
-/// on both lines. Gluing can also join two unrelated words at a break and hide both: hiding
-/// too much is the safe side.
+/// The screen's lines with keys hidden, a key the terminal wrapped onto the next line included.
+/// Whole lines are glued, so a line that starts with a space (as a prompt's own lines do) is never
+/// glued to the word before it.
 fn redact_screen(lines: &[String]) -> Vec<String> {
-    let glued = lines.concat();
-    let across = crate::secrets::spans(&glued, false);
-    let mut start = 0;
-    lines
-        .iter()
-        .map(|l| {
-            let end = start + l.len();
-            let mut hide: Vec<std::ops::Range<usize>> = crate::secrets::spans(l, false);
-            hide.extend(
-                across
-                    .iter()
-                    .filter(|s| s.start < end && s.end > start)
-                    .map(|s| s.start.max(start) - start..s.end.min(end) - start),
-            );
-            hide.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(l.len());
-            let mut at = 0;
-            for r in hide {
-                if r.end <= at {
-                    continue;
-                }
-                out.push_str(&l[at..r.start.max(at)]);
-                out.push_str(crate::secrets::MARKER);
-                at = r.end;
-            }
-            out.push_str(&l[at..]);
-            start = end;
-            out
-        })
-        .collect()
+    fn whole(line: &str) -> &str {
+        line
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    crate::secrets::redact_lines_glued(&lines, whole)
 }
 
 /// What answering a prompt did.
