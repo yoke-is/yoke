@@ -256,7 +256,7 @@ pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
 pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a room id".into());
+        return Err("that isn't a shared project's id".into());
     }
     gone(
         agent()
@@ -1583,10 +1583,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+            "the relay says you're no longer in the project's organization; not reconnecting"
+                .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
-        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
+        Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),

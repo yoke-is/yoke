@@ -1028,8 +1028,9 @@ pub fn room_of(dir: &Path, project: &str) -> Option<String> {
 
 /// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
 pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    let saved = saved_room(dir, project)
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+    let saved = saved_room(dir, project).ok_or(
+        "This Mac doesn't keep this project's sharing details, so Yoke can't reach its server.",
+    )?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }

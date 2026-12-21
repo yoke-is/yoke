@@ -56,6 +56,8 @@ export interface Held {
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
   held_at?: number;
+  /** Why it waits though its agent would take it: that agent took its day's requests from other people. */
+  capped?: string;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -870,6 +872,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
