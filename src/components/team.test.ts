@@ -5,7 +5,7 @@ const action = {
   id: "A1",
   at: 1,
   project: "d",
-  kind: "added",
+  kind: "own_team",
   summary: "Gave DROdio its own Concierge, started in /d. Before, it shared Yoke's.",
   before: { host: "local", name: "yoke" },
   after: { host: "local", name: "d" },
@@ -191,7 +191,7 @@ it("gives an earlier action its Undo back once a CLAUDE.md pointer is undone or 
   for (const [id, press, cmd] of [["ptr-undo", "Undo", "undo_project_action"], ["ptr-done", "Done", "dismiss_project_action"]] as const) {
     const q = { ...d, id, name: id.toUpperCase() };
     app.state.projects = [yoke, q];
-    const added = { ...action, id: `${id}-added`, project: id, summary: "Added it with its own swarm." };
+    const added = { ...action, id: `${id}-added`, project: id, summary: "Prepared its own swarm." };
     const pointer = { ...action, id: `${id}-pointer`, project: id, kind: "claude_pointer", summary: "Wrote CLAUDE.md with one line, @AGENTS.md." };
     let open: unknown = pointer;
     app.call.mockImplementation((async (c: string) => {
@@ -206,6 +206,25 @@ it("gives an earlier action its Undo back once a CLAUDE.md pointer is undone or 
     [...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === press)!.click();
     await settle();
     await settle();
-    expect(teamLine(q as never)?.textContent).toContain("Added it with its own swarm.");
+    expect(teamLine(q as never)?.textContent).toContain("Prepared its own swarm.");
   }
+});
+
+it("shows nothing for a project Yoke just added, though the add is on disk with its Undo", async () => {
+  const { teamLine } = await import("./team");
+  const n = { ...d, id: "new", name: "Alligator Simulator", folder: "/Projects/AlligatorSimulator" };
+  app.state.projects = [yoke, n];
+  const added = {
+    ...action,
+    id: "A10",
+    project: "new",
+    kind: "added",
+    summary: "Added Alligator Simulator with its own swarm in /Projects/AlligatorSimulator, and set up beads there.",
+    before: undefined,
+  };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? added : null)) as never);
+  teamLine(n as never);
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "new" });
+  expect(teamLine(n as never)).toBeNull();
 });
