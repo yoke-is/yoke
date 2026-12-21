@@ -310,6 +310,16 @@ impl Agents {
             .collect()
     }
 
+    /// Every agent that may not have started and has a tag of its own, by which Stop finds what
+    /// its spawn may have left running.
+    pub fn unconfirmed(&self) -> Vec<Agent> {
+        self.by_id
+            .values()
+            .filter(|a| a.life == Life::Unconfirmed && a.tag.is_some())
+            .cloned()
+            .collect()
+    }
+
     /// Every agent starting or running.
     pub fn live(&self) -> Vec<&Agent> {
         self.by_id
@@ -720,7 +730,7 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'sta
 pub(super) fn stop_listing(
     a: Option<&Agent>,
     grace: Duration,
-    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+    mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
 ) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
         return Ok((Outcome::NotFound, true));
@@ -746,25 +756,32 @@ pub(super) fn stop_listing(
     // from the old pid, whose process and session are someone else's now.
     let ended = if a.session_runs(&procs) {
         tree::end(pid, Some(a.tag()), grace)
-    } else if let Some(p) = procs
-        .iter()
-        .find(|p| p.tag() == Some(a.tag()) && !tree::zombie(p.pid))
-    {
-        tree::end(p.pid, Some(a.tag()), grace)
+    } else if let Some(root) = tagged_root(&procs, a.tag()) {
+        tree::end(root, Some(a.tag()), grace)
     } else {
         true
     };
     Ok((Outcome::AlreadyFinished, ended))
 }
 
+/// The process to end what carries `tag` from, in `procs`, if any runs: the leader of its session
+/// when that carries the tag too, as the agent's own process does, so what is still in that session
+/// goes with it, as for a running agent.
+fn tagged_root(procs: &[tree::Proc], tag: &str) -> Option<i32> {
+    let carries = |p: &&tree::Proc| p.tag() == Some(tag) && !tree::zombie(p.pid);
+    let p = procs.iter().find(carries)?;
+    let leader = procs.iter().filter(|l| l.pid == p.sid).find(carries);
+    Some(leader.unwrap_or(p).pid)
+}
+
 /// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
 /// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
-/// did; an agent saved before each spawn had a tag of its own is left alone, since its bare id
-/// could be another agent's.
+/// did, already finished when nothing does. An agent saved before each spawn had a tag of its own
+/// is left alone and stays unconfirmed, since its bare id could be another agent's.
 fn stop_unconfirmed(
     a: &Agent,
     grace: Duration,
-    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+    mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
 ) -> Result<(Outcome, bool), &'static str> {
     let Some(tag) = a.tag.as_deref() else {
         return Ok((Outcome::Unconfirmed, true));
@@ -779,29 +796,20 @@ fn stop_unconfirmed(
     // by tag would see.
     let mut all_ended = true;
     loop {
-        let Some(p) = procs
-            .iter()
-            .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
-        else {
+        let Some(root) = tagged_root(&procs, tag) else {
             let outcome = if tried.is_empty() {
-                Outcome::Unconfirmed
+                Outcome::AlreadyFinished
             } else {
                 Outcome::Cancelled
             };
             return Ok((outcome, all_ended));
         };
-        // Ended from the leader of its session when that carries the tag too, as the agent's own
-        // process does, so what is still in that session goes with it, as for a running agent.
-        let root = procs
-            .iter()
-            .find(|l| l.pid == p.sid && l.tag() == Some(tag) && !tree::zombie(l.pid))
-            .map_or(p.pid, |l| l.pid);
         if !tried.insert(root) || tried.len() > 50 {
             return Ok((Outcome::Cancelled, false));
         }
         all_ended &= tree::end(root, Some(tag), grace);
         // Something was ended, so a listing that fails now can't say nothing of it is left.
-        match tree::listed().filter(|p| !p.is_empty()) {
+        match listed().filter(|p| !p.is_empty()) {
             Some(next) => procs = next,
             None => return Ok((Outcome::Cancelled, false)),
         }
