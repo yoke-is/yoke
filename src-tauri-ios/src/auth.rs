@@ -31,7 +31,7 @@ impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AuthError::NotConfigured => write!(f, "Sign-in isn't set up in this build of Yoke."),
-            AuthError::SignedOut => write!(f, "You're signed out. Sign in again."),
+            AuthError::SignedOut => write!(f, "You're signed out. Log in again."),
             AuthError::Cancelled => write!(f, "Sign-in was cancelled."),
             AuthError::Refused(why) => write!(f, "Sign-in was refused: {why}"),
             AuthError::Failed(why) => write!(f, "Sign-in didn't finish: {why}"),
@@ -673,6 +673,10 @@ mod tests {
         let mut auth = Auth::new(cfg, Box::new(Memory::default()));
         assert_eq!(auth.person(), Ok(None));
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(
+            AuthError::SignedOut.to_string(),
+            "You're signed out. Log in again."
+        );
         assert!(log.lock().unwrap().is_empty());
     }
 

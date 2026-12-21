@@ -9,6 +9,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  inboxShown: vi.fn(() => app.state.mode.kind === "inbox"),
 }));
 vi.mock("../app", () => app);
 const chat = vi.hoisted(() => ({
@@ -158,6 +159,21 @@ it("a card is forgotten once the Inbox is left, and a task that can't be read sa
   expect(inboxCardOverlay()).toBeNull();
   app.state.mode = { kind: "inbox" };
   expect(inboxCardOverlay()).toBeNull();
+});
+
+it("a card stays open while the Inbox shows under People", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
+  const { openInboxCard, inboxCardOverlay, closeInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  app.state.mode = { kind: "people" };
+  app.inboxShown.mockReturnValue(true);
+  try {
+    expect(inboxCardOverlay()).not.toBeNull();
+  } finally {
+    app.inboxShown.mockImplementation(() => app.state.mode.kind === "inbox");
+    app.state.mode = { kind: "inbox" };
+    closeInboxCard();
+  }
 });
 
 it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
