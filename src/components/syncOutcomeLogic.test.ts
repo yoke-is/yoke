@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords } from "./syncOutcomeLogic";
+import { lastSyncLine, loadLastSync, saveLastSync, syncClock, syncDoneWords } from "./syncOutcomeLogic";
 
 const none = { pulled: 0, created: 0, updated: 0, pushed: 0, conflicts: 0 };
 
@@ -28,6 +28,11 @@ describe("lastSyncLine", () => {
   it("leads with when the sync ran", () => {
     expect(lastSyncLine({ at: 0, words: "GitHub sync stopped: GitHub token not configured", failed: true }, () => "2:41 PM"))
       .toBe("2:41 PM: GitHub sync stopped: GitHub token not configured");
+  });
+  it("adds the day to a sync from an earlier day", () => {
+    const at = new Date(2026, 11, 20, 14, 41).getTime();
+    expect(syncClock(at, new Date(2026, 11, 20, 23, 0).getTime())).not.toMatch(/Dec/);
+    expect(syncClock(at, new Date(2026, 11, 21, 9, 0).getTime())).toMatch(/^Dec 20, /);
   });
 });
 

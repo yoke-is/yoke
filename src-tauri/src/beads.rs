@@ -1644,37 +1644,50 @@ pub struct GithubSync {
 }
 
 /// bd 1.2.2 prints its summary as text even with `--json`: `✓ Pulled 3 issues (2 created,
-/// 1 updated)`, `✓ Pushed 4 issues`, `→ Resolved 1 conflicts`.
-fn github_counts(stdout: &str) -> GithubSync {
-    let numbers = |line: &str| -> Vec<usize> {
-        line.split(|c: char| !c.is_ascii_digit())
-            .filter_map(|n| n.parse().ok())
-            .collect()
-    };
+/// 1 updated)`, `✓ Pushed 4 issues`, `→ Resolved 1 conflicts`. None when it printed no such line,
+/// so a run whose summary isn't recognised never reads as one with nothing to move.
+fn github_counts(stdout: &str) -> Option<GithubSync> {
     let mut counts = GithubSync::default();
+    let mut seen = false;
     for line in stdout.lines().map(str::trim) {
-        let n = numbers(line);
-        if line.contains("Pulled ") {
-            counts.pulled = n.first().copied().unwrap_or(0);
-            counts.created = n.get(1).copied().unwrap_or(0);
-            counts.updated = n.get(2).copied().unwrap_or(0);
-        } else if line.contains("Pushed ") {
-            counts.pushed = n.first().copied().unwrap_or(0);
-        } else if line.contains("Resolved ") && line.contains("conflict") {
-            counts.conflicts = n.first().copied().unwrap_or(0);
+        let words: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+            .filter(|w| !w.is_empty())
+            .collect();
+        // The number written just before `word`, as in `2 created`.
+        let before = |word: &str| {
+            words
+                .windows(2)
+                .find(|w| w[1].starts_with(word))
+                .and_then(|w| w[0].parse().ok())
+        };
+        if let Some(n) = before("issue").filter(|_| line.contains("Pulled ")) {
+            (counts.pulled, seen) = (n, true);
+            counts.created = before("created").unwrap_or(0);
+            counts.updated = before("updated").unwrap_or(0);
+        } else if let Some(n) = before("issue").filter(|_| line.contains("Pushed ")) {
+            (counts.pushed, seen) = (n, true);
+        } else if let Some(n) = before("conflict").filter(|_| line.contains("Resolved ")) {
+            (counts.conflicts, seen) = (n, true);
         }
     }
-    counts
+    seen.then_some(counts)
 }
 
-/// Why bd stopped, in one line of its own words: its `Error:` line, else its first line.
+/// Why bd stopped, in its own words: the first `Error:` line it printed, or JSON's `error`.
 fn github_stop_reason(out: &crate::exec::Output) -> Option<String> {
     let text = format!("{}\n{}", out.stderr, out.stdout);
-    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let line = lines()
-        .find_map(|l| l.strip_prefix("Error:"))
-        .or_else(|| lines().next())?
-        .trim();
+    let line = text.lines().map(str::trim).find_map(|l| {
+        l.strip_prefix("Error:").map(str::to_string).or_else(|| {
+            let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
+            match v.get("error")? {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(e) => Some(e.clone()),
+                e => Some(e.to_string()),
+            }
+        })
+    })?;
+    let line = line.trim();
     let mut reason: String = line.chars().take(200).collect();
     if line.chars().count() > 200 {
         reason.push('…');
@@ -1691,7 +1704,7 @@ fn spoken(wait: Duration) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<GithubSync> {
+fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<Option<GithubSync>> {
     let argv = bd_argv(project, &["github", "sync", "--json"])?;
     let out = match b.run(
         &project.kitchen.host,
@@ -1706,14 +1719,26 @@ fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<G
                 spoken(wait)
             )))
         }
+        Err(e @ BridgeError::Refused(_)) => return Err(e),
+        Err(BridgeError::MissingTool(_)) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync couldn't find bd for this project. Check that Beads is installed where the project is.".into(),
+            ))
+        }
+        Err(BridgeError::Unreachable(_)) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync couldn't reach the Mac this project is on. Check that it's on and connected, then try again.".into(),
+            ))
+        }
         Err(_) => {
             return Err(BridgeError::Refused(
-                "GitHub sync couldn't start bd for this project. Check that Beads is installed where the project is.".into(),
+                "GitHub sync didn't finish. Check bd github status, and review any partial changes before trying again.".into(),
             ))
         }
     };
-    if !out.success() {
-        return Err(BridgeError::Refused(match github_stop_reason(&out) {
+    let reason = github_stop_reason(&out);
+    if !out.success() || reason.is_some() {
+        return Err(BridgeError::Refused(match reason {
             Some(reason) => format!("GitHub sync stopped: {reason}"),
             None => "GitHub sync stopped before it finished. Check bd github status.".into(),
         }));
@@ -1747,7 +1772,7 @@ fn sync_within(
         ));
     }
     let github = if tracker == storage::Tasks::Beads {
-        Some(github_sync(b, &project, wait)?)
+        github_sync(b, &project, wait)?
     } else {
         None
     };
@@ -3416,9 +3441,34 @@ mod tests {
             }
         );
 
-        // Nothing to move: bd prints no summary line, and every count is 0.
-        answer_with("exit 0\n");
-        assert_eq!(sync(long).unwrap().github, Some(GithubSync::default()));
+        // A summary that leaves out a part counts each part by its own word.
+        answer_with("echo '✓ Pulled 3 issues (1 updated)'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap().github,
+            Some(GithubSync {
+                pulled: 3,
+                updated: 1,
+                ..GithubSync::default()
+            })
+        );
+
+        // No summary line it knows: no counts, never "nothing to move".
+        answer_with("echo 'Sync finished'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: None
+            }
+        );
+
+        // An error bd reports as JSON stops the sync even when bd exits 0.
+        answer_with("echo '{\"error\":\"repository not configured\"}'\nexit 0\n");
+        let quiet = sync(long).unwrap_err().to_string();
+        assert!(
+            quiet.contains("GitHub sync stopped: repository not configured"),
+            "{quiet}"
+        );
 
         // bd's own reason, from its `Error:` line, not a warning before it.
         answer_with(
@@ -3431,7 +3481,7 @@ mod tests {
         );
 
         // A sync that runs past the wait is stopped, and says so.
-        answer_with("sleep 5\n");
+        answer_with("exec sleep 5\n");
         let slow = sync(Duration::from_secs(1)).unwrap_err().to_string();
         assert!(
             slow.contains("GitHub sync didn't finish within 1 second, so Yoke stopped it."),

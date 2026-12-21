@@ -24,9 +24,18 @@ export function syncDoneWords(label: string, outcome: SyncOutcome): string {
 }
 
 /** The line beside the sync button: when the last sync ran, and how it ended. */
-export function lastSyncLine(last: LastSync, clock: (at: number) => string = (at) =>
-  new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })): string {
+export function lastSyncLine(last: LastSync, clock: (at: number) => string = syncClock): string {
   return `${clock(last.at)}: ${last.words}`;
+}
+
+/** The time of a sync from today, or its day and time when it was earlier: the line is kept
+ *  across relaunches. */
+export function syncClock(at: number, now = Date.now()): string {
+  const when = new Date(at);
+  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return when.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${when.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
 const KEY = "yoke.boardSync.";

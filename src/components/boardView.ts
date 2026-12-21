@@ -142,7 +142,6 @@ export function syncButton(p: Project) {
   if (!words) return b;
   const line = h("span", { class: `board-sync-outcome${last?.failed && !syncing.has(p.id) ? " failed" : ""}`, role: "status", id: `board-sync-outcome-${p.id}` }, words);
   b.setAttribute("aria-describedby", line.id);
-  if (last && !syncing.has(p.id)) b.title = `Last sync ${lastSyncLine(last)}`;
   return h("span", { class: "board-sync" }, b, line);
 }
 
