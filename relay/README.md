@@ -502,7 +502,9 @@ use it yet: they still use room frames.
 
 Every route is under `/api/projects/<room id>` and takes a Clerk access token. Any admitted member
 may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer` or `host_only`, 404
-`not_found`.
+`not_found`. Once the log went with its creator's account, every route answers 404 `project_erased` to
+anyone, signed in or not, so a Mac can tell that from a log it isn't let in to (`not_member`) and from a
+deleted room (404 `no_room`).
 
 | Route | Result |
 |---|---|
@@ -649,7 +651,8 @@ a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder 
 a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
-client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
+holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.

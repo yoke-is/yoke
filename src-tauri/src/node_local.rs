@@ -308,7 +308,11 @@ fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
         .output();
     // One not running may not be loaded either, which launchctl calls a failure.
     if running && !out.is_ok_and(|o| o.status.success()) {
-        return Err("launchd didn't stop this Mac's node, so it wasn't removed. It takes no new agents until it restarts.".into());
+        // It still runs, so it gets back the starts `idle` asked it to refuse.
+        let _ = ask(&dir, "node.replace", json!({"cancel": true}));
+        return Err(
+            "launchd didn't stop this Mac's node, so it wasn't removed and still runs.".into(),
+        );
     }
     for f in [plist_of(home), contract::binary(home)] {
         match std::fs::remove_file(&f) {
@@ -1439,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    fn yoked_uninstall_keeps_a_node_launchd_didnt_stop_and_removes_one_not_running() {
+    fn yoked_uninstall_keeps_a_node_launchd_didnt_stop_taking_starts_and_removes_one_not_running() {
         use std::os::unix::fs::PermissionsExt;
         let mac = Mac::running("0.1.2", json!([]));
         let h = mac.home.path();
@@ -1447,9 +1451,15 @@ mod tests {
         let refusing = h.join("launchctl-refuses");
         std::fs::write(&refusing, "#!/bin/sh\nexit 3\n").unwrap();
         std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(h.join("asked"));
         let e = uninstall_with(h, &refusing).unwrap_err();
-        assert_eq!(e, "launchd didn't stop this Mac's node, so it wasn't removed. It takes no new agents until it restarts.");
+        assert_eq!(
+            e,
+            "launchd didn't stop this Mac's node, so it wasn't removed and still runs."
+        );
         assert!(plist_of(h).is_file() && contract::binary(h).is_file());
+        // The node it was left running takes starts again at once.
+        assert_eq!(mac.asked(), "replace\ncancel\n");
 
         // No node answers: what's left of one is removed, even when launchd has nothing loaded.
         let home = tempfile::tempdir().unwrap();
