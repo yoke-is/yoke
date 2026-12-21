@@ -1993,7 +1993,13 @@ fn deploy_preview(
     let _write = write.lock().unwrap_or_else(|err| err.into_inner());
     // The build may have taken minutes, and the project can have been forgotten or the preview
     // taken down meanwhile. `send` asks about Stop again.
-    let p = preview_project(b.store(), &id)?;
+    let p = b.store().get_project(&p.id).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => UiError {
+            kind: "invalid".into(),
+            message: "This project was removed from Yoke while its preview was being built, so nothing was deployed.".into(),
+        },
+        _ => err.into(),
+    })?;
     let taken_down =
         last_change().is_some_and(|e| e.action == "take_down" && Some(&e) != before.as_ref());
     let outcome = match ready {
@@ -10235,7 +10241,10 @@ mod tests {
             },
             |_| {},
         );
-        assert!(answer.is_err(), "{answer:?}");
+        assert_eq!(
+            answer.unwrap_err().message,
+            "This project was removed from Yoke while its preview was being built, so nothing was deployed."
+        );
         assert_eq!(uploads, 0);
     }
 
