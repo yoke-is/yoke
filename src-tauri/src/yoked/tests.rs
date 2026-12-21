@@ -3063,7 +3063,8 @@ fn the_node_works_with_the_real_relay() {
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
     let n = node(home.path(), Arc::default(), Timing::default());
-    n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
         relay: crate::node_server::Live {
             base: &base,
@@ -3111,7 +3112,11 @@ fn the_node_works_with_the_real_relay() {
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     fs::write(&out, "one\n").unwrap();
     // Saved only once the relay acknowledged it.
-    let sent = || super::data::Sent::read(&n.dir).agents.get("a1").copied();
+    let sent = || {
+        let to = super::pairing::Paired::read(&n.dir, &key)?;
+        let sent = super::data::Sent::read(&n.dir, &to);
+        sent.agents.get("a1").map(|a| a.bytes)
+    };
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
