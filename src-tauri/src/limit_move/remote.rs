@@ -433,7 +433,9 @@ mod tests {
             at_percent: None,
         };
         let before = rig.calls().len();
-        let e = remote.apply(&m, "button").unwrap_err();
+        let Err(e) = remote.apply(&m, "button") else {
+            panic!("an agent on another Mac was moved");
+        };
         assert_eq!(
             e.to_string(),
             "Yoke couldn't move the agent: an agent on box keeps its account until its limit resets."
