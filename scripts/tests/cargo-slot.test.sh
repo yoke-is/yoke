@@ -36,6 +36,7 @@ exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
 export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
+export YOKE_CARGO_MAX_GIB=0 # cargo-prune.test.sh covers the size limit
 # Plenty of free disk, so the floor tests below are the only ones a full runner disk can change.
 export YOKE_CARGO_FREE_KIB=$((1000 * 1048576))
 most() { sort -n "$1/seen" | tail -1; }
