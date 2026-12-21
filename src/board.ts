@@ -535,6 +535,7 @@ class Board {
       return this.render();
     }
     if (!this.room) void this.loadPeople();
+    void this.readEpicOf(id);
     const read = this.readDetail(id);
     // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
     this.panelComments.delete(id);
@@ -883,6 +884,7 @@ class Board {
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
+    void this.readEpicOf(id);
     const latest = this.startRead(this.detailReads, id);
     // Marked, so the next list poll doesn't start another read that would outdate this one.
     const mark = {};
@@ -1273,38 +1275,42 @@ class Board {
   }
 
   /**
-   * What a card takes from the epic it sits under, on the card itself: the epic, its Discussion
-   * and its canvases. A card under a task takes nothing. The Discussion opens on the epic's card, where it is posted to; a canvas opens as
-   * the epic's. The epic's comments, which name its canvases, are read once when not kept yet.
+   * What a card takes from the epic it sits under, on the card itself: the epic, a link to its
+   * Discussion (on the epic's card, where it is posted to) and its canvases, each opening as the
+   * epic's. A card under a task takes nothing. The epic's comments, which name its canvases, are
+   * read with the card (`readEpicOf`), never by a redraw.
    */
   private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
     if (!epic || !isEpic(epic)) return null;
-    const lines = this.links.discussion?.(epic.id).length;
-    const discussion = lines === undefined ? null : button(lines ? `Its Discussion (${lines})` : "Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
+    const discussion = button("Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
     const read = lastDetail(this.project, epic.id);
-    if (!read) void this.readEpic(epic.id);
     const ids = read ? attachedCanvases(epic.id, read.comments) : [];
     return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
       h("h3", {}, "From its epic"),
-      h("p", {}, this.identityPill(epic, byId), " ", epic.title, discussion ? " · " : null, discussion),
+      h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
       ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
       ids.length ? this.canvasThumbs(epic.id, ids) : null);
   }
 
-  /** The epics whose comments are being read for a task's card. */
-  private readingEpics = new Set<string>();
-  private async readEpic(id: string) {
-    if (this.readingEpics.has(id)) return;
-    this.readingEpics.add(id);
+  /** Read the epic card `id` sits under, when it has one, as its own card is read: on opening it
+   *  and at each poll. A newer read of the epic wins; the card is redrawn only when its canvases
+   *  changed. A failed read leaves the last copy, and the next poll tries again. */
+  private async readEpicOf(id: string) {
+    const parent = this.beads?.find((b) => b.id === id)?.parent;
+    const epic = parent ? this.beads?.find((b) => b.id === parent) : undefined;
+    if (!epic || !isEpic(epic) || this.snapshot || this.room || this.server) return;
+    const canvases = () => JSON.stringify(attachedCanvases(epic.id, lastDetail(this.project, epic.id)?.comments ?? []));
+    const before = canvases();
+    const latest = this.startRead(this.detailReads, epic.id);
+    let d: BeadDetail;
     try {
-      keepDetail(this.project, id, await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id }));
+      d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: epic.id });
     } catch {
-      // Its canvases aren't shown; the card's next open reads it again.
       return;
-    } finally {
-      this.readingEpics.delete(id);
     }
-    if (!this.stopped) this.render();
+    if (!latest() || this.stopped) return;
+    keepDetail(this.project, epic.id, d);
+    if (this.detail?.id === id && canvases() !== before) this.render();
   }
 
   private async loadPreview(bead: string, canvas: string) {

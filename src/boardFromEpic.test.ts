@@ -15,6 +15,7 @@ vi.mock("./canvas/adapter", () => ({
 }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 
+import { forgetDetail } from "./beadLists";
 import { boardView, openBead, stopBoard, type ChatLinks } from "./board";
 import { hostProject as proj } from "./boardTestFixtures";
 import type { DiscussionLine } from "./epicDiscussionLogic";
@@ -26,13 +27,14 @@ const bead = (id: string, issue_type: string, parent: string | null = null) => (
 const beads = [bead("e-1", "epic"), bead("t-1", "task", "e-1"), bead("t-2", "task"), bead("t-3", "task", "t-2")];
 let comments: Record<string, { author: string; text: string; created_at: null }[]> = {};
 const scenes: Record<string, string> = {};
-const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
+const answer = async (cmd: string, a: Record<string, unknown> = {}) => {
   if (cmd === "room_view") return null;
   if (cmd === "beads_list") return beads;
-  if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: comments[a.bead as string] ?? [] };
+  if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: [...(comments[a.bead as string] ?? [])] };
   if (cmd === "canvas_load") return scenes[`${a.bead}/${a.canvas}`] ?? null;
   return null;
-});
+};
+const call = vi.fn(answer);
 
 /** A canvas already added to `id`, as the backend has it. */
 function added(id: string, canvas: string) {
@@ -43,6 +45,8 @@ function added(id: string, canvas: string) {
 const line = (key: string): DiscussionLine => ({ key, turn: key, who: "Owner", at: 1, text: "Plan it", reply: false });
 
 beforeEach(() => {
+  // The Board keeps bead details for the whole window: each test starts with none.
+  for (const id of ["e-1", "t-1", "t-2", "t-3"]) forgetDetail(proj, id);
   comments = {};
   editor.mounts = [];
   call.mockClear();
@@ -51,8 +55,12 @@ beforeEach(() => {
 });
 afterEach(() => stopBoard());
 
+/** Each call of `boardView` while this changes redraws the open card. */
+let reason = 0;
+const view = (links: Partial<ChatLinks> = {}) =>
+  boardView(proj, call as never, false, async () => true, undefined, { mentions: () => [], show: () => {}, ...links }, undefined, () => String(reason));
 async function openCard(id: string, links: Partial<ChatLinks> = {}) {
-  const el = boardView(proj, call as never, false, async () => true, undefined, { mentions: () => [], show: () => {}, ...links });
+  const el = view(links);
   await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
   await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer h2, .drawer .title-edit")).not.toBeNull());
@@ -63,12 +71,12 @@ const fromEpic = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer .fr
 it("shows a task its epic, the epic's Discussion and the epic's canvases", async () => {
   added("e-1", "plan");
   added("t-1", "own");
-  const el = await openCard("t-1", { discussion: (id) => (id === "e-1" ? [line("m1"), line("m1#0")] : []) });
+  const el = await openCard("t-1", { discussion: () => [line("m1")] });
   await vi.waitFor(() => expect(fromEpic(el)?.querySelector('.canvas-thumb[data-canvas="plan"]')).not.toBeNull());
   const section = fromEpic(el)!;
   expect(section.querySelector("h3")?.textContent).toBe("From its epic");
   expect(section.textContent).toContain("Bead e-1");
-  expect(section.querySelector(".epic-discussion-open")?.textContent).toBe("Its Discussion (2)");
+  expect(section.querySelector(".epic-discussion-open")?.textContent).toBe("Its Discussion");
   expect(section.querySelector(".from-epic-canvases")?.textContent).toBe("Its canvases (1)");
   // The task's own canvas stays in its own section, not under the epic's.
   expect([...section.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]);
@@ -79,7 +87,6 @@ it("opens the epic's card from its Discussion, and the epic's canvas as the epic
   added("e-1", "plan");
   const el = await openCard("t-1", { discussion: () => [] });
   await vi.waitFor(() => expect(fromEpic(el)?.querySelector('.canvas-thumb[data-canvas="plan"]')).not.toBeNull());
-  expect(fromEpic(el)!.querySelector(".epic-discussion-open")?.textContent).toBe("Its Discussion");
   fromEpic(el)!.querySelector<HTMLElement>('.canvas-thumb[data-canvas="plan"]')!.click();
   await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
   expect(editor.mounts[0].initial).toBe('{"type":"excalidraw","elements":[],"of":"e-1/plan"}');
@@ -101,4 +108,58 @@ it("isn't on a task with no epic, a task under a task, nor an epic with no epic 
   expect(fromEpic(await openCard("t-3"))).toBeNull();
   stopBoard();
   expect(fromEpic(await openCard("e-1"))).toBeNull();
+});
+
+it("shows a canvas added to the epic while the task's card is open, at the next poll", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    added("e-1", "plan");
+    const el = await openCard("t-1");
+    await vi.waitFor(() => expect(fromEpic(el)?.querySelectorAll(".canvas-thumb")).toHaveLength(1));
+    added("e-1", "later");
+    await vi.advanceTimersByTimeAsync(4_500);
+    await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan", "later"]));
+    expect(fromEpic(el)!.querySelector(".from-epic-canvases")?.textContent).toBe("Its canvases (2)");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reads the epic with the card, not at each redraw, even when the read fails", async () => {
+  const reads = () => call.mock.calls.filter((c) => c[0] === "bead_show" && (c[1] as { bead: string }).bead === "e-1").length;
+  call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+    if (cmd === "bead_show" && a.bead === "e-1") throw { kind: "unreachable", message: "bd is slow" };
+    if (cmd === "room_view") return null;
+    if (cmd === "beads_list") return beads;
+    if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: [...(comments[a.bead as string] ?? [])] };
+    return null;
+  });
+  const el = await openCard("t-1", { discussion: () => [] });
+  await vi.waitFor(() => expect(reads()).toBe(1));
+  // Five redraws of the open card; none reads the epic again.
+  const drawn = el.querySelector(".drawer");
+  for (let i = 0; i < 5; i++) {
+    reason += 1;
+    view({ discussion: () => [] });
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  expect(el.querySelector(".drawer")).not.toBe(drawn);
+  expect(reads()).toBe(1);
+  call.mockImplementation(answer);
+});
+
+it("draws the epic's canvases when the epic's read comes after the card is drawn", async () => {
+  added("e-1", "plan");
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+    if (cmd === "bead_show" && a.bead === "e-1") await held;
+    return answer(cmd, a);
+  });
+  const el = await openCard("t-1", { discussion: () => [] });
+  await vi.waitFor(() => expect(fromEpic(el)?.querySelector("h3")?.textContent).toBe("From its epic"));
+  expect(fromEpic(el)!.querySelector(".canvas-thumb")).toBeNull();
+  release();
+  await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]));
+  call.mockImplementation(answer);
 });
