@@ -14,8 +14,9 @@ on your Mac. A server is for sharing a project with other people and for signing
 
 ## Install
 
-Build the server tarball from a checkout of this repository: in `relay/`, run `npm ci` once, then
-`npm run package:selfhost`. It writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`. Releases will
+Build the server tarball from a checkout of this repository. You need Rust with the
+`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), since the build compiles the
+redactor to WebAssembly first. In `relay/`, run `npm ci` once, then `npm run package:selfhost`. It writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`. Releases will
 carry the tarball as a download of its own later. Unpack it on the server, install its one dependency (workerd, the open-source Workers runtime),
 and copy the example settings:
 
@@ -68,7 +69,9 @@ anywhere else over plain HTTP. Choose one of these setups:
   domain over HTTPS and forward to `127.0.0.1:8787`. Set `YOKE_TRUST_PROXY=1`, and have the proxy
   *overwrite* `CF-Connecting-IP` with the client's address and `X-Forwarded-Proto` with `https`, never
   pass through what a client sent. The server's rate limits per address count what that header says.
-  With Caddy:
+  Have it pass on the client's `Host` too: once `NODE_SERVER_ORIGIN` is set (below), a request for any
+  other host gets 421. Caddy does this by default; nginx doesn't, so add `proxy_set_header Host $host;`
+  there. With Caddy:
 
   ```
   yoke.example.com {

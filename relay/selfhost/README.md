@@ -19,7 +19,9 @@ kept in `./data` (`YOKE_DATA`), which survives restarts; stop the server before 
 
 Rate limits are counted in the server's memory and reset when it restarts. Behind a reverse proxy, set
 `YOKE_TRUST_PROXY=1` and have the proxy overwrite `CF-Connecting-IP` and `X-Forwarded-Proto` with the
-client's address and protocol: the limits per address count what it sets. Yoke's hosted extras
+client's address and protocol: the limits per address count what it sets. Have it pass on the client's
+`Host` as well (nginx needs `proxy_set_header Host $host;`), or `NODE_SERVER_ORIGIN` (below) answers
+every request with 421. Yoke's hosted extras
 (credits, Memory, Google natural voice, preview deploys) are off on a server you run.
 
 Set `NODE_SERVER_ORIGIN` to the address people reach the server at (`https://yoke.example.com`). Paired
