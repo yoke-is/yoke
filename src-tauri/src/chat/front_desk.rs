@@ -1161,15 +1161,11 @@ mod tests {
         let queued: String = (0..40).map(|n| format!("report {n}\n")).collect();
         fs::write(&reports, &queued).unwrap();
         let picked_up = r.dir.path().join("desk-pickup");
-        fs::write(
-            r.dir.path().join("ticket-hook"),
-            format!(
-                "if [ \"$5\" = desk ] && [ \"$(wc -l < '{}')\" -eq 40 ]; then touch '{}'; fi\n",
-                reports.display(),
-                picked_up.display()
-            ),
-        )
-        .unwrap();
+        r.kitchen_cases(&format!(
+            "  ticket) if [ \"$5\" = desk ] && [ \"$(wc -l < '{}')\" -eq 40 ]; then touch '{}'; fi; exit 99 ;;",
+            reports.display(),
+            picked_up.display()
+        ));
 
         let started = Instant::now();
         let sent = t
@@ -2040,15 +2036,9 @@ mod tests {
         let p = r.project(LOCAL, "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let fails = r.dir.path().join("ticket-fails");
-        fs::write(
-            r.dir.path().join("ticket-hook"),
-            format!(
-                "if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' > '{0}'; else rm -f '{0}'; fi\n",
-                fails.display()
-            ),
-        )
-        .unwrap();
+        r.kitchen_cases(
+            "  ticket) if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' >&2; exit 1; fi; exit 99 ;;",
+        );
 
         let sent = t
             .send(&r.bridge, &p.id, &p, "What is the release status?")
@@ -2084,15 +2074,9 @@ mod tests {
         let p = r.project(LOCAL, "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let fails = r.dir.path().join("ticket-fails");
-        fs::write(
-            r.dir.path().join("ticket-hook"),
-            format!(
-                "if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' > '{0}'; else rm -f '{0}'; fi\n",
-                fails.display()
-            ),
-        )
-        .unwrap();
+        r.kitchen_cases(
+            "  ticket) if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' >&2; exit 1; fi; exit 99 ;;",
+        );
         // Its channel is recorded under this id before it goes (`channels::send_placed`).
         let chosen = crate::store::new_id();
         let sent = t
@@ -2134,17 +2118,11 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
         let away = r.dir.path().join("desk-away");
-        let fails = r.dir.path().join("ticket-fails");
         // While `desk-away` exists, kitchen has no cook called desk.
-        fs::write(
-            r.dir.path().join("ticket-hook"),
-            format!(
-                "if [ \"$5\" = desk ] && [ -e '{0}' ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous.' > '{1}'; else rm -f '{1}'; fi\n",
-                away.display(),
-                fails.display()
-            ),
-        )
-        .unwrap();
+        r.kitchen_cases(&format!(
+            "  ticket) if [ \"$5\" = desk ] && [ -e '{0}' ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous.' >&2; exit 1; fi; exit 99 ;;",
+            away.display()
+        ));
         let notes = || {
             t.load(&p.id)
                 .unwrap()
