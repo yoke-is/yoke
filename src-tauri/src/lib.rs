@@ -57,6 +57,7 @@ mod item_shares;
 pub mod jobs;
 pub mod keychain;
 pub mod keywrap;
+pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -147,6 +148,7 @@ pub mod voice;
 pub mod voices;
 pub mod whatsnew;
 pub mod worker;
+pub mod worker_deploy;
 pub mod yoke_account;
 pub mod yoked;
 
@@ -247,6 +249,7 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
+    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -255,18 +258,11 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_send",
     "room_canvas_send_for",
     "room_canvas_take",
-    // Attaching reads the host's files and screen.
-    "chat_attach",
+    // Reads the host's files.
     "chat_record",
-    "drawing_save",
     "pdf_pages",
     "reveal_file",
-    "screenshot_access",
-    "screenshot_open_settings",
-    "screenshot_request_access",
-    "screenshot_take",
     "short_clip_record",
-    "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -473,6 +469,15 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
+    // inside their message, and the host's app checks their role when it comes.
+    "chat_attach",
+    "drawing_save",
+    "screenshot_access",
+    "screenshot_open_settings",
+    "screenshot_request_access",
+    "screenshot_take",
+    "sketch_draft",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",
@@ -1342,7 +1347,7 @@ fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[derive(Default)]
-struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Link>>);
+struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Opened>>);
 
 /// Take an opened item link once and resolve it in this Mac's existing projects.
 #[tauri::command]
@@ -1351,8 +1356,11 @@ async fn take_shared_item_link(
     guest: GuestState<'_>,
     rooms: RoomsState<'_>,
 ) -> R<Option<shared_item_link::Destination>> {
-    let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return Ok(None);
+    let link = match pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        None => return Ok(None),
+        // The window opens it only in a project it has, as it does a shared item.
+        Some(shared_item_link::Opened::Message(to)) => return Ok(Some(to)),
+        Some(shared_item_link::Opened::Item(link)) => link,
     };
     let guest = Arc::clone(guest.inner());
     let rooms = Arc::clone(rooms.inner());
@@ -1385,7 +1393,7 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
         bring_forward(&window);
     }
     keep_join_link(app, urls);
-    if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
+    if let Some(link) = urls.iter().find_map(shared_item_link::Opened::parse) {
         *app.state::<SharedItemLink>()
             .0
             .lock()
@@ -1793,7 +1801,17 @@ async fn deploy_merged_count(
 struct SiteState {
     access: Option<String>,
     local: bool,
+    /// The folder a deploy publishes, relative to the project (empty for the project folder, or
+    /// for a Worker with no assets folder); None when there is nothing to deploy.
     site: Option<String>,
+    /// With a project that deploys as its own Worker: its wrangler config's file name.
+    worker: Option<String>,
+    /// Why there is nothing to deploy, when Yoke can say more than that no site was found (a
+    /// wrangler config it can't read).
+    refused: Option<String>,
+    /// With a Worker project whose static site alone is published (the relay can't host its
+    /// Worker): its wrangler config's file name.
+    without_worker: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
     /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`).
@@ -1829,16 +1847,9 @@ async fn site_deploy_state(
         let p = preview_project(b.store(), &id)?;
         let local = p.kitchen.host == "local";
         let product = site_deploy::product_of(b.store(), &id);
-        let site = local
+        let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
-            .flatten()
-            .and_then(|folder| site_deploy::site_of(&id, &folder))
-            .map(|d| {
-                d.strip_prefix(&p.folder)
-                    .unwrap_or(&d)
-                    .display()
-                    .to_string()
-            });
+            .flatten();
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
@@ -1858,6 +1869,23 @@ async fn site_deploy_state(
                 unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
             )
         });
+        // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
+        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
+        let site_deploy::Shown {
+            site,
+            worker,
+            refused,
+            without_worker,
+        } = folder
+            .map(|f| {
+                site_deploy::shown(
+                    site_deploy::plan(&id, &f, &|| hosts),
+                    &f,
+                    std::path::Path::new(&p.folder),
+                )
+            })
+            .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1866,6 +1894,9 @@ async fn site_deploy_state(
                 .flatten(),
             local,
             site,
+            worker,
+            refused,
+            without_worker,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
             pack,
@@ -2466,9 +2497,10 @@ async fn kitchen_status(
         );
     }
     let stop = Arc::clone(s.inner());
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let mut st = b.status(&project)?;
+        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(revive_error)?;
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(
@@ -2488,6 +2520,38 @@ async fn kitchen_status(
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
+    })
+    .await
+}
+
+/// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
+/// kitchen's words as the message, which the window puts in details).
+fn revive_error(down: kitchen_revive::Down) -> UiError {
+    match down {
+        kitchen_revive::Down::Error(e) => e.into(),
+        kitchen_revive::Down::Starting => UiError {
+            kind: "restarting".into(),
+            message: "This project's agents are starting again.".into(),
+        },
+        kitchen_revive::Down::Failed(problem) => UiError {
+            kind: "restart_failed".into(),
+            message: problem,
+        },
+    }
+}
+
+/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
+#[tauri::command]
+async fn retry_kitchen_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<String>> {
+    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
+    blocking(&b, move |b| {
+        let kitchen = b.store().get_project(&id)?.kitchen;
+        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
     })
     .await
 }
@@ -6500,19 +6564,22 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
     on_rooms(r, |r| r.owned()).await
 }
 
-/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+/// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
+/// two rooms together), and forget it here.
 #[tauri::command]
 async fn room_delete(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     room: String,
+    relay: String,
 ) -> R<()> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        r.delete(&room)?;
-        // The relay deleted the room's streams with it; ending them here forgets their keys.
-        end_streams(&streams, &stop, streams.end_in_room(&room));
+        for room in r.delete(&room, &relay)? {
+            // The relay deleted the room's streams with it; ending them here forgets their keys.
+            end_streams(&streams, &stop, streams.end_in_room(&room));
+        }
         Ok(())
     })
     .await
@@ -7574,6 +7641,12 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
         if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
         }
+        // Paired, the node follows this Mac's projects on that server.
+        if let Err(e) = node_server::follow(b.store().dir(), &home) {
+            applog::write(&format!(
+                "the node wasn't told which projects to follow: {e}"
+            ));
+        }
         Ok(node)
     })
     .await
@@ -7892,7 +7965,18 @@ async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String
 
 /// Make a file the person picked readable by `id`'s agents; returns where they can read it.
 #[tauri::command]
-async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+async fn chat_attach(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+) -> R<capture::Attachment> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return blocking(&b, move |_| {
+            Ok(capture::local_picture(std::path::Path::new(&path))?)
+        })
+        .await;
+    }
     blocking(&b, move |b| {
         Ok(capture::attach(
             b,
@@ -8882,6 +8966,7 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
+            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -10655,7 +10740,14 @@ mod tests {
             "session_",
             "phone_",
         ];
-        for cmd in GUEST_SAFE {
+        // A screenshot is of this Mac's own screen; a guest's travels inside their message.
+        let own_screen = [
+            "screenshot_access",
+            "screenshot_open_settings",
+            "screenshot_request_access",
+            "screenshot_take",
+        ];
+        for cmd in GUEST_SAFE.iter().filter(|c| !own_screen.contains(c)) {
             if let Some(family) = host_tools.iter().find(|f| cmd.starts_with(*f)) {
                 panic!("{cmd} is guest safe, but {family} commands use the host's own tools");
             }
