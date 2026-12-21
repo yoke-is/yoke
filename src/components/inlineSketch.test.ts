@@ -85,6 +85,13 @@ it("Escape collapses an expanded sketch, except on the drawing, where the canvas
  expect(document.activeElement).toBe(root.querySelector(".sketch-expand"));
  window.removeEventListener("keydown",outside);
 });
+it("while expanded, the snapshot button keeps its focus and hands over the drawing without collapsing it",async()=>{
+ const r=rig();const root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ r.edit("first");const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
+ snapshot.focus();expect(document.activeElement).toBe(snapshot);snapshot.click();
+ expect(vi.mocked(r.io.snapshot).mock.calls[0][0]).toEqual({scene:scene("first"),note:""});
+ expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
+});
 it("Keep draft while expanded reopens the sketch inline",async()=>{
  const r=rig();let root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
  [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
