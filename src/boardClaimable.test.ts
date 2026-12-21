@@ -103,7 +103,7 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
   // Eight tasks, and the epic with no tasks yet, which the claimable count leaves out.
-  expect(lane.querySelector("h3 span")?.textContent).toBe("8 tasks · 1 epic");
+  expect(lane.querySelector("h3 span")?.textContent).toBe("1 epic, 8 tasks");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");

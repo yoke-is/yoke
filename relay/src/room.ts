@@ -412,14 +412,15 @@ export class Room extends DurableObject<RoomEnv> {
     return true;
   }
 
-  /** Keeps what Clerk says of `user`. True when the room knew them by another name or photo. */
-  private remember(user: string, p: Person | null): boolean {
+  /** Keeps what Clerk says of `user`, and which instance said it (`asked`, for a refusal). True when
+   *  the room knew them by another name or photo. */
+  private remember(user: string, p: Person | null, asked?: string): boolean {
     const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), ?9), email = coalesce(nullif(?4, ''), email), checked = ?5,
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
-      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
+      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
       p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
       personName(had?.name ?? ""),
@@ -448,9 +449,11 @@ export class Room extends DurableObject<RoomEnv> {
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
-    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
-    return member?.admitted === 1 && !!await this.person(user, undefined);
+    const member = this.sql
+      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .toArray()[0];
+    // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
+    return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
   }
 
   /** This project as deleting its creator's account would erase it, or null when the server's log
@@ -530,11 +533,13 @@ export class Room extends DurableObject<RoomEnv> {
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    const asked = askedOf(this.env, issuer);
+    if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
-    if (this.remember(user, p)) await this.announce(user);
+    // A refusal keeps its instance too, so the next preview check asks the same one.
+    if (this.remember(user, p, asked)) await this.announce(user);
     return p;
   }
 

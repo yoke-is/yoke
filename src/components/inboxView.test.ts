@@ -9,6 +9,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
@@ -521,6 +522,30 @@ it("skips a row's line that is only a greeting of you, and keeps the words' own 
   expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio\n\nnpm test fails on main: retry?", ["DROdio"])).toBe("npm test fails on main: retry?");
   expect(inboxLine("[A] @DROdio,\nShip it?", ["DROdio"])).toBe("[A] Ship it?");
   expect(inboxLine("@team, ship it?", ["DROdio", "@team"])).toBe("ship it?");
+});
+
+it("shows a row's words when they start on the line after the task the message is about", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("re: epic-ep1\n- check this", ["DROdio"])).toBe("check this");
+  expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio re: epic-ep1\n> Ship it?", ["DROdio"])).toBe("Ship it?");
+  // With no words on the next line, the task stays: alone, or before a paste or an attachment.
+  expect(inboxLine("re: epic-ep1", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1\n\n```pasted\nlog\n```", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1\n\nAttached:\n- /tmp/a.png", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1 what next?\nmore", ["DROdio"])).toBe("re: epic-ep1 what next?");
+});
+
+it("shows a row's words after many markers on one line", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine(`${"<!-- yoke:quiet -->".repeat(60)}\nplain words`, ["DROdio"])).toBe("plain words");
+});
+
+it("reads the same as the other previews after a review notice", async () => {
+  const { inboxLine } = await import("./inboxView");
+  const { firstLine } = await import("../attention");
+  const text = "_Shown before review._\nre: epic-ep1\n- check this";
+  expect(firstLine(text)).toBe("check this");
+  expect(inboxLine(text, ["DROdio"])).toBe("check this");
 });
 
 it("shows a row's first line as it was when nothing greets you, or there is nothing else", async () => {

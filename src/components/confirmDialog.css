@@ -4,5 +4,5 @@
 .confirm-dialog h2 { font-size: 18px; margin: 0 28px 8px 0; overflow-wrap: anywhere; }
 .confirm-dialog p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
 .confirm-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
-.confirm-dialog-actions button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; background: var(--white); color: var(--ink); }
-.confirm-dialog-actions .confirm-dialog-yes { color: var(--white); background: var(--danger); border-color: var(--danger); font-weight: 600; }
+.confirm-dialog-actions button { font: inherit; border-radius: 6px; padding: 8px 16px; background: var(--ink); color: var(--white); }
+.confirm-dialog-actions .confirm-dialog-yes { background: var(--danger); font-weight: 600; }
