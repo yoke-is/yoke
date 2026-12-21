@@ -459,7 +459,7 @@ impl StayWhy {
         match self {
             StayWhy::Held if held_by == Some(OLD_UNCONFIRMED) => {
                 let minutes = (retry_in.unwrap_or(0) + 59).max(60) / 60;
-                format!("Yoke replaced it but couldn't confirm it stopped, so it leaves it for the Concierge to check for {minutes} more minutes, or press Move paused agents to move it now")
+                format!("Yoke replaced it but couldn't confirm it stopped, so it leaves it for the Concierge to check for {minutes} more minutes")
             }
             StayWhy::Held if retry_in.is_some() => {
                 let minutes = (retry_in.unwrap_or(0) + 59).max(60) / 60;
@@ -1371,6 +1371,12 @@ pub fn tell_of_stalled_handovers(
 /// may not be open at launch) is tried again on the next pass, until the handover has stalled
 /// for [`STALLED_AFTER`] more; then, or at once when it never can be, the person gets the one
 /// line of [`CONCIERGE_UNREACHED`] and it isn't tried again.
+/// When telling the Concierge of each cut-off handover first failed in this run, by the log's
+/// folder, project and agent: the person hears of it only once it has failed for
+/// [`STALLED_AFTER`] since then, however long ago the handover itself started.
+static FIRST_UNTOLD: std::sync::Mutex<BTreeMap<(std::path::PathBuf, String, String), i64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
 fn tell_stalled(
     store: &Store,
     stop: &crate::stop::Stop,
@@ -1384,7 +1390,22 @@ fn tell_stalled(
         let (Some(project), Some(cook)) = (line["project"].as_str(), line["cook"].as_str()) else {
             continue;
         };
-        match tell(project, &stalled_note(&line)) {
+        let key = (
+            store.dir().to_path_buf(),
+            project.to_string(),
+            cook.to_string(),
+        );
+        let told = tell(project, &stalled_note(&line));
+        let first = {
+            let mut untold = FIRST_UNTOLD.lock().unwrap_or_else(|e| e.into_inner());
+            if told.is_ok() {
+                untold.remove(&key);
+                now
+            } else {
+                *untold.entry(key.clone()).or_insert(now)
+            }
+        };
+        match told {
             Ok(()) => append(
                 store,
                 &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
@@ -1397,10 +1418,11 @@ fn tell_stalled(
                 crate::applog::write(&format!(
                     "Telling the Concierge of {cook}'s cut-off handover failed: {e}"
                 ));
-                let overdue = line["at"]
-                    .as_i64()
-                    .is_some_and(|at| now - at >= 2 * STALLED_AFTER);
-                if never || overdue {
+                if never || now - first >= STALLED_AFTER {
+                    FIRST_UNTOLD
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&key);
                     log_unreached(store, project, cook, cook, now)?;
                 }
             }
@@ -6678,6 +6700,14 @@ mod tests {
     /// and the person hears of it only once it has failed for another [`STALLED_AFTER`], or at
     /// once when it never can be told.
     #[test]
+    fn an_old_agent_not_confirmed_stopped_is_left_for_the_concierge_without_a_move_hint() {
+        assert_eq!(
+            StayWhy::Held.words(Some(OLD_UNCONFIRMED), Some(30 * 60)),
+            "Yoke replaced it but couldn't confirm it stopped, so it leaves it for the Concierge to check for 30 more minutes"
+        );
+    }
+
+    #[test]
     fn a_concierge_not_reachable_yet_is_tried_again_before_the_person_hears() {
         let m = eng_to_work();
         let start = |dir: &std::path::Path| {
@@ -6701,11 +6731,13 @@ mod tests {
             tries.set(tries.get() + 1);
             Err(NotTold::Yet(failed("the swarm isn't open")))
         };
-        tell_stalled(&store, &stop, NOW + STALLED_AFTER, &not_yet).unwrap();
-        tell_stalled(&store, &stop, NOW + 2 * STALLED_AFTER - 1, &not_yet).unwrap();
+        // Found at a launch long after the handover started: the grace runs from the first try.
+        let first = NOW + 10 * STALLED_AFTER;
+        tell_stalled(&store, &stop, first, &not_yet).unwrap();
+        tell_stalled(&store, &stop, first + STALLED_AFTER - 1, &not_yet).unwrap();
         assert_eq!(tries.get(), 2);
         assert!(handoff_failures(&store).unwrap().is_empty());
-        tell_stalled(&store, &stop, NOW + 2 * STALLED_AFTER, &not_yet).unwrap();
+        tell_stalled(&store, &stop, first + STALLED_AFTER, &not_yet).unwrap();
         assert_eq!(tries.get(), 3);
         let shown = handoff_failures(&store).unwrap();
         assert_eq!(shown.len(), 1);
@@ -6715,7 +6747,7 @@ mod tests {
             "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check."
         );
         // Not tried again.
-        tell_stalled(&store, &stop, NOW + 3 * STALLED_AFTER, &not_yet).unwrap();
+        tell_stalled(&store, &stop, first + 3 * STALLED_AFTER, &not_yet).unwrap();
         assert_eq!(tries.get(), 3);
 
         let dir = tempfile::tempdir().unwrap();
