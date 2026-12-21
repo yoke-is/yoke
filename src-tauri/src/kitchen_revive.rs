@@ -12,7 +12,8 @@
 //!
 //! What Yoke can't see stays a gap: a person who runs `kitchen suspend` in Terminal while Yoke
 //! remembers that kitchen running gets it reopened once, as after a restart. Stop in Yoke, and
-//! every suspend Yoke makes itself, are seen.
+//! every suspend Yoke makes itself, are seen. The file is read once per run and kept in memory
+//! after, so an edit to it while Yoke runs is overwritten.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use crate::store::KitchenRef;
@@ -294,12 +295,15 @@ pub fn retry(
     let dir = b.store().dir().to_path_buf();
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(&dir);
-    let Some(s) = seen
-        .iter_mut()
-        .find(|s| s.is(k) && matches!(s.phase, Phase::Failed { .. }))
-    else {
-        return Err("These agents are already starting again.".into());
+    let Some(s) = seen.iter_mut().find(|s| s.is(k)) else {
+        // Not remembered any more (suspended or closed meanwhile): nothing to start again.
+        return Err("Yoke isn't starting these agents again: they were stopped or closed.".into());
     };
+    match s.phase {
+        Phase::Failed { .. } => {}
+        Phase::Reopening { .. } => return Err("These agents are already starting again.".into()),
+        Phase::Running => return Err("These agents are running again.".into()),
+    }
     s.phase = Phase::Reopening { since: now_ms() };
     let s = s.clone();
     save(&dir, &seen);
@@ -656,6 +660,19 @@ mod tests {
             until("Try again reopens it", || f.path("up").exists());
             read(&f, &k).unwrap();
             assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
+            assert_eq!(
+                retry(&f.b, &f.stop, &k),
+                Err("These agents are running again.".to_string())
+            );
+            forget(f.b.store().dir(), host, "i1");
+            assert_eq!(
+                retry(&f.b, &f.stop, &k),
+                Err(
+                    "Yoke isn't starting these agents again: they were stopped or closed."
+                        .to_string()
+                )
+            );
             assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
         }
     }
