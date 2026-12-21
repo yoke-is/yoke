@@ -327,6 +327,26 @@ it("hides the name of someone who has left, as the log recorded it", () =>
     expect(said?.data.text).toBe("\uE000n12\uE001 handed this over.");
   }));
 
+it("sends that a message was deleted, by its id alone, and nothing of one in a private channel", () =>
+  withLog((log) => {
+    people(log);
+    const { body } = log.setChannel({ user: HOST }, null, { name: "Hush hush", people: ["user_dana"] }, roster.map((m) => m.id));
+    const hush = (body as { id: string }).id;
+    const said = rid();
+    const whispered = rid();
+    log.post({ user: "user_dana" }, said, { text: "a slip of the tongue" }, () => true);
+    log.post({ user: "user_dana" }, whispered, { channel: hush, text: "whispered words" }, () => true);
+    log.deleteMessage({ user: "user_dana" }, said, {});
+    log.deleteMessage({ user: "user_dana" }, whispered, {});
+    const view = new StreamView(log, "s1");
+    for (const level of ["none", "full"] as const) {
+      const deleted = view.since(ctx(level), 0).events.filter((e) => e.kind === "message_deleted");
+      expect(deleted).toEqual([expect.objectContaining({ kind: "message_deleted", ref: "general", data: { id: said } })]);
+      const sent = everything(view, ctx(level));
+      for (const never of ["a slip", "whispered", whispered]) expect(sent, `${level}: ${never}`).not.toContain(never);
+    }
+  }));
+
 it("never sends a private channel, comments, the fields a board keeps to itself, or a request's reason", () =>
   withLog((log) => {
     people(log);
@@ -416,7 +436,7 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
     // `stream` is ruled on whether or not the log writes it yet.
     kinds.push("stream");
-    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream"]));
+    expect(new Set(kinds)).toEqual(new Set(["message", "message_deleted", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream"]));
     for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
     people(log);
     sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'novel', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
