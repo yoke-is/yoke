@@ -1866,7 +1866,7 @@ async fn site_deploy_state(
             )
         });
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
-        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        // from the read above (None, when it couldn't be read, refuses as a deploy does).
         let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
         let site_deploy::Shown {
             site,
