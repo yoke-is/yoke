@@ -69,6 +69,9 @@ it("moves the handle and its fill together after Undo and a refused save", async
     if (cmd === "agent_autonomy_set") throw { kind: "refused", message: "Changed since you opened it." };
     return view("apprentice", 3);
   });
+  refreshProject.mockClear();
   await save();
   expect(at()).toEqual(["1", "0.25"]);
+  // The level saved now reaches the live view's header too.
+  expect(refreshProject).toHaveBeenCalledWith("p");
 });

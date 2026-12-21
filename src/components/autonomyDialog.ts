@@ -71,8 +71,6 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
       show(await run());
       out.textContent = done;
       showNotice(`${shown}: ${done}`);
-      // The live view's header shows the level from the project's status.
-      void refreshProject(p.id);
     } catch (e) {
       out.textContent = message(e);
       // Changed since it was read: show what is saved now, so the next Save or Undo starts from
@@ -85,6 +83,10 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
         }
       }
       draw();
+    } finally {
+      // The live view's header shows the level from the project's status, which a refused save
+      // may also have found changed.
+      void refreshProject(p.id);
     }
   };
   // Moving the slider gives the agent a level of its own.
