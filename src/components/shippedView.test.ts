@@ -231,7 +231,7 @@ it("opens a private page as the host, whose bare address would ask for a sign-in
   expect(app.call).toHaveBeenCalledWith("site_preview_open", { id: "mine" });
   expect(app.call).not.toHaveBeenCalledWith("open_url", expect.anything());
   await flush();
-  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't open Metrics dashboard. Sign in and try again.");
+  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't open Metrics dashboard. Log in and try again.");
   app.call.mockImplementation(answer);
   document.querySelector<HTMLButtonElement>(".shipped-go")!.click();
   await flush();

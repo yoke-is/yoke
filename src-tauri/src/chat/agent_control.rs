@@ -688,12 +688,11 @@ mod tests {
     fn cancellation_is_durable_before_the_notice_leaves() {
         let (rig, p, t, id) = setup();
         let marker = rig.dir.path().join("reserved-before-notice");
-        let hook = format!(
-            r#"case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac"#,
+        rig.kitchen_cases(&format!(
+            r#"  ticket) case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac; exit 99 ;;"#,
             quote(&t.path(&p.id)),
             quote(&marker)
-        );
-        fs::write(rig.dir.path().join("ticket-hook"), hook).unwrap();
+        ));
         t.agent_action(
             &rig.bridge,
             &p.id,
