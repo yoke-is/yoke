@@ -1775,7 +1775,7 @@ fn old_links_in(list: room::InviteList) -> Vec<OldLink> {
 }
 
 /// Sharing found no signed-in person (a saved session that stopped working reads as none).
-pub const SIGN_IN_FIRST: &str = "Sign in first to share this project.";
+pub const SIGN_IN_FIRST: &str = "Sign up or log in first to share this project.";
 
 /// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
 fn signed_in_org() -> Result<Option<String>, String> {

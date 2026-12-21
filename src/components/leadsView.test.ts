@@ -126,6 +126,19 @@ describe("leads view", () => {
     expect(el.querySelector(".job .job-line.urgent")?.textContent).toBe("task-9 needs you");
   });
 
+  it("doesn't list an agent held only at an optional tip as needing you", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const st = app.state.status.get("p") as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude blocked, needs approval: Bash" };
+    const { prompts } = await import("../agentPrompts");
+    prompts.open.set("p", [{ id: "t1", project: "p", agent: "ops", optional: true } as never]);
+    const el = await panel();
+    const job = el.querySelector<HTMLElement>(".job")!;
+    expect(job.querySelector(".job-line.urgent")).toBeNull();
+    expect(job.textContent).not.toContain("Needs your OK");
+  });
+
   it("gives a guest no Accept exception", async () => {
     guest.on = true;
     answers.jobs_list = jobs;

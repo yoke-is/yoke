@@ -318,7 +318,7 @@ describe("the dialog", () => {
     expect([alerts(), dialog()!.querySelector("form, input")]).toEqual([["A different account is signed in now. Close this and try again."], null]);
     who = null;
     await loadPerson();
-    expect(alerts()).toEqual(["You're signed out now. Close this, then sign in again."]);
+    expect(alerts()).toEqual(["You're signed out now. Close this, then log in again."]);
     expect(edits()).toEqual([]);
     expect(escapeProfile()).toBe(true);
     openProfile();
@@ -333,7 +333,7 @@ describe("the dialog", () => {
     expect(alerts()).toEqual(["Couldn't finish. Check your connection, then try again."]);
     instead.auth_set_name = () => { who = null; throw { kind: "auth", message: "signed out" }; };
     await save();
-    expect(alerts()).toEqual(["You're signed out now. Close this, then sign in again."]);
+    expect(alerts()).toEqual(["You're signed out now. Close this, then log in again."]);
   });
 
   it("closes on Cancel, the X and Escape without saving, but not while it is saving", async () => {
