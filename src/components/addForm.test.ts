@@ -65,6 +65,8 @@ it.each([
   // Trying again can't make the folder: the way out is in the error alone.
   [{ kind: "failed", message: "command failed: Couldn't make a folder for it in ~/Projects. Use an existing folder instead." }, "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."],
   [{ kind: "failed", message: "command failed: Every folder name for Sparkle in ~/Projects is taken. Use an existing folder instead." }, "Every folder name for Sparkle in ~/Projects is taken. Use an existing folder instead."],
+  // The project's own name can hold a tool's.
+  [{ kind: "failed", message: "command failed: Every folder name for gh-tools in ~/Projects is taken. Use an existing folder instead." }, "Every folder name for gh-tools in ~/Projects is taken. Use an existing folder instead."],
   // The command to run is in the error alone, so the form keeps it.
   [{ kind: "unreachable", message: "can't reach mini: Yoke couldn't confirm that the Mac answering is the one this Mac knows as mini. If it is, connect once in Terminal with `ssh mini` and accept its key, then try again.; the remote project was not added" }, "Yoke couldn't confirm it's the right Mac. If it is, connect once in Terminal with `ssh mini` and accept its key, then try again."],
 ])("says why a project wasn't added in plain words: %o", async (error, words) => {
