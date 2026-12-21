@@ -5540,13 +5540,13 @@ async fn memory_read(
             } = &mut state
             {
                 *ask_agents = config.sparkle_agents_pending(&id);
-                *ask_transcripts = config.sparkle_transcripts_pending(&id);
+                *ask_transcripts = b.sparkle_transcripts_pending(&id);
             }
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
         let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
-        let ask_transcripts = config.sparkle_transcripts_pending(&id);
+        let ask_transcripts = b.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
             if let sparkle::MemoryState::Ready {
@@ -8308,11 +8308,12 @@ pub fn run() {
             };
             let source = imessage_inbound::PlowSource { b: &b };
             let mut deliver = |from: &chat::FromImessage, body: &str| {
-                b.hold_imessage_session(&project)?;
+                // To the swarm the mark was saved for, without finding it again.
+                let pinned = b.hold_imessage_session(&project)?;
                 t.send_from_host(
                     &b,
                     &project.id,
-                    &project,
+                    &pinned,
                     None,
                     &chat::imessage_text(from, body),
                     None,
