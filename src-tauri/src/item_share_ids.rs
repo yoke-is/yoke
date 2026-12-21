@@ -29,7 +29,8 @@ impl Ids {
     /// Aliases for `ids`, in the order given, each once. `project` is the prefixes of the
     /// project's ids as its tracker read them: an id the words name needs no alias to be found.
     /// With none known at all (the tracker couldn't be read), any word shaped like an id is
-    /// masked, since hiding a harmless word costs less than sealing an id.
+    /// masked, since hiding a harmless word costs less than sealing an id: a hyphenated phrase
+    /// such as `well-known` or `end-to-end` reads as `task-•••` then, a known cost.
     pub fn new<'a>(
         ids: impl IntoIterator<Item = &'a str>,
         project: impl IntoIterator<Item = &'a str>,
@@ -73,6 +74,11 @@ impl Ids {
     pub fn with_epics<'a>(mut self, epics: impl IntoIterator<Item = &'a str>) -> Ids {
         self.epics = epics.into_iter().map(String::from).collect();
         self
+    }
+
+    /// Whether `id` has a pill, and so an alias of its own.
+    pub fn has_alias(&self, id: &str) -> bool {
+        self.aliases.iter().any(|(real, _)| real == id)
     }
 
     /// The alias `id` is drawn under: its own when it has a pill, else a mask that names nothing.
@@ -262,6 +268,16 @@ mod tests {
             "a task-••• fix"
         );
         assert_eq!(Ids::new([], []).text("see my-proj-abc12."), "see task-•••.");
+    }
+
+    #[test]
+    fn a_path_or_address_with_a_project_form_word_is_masked_too() {
+        // Over-masking is the safe side: at Full a whole address is a placeholder anyway.
+        let ids = Ids::new([], ["yoke"]);
+        assert_eq!(
+            ids.text("src/yoke-config.json and github.com/yoke-is/yoke-site"),
+            "src/task-•••.json and github.com/yoke-is/task-•••"
+        );
     }
 
     #[test]

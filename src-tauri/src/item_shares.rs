@@ -1007,8 +1007,8 @@ fn snapshot_bytes(
         more.children = more
             .children
             .iter()
+            .filter(|c| ids.has_alias(c))
             .map(|c| ids.alias(c))
-            .filter(|c| c.starts_with("hidden-"))
             .collect();
         for r in &mut more.refs {
             r.id = ids.alias(&r.id);
