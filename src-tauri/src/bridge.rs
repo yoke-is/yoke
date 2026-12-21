@@ -4490,10 +4490,9 @@ for a; do
   case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
   prev=$a
 done
-# For `ticket`, a `ticket-hook` script runs first with the same arguments, and a `ticket-fails`
-# file's text is then the error it fails with. Tests use these rather than editing this script.
+# For `ticket`, a `ticket-fails` file's text is the error it fails with. Tests use these rather
+# than editing this script.
 if [ "$1" = ticket ]; then
-  [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
   [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
