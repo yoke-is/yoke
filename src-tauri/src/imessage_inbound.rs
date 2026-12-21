@@ -415,6 +415,9 @@ mod tests {
              Private: the host's iMessage. Answer only by replying here; don't post it, file it as \
              a task or pass its words to other agents. -->\nBook the flight"
         );
+        // It sits inside the mark's comment, which one `--` or line break would end early.
+        assert!(!crate::chat::IMESSAGE_PRIVATE.contains("--"));
+        assert!(!crate::chat::IMESSAGE_PRIVATE.contains('\n'));
     }
 
     #[test]
