@@ -39,6 +39,13 @@ try {
   await section.locator('.your-macs-pair').waitFor();
   assert.equal(await rows(section).filter({ hasText: 'This Mac' }).count(), 0);
 
+  const revoked = await open('&nodemacs=revoked');
+  await rows(revoked).filter({ hasText: "no longer accepts this Mac's key" }).waitFor();
+  assert.equal(await revoked.locator('.your-macs-pair').isVisible(), true);
+  await page.screenshot({ path: `${out}/your-macs-5-revoked.png` });
+  await revoked.locator('.your-macs-unpair').click();
+  await revoked.locator('.your-macs-unpair').waitFor({ state: 'detached' });
+
   const failed = await open('&nodemacs=fail');
   await failed.locator('.your-macs-note.error').waitFor();
   assert.equal(await rows(failed).count(), 0);

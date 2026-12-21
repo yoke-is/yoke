@@ -794,6 +794,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .your-macs-this { margin-left: 8px; color: var(--muted); font-size: 12px; }
 .your-macs-status { margin: 2px 0 6px; }
 .your-macs-status.ok { color: var(--ok-text); }
+.your-macs-status.warn { color: var(--warn-text); }
 .your-macs-status.muted { color: var(--muted); }
 .your-macs-note { color: var(--muted); }
 .your-macs-note.error, .your-macs-error { color: var(--danger); overflow-wrap: anywhere; }

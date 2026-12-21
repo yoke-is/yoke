@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { offersPair, refusalText, seenText, yourMacRows, type NodeMac } from "./yourMacsLogic";
+import { REVOKED, offersPair, refusalText, seenText, yourMacRows, type NodeMac } from "./yourMacsLogic";
 
 const NOW = 1_800_000_000_000;
 const mac = (over: Partial<NodeMac>): NodeMac => ({ id: "n1", name: "Studio", online: false, seen: null, this_mac: false, ...over });
@@ -36,6 +36,8 @@ it("offers Pair only once the list is read and this Mac isn't on it", () => {
   expect(offersPair([])).toBe(true);
   expect(offersPair([mac({})])).toBe(true);
   expect(offersPair([mac({ this_mac: true })])).toBe(false);
+  // Its key no longer works, so it isn't paired, though it still has the old pairing to undo.
+  expect(offersPair([mac({ this_mac: true, revoked: { at: 1, reason: "revoked" } })])).toBe(true);
 });
 
 it("shows the backend's fixed words for a refusal, or a plain fallback", () => {
@@ -43,4 +45,9 @@ it("shows the backend's fixed words for a refusal, or a plain fallback", () => {
   expect(refusalText({ message: "This Mac is already pairing." })).toBe("This Mac is already pairing.");
   expect(refusalText(undefined)).toBe("That didn't work. Try again.");
   expect(refusalText({})).toBe("That didn't work. Try again.");
+});
+
+it("never says a Mac whose key was revoked is online or was last seen", () => {
+  const [row] = yourMacRows([mac({ this_mac: true, online: true, seen: NOW, revoked: { at: 1, reason: "revoked" } })], NOW);
+  expect([row.status, row.tone]).toEqual([REVOKED, "warn"]);
 });

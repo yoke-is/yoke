@@ -90,8 +90,8 @@
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
-//   nodemacs=paired|fail  Settings → Your Macs (with signedin): this Mac is already paired, or the list
-//                       can't be read; default: two other Macs, this one not paired
+//   nodemacs=paired|revoked|fail  Settings → Your Macs (with signedin): this Mac is already paired, its
+//                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -1835,6 +1835,7 @@ mockIPC(async (cmd, args) => {
       if (params.get("nodemacs") === "fail") throw "Couldn't read your Macs from Yoke's server. Try again.";
       mockNodeMacs ??= [
         ...(params.get("nodemacs") === "paired" ? [MOCK_THIS_MAC] : []),
+        ...(params.get("nodemacs") === "revoked" ? [{ ...MOCK_THIS_MAC, online: false, revoked: { at: Date.now(), reason: "revoked" } }] : []),
         { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
         { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
       ];

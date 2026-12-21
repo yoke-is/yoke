@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import type { NodeMac } from "../yourMacsLogic";
+import { REVOKED, type NodeMac } from "../yourMacsLogic";
 import { yourMacsSection } from "./yourMacsSection";
 
 const NOW = 1_800_000_000_000;
@@ -96,4 +96,83 @@ it("a failed read drops the old rows and says why, without offering Pair", async
   stop();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+it("keeps Pair and Unpair disabled after they worked until a read begun since then shows it", async () => {
+  let macs = [studio];
+  const reads: (() => void)[] = [];
+  const call = vi.fn((cmd: string) => {
+    if (cmd === "node_pair") {
+      macs = [mine, studio];
+      return Promise.resolve("n-m");
+    }
+    if (cmd === "node_unpair") {
+      macs = [studio];
+      return Promise.resolve(null);
+    }
+    // Each read answers with the list as it was when the read began.
+    const then = macs;
+    return new Promise((r) => reads.push(() => r(then)));
+  });
+  const asked = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+  vi.useFakeTimers();
+  const s = yourMacsSection(call as never, () => NOW);
+  stop = s.stop;
+  reads.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  const pair = s.element.querySelector<HTMLButtonElement>(".your-macs-pair")!;
+  // A read is on its way when Pair is pressed: its answer is from before the pairing.
+  await vi.advanceTimersByTimeAsync(10_000);
+  pair.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect([pair.disabled, pair.textContent]).toEqual([true, "Updating your Macs…"]);
+  reads.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(pair.disabled).toBe(true);
+  pair.click();
+  expect(asked("node_pair")).toBe(1);
+  reads.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown(pair)).toBe(false);
+
+  const unpair = () => s.element.querySelector<HTMLButtonElement>(".your-macs-unpair");
+  expect(unpair()!.disabled).toBe(false);
+  unpair()!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unpair()!.disabled).toBe(true);
+  reads.shift()!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unpair()).toBeNull();
+  expect([shown(pair), pair.disabled, pair.textContent]).toEqual([true, false, "Pair this Mac"]);
+  expect(asked("node_unpair")).toBe(1);
+});
+
+it("a half-finished unpair keeps Unpair on this Mac's row, so it can be pressed again", async () => {
+  let macs = [mine, studio];
+  let fails = true;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_unpair") {
+      // The server revokes the key first; then the node on this Mac doesn't answer.
+      macs = fails ? [{ ...mine, online: false, revoked: { at: NOW, reason: "revoked" } }, studio] : [studio];
+      if (fails) throw "This Mac's Yoke node didn't answer.";
+      return null;
+    }
+    return macs;
+  });
+  const s = yourMacsSection(call as never, () => NOW);
+  stop = s.stop;
+  await settle();
+  const unpair = () => s.element.querySelector<HTMLButtonElement>(".your-macs-unpair");
+  unpair()!.click();
+  await settle();
+  await settle();
+  expect(s.element.querySelector(".your-macs-error")!.textContent).toBe("This Mac's Yoke node didn't answer.");
+  expect(texts(s.element)[0]).toBe(`MacBook ProThis Mac${REVOKED}Unpair`);
+  expect(unpair()!.disabled).toBe(false);
+  expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
+  fails = false;
+  unpair()!.click();
+  await settle();
+  await settle();
+  expect(texts(s.element)).toEqual(["StudioOnline"]);
 });

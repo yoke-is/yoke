@@ -20,14 +20,15 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
   let readError: string | null = null;
   let actionError: string | null = null;
   let pending: "node_pair" | "node_unpair" | null = null;
+  // The pending action worked, and the list is being read again.
+  let updating = false;
   let stopped = false;
-  let reading = false;
-  let again = false;
+  let reading: Promise<void> | null = null;
   let shown = "";
 
   const draw = () => {
     const rows = macs === null ? [] : yourMacRows(macs, now());
-    const key = JSON.stringify([macs === null, rows, readError, actionError, pending]);
+    const key = JSON.stringify([macs === null, rows, readError, actionError, pending, updating]);
     if (key === shown) return;
     shown = key;
     list.replaceChildren(
@@ -58,32 +59,31 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     note.classList.toggle("error", readError !== null);
     pair.hidden = !offersPair(macs) && pending !== "node_pair";
     pair.disabled = pending !== null;
-    pair.textContent = pending === "node_pair" ? "Confirm with Touch ID or your password…" : "Pair this Mac";
+    pair.textContent =
+      pending !== "node_pair" ? "Pair this Mac"
+      : updating ? "Updating your Macs…"
+      : "Confirm with Touch ID or your password…";
     failure.textContent = actionError ?? "";
     failure.hidden = actionError === null;
   };
 
-  const read = async () => {
-    if (stopped) return;
-    if (reading) {
-      again = true;
-      return;
-    }
-    reading = true;
+  const readOnce = async () => {
     try {
       macs = await call<NodeMac[]>("node_macs");
       readError = null;
     } catch (e) {
       macs = null;
       readError = refusalText(e);
-    } finally {
-      reading = false;
-      if (!stopped) draw();
-      if (again && !stopped) {
-        again = false;
-        void read();
-      }
     }
+    reading = null;
+    if (!stopped) draw();
+  };
+  /** One read at a time: the one under way, or a new one. */
+  const read = () => (reading ??= readOnce());
+  /** A read begun from now on: one already under way may answer with what was true before. */
+  const readAgain = async () => {
+    while (reading) await reading;
+    if (!stopped) await read();
   };
 
   const act = async (cmd: "node_pair" | "node_unpair") => {
@@ -93,13 +93,17 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     draw();
     try {
       await call(cmd);
+      // The list still shows how things were, so its buttons wait for a new read.
+      updating = true;
+      draw();
+      await readAgain();
     } catch (e) {
       actionError = refusalText(e);
-    } finally {
-      pending = null;
+      void readAgain();
     }
+    pending = null;
+    updating = false;
     if (!stopped) draw();
-    void read();
   };
 
   draw();
