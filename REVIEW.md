@@ -26,6 +26,7 @@ command per block; flag such a step where an in-app button would do.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -35,6 +36,14 @@ command per block; flag such a step where an in-app button would do.
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
+
+## Spec and design PRs
+
+A spec's chunks must be buildable in the order the work order hands out their tasks.
+When one chunk produces a file, frame or response that another consumes, the spec gives each as a literal JSON example with every field, or makes a small shared types module the first PR both build to.
+Otherwise a consumer built beside its producer waits on fields still being invented.
+A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
+The review checks that `bd dep list` on each chunk's task matches that line: the work order follows dependencies, not prose.
 
 ## What the bar is
 
@@ -79,6 +88,9 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   A count that adds two sources first checks whether one is made from the other (a Hands
+   item from a needs-you task, say), with a test feeding the same item to both: mocking
+   each source apart hides that one thing is counted twice.
    It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
    paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
@@ -172,6 +184,10 @@ text says, or, for a command that changes state (merge, push, deploy, release, s
 run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing line is
 reported as a finding. A reviewer may run such a command only when it just reads or tests;
 never run one that changes state to check it.
+
+A task's Done-when can name parts that are not code, such as an answer posted to the person or a follow-up filed.
+Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
+An author names those parts, and where each one is, in the review request.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even

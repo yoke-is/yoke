@@ -1488,7 +1488,11 @@ fn a_concierge_starts_no_agent_past_the_macs_room() {
 /// writes the two answers in the order they came.
 const SLOW_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then
-  [ -f "$(dirname "$0")/slow-auth" ] && sleep 3
+  d=$(dirname "$0")
+  trap 'echo "$$ got SIGTERM" >> "$d/auth-signals"; exit 143' TERM
+  echo "$$ started$([ -f "$d/slow-auth" ] && echo ' slow')" >> "$d/auth-signals"
+  # In the background, so a SIGTERM runs the trap at once rather than after the sleep.
+  [ -f "$d/slow-auth" ] && { sleep 3 & wait $!; }
   echo '{"loggedIn": true}'; exit 0
 fi
 mv concierge.txt asked.txt 2>/dev/null || exec sleep 1000
@@ -1539,7 +1543,13 @@ fn a_slow_sign_in_check_doesnt_hold_the_concierges_connection() {
         "whoami waited for the start: {answers:?}"
     );
     assert_eq!(answers[1]["response"], "g1", "{answers:?}");
-    assert_eq!(answers[1]["ok"], true, "{answers:?}");
+    // A Stop sends SIGTERM before SIGKILL, so a sign-in check something else ended says so here;
+    // one that only says 'started' got a bare SIGKILL or died some other way.
+    let signals = fs::read_to_string(bin.join("auth-signals")).unwrap_or_default();
+    assert_eq!(
+        answers[1]["ok"], true,
+        "{answers:?}; sign-in check signals: {signals:?}"
+    );
     c.ask("s", "stop", json!({}));
 }
 
@@ -3404,6 +3414,83 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+/// Ends the session `pid` leads when the test ends, whatever it asserted.
+struct EndSession(i32);
+
+impl Drop for EndSession {
+    fn drop(&mut self) {
+        super::tree::end(self.0, None, Duration::ZERO);
+    }
+}
+
+/// A process listing that failed.
+fn unlisted() -> Option<Vec<super::tree::Proc>> {
+    None
+}
+
+#[test]
+fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    let mut after = Agents::open_listing(&dir, unlisted).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(after.running().len(), 1);
+    assert!(after.running_listed().is_err());
+    // Nothing was saved as ended: a node opened with a working listing still finds it running.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert_eq!(Agents::open(&dir).unwrap().running().len(), 1);
+    // Once the listing works again, an agent that ended reads ended.
+    after.set_listing(super::tree::listed);
+    super::tree::end(pid, None, Duration::ZERO);
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    // An id and tag of its own: Stop also ends processes carrying an agent's tag, and a
+    // parallel test's untagged `a1` is matched by that bare id.
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let id = "t-unlisted-global-stop";
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(format!("{id}.0123456789abcdef"));
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    let k = Arc::new(StandInKitchen::default());
+    let n = node(home.path(), k.clone(), Timing::default());
+    n.shared.lock().agents.set_listing(unlisted);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({})));
+    assert_eq!(r["ok"], false, "{r:?}");
+    // It says the kitchens stopped and the agents didn't.
+    assert_eq!(
+        r["error"].as_str().unwrap_or_default(),
+        "Stopped 1 swarms. Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
+        "{r:?}"
+    );
+    assert!(
+        super::tree::running(pid),
+        "an agent was ended on a failed listing"
+    );
+    // The kitchens' stop doesn't read the listing, so it still ran.
+    assert_eq!(*k.suspended.lock().unwrap(), vec!["k1"]);
+    // Tried again once the listing works, Stop ends the agent.
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let r = body(&c.ask("s2", "stop", json!({"agents_only": true})));
+    assert_eq!(r["ok"], true, "{r:?}");
+    assert!(!super::tree::running(pid), "the agent still runs");
 }
 
 #[test]

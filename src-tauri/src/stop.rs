@@ -1087,6 +1087,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
+    ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
@@ -1165,6 +1166,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
@@ -1200,7 +1202,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",

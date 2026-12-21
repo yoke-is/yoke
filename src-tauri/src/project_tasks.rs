@@ -11,6 +11,7 @@ use std::time::Duration;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// What the server takes in one batch is 200 tasks and 2 MB.
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
@@ -66,7 +67,8 @@ pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
 }
 
-/// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
+/// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
+/// status but named none), or none when it couldn't be asked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -94,6 +96,11 @@ impl Project {
     }
 }
 
+/// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
+fn retried(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429)
+}
+
 impl Server for Project {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
@@ -119,12 +126,21 @@ impl Server for Project {
             };
             let failed = match answer {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
-                Err(ureq::Error::Status(code, r)) if code < 500 => {
+                // The sign-in wasn't taken: like being signed out, the server wasn't asked.
+                Err(ureq::Error::Status(401, _)) => {
+                    return Err(unasked(
+                        "The project server didn't take Yoke's sign-in (401).".into(),
+                    ));
+                }
+                // A timeout or a busy server is worth asking again, like a 5xx.
+                Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
                     let named = said["task"].as_str().map(|t| format!(" for {t}"));
                     let error = said["error"].as_str().unwrap_or("no reason given");
+                    // It answered, so it has a code even when its body names none.
+                    let named_code = said["error"].as_str().map(str::to_string);
                     return Err(Refusal {
-                        code: said["error"].as_str().map(str::to_string),
+                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
                         why: format!(
                             "The project server refused ({code} {error}){}.",
                             named.unwrap_or_default()
@@ -971,23 +987,29 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
 }
 
 /// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
-/// when `text` is none. `id` names the write, so the same request sent again is run once.
+/// when `text` is none. `id` names the write, so the same request sent again is run once. A refusal
+/// keeps the server's code, so a caller can tell one it named from no answer at all.
 pub fn remember(
     server: &dyn Server,
     id: &str,
     agent: &str,
     key: &str,
     text: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
     match server.ask("POST", "/memories", Some(body)) {
         Ok(_) => Ok(()),
-        Err(r) => Err(match r.code.as_deref() {
-            Some("no_memory") => format!("No memory is saved under mem-{key}."),
-            Some("bad_text") => "The project server can't keep a memory that long.".into(),
-            Some("viewer") => "Viewers can't save memories.".into(),
-            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
-            _ => r.why,
+        Err(r) => Err(Refusal {
+            why: match r.code.as_deref() {
+                Some("no_memory") => format!("No memory is saved under mem-{key}."),
+                Some("bad_text") => "The project server can't keep a memory that long.".into(),
+                Some("viewer") => "Viewers can't save memories.".into(),
+                Some("tasks_not_here") => {
+                    "This project's memories aren't on its server yet.".into()
+                }
+                _ => r.why,
+            },
+            code: r.code,
         }),
     }
 }

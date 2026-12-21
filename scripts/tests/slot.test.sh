@@ -23,6 +23,15 @@ expect "the exit status is the command's" 7 $?
 expect "a run that didn't wait says nothing" "" "$(cat "$tmp/err")"
 expect "the slot is given back afterwards" "" "$(ls "$YOKE_SLOT_DIR")"
 
+fresh
+expect "a command given without -- runs under a slot" 0 "$(bash "$slot" ls "$YOKE_SLOT_DIR" 2>&1)"
+bash "$slot" --label tests sh -c 'exit 7' 2> "$tmp/err"
+expect "and keeps its own options, after a label too" 7 $?
+bash "$slot" --lable tests -- true 2> "$tmp/err"
+expect "a misspelled option is still refused" "2 slot.sh: unknown option --lable" "$? $(cat "$tmp/err")"
+bash "$slot" --hold true < /dev/null > /dev/null 2> "$tmp/err"
+expect "--hold still refuses a command, which it would never run" 2 $?
+
 fresh; d="$tmp/one"; mkdir -p "$d"
 for i in 1 2 3; do YOKE_SLOTS=1 bash "$slot" -- sh -c "$(job "$d")" 2>/dev/null & done; wait
 expect "one slot: three jobs never overlap" "" "$(cat "$d/overlap" 2>/dev/null)"

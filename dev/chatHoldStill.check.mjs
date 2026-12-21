@@ -2,7 +2,8 @@
 // anything: someone's new message, a progress note, a reply, a reaction above them or on what they
 // read, a picture above them that loads late, a redraw of the whole window, leaving the chat and
 // coming back, or a click that puts focus or a selection in the thread. After each, the message at
-// the top of the view must be the same one, within 2px of where it was. Runs in Chromium and
+// the top of the view must be the same one, within 2px of where it was. A reader at the very top
+// stays at the top when something above the first turn grows. Runs in Chromium and
 // WebKit. With an OUT_DIR it saves a shot of the thread after each arrival.
 //   python3 scripts/check-ui.py --timeout 400 [--base origin/main] -- node dev/chatHoldStill.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -220,6 +221,29 @@ async function run(engine) {
     if (!loaded) failures.push(`${name}: the late picture never loaded`);
     if (!before.msg || after.msg !== before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, a picture at the top of the view loading late: the view moved (${at(before)} became ${at(after)})`);
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-picture-loaded${tag}.png` });
+
+    // A reader at the very top of the thread stays there, to see what is above the first turn,
+    // when something there grows after they stopped (the notice or project details drawn late).
+    await page.reload();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.thread [data-msg="q149#0"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(1000);
+    await settle(page);
+    for (let i = 0; i < 60 && (await page.evaluate(() => document.querySelector('.thread').scrollTop)) > 0; i++) await wheel(page, -4000);
+    // Past the 150 ms a stopped reader's place is read after.
+    await page.waitForTimeout(600);
+    const top0 = await page.evaluate(() => document.querySelector('.thread').scrollTop);
+    await page.evaluate(() => {
+      const first = document.querySelector('.thread [data-msg]');
+      first.before(Object.assign(document.createElement('div'), { className: 'late-above', style: 'height: 160px', textContent: 'Drawn late above the first turn.' }));
+    });
+    await page.waitForTimeout(600);
+    await settle(page);
+    const top1 = await page.evaluate(() => document.querySelector('.thread').scrollTop);
+    console.log(`${name}, growth above the first turn with the reader at the very top: scrollTop ${top0} -> ${top1}`);
+    if (top0 !== 0) failures.push(`${name}, growth above the first turn: not set up (the reader didn't reach the top, scrollTop ${top0})`);
+    else if (top1 > 2) failures.push(`${name}, growth above the first turn with the reader at the very top: the view moved down ${top1}px`);
+    if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-very-top${tag}.png` });
 
     assert.deepEqual(errors, []);
   } finally {
