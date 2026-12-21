@@ -1,4 +1,4 @@
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
@@ -420,11 +420,12 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
   // A search ends when the Inbox is left, so coming back never hides an item that needs you.
-  if (state.mode.kind !== "inbox" && query) {
+  const inInbox = inboxShown();
+  if (!inInbox && query) {
     query = "";
     if (field) field.value = "";
   }
-  if (state.mode.kind !== "inbox") visit = null;
+  if (!inInbox) visit = null;
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;

@@ -8,6 +8,7 @@ use super::key::NodeKey;
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
+use crate::risk::Autonomy;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,6 +24,7 @@ const EFFECTS: &[&str] = &[
     "resume",
     "agent.start",
     "agent.stop",
+    "agent.autonomy",
     "node.pair",
     "node.paired",
     "node.unpaired",
@@ -480,6 +482,11 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
             }
+            // The app gave up on the install it asked for: starts are taken again at once.
+            "node.replace" if params.get("cancel") == Some(&Value::Bool(true)) => {
+                self.replacing = None;
+                reply(Message::ok(id, json!({"replacing": false})))
+            }
             // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
                 let idle = !self.done.any_running() && {
@@ -505,8 +512,8 @@ impl Server {
                     Err(e) => reply(Message::error(id, &e)),
                 }
             }
-            "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
-            | "node.unpaired" => {
+            "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
+            | "node.paired" | "node.unpaired" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -520,6 +527,18 @@ impl Server {
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
                     return reply(Message::error(id, "agent.stop names the agent"));
                 }
+                if method == "agent.autonomy"
+                    && (!params.get("agent").is_some_and(Value::is_string)
+                        || params
+                            .get("autonomy")
+                            .and_then(|a| serde_json::from_value::<Autonomy>(a.clone()).ok())
+                            .is_none())
+                {
+                    return reply(Message::error(
+                        id,
+                        "agent.autonomy names the agent and its autonomy level",
+                    ));
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
@@ -532,10 +551,7 @@ impl Server {
                     params: params.clone(),
                 })
             }
-            other => reply(Message::error(
-                id,
-                &format!("This Mac's Yoke node doesn't take {other:?}."),
-            )),
+            other => reply(Message::error(id, &contract::not_taken(other))),
         }
     }
 

@@ -485,6 +485,43 @@ describe("agents panel", () => {
     }
   });
 
+  it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted" as const, id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const asked = { type: "posted" as const, id: "o1", at: 2, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" };
+    const wrote = { type: "sent" as const, id: "m1", at: 3, text: "Go on.", to: "p", label: "Concierge" };
+    const shown = async (...events: object[]) => {
+      chat.threads.set("p", events as never);
+      const r = row(await panel(), "Concierge");
+      return [[...r.classList].find((c) => c.startsWith("mark-")), r.querySelector(".kind")!.getAttribute("title"), r.querySelector(".thread-paused")?.textContent];
+    };
+    const words = "Agents' thread paused. Write in this chat to resume it.";
+    try {
+      for (const open of [true, false]) {
+        rows.allOpen = open;
+        expect(await shown(paused)).toEqual(["mark-gray", "idle", words]);
+        expect(await shown(paused, asked)).toEqual(["mark-red", "idle, waiting on your answer", words]);
+        expect(await shown(paused, asked, wrote)).toEqual(["mark-gray", "idle", undefined]);
+      }
+      // Only the Concierge's row says it, and only where writing resumes the thread: not while Stop
+      // holds everything, nor to a guest.
+      const lines = async () => (await panel()).querySelectorAll(".thread-paused").length;
+      chat.threads.set("p", [paused]);
+      expect(await lines()).toBe(1);
+      observeStop(true);
+      expect(await lines()).toBe(0);
+      observeStop(false);
+      app.state.role = "guest";
+      expect(await lines()).toBe(0);
+    } finally {
+      app.state.role = "host";
+      rows.allOpen = true;
+      chat.threads.delete("p");
+    }
+  });
+
   it("counts a change in which beads need you as news", async () => {
     const { chat, noteBeads } = await import("../chat");
     const b = (id: string, labels: string[]) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
@@ -860,6 +897,16 @@ describe("remote agents", () => {
     expect(row.querySelectorAll(".remote-action")).toHaveLength(1);
     expect(row.textContent).toContain("Check that Pool House iMac is awake and online.");
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
+  });
+
+  it("names the chat to write in when another Mac's agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" }]);
+    const { agentsPanel } = await import("./agentsPanel");
+    const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;
+    expect(ap.classList.contains("mark-green")).toBe(true);
+    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. Write in Pool House iMac's chat to resume it.");
   });
 
   it("shows a down swarm and clears the problem when a fresh healthy response arrives", async () => {
