@@ -65,11 +65,14 @@ function listenForMenuClose(): void {
   document.addEventListener("keydown", () => {
     if (!pressing) pressedOutside = false;
   }, true);
-  document.addEventListener("click", () => {
+  // A press ends in a click (the main button), an auxclick (another) or a context menu (a
+  // right-click, or Ctrl-click on the Mac); whichever it is closes the menu.
+  const ended = () => {
     if (!pressedOutside) return;
     pressedOutside = false;
     close();
-  }, true);
+  };
+  for (const type of ["click", "auxclick", "contextmenu"] as const) document.addEventListener(type, ended, true);
   // Tabbing out of the menu closes it too; a press is left to the click above.
   document.addEventListener("focusout", (ev) => {
     if (menuOpen && !pressing && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) close();
