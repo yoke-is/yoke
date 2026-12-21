@@ -83,7 +83,7 @@ fn a_channel_whose_answer_was_lost_is_added_once_and_its_messages_wait_for_it() 
     sync(d, &threads, PROJECT, &log, &always).unwrap_err();
     assert!(log.posted.borrow().is_empty());
     assert!(notices(&threads).is_empty());
-    refresh(d, PROJECT, &log).unwrap();
+    refresh(d, PROJECT, &log, &always).unwrap();
     assert_eq!(log.channels.borrow().len(), 1);
     assert_eq!(here(d).len(), 1);
 }
@@ -423,7 +423,7 @@ fn a_list_read_before_the_hosts_change_doesnt_undo_it() {
     }
     let known = channels::known(d, PROJECT).unwrap();
     let server = Meanwhile(&log, d, &c.id, Default::default());
-    refresh(d, PROJECT, &server).unwrap();
+    refresh(d, PROJECT, &server, &always).unwrap();
     assert_eq!(here(d)[0].people, some(&[]));
     let stale = Listed {
         id: c.id.clone(),
@@ -473,7 +473,7 @@ fn what_the_host_does_to_a_channel_while_others_are_added_holds() {
         log: &log,
         then: std::cell::RefCell::new(Some(Box::new(host))),
     };
-    refresh(d, PROJECT, &server).unwrap();
+    refresh(d, PROJECT, &server, &always).unwrap();
     let there: Vec<(Value, Value)> = (log.channels.borrow().iter())
         .map(|c| (c["name"].clone(), c["people"].clone()))
         .collect();
@@ -518,6 +518,81 @@ fn no_channel_changes_either_when_one_may_be_on_the_server() {
     channels::add(d, &project.id, "Plans", None, None, "Hana").unwrap();
     let log = Log::new();
     log.lose_answer.set(true);
-    refresh(d, &project.id, &log).unwrap_err();
+    refresh(d, &project.id, &log, &always).unwrap_err();
     assert!(server_of(d, &project).is_err());
+}
+
+#[test]
+fn stopping_everything_stops_channels_being_added_and_isnt_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    for name in ["One", "Two", "Three"] {
+        channels::add(d, PROJECT, name, None, None, "Hana").unwrap();
+    }
+    let log = Log::new();
+    let running = || log.channels.borrow().is_empty();
+    let place = sync(d, &threads, PROJECT, &log, &running).unwrap();
+    assert_eq!(log.channels.borrow().len(), 1);
+    assert_eq!(place.retries, 0);
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.channels.borrow().len(), 3);
+}
+
+#[test]
+fn a_channel_taken_by_one_add_isnt_refused_by_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    channels::now_on_server(d, PROJECT, &c.id, "c-0").unwrap();
+    channels::refused_there(d, PROJECT, &c.id).unwrap();
+    assert!(!channels::is_refused(d, PROJECT, &c.id).unwrap());
+}
+
+/// A server whose change to a channel the pass reads back before the change is made here.
+struct ReadBack<'a>(&'a Log, &'a Path);
+
+impl Server for ReadBack<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        let said = self.0.ask(method, path, body);
+        if method == "PATCH" {
+            refresh(self.1, PROJECT, self.0, &always).unwrap();
+        }
+        said
+    }
+}
+
+#[test]
+fn undo_sets_a_channel_back_even_when_its_change_was_read_back_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let ada = some(&["ada"]);
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", ada.clone(), None, "Hana").unwrap();
+    let server = ReadBack(&log, d);
+    let (_, before) = set_agents(d, PROJECT, Some(&server), &c.id, some(&["bo"]), "Hana").unwrap();
+    assert_eq!(before, ada);
+    set_people(
+        d,
+        PROJECT,
+        Some(&server),
+        &c.id,
+        some(&["user_web"]),
+        "Hana",
+    )
+    .unwrap();
+    let log = std::fs::read_to_string(d.join("channels").join(format!("{PROJECT}.jsonl"))).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["before"], Value::Null);
+    assert_eq!(
+        last["undo"],
+        "none: a private channel on the project server stays private"
+    );
 }

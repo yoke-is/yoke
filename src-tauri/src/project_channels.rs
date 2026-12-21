@@ -33,13 +33,14 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
 }
 
 /// Bring `project`'s channels up to date with its server: those from before the move are added
-/// there, then all of them are read from it.
+/// there, then all of them are read from it. Fails, partway, once `running` says to stop.
 pub(crate) fn refresh(
     dir: &Path,
     project: &str,
     server: &dyn Server,
+    running: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
-    carry(dir, project, server)?;
+    carry(dir, project, server, running)?;
     // Asked again when the host changed a channel meanwhile.
     for _ in 0..3 {
         let known = channels::known(dir, project).map_err(|e| e.to_string())?;
@@ -56,9 +57,17 @@ pub(crate) fn refresh(
 /// Add each channel this Mac made before the move to the server. A private one goes with those of
 /// its people who are still in the project: the server refuses anyone else. The host may change one
 /// while the others are being added, so each is read again just before it is asked for.
-fn carry(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<(), String> {
+fn carry(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+    running: &dyn Fn() -> bool,
+) -> std::result::Result<(), String> {
     let mut members: Option<BTreeSet<String>> = None;
     for c in channels::not_on_server(dir, project).map_err(|e| e.to_string())? {
+        if !running() {
+            return Err("everything was stopped while channels were being added".into());
+        }
         let mut add = |used: Option<&str>| -> std::result::Result<_, String> {
             let now = channels::asked_as(dir, project, &c.id, used).map_err(|e| e.to_string())?;
             let Some((c, id)) = now else { return Ok(None) };
@@ -124,10 +133,16 @@ fn id_there(dir: &Path, project: &str, server: &dyn Server, id: &str) -> Result<
     if !channels::has(dir, project, id)? {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     }
-    refresh(dir, project, server).map_err(BridgeError::Refused)?;
+    refresh(dir, project, server, &|| true).map_err(BridgeError::Refused)?;
     channels::on_server(dir, project)?
         .remove(id)
         .ok_or_else(|| refused("no_channel", String::new()))
+}
+
+/// Channel `id` as this Mac has it now, for a change to it to be undone.
+fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
+    let all = channels::view(dir, project)?.channels;
+    Ok(all.into_iter().find(|c| c.id == id))
 }
 
 /// Why the server didn't change a channel, in words for the host.
@@ -182,12 +197,14 @@ pub fn set_people(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
+    let mut was = None;
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let there = id_there(dir, project, server, id)?;
+        was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
         ask(server, "PATCH", &path, json!({ "people": people }))?;
     }
-    channels::set_people(dir, project, id, people, by)
+    channels::set_people_from(dir, project, id, people, by, was)
 }
 
 /// `channels::set_agents`, on `server` first when the project moved to it.
@@ -200,12 +217,14 @@ pub fn set_agents(
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
     let agents = channels::chosen_agents(agents)?;
+    let mut was = None;
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let there = id_there(dir, project, server, id)?;
+        was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
         ask(server, "PATCH", &path, json!({ "agents": agents }))?;
     }
-    channels::set_agents(dir, project, id, agents, by)
+    channels::set_agents_from(dir, project, id, agents, by, was)
 }
 
 /// `channels::remove`, on `server` first when the project moved to it.

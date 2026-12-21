@@ -371,7 +371,10 @@ fn post_each(
     let mut on_server: Option<BTreeMap<String, String>> = None;
     // The channels from before the move go first, whether or not anything was said in them.
     if !(channels::not_on_server(dir, project).map_err(|e| e.to_string())?).is_empty() {
-        on_server = Some(channels_there(dir, project, server)?);
+        on_server = match channels_there(dir, project, server, running) {
+            Err(_) if !running() => return Ok(()),
+            there => Some(there?),
+        };
     }
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
@@ -388,7 +391,10 @@ fn post_each(
             if let Some(here) = channels::added_of(&view, e) {
                 let there = match &on_server {
                     Some(there) => there,
-                    None => on_server.insert(channels_there(dir, project, server)?),
+                    None => match channels_there(dir, project, server, running) {
+                        Err(_) if !running() => return Ok(()),
+                        there => on_server.insert(there?),
+                    },
                 };
                 let Some(id_there) = there.get(&here.id) else {
                     set_aside(threads, project, place, id, refused("no_channel"))?;
@@ -419,8 +425,9 @@ fn channels_there(
     dir: &Path,
     project: &str,
     server: &dyn Server,
+    running: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    crate::project_channels::refresh(dir, project, server)?;
+    crate::project_channels::refresh(dir, project, server, running)?;
     channels::on_server(dir, project).map_err(|e| e.to_string())
 }
 
@@ -469,7 +476,10 @@ fn read_new(
             )
         };
         if (page["events"].as_array().into_iter().flatten()).any(changed) {
-            crate::project_channels::refresh(dir, project, server)?;
+            match crate::project_channels::refresh(dir, project, server, running) {
+                Err(_) if !running() => break,
+                done => done?,
+            }
         }
         let there = channels::on_server(dir, project).map_err(|e| e.to_string())?;
         let mut placed = channels::view(dir, project)

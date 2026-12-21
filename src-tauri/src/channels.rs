@@ -417,6 +417,10 @@ pub(crate) fn any_there(dir: &Path, project: &str) -> Result<bool> {
 pub(crate) fn refused_there(dir: &Path, project: &str, id: &str) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    // Another add of it, made at the same time, may have been taken.
+    if saved.on_server.contains_key(id) {
+        return Ok(());
+    }
     saved.asked.remove(id);
     saved.refused.insert(id.into());
     save(dir, project, &saved)
@@ -543,6 +547,19 @@ pub fn set_people(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
+    set_people_from(dir, project, id, people, by, None)
+}
+
+/// `set_people`, with the channel as it `was` when the change began: once the project's server has
+/// changed it, the pass may read it back before it is set here.
+pub fn set_people_from(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    people: Option<Vec<String>>,
+    by: &str,
+    was: Option<Channel>,
+) -> Result<(View, Option<Vec<String>>)> {
     if id == GENERAL {
         return Err(BridgeError::Invalid(
             "General is for everyone in the project.".into(),
@@ -554,7 +571,8 @@ pub fn set_people(
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
-    let before = std::mem::replace(&mut channel.people, people);
+    let had = std::mem::replace(&mut channel.people, people);
+    let before = was.map_or(had, |c| c.people);
     let channel = channel.clone();
     save(dir, project, &saved)?;
     let stays = before.is_none() && channel.people.is_some() && saved.on_server.contains_key(id);
@@ -590,6 +608,19 @@ pub fn set_agents(
     agents: Option<Vec<String>>,
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
+    set_agents_from(dir, project, id, agents, by, None)
+}
+
+/// `set_agents`, with the channel as it `was` when the change began: once the project's server has
+/// changed it, the pass may read it back before it is set here.
+pub fn set_agents_from(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    agents: Option<Vec<String>>,
+    by: &str,
+    was: Option<Channel>,
+) -> Result<(View, Option<Vec<String>>)> {
     if id == GENERAL {
         return Err(BridgeError::Invalid("General holds every agent.".into()));
     }
@@ -599,7 +630,8 @@ pub fn set_agents(
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
-    let before = std::mem::replace(&mut channel.agents, agents);
+    let had = std::mem::replace(&mut channel.agents, agents);
+    let before = was.map_or(had, |c| c.agents);
     let channel = channel.clone();
     save(dir, project, &saved)?;
     logged(
