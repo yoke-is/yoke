@@ -4,8 +4,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
 import { CreditAccount, SIGNUP_UNITS, UNITS_PER_CREDIT } from "../src/credits";
 
-function account() {
-  return env.CREDITS.get(env.CREDITS.newUniqueId());
+const unopened = () => env.CREDITS.get(env.CREDITS.newUniqueId());
+/** A new person's account, opened with the sign-up grant as a sign-in from the main instance opens it. */
+async function account() {
+  const stub = unopened();
+  await stub.open(true);
+  return stub;
 }
 async function token(user: string) {
   return new SignJWT({ client_id: env.CLERK_AUDIENCE })
@@ -21,7 +25,8 @@ function call(auth: string, suffix = "", method = "GET") {
 
 describe("durable credit accounts", () => {
   it("grants 100 credits exactly once across concurrent first accesses", async () => {
-    const stub = account();
+    const stub = unopened();
+    await Promise.all(Array.from({ length: 12 }, () => stub.open(true)));
     const snapshots = await Promise.all(Array.from({ length: 12 }, () => stub.account()));
     for (const s of snapshots) {
       expect(s.balance_units).toBe(100 * UNITS_PER_CREDIT);
@@ -34,7 +39,7 @@ describe("durable credit accounts", () => {
   });
 
   it("retains fractional charges, receipts, and the grant in durable storage", async () => {
-    const stub = account();
+    const stub = await account();
     const charge = { operation: "memory:second:1", amount_units: 50_000, feature: "memory" };
     const receipt = await stub.debit(charge);
     expect(receipt).toMatchObject({ ok: true, entry: { delta_units: -50_000, balance_units: SIGNUP_UNITS - 50_000 } });
@@ -53,7 +58,7 @@ describe("durable credit accounts", () => {
   });
 
   it("serializes simultaneous spends and never goes below zero", async () => {
-    const stub = account();
+    const stub = await account();
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => stub.debit({
       operation: `spend:${i}`, amount_units: 30 * UNITS_PER_CREDIT, feature: "memory",
     })));
@@ -69,7 +74,7 @@ describe("durable credit accounts", () => {
   });
 
   it("deduplicates simultaneous retries and refuses conflicting reuse", async () => {
-    const stub = account();
+    const stub = await account();
     const c = { operation: "one", amount_units: 1, feature: "memory" };
     const results = await Promise.all(Array.from({ length: 10 }, () => stub.debit(c)));
     for (const r of results) expect(r).toEqual(results[0]);
@@ -78,8 +83,15 @@ describe("durable credit accounts", () => {
     expect((await stub.account()).entries).toHaveLength(2);
   });
 
+  it("starts a ledger nothing opened without the grant, and a later open doesn't add it", async () => {
+    const stub = unopened();
+    expect((await stub.account()).entries).toEqual([expect.objectContaining({ operation: "signup", delta_units: 0, balance_units: 0 })]);
+    await stub.open(true);
+    expect((await stub.account()).balance_units).toBe(0);
+  });
+
   it("rejects negative, fractional, unsafe or reserved charges without granting or charging", async () => {
-    const stub = account();
+    const stub = unopened();
     for (const amount of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       expect(await stub.debit({ operation: "bad", amount_units: amount, feature: "memory" })).toEqual({ ok: false, error: "invalid_charge" });
     }
@@ -94,7 +106,7 @@ describe("durable credit accounts", () => {
   });
 
   it("paginates audit history without missing or repeating entries", async () => {
-    const stub = account();
+    const stub = await account();
     for (let i = 0; i < 105; i++) await stub.debit({ operation: `page:${i}`, amount_units: 1, feature: "memory" });
     const first = await stub.account();
     const second = await stub.account(first.next_before!);

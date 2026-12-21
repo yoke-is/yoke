@@ -214,6 +214,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "yoke-user-staging";
     settings.DEPLOY_CONTENT_DOMAIN = "yoke-site.com";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "flat-stage", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before); expect(calls).toHaveLength(0);
@@ -1048,6 +1049,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
     expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false });
+    await ledger().open(true);
     const before = await balance();
     expect((await call("POST", "p", site())).status).toBe(200);
     const name = await scriptName(subject, "p");
@@ -1214,6 +1216,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
 
   it("says the ledger couldn't be reached when the charge can't be made, and uploads nothing", async () => {
     // A receipt already holding this period's id with other facts makes the ledger refuse the charge.
+    await ledger().open(true);
     await ledger().debit({ operation: `deploy:${await scriptName(subject, "p")}:1`, amount_units: 1, feature: "deploy_pack" });
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await call("POST", "p", site());
