@@ -4,7 +4,8 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type Page } from "./projectLog";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
+import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
@@ -412,14 +413,15 @@ export class Room extends DurableObject<RoomEnv> {
     return true;
   }
 
-  /** Keeps what Clerk says of `user`. True when the room knew them by another name or photo. */
-  private remember(user: string, p: Person | null): boolean {
+  /** Keeps what Clerk says of `user`, and which instance said it (`asked`, for a refusal). True when
+   *  the room knew them by another name or photo. */
+  private remember(user: string, p: Person | null, asked?: string): boolean {
     const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), ?9), email = coalesce(nullif(?4, ''), email), checked = ?5,
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
-      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
+      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
       p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
       personName(had?.name ?? ""),
@@ -448,16 +450,19 @@ export class Room extends DurableObject<RoomEnv> {
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
-    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
-    return member?.admitted === 1 && !!await this.person(user, undefined);
+    const member = this.sql
+      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .toArray()[0];
+    // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
+    return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
   }
 
   /** This project as deleting its creator's account would erase it, or null when the server's log
    *  holds nothing but who joined. `people`: how many others are let in. */
   async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
     if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
-    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    // The project's name doesn't count: the creator's app names a project still on a Mac, too.
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' AND NOT (kind = 'project' AND ref = 'name') LIMIT 1").toArray().length) return null;
     const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
@@ -496,6 +501,8 @@ export class Room extends DurableObject<RoomEnv> {
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
+      // Its name, which the creator's app keeps here for a project still on a Mac too.
+      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
@@ -507,7 +514,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async ownerDeleted(): Promise<boolean> {
     const owner = this.meta("owner");
     if (!owner) return false;
-    if (this.meta("shares_closed")) return true;
+    if (this.meta("shares_closed")) {
+      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
+      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      return true;
+    }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
       // Read again: a deletion that landed while the directory answered counts.
       return !!this.meta("shares_closed");
@@ -530,11 +541,13 @@ export class Room extends DurableObject<RoomEnv> {
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    const asked = askedOf(this.env, issuer);
+    if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
-    if (this.remember(user, p)) await this.announce(user);
+    // A refusal keeps its instance too, so the next preview check asks the same one.
+    if (this.remember(user, p, asked)) await this.announce(user);
     return p;
   }
 
@@ -1128,6 +1141,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
+    if (path === "/leases") return { status: 200, body: { leases: this.log.leases(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1161,12 +1175,14 @@ export class Room extends DurableObject<RoomEnv> {
       const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
-    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    const [, verb, ref, comments] = task ?? [];
+    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(?:\/(comments|stop|allow))?)?$/.exec(route);
+    const [, verb, ref, about] = task ?? [];
     const run = route === "POST /memories" ? () => this.log.remember(author, fields)
       : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
-      : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
-      : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
+      : verb === "POST" && about === "comments" ? () => this.log.comment(author, ref, fields)
+      : verb === "POST" && about === "stop" ? () => this.log.stopTask(author, ref, fields)
+      : verb === "POST" && about === "allow" ? () => this.log.allowTask(author, ref, fields)
+      : verb === "PATCH" && ref && !about ? () => this.log.changeTask(author, ref, fields)
       : null;
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
@@ -1376,9 +1392,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
-   *  Anyone no longer let in, or gone from Clerk, is refused and unfollowed. */
-  async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
+  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
+  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
@@ -1388,14 +1403,55 @@ export class Room extends DurableObject<RoomEnv> {
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
+    const role = known ? this.access(user) : undefined;
+    return role ? { role } : { error: "not_member" };
+  }
+
+  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
+   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+  async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "no_project") return may;
     this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
-    if (!known || !this.access(user)) {
+    if ("error" in may) {
       this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
-      return { error: "not_member" };
+      return may;
     }
     this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
     this.log.expire(Date.now());
-    return { page: this.log.since(user, since) };
+    return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
+  }
+
+  /** What `user`'s `node` says of a task. The hub has checked the node's key. */
+  async nodeWork(user: string, node: string, type: NodeWork, id: unknown, fields: Record<string, unknown>): Promise<Answer> {
+    const may = await this.nodeRole(user);
+    if ("error" in may) return { status: may.error === "no_project" ? 404 : 403, body: { error: may.error } };
+    try {
+      if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
+      // How a Stop ended is taken from someone since made a Viewer, or it would show as not stopped for good.
+      if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
+      this.log.expire(Date.now());
+      const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      await this.schedule();
+      return answer;
+    } catch (e) {
+      if (e instanceof Refused) return { status: e.status, body: { error: e.code } };
+      throw e;
+    }
+  }
+
+  /** Renews what `user`'s `node` holds here. Someone who may no longer work in the project holds nothing. */
+  async nodeRenew(user: string, node: string, held: Pick<Lease, "task" | "fence">[]): Promise<{ lost: string[]; stops: Pick<Lease, "task" | "fence">[] }> {
+    const may = await this.nodeRole(user);
+    const log = "error" in may ? undefined : this.openLog();
+    const lost = held.map((h) => h.task);
+    if (!log || "error" in may) return { lost, stops: [] };
+    return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** `user`'s `node` was revoked and will never answer for what it took here. */
+  nodeRemoved(user: string, node: string): void {
+    if (!this.meta("shares_closed")) this.openLog()?.nodeRemoved({ user, node });
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,

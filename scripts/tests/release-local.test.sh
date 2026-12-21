@@ -147,6 +147,26 @@ rm -r "$repo/src-tauri/tauri.conf.json"
 with_profile >/dev/null
 check "it prints the publish steps, with the notes it was given and the DMG also as Yoke.dmg" "yes yes yes yes" \
   "$(said_out "--draft --target BUMP_COMMIT_SHA --title 'Yoke vX.Y.Z' --notes-file $tmp/notes.md") $(said_out "/Yoke.dmg ") $(said_out 'gh release edit vX.Y.Z --draft=false') $([ -e "$repo/src-tauri/target/release/bundle/Yoke.dmg" ] && echo yes)"
+# Run the printed export and publish steps as a person would paste them, against stand-ins.
+step() { grep -F -- "$1" "$tmp/out" | sed 's/^ *//'; }
+mkdir -p "$tmp/site/tools"
+stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
+stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
+app="$(cd "$repo" && pwd -P)"
+check "the export step runs yoke-site's exporter on this checkout, with the tag and the notes" \
+  "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
+  "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_SITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+stub "$tmp/fake/node" ''
+stub "$tmp/fake/curl" '[ -n "$LIVE" ] || exit 22
+printf "{\n  \"tag\": \"vX.Y.Z\",\n  \"source\": \"%s\",\n" "$LIVE"'
+published() { # LIVE: the commit yoke.is's export names, empty for none
+  : > "$log"; step 'gh release edit' | LIVE="$1" PATH="$tmp/fake:$PATH" /bin/bash >/dev/null
+  grep -E '^(curl|gh)' "$log" | sed 's/^curl .* //'; }
+live=https://yoke.is/release-visuals/vX.Y.Z.json
+check "the publish step holds the release while its export isn't live" "$live" "$(published '')"
+check "an export from another commit holds it too" "$live" "$(published 0123abc)"
+check "with this commit's export live, it publishes" "$live
+gh release edit vX.Y.Z --draft=false" "$(published BUMP_COMMIT_SHA)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
 K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0

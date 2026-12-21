@@ -118,20 +118,7 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
-        let tasks = store.list()?;
-        let blocked = blocked_tasks(&tasks);
-        return Ok(tasks
-            .iter()
-            .filter(|t| {
-                t.status == "open"
-                    && t.issue_type != "epic"
-                    && t.assignee.as_deref().is_none_or(str::is_empty)
-                    && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
-                    && !blocked.contains(&t.id)
-                    && !held_for_one_reading(t, &tasks)
-            })
-            .cloned()
-            .collect());
+        return Ok(ready_among(&store.list()?));
     }
     let ready = parse_list(&bd(
         b,
@@ -147,22 +134,39 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
         ],
     )?)?;
     // The one-reading hold may sit on a parent alone, an epic or a task with child tasks, and
-    // such a parent is often assigned or in progress, so not in the ready list: read every open
-    // bead when a ready task has a parent.
-    if ready.iter().all(|t| t.parent.is_none()) {
+    // such a parent is often assigned or in progress, so not in the ready list. Nor is a child
+    // that is blocked or in progress. So read every open bead.
+    if ready.is_empty() {
         return Ok(ready);
     }
     let open = parse_list(&bd(b, project, &["list", "--json", "--limit", "0"])?)?;
     Ok(without_held(ready, &open))
 }
 
-/// `ready` without the tasks under a bead held for one reading, looked up in `open` and in
-/// `ready` itself.
+/// The ready work in a tracker that doesn't say itself what is ready.
+fn ready_among(tasks: &[Bead]) -> Vec<Bead> {
+    let blocked = blocked_tasks(tasks);
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == "open"
+                && t.issue_type != "epic"
+                && t.assignee.as_deref().is_none_or(str::is_empty)
+                && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                && !blocked.contains(&t.id)
+                && clear_to_take(t, tasks)
+        })
+        .cloned()
+        .collect()
+}
+
+/// `ready` without the tasks that aren't `clear_to_take`, looked up in `open` and in `ready`
+/// itself.
 fn without_held(ready: Vec<Bead>, open: &[Bead]) -> Vec<Bead> {
     let lookup: Vec<Bead> = open.iter().chain(&ready).cloned().collect();
     ready
         .into_iter()
-        .filter(|t| !held_for_one_reading(t, &lookup))
+        .filter(|t| clear_to_take(t, &lookup))
         .collect()
 }
 
@@ -321,12 +325,7 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let out = bd_within(
-        b,
-        project,
-        &["list", "--json", "--all", "--limit", "0"],
-        timeout,
-    )?;
+    let out = shared_list(b, project, key.as_deref(), timeout)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -337,6 +336,126 @@ fn list_since_within(
     };
     let held = known == Some(version.as_str());
     Ok((version, (!held).then_some(beads)))
+}
+
+/// A `bd list` of one project that every read of it arriving while it runs waits on.
+#[derive(Default)]
+pub(crate) struct ListRun {
+    /// The project's store key when the run started: only a read with the same key shares it,
+    /// and a read with none (a store whose writes can't be seen) never does.
+    key: Option<Vec<u8>>,
+    answer: std::sync::Mutex<Option<Result<String>>>,
+    done: std::sync::Condvar,
+}
+
+/// Each project's latest shared `bd list`, by project id: the next read replaces a finished one.
+pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
+
+impl ListRun {
+    fn finished(&self) -> bool {
+        self.answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn finish(&self, answer: Result<String>) {
+        *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        self.done.notify_all();
+    }
+
+    /// Its answer, or a timeout once `timeout` passes first; giving up leaves the run going.
+    fn wait(&self, timeout: Duration) -> Result<String> {
+        let answer = self.answer.lock().unwrap_or_else(|e| e.into_inner());
+        let (answer, _) = self
+            .done
+            .wait_timeout_while(answer, timeout, |a| a.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        answer.clone().unwrap_or_else(|| {
+            Err(BridgeError::Timeout(format!(
+                "bd list: still running after {} s",
+                timeout.as_secs()
+            )))
+        })
+    }
+}
+
+/// Gives its run an answer if it is dropped before the run has one, so a run whose thread
+/// panicked or never started doesn't leave the project's later reads waiting on it.
+struct Settles(std::sync::Arc<ListRun>);
+
+impl Drop for Settles {
+    fn drop(&mut self) {
+        if !self.0.finished() {
+            self.0.finish(Err(BridgeError::Failed(
+                "bd list: ended without an answer".into(),
+            )));
+        }
+    }
+}
+
+/// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves. For a project on
+/// this Mac, one run at a time per project and store `key`, and every read that comes while it
+/// runs shares its answer instead of queueing its own run on the store's lock. The run has a
+/// thread of its own with `READ_TIMEOUT`, so a read with a shorter timeout gives up without
+/// ending it for the others. A read whose key differs (a write landed since the run started),
+/// or that has none, runs bd itself. A project on another Mac runs bd for each read, as before.
+fn shared_list(
+    b: &KitchenBridge,
+    project: &Project,
+    key: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<String> {
+    const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
+    if project.kitchen.host != crate::store::LOCAL {
+        return bd_within(b, project, &ARGS, timeout);
+    }
+    let (run, starts) = {
+        let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+        match runs.get(&project.id) {
+            Some(run) if key.is_some() && run.key.as_deref() == key && !run.finished() => {
+                (run.clone(), false)
+            }
+            _ => {
+                let run = std::sync::Arc::new(ListRun {
+                    key: key.map(<[u8]>::to_vec),
+                    ..Default::default()
+                });
+                runs.insert(project.id.clone(), run.clone());
+                (run, true)
+            }
+        }
+    };
+    if starts {
+        let settles = Settles(run.clone());
+        match bd_argv(project, &ARGS)
+            .and_then(|argv| b.detached(&project.kitchen.host, &project.folder, &argv))
+        {
+            Ok(Some(command)) => {
+                // A thread that can't start drops `settles`, which answers the run with an error.
+                // one-shot: it ends with the bd run, by `READ_TIMEOUT` at the latest.
+                let _ = std::thread::Builder::new()
+                    .name("yoke-bd-list".into())
+                    .spawn(move || {
+                        let answer = command(READ_TIMEOUT).and_then(|o| answer(ARGS[0], o));
+                        settles.0.finish(answer);
+                    });
+            }
+            Ok(None) => run.finish(bd_within(b, project, &ARGS, timeout)),
+            Err(e) => run.finish(Err(e)),
+        }
+    }
+    let answer = run.wait(timeout);
+    if run.finished() {
+        let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+        if runs
+            .get(&project.id)
+            .is_some_and(|r| std::sync::Arc::ptr_eq(r, &run))
+        {
+            runs.remove(&project.id);
+        }
+    }
+    answer
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -421,7 +540,7 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`, `discussion` for a design question to decide, or
-/// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker and no open child (the work left is in its children). This is the work order's
 /// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
@@ -439,7 +558,7 @@ fn has_ready_work(beads: &[Bead]) -> bool {
                     "retro" | "needs-you" | "one-reading" | "discussion"
                 )
             })
-            && !held_for_one_reading(b, beads)
+            && clear_to_take(b, beads)
             && !b
                 .dependencies
                 .iter()
@@ -447,10 +566,19 @@ fn has_ready_work(beads: &[Bead]) -> bool {
     })
 }
 
+/// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
+/// reading, and it has no open child, since what is left of a split task is in its children.
+pub(crate) fn clear_to_take(b: &Bead, beads: &[Bead]) -> bool {
+    !held_for_one_reading(b, beads)
+        && !beads
+            .iter()
+            .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
+}
+
 /// Whether `b`, or a bead above it among `beads` (an epic or a task with child tasks), is
 /// labelled one-reading: two people's asks wait for one agreed reading, and the label may sit on
 /// the parent alone, so every task under it waits with it. A parent loop counts as not held.
-pub(crate) fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
+fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut at = Some(b);
     while let Some(x) = at.filter(|x| seen.insert(x.id.as_str())) {
@@ -1534,12 +1662,25 @@ fn bd_within(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String> {
+    let argv = bd_argv(project, args)?;
+    answer(
+        args[0],
+        b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?,
+    )
+}
+
+fn bd_argv(project: &Project, args: &[&str]) -> Result<Vec<String>> {
     if project.folder.is_empty() {
         return Err(BridgeError::Invalid("project has no folder yet".into()));
     }
-    let mut argv = vec!["bd".to_string()];
-    argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?;
+    Ok(std::iter::once("bd")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect())
+}
+
+/// bd's stdout, or its first line of complaint when it failed.
+fn answer(command: &str, out: crate::exec::Output) -> Result<String> {
     if !out.success() {
         let msg = if out.stderr.trim().is_empty() {
             out.stdout.trim()
@@ -1547,7 +1688,7 @@ fn bd_within(
             out.stderr.trim()
         };
         let first = msg.lines().next().unwrap_or("");
-        return Err(BridgeError::Failed(format!("bd {}: {first}", args[0])));
+        return Err(BridgeError::Failed(format!("bd {command}: {first}")));
     }
     Ok(out.stdout)
 }
@@ -1649,6 +1790,23 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bead_list_run_dropped_without_an_answer_answers_with_an_error() {
+        let run = std::sync::Arc::new(ListRun::default());
+        drop(Settles(run.clone()));
+        assert_eq!(
+            run.wait(Duration::ZERO),
+            Err(BridgeError::Failed(
+                "bd list: ended without an answer".into()
+            ))
+        );
+        let answered = std::sync::Arc::new(ListRun::default());
+        let settles = Settles(answered.clone());
+        answered.finish(Ok("[]".into()));
+        drop(settles);
+        assert_eq!(answered.wait(Duration::ZERO), Ok("[]".into()));
+    }
 
     #[test]
     fn account_handover_updates_only_the_old_agents_unfinished_tasks() {
@@ -2169,6 +2327,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_task_with_an_open_child_is_not_ready_work_but_its_ready_child_is() {
+        let child = |status: &str| Bead {
+            parent: Some("a".into()),
+            ..task("a.1", status)
+        };
+        assert!(!has_ready_work(&[task("a", "open"), child("blocked")]));
+        assert!(has_ready_work(&[task("a", "in_progress"), child("open")]));
+        assert!(has_ready_work(&[task("a", "open"), child("closed")]));
+    }
+
     /// A held epic is often assigned, in progress or blocked, so not in `bd ready`'s list: the
     /// ready work is checked against the epic list too.
     #[test]
@@ -2202,6 +2371,37 @@ mod tests {
         assert_eq!(script.matches(needle).count(), 1);
         let replacement = "case \"$1\" in\n  ready) echo '[{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  list) case \" $* \" in *\" --type epic \"*) echo '[]'; exit 0 ;; esac\n    echo '[{\"id\":\"p\",\"status\":\"in_progress\",\"issue_type\":\"task\",\"labels\":[\"one-reading\"]},{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  instructions)";
         std::fs::write(&path, script.replacen(needle, replacement, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let ids: Vec<String> = ready_work(&rig.bridge, &p)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, ["b"]);
+    }
+
+    #[test]
+    fn ready_among_a_projects_tasks_is_a_split_tasks_children_and_not_the_task() {
+        let child = Bead {
+            parent: Some("a".into()),
+            ..task("a.1", "open")
+        };
+        let ready = ready_among(&[task("a", "open"), child.clone(), task("b", "open")]);
+        assert_eq!(ready, [child, task("b", "open")]);
+    }
+
+    /// bd calls a parent ready, and leaves its blocked child out of the same list.
+    #[test]
+    fn ready_work_leaves_out_a_task_whose_open_child_is_not_itself_ready() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let ready = r#"{"id":"a","status":"open","issue_type":"task"},{"id":"b","status":"open","issue_type":"task"}"#;
+        let child = r#"{"id":"a.1","status":"blocked","issue_type":"task","parent":"a"}"#;
+        let replacement = format!("case \"$1\" in\n  ready) echo '[{ready}]' ;;\n  list) echo '[{ready},{child}]' ;;\n  instructions)");
+        std::fs::write(&path, script.replacen(needle, &replacement, 1)).unwrap();
         let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
         let ids: Vec<String> = ready_work(&rig.bridge, &p)
             .unwrap()
