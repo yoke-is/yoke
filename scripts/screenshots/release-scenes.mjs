@@ -831,7 +831,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      await settled(page, '.drawer dl:has(.risk-pill)');
       return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },

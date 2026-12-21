@@ -1,7 +1,8 @@
 // A release scene that changes what the app shows makes the app read it again, rather than waiting
-// for the app's own next read: those come every 10 s or more, about as long as a scene's wait, so
-// the scene passes or fails by when its page loaded. Here those timers never fire (the mock's own of
-// 10 s and more with them), so a scene that needs one fails every time. Prints each scene's time.
+// for the app's own next read: some come only every 10 s or more, about as long as a scene's wait,
+// so the scene passes or fails by when its page loaded. Here those timers never fire (the mock's own
+// of 10 s and more with them), so a scene that needs one fails every time. Shorter timers still run.
+// Prints each scene's time.
 // Run: python3 scripts/check-ui.py --timeout 900 -- node dev/pollScenes.check.mjs [ID...]
 import { chromium } from 'playwright-core';
 import { readFile } from 'node:fs/promises';
