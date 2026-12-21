@@ -172,7 +172,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   const seen = new Set<string>();
   // Messages their sender deleted before any agent replied: shown to no one here.
-  const deleted = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+  const deleted = deletedIds(events);
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -187,7 +187,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
     // An answer read from the project's server and deleted there, named as `project_chat.rs` does.
-    if (e.file.startsWith("server:") && deleted.has(`s-${e.file.slice("server:".length)}`)) continue;
+    if (deletedAnswer(e, deleted)) continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
@@ -216,11 +216,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  if (!deleted.size) return out;
-  // A message to several agents goes only once every send of it is deleted: one whose delete
-  // stopped partway still shows, with its other sends open.
-  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
-  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
+  const hidden = hiddenIds(events);
+  return hidden.size ? out.filter((t) => !hidden.has(t.id)) : out;
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -724,6 +721,28 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
 }
 
+const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+
+const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
+  e.type === "reply" && e.file.startsWith("server:") && deleted.has(`s-${e.file.slice("server:".length)}`);
+
+/** The deleted messages the chat no longer shows. One to several agents goes only once every send of
+ *  it is deleted: one whose delete stopped partway still shows, with its other sends open. */
+function hiddenIds(events: readonly ChatEvent[]): Set<string> {
+  const deleted = deletedIds(events);
+  if (!deleted.size) return deleted;
+  const kept = new Set(events.flatMap((e) => (e.type === "sent" && e.group_id && !deleted.has(e.id) ? [e.group_id] : [])));
+  for (const e of events) if (e.type === "sent" && e.group_id && kept.has(e.group_id)) deleted.delete(e.id);
+  return deleted;
+}
+
+/** Whether an event of `events` is gone from the chat: a deleted message, what was answered to it, or
+ *  a deleted answer. */
+export function goneFrom(events: readonly ChatEvent[]): (e: ChatEvent) => boolean {
+  const hidden = hiddenIds(events);
+  return (e) => hidden.size > 0 && (("id" in e && hidden.has(e.id)) || deletedAnswer(e, hidden));
+}
+
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
 export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];
@@ -739,6 +758,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
   places.forEach((d, i) => {
     if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
   });
+  const gone = goneFrom(events);
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
@@ -764,7 +784,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     const { key, place, edit } = places[i];
     if (place !== i && edit && open) openEdits.add(key);
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
-    const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
+    const asked = place === i && "text" in e && !gone(e) && needsAnswer(shown?.text ?? e.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
     if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });

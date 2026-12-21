@@ -68,9 +68,14 @@ pub struct Place {
     /// id: only that member's answer is taken as the agent's.
     #[serde(default)]
     pub asked_of: BTreeMap<String, String>,
-    /// The message whose post got no answer: it may be on the server, or still get there.
+    /// Each message being posted, kept before it is asked, and whether the server answered. One
+    /// it didn't answer may be there, or still get there.
     #[serde(default)]
-    pub unanswered: Option<String>,
+    pub tried: BTreeMap<String, bool>,
+    /// The deleted messages done with: gone from the server, never there, or the host was told
+    /// they may still be there. One to several agents is its first send.
+    #[serde(default)]
+    pub deleted: BTreeSet<String>,
     /// Deleted messages the host was told may still be on the server, while Yoke keeps trying.
     #[serde(default)]
     pub delete_told: Vec<String>,
@@ -123,12 +128,16 @@ pub fn sync(
             }
         }
     };
+    // On their own, before what is waiting to be posted: a post that keeps failing holds up
+    // neither a delete nor the word that it hasn't gone through.
+    let deleted = post_deletes(dir, threads, project, server, running, &mut place);
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     posted?;
     let heard = read_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     heard?;
+    deleted?;
     Ok(place)
 }
 
@@ -149,9 +158,9 @@ struct Outgoing<'a> {
     /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
     /// starts where the thread stood at the move, so those from before it aren't looked at.
     said: HashSet<&'a str>,
-    /// The host's messages since the move, deleted ones too: where each is in the thread, and its
-    /// group.
-    ours: HashMap<&'a str, (usize, Option<&'a str>)>,
+    /// The host's messages since the move, deleted ones too: each one's sends, by where they are
+    /// in the thread.
+    ours: Vec<Vec<(usize, &'a str)>>,
     /// The name the Concierge goes by, as the host's messages to it say.
     concierge: &'a str,
 }
@@ -173,7 +182,8 @@ impl<'a> Outgoing<'a> {
         let mut sends = HashMap::new();
         let mut requests = HashSet::new();
         let mut said = HashSet::new();
-        let mut ours = HashMap::new();
+        let mut ours: Vec<Vec<(usize, &str)>> = Vec::new();
+        let mut group_at: HashMap<&str, usize> = HashMap::new();
         let mut concierge = "Concierge";
         for (i, e) in events.iter().enumerate() {
             match e {
@@ -216,7 +226,11 @@ impl<'a> Outgoing<'a> {
                 if i < start || author.role != Role::Host || from_server(id) {
                     continue;
                 }
-                ours.insert(id.as_str(), (i, group));
+                let at = group.map_or(ours.len(), |g| *group_at.entry(g).or_insert(ours.len()));
+                if at == ours.len() {
+                    ours.push(Vec::new());
+                }
+                ours[at].push((i, id.as_str()));
                 if deleted.contains(id.as_str()) {
                     continue;
                 }
@@ -311,92 +325,99 @@ impl<'a> Outgoing<'a> {
         (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
     }
 
-    /// The ids the message whose delete `e` records may be on the server under, when it was looked
-    /// at before event `from`, or is `unanswered`. A message to several agents is one there, under
-    /// the id of one of its sends, and goes with the last of them.
-    fn gone(&self, e: &'a Event, from: usize, unanswered: Option<&str>) -> Vec<&'a str> {
-        let Event::Cancelled {
-            id, deleted: true, ..
-        } = e
-        else {
-            return Vec::new();
-        };
-        let Some((_, group)) = self.ours.get(id.as_str()) else {
-            return Vec::new();
-        };
-        let sends: Vec<(&str, usize)> = (self.ours.iter())
-            .filter(|(s, (_, g))| *s == id || (g.is_some() && g == group))
-            .map(|(s, (i, _))| (*s, *i))
-            .collect();
-        if sends.iter().any(|(s, _)| !self.deleted.contains(s)) {
-            return Vec::new();
-        }
-        (sends.into_iter())
-            .filter(|(s, i)| *i < from || unanswered == Some(*s))
-            .map(|(s, _)| s)
-            .collect()
+    /// The host's messages deleted here, each one's sends: one to several agents once every send
+    /// of it is, since the window shows it until then.
+    fn gone(&self) -> impl Iterator<Item = &Vec<(usize, &'a str)>> {
+        (self.ours.iter()).filter(|sends| sends.iter().all(|(_, id)| self.deleted.contains(id)))
     }
 }
 
 /// Delete the host's message `id` on the server, and end the request it may be. Whether it is gone
 /// for good: false when the server won't delete it, or when its post, which got no answer unless
 /// `answered`, may yet arrive.
-fn delete_there(server: &dyn Server, id: &str, answered: bool) -> Result<bool, String> {
+fn delete_there(server: &dyn Server, id: &str, answered: bool) -> Result<bool, Refusal> {
     change_request(server, id, "cancelled")?;
     match server.ask("DELETE", &format!("/messages/{id}"), Some(json!({}))) {
         Ok(_) => Ok(true),
-        Err(Refusal {
-            code: Some(code),
-            why,
-        }) => match code.as_str() {
-            "no_message" => Ok(answered),
+        Err(r) => match r.code.as_deref() {
+            Some("no_message") => Ok(answered),
             // `not_found`: a server from before messages could be deleted.
-            "not_yours" | "not_found" => Ok(false),
-            code if lasting(code) => Ok(false),
-            _ => Err(why),
+            Some("not_yours" | "not_found") => Ok(false),
+            Some(code) if lasting(code) => Ok(false),
+            _ => Err(r),
         },
-        Err(r) => Err(r.why),
     }
 }
 
-/// Carry the delete `e` records to the server, and tell the host whenever the message may still be
-/// there.
-#[allow(clippy::too_many_arguments)]
-fn post_delete<'a>(
+/// Take each message the host deleted off the server, and tell the host whenever one may still be
+/// there. One that can't be deleted yet doesn't hold up the others.
+fn post_deletes(
+    dir: &Path,
     threads: &Threads,
     project: &str,
     server: &dyn Server,
+    running: &dyn Fn() -> bool,
     place: &mut Place,
-    outgoing: &Outgoing<'a>,
-    e: &'a Event,
-    from: usize,
 ) -> Result<(), String> {
-    let mut gone = true;
-    for id in outgoing.gone(e, from, place.unanswered.as_deref()) {
-        // One set aside never got there.
-        if place.not_posted.iter().any(|(set, _)| set == id) {
+    let events = threads.load(project).map_err(|e| e.to_string())?;
+    let outgoing = Outgoing::of(project, &events, place.start);
+    let mut failed: Option<Refusal> = None;
+    for sends in outgoing.gone() {
+        let message = sends[0].1;
+        if place.deleted.contains(message) {
             continue;
         }
-        let told = place.delete_told.iter().position(|t| t == id);
-        match delete_there(server, id, place.unanswered.as_deref() != Some(id)) {
-            Ok(done) => gone &= done,
-            Err(why) => {
-                if told.is_none() {
-                    tell(threads, project, NOT_YET_DELETED)?;
-                    place.delete_told.push(id.to_string());
+        if !running() {
+            return Ok(());
+        }
+        // Under the id of whichever send it was posted as. One not reached yet, or set aside,
+        // never got there, and isn't posted now.
+        let there: Vec<&str> = (sends.iter())
+            .filter(|(i, id)| {
+                (*i < place.posted || place.tried.contains_key(*id))
+                    && !place.not_posted.iter().any(|(set, _)| set == id)
+            })
+            .map(|(_, id)| *id)
+            .collect();
+        let mut gone = true;
+        let mut waits = false;
+        for id in there {
+            // The server can't be reached: the rest wait with it.
+            if failed.as_ref().is_some_and(|r| r.code.is_none()) {
+                waits = true;
+                break;
+            }
+            match delete_there(server, id, place.tried.get(id) != Some(&false)) {
+                Ok(done) => gone &= done,
+                Err(r) => {
+                    failed = Some(r);
+                    waits = true;
+                    break;
                 }
-                return Err(why);
             }
         }
-        if let (true, Some(at)) = (gone, told) {
-            tell(threads, project, NOW_DELETED)?;
-            place.delete_told.remove(at);
+        let told = place.delete_told.iter().position(|t| t == message);
+        if waits {
+            if told.is_none() {
+                tell(threads, project, NOT_YET_DELETED)?;
+                place.delete_told.push(message.to_string());
+                save(dir, project, place)?;
+            }
+            continue;
         }
+        match (gone, told) {
+            (false, _) => tell(threads, project, NOT_DELETED)?,
+            (true, Some(_)) => tell(threads, project, NOW_DELETED)?,
+            (true, None) => {}
+        }
+        place.delete_told.retain(|t| t != message);
+        for (_, id) in sends {
+            place.tried.remove(*id);
+        }
+        place.deleted.insert(message.to_string());
+        save(dir, project, place)?;
     }
-    if !gone {
-        tell(threads, project, NOT_DELETED)?;
-    }
-    Ok(())
+    failed.map_or(Ok(()), |r| Err(r.why))
 }
 
 const NOT_DELETED: &str = "Deleted on this Mac only. The message may already be on the project \
@@ -408,7 +429,7 @@ const NOW_DELETED: &str = "The message you deleted is now gone from the project 
 
 /// Put request `id` in `state`. One already past it stays as it is: a try whose answer was lost
 /// did it, or someone settled it first.
-fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), String> {
+fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), Refusal> {
     match server.ask(
         "PATCH",
         &format!("/requests/{id}"),
@@ -424,7 +445,7 @@ fn change_request(server: &dyn Server, id: &str, state: &str) -> Result<(), Stri
         {
             Ok(())
         }
-        Err(r) => Err(r.why),
+        Err(r) => Err(r),
     }
 }
 
@@ -568,6 +589,7 @@ fn post_each(
         if !running() {
             return Ok(());
         }
+        let mut posted = None;
         if let Some((id, mut body)) = outgoing.post(e) {
             // An answer to a message set aside stays here with it.
             let re = body["re"].as_str().unwrap_or_default();
@@ -602,28 +624,41 @@ fn post_each(
             }
             body["id"] = json!(id);
             body["channel"] = json!(channel);
+            // Kept first, so a message whose answer never comes, or that the app quit after, is
+            // known to have been sent when it is deleted.
+            let before = place.tried.get(&id).copied();
+            place.tried.insert(id.clone(), false);
+            save(dir, project, place)?;
             match server.ask("POST", "/messages", Some(body)) {
-                Ok(_) => place.unanswered = None,
+                Ok(_) => {
+                    place.tried.insert(id.clone(), true);
+                }
                 // Refused for a reason that would hold: sent again it would be refused again.
                 Err(Refusal {
                     code: Some(code), ..
-                }) if lasting(&code) => set_aside(threads, project, place, id, refused(&code))?,
+                }) if lasting(&code) => {
+                    set_aside(threads, project, place, id.clone(), refused(&code))?;
+                }
                 // Not asked, or refused for now: it goes again, under the same id, after a wait.
                 Err(r) => {
-                    if r.code.is_none() {
-                        place.unanswered = Some(id);
+                    // Refused, it isn't there, unless an earlier try got no answer.
+                    if r.code.is_some() && before.is_none() {
+                        place.tried.remove(&id);
                     }
                     return Err(r.why);
                 }
             }
+            posted = Some(id);
         }
-        post_delete(threads, project, server, place, &outgoing, e, from)?;
         if let Some((id, state)) = outgoing.change(e) {
             if !place.not_posted.iter().any(|(set, _)| set == id) {
                 change_request(server, id, state)?;
             }
         }
         place.posted = i + 1;
+        if let Some(id) = posted {
+            place.tried.remove(&id);
+        }
     }
     Ok(())
 }
@@ -698,12 +733,11 @@ fn read_new(
         let mut new = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] == "message_deleted" {
-                let id = ev["data"]["id"].as_str().unwrap_or_default();
-                new.extend(deleted_here(
-                    &events,
-                    id,
-                    ev["at"].as_u64().unwrap_or_default(),
-                ));
+                let names = match &names {
+                    Some(n) => n,
+                    None => names.insert(members(server)?),
+                };
+                new.extend(deleted_here(&events, ev, &names.host, &place.asked_of));
                 continue;
             }
             if ev["kind"] != "message" {
@@ -772,20 +806,40 @@ fn read_new(
 /// What a reply read from the server names as its file: the server's id for it.
 const FILE: &str = "server:";
 
-/// The line that takes message `id`, deleted on the server, out of `thread`; none when it isn't
-/// there or already went. An answer read from there has no message id of its own in the thread, so
-/// its line names it as a message read from there would be ([`deleted_answer`]).
-fn deleted_here(thread: &[Event], id: &str, at: u64) -> Option<Event> {
+/// The line that takes the message `ev` says was deleted on the server out of `thread`; none when
+/// it isn't there, already went, or isn't by whoever deleted theirs: another message can have the
+/// same id there as one that is only here. An answer read from there has no message id of its own
+/// in the thread, so its line names it as a message read from there would be ([`deleted_answer`]).
+fn deleted_here(
+    thread: &[Event],
+    ev: &Value,
+    host: &str,
+    asked_of: &BTreeMap<String, String>,
+) -> Option<Event> {
+    let id = ev["data"]["id"].as_str().filter(|id| !id.is_empty())?;
+    let by = ev["by"].as_str().filter(|by| !by.is_empty())?;
     let there = format!("{FROM_SERVER}{id}");
     let gone = thread.iter().find_map(|e| match e {
-        Event::Sent { id: here, .. } if *here == there || here == id => Some(here.clone()),
-        Event::Reply { file, .. } if file.strip_prefix(FILE) == Some(id) => Some(there.clone()),
+        // By a person, or by an agent of theirs (`incoming`).
+        Event::Sent {
+            id: here, author, ..
+        } if *here == there && author.id.split('/').next() == Some(by) => Some(here.clone()),
+        Event::Sent {
+            id: here, author, ..
+        } if here == id && author.role == Role::Host && by == host => Some(here.clone()),
+        Event::Reply { id: re, file, .. } if file.strip_prefix(FILE) == Some(id) => {
+            let whose = match re.strip_prefix(FROM_SERVER) {
+                Some(re) => asked_of.get(re).map(String::as_str),
+                None => Some(host),
+            };
+            (whose == Some(by)).then(|| there.clone())
+        }
         _ => None,
     })?;
     let went = |e: &Event| matches!(e, Event::Cancelled { id, deleted: true, .. } if *id == gone);
     (!thread.iter().any(went)).then_some(Event::Cancelled {
         id: gone,
-        at,
+        at: ev["at"].as_u64().unwrap_or_default(),
         deleted: true,
     })
 }

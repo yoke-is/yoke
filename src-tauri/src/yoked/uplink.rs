@@ -362,7 +362,7 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{project}.jsonl"));
     if event["kind"] == "message_deleted" {
-        drop_message(&path, &event["data"]["id"])?;
+        drop_message(&path, event)?;
     }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -372,16 +372,17 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     f.sync_data()
 }
 
-/// Take message `id` out of the copy at `path`, in one step, so a crash leaves the old copy or the
-/// new one.
-fn drop_message(path: &Path, id: &Value) -> std::io::Result<()> {
+/// Take the message `gone` says its writer deleted out of the copy at `path`, in one step, so a
+/// crash leaves the old copy or the new one.
+fn drop_message(path: &Path, gone: &Value) -> std::io::Result<()> {
     let kept = match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         r => r?,
     };
     let is_it = |line: &str| {
-        serde_json::from_str::<Value>(line)
-            .is_ok_and(|e| e["kind"] == "message" && e["data"]["id"] == *id)
+        serde_json::from_str::<Value>(line).is_ok_and(|e| {
+            e["kind"] == "message" && e["data"]["id"] == gone["data"]["id"] && e["by"] == gone["by"]
+        })
     };
     if !kept.lines().any(is_it) {
         return Ok(());
@@ -555,10 +556,20 @@ mod tests {
     fn a_message_deleted_on_the_server_goes_from_the_nodes_copy() {
         let dir = tempfile::tempdir().unwrap();
         let project = "a".repeat(32);
-        let message = |id: &str, text: &str| json!({"type": "event", "kind": "message", "data": {"id": id, "text": text}});
+        let message = |id: &str, text: &str| json!({"type": "event", "kind": "message", "by": "ada", "data": {"id": id, "text": text}});
         keep(dir.path(), &project, &message("m1", "my password")).unwrap();
         keep(dir.path(), &project, &message("m2", "stays")).unwrap();
-        let gone = json!({"type": "event", "kind": "message_deleted", "data": {"id": "m1"}});
+        let gone =
+            json!({"type": "event", "kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        let mut other = gone.clone();
+        other["by"] = json!("eve");
+        keep(dir.path(), &"c".repeat(32), &message("m1", "my password")).unwrap();
+        keep(dir.path(), &"c".repeat(32), &other).unwrap();
+        let theirs =
+            std::fs::read_to_string(file.with_file_name(format!("{}.jsonl", "c".repeat(32))))
+                .unwrap();
+        assert!(theirs.contains("my password"), "only its writer deletes it");
         keep(dir.path(), &project, &gone).unwrap();
         let kept =
             std::fs::read_to_string(dir.path().join(format!("projects/{project}.jsonl"))).unwrap();

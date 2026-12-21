@@ -274,3 +274,21 @@ describe("an Inbox line that opens by naming the viewer", () => {
     expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
   });
 });
+
+describe("a message someone else deleted", () => {
+  const deleted: ChatEvent[] = [
+    { type: "sent", id: "s0", at: 5, text: "Which key?", to: "p", label: "AD" },
+    { type: "sent", id: "s-W1", at: 30, text: "@DROdio my key is hunter2", to: "p", label: "", author: ana },
+    { type: "reply", id: "s0", at: 31, file: "server:W2", seq: null, is_final: true, text: ask("Use hunter2?") },
+    { type: "cancelled", id: "s-W1", at: 40, deleted: true },
+    { type: "cancelled", id: "s-W2", at: 40, deleted: true },
+  ];
+  it("isn't in the inbox or the unread count", () => {
+    const cursor = { k: eventKey(deleted[0]), n: 0 };
+    const box = (events: ChatEvent[]) => inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: cursor });
+    expect(inboxCount(box(deleted))).toBe(0);
+    expect(unreadIn(deleted, cursor, HOST, "chat")).toBe(0);
+    // Both were there before.
+    expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
+  });
+});
