@@ -6397,7 +6397,9 @@ async fn server_move(
         let dir = b.store().dir();
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let plan = b.store().storage(&id).map_err(BridgeError::from)?;
-        if !project.is_local() || plan.tasks != storage::Tasks::Beads {
+        // One that was started is settled wherever the project's tasks are kept since.
+        let started = server_move::read(dir, &id).map_err(BridgeError::from)?;
+        if started.is_none() && (!project.is_local() || plan.tasks != storage::Tasks::Beads) {
             return Err(BridgeError::Refused(
                 "Only a project on this Mac with its tasks in bd can move.".into(),
             )
@@ -6407,6 +6409,7 @@ async fn server_move(
         let bd = project_tasks::Bd {
             folder: project.folder.clone().into(),
             path: b.local_search_path()?,
+            room: room.room.clone(),
         };
         let done = server_move::Move {
             dir,

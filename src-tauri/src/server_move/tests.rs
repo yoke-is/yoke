@@ -326,6 +326,7 @@ fn a_move_cut_short_by_a_quit_is_opened_again_when_the_server_has_nothing() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
     rig.bd.lock().unwrap();
@@ -371,41 +372,88 @@ fn a_project_the_server_already_has_is_moved_even_with_no_record_of_it_here() {
     );
 }
 
-#[test]
-fn a_bd_shut_before_the_move_is_never_opened_by_it() {
-    let Some(rig) = Rig::new() else { return };
-    // Another project that uses this bd moved, or this one's record was lost.
-    rig.bd.lock().unwrap();
-    let fake = Fake::default();
-    let server = Seen::new(&fake, |_, _| None);
-    assert_eq!(rig.run(&server).unwrap_err(), TAKEN);
-    assert_eq!(*server.asked.borrow(), ["GET /import?after=0"]);
-    let away = Says(Err(refusal(None, "offline")));
-    assert_eq!(rig.run(&away).unwrap_err(), "offline");
-    assert!(!rig.bd_takes_writes());
-    assert_eq!(read(rig.dir(), ID).unwrap(), None);
-    assert_eq!(rig.log().pop().unwrap().2, NOTHING);
+/// The project in `rig` as another one that uses its bd, whose room is `r2`.
+fn other(rig: &Rig) -> Bd {
+    Bd {
+        folder: rig.bd.folder.clone(),
+        path: rig.bd.path.clone(),
+        room: "r2".into(),
+    }
 }
 
 #[test]
-fn a_move_whose_folder_is_gone_can_still_be_settled() {
+fn a_bd_another_moved_project_uses_is_never_opened_or_moved_again() {
+    let Some(rig) = Rig::new() else { return };
+    other(&rig).lock().unwrap();
+    let config = rig.config();
+    // A first move, and one cut short by a quit before the other project moved.
+    let left = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        nothing_there: false,
+    };
+    for before in [None, Some(left)] {
+        if let Some(b) = &before {
+            write(rig.dir(), ID, b).unwrap();
+        }
+        let fake = Fake::default();
+        let server = Seen::new(&fake, |_, _| None);
+        assert_eq!(rig.run(&server).unwrap_err(), project_tasks::TAKEN);
+        assert!(!server.finished());
+        assert_eq!(rig.config(), config);
+        assert!(!rig.bd_takes_writes());
+        assert_eq!(read(rig.dir(), ID).unwrap(), None);
+        assert_eq!(rig.log().pop().unwrap().2, NOTHING);
+    }
+}
+
+#[test]
+fn a_bd_shut_by_a_move_whose_record_was_lost_stays_shut_until_the_server_answers() {
+    let Some(rig) = Rig::new() else { return };
+    rig.bd.lock().unwrap();
+    let away = Says(Err(refusal(None, "offline")));
+    let why = rig.run(&away).unwrap_err();
+    assert_eq!(why, format!("{UNSURE} offline"));
+    assert!(!rig.bd_takes_writes());
+    // It says nothing moved, so the project moves.
+    rig.run(&Fake::default()).unwrap();
+    assert!(crate::bd_mirror::kept_here(rig.dir(), &rig.project));
+}
+
+#[test]
+fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     let Some(mut rig) = Rig::new() else { return };
+    let config = rig.config();
     let binding = Binding {
         relay: "https://yoke.is".into(),
         room: "r1".into(),
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
-    let gone = rig.dir().join("gone");
-    rig.project.folder = gone.display().to_string();
-    rig.bd.folder = gone;
+    rig.bd.lock().unwrap();
+    let away = rig.dir().join("away");
+    let home = std::mem::replace(&mut rig.bd.folder, away);
     let see = look(rig.dir(), &rig.project, true, None, &|_| unreachable!());
     assert_eq!(see, Ok(State::Unfinished { people: 0 }));
-    rig.run(&Fake::default()).unwrap_err();
-    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert!(why.contains("can't find the project's folder"), "{why}");
+    // The server holds nothing, so the project can be removed, but its bd isn't forgotten.
     assert!(keep_room(rig.dir(), ID).is_ok());
+    assert!(read(rig.dir(), ID).unwrap().unwrap().nothing_there);
+
+    rig.bd.folder = home;
+    let fails = Fake::default();
+    let server = Seen::new(&fails, |what, _| {
+        (what == "GET /import?after=0").then(|| Err(refusal(None, "offline")))
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), "offline");
+    rig.unmoved(&config);
 }
 
 #[test]
@@ -417,6 +465,7 @@ fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        nothing_there: false,
     };
     write(rig.dir(), ID, &binding).unwrap();
     rig.bd.lock().unwrap();
@@ -446,6 +495,20 @@ fn a_stop_just_before_the_finish_moves_nothing() {
 }
 
 #[test]
+fn a_stop_while_finishing_an_earlier_move_never_says_nothing_moved() {
+    let Some(rig) = Rig::new() else { return };
+    rig.bd.lock().unwrap();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| {
+        rig.running.set(false);
+        None
+    });
+    let why = rig.run(&server).unwrap_err();
+    assert!(why.starts_with(UNSURE) && !why.contains(STOPPED), "{why}");
+    assert!(!rig.bd_takes_writes());
+}
+
+#[test]
 fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
     let app = tempfile::tempdir().unwrap();
     let binding = Binding {
@@ -454,13 +517,15 @@ fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
         by: "Ada".into(),
         asked: 1,
         moved: None,
+        nothing_there: false,
     };
     write(app.path(), ID, &binding).unwrap();
     target(app.path(), ID, Some(room())).unwrap_err();
     // Nor is a room deleted while a record that may name it can't be read.
     assert!(keep_room_id(app.path(), "r2").is_ok());
     std::fs::write(path(app.path(), "p2"), "{").unwrap();
-    assert_eq!(keep_room_id(app.path(), "r2").unwrap_err(), MAYBE_KEPT);
+    let why = keep_room_id(app.path(), "r2").unwrap_err();
+    assert!(why.contains("project-server/p2.json"), "{why}");
 }
 
 #[test]

@@ -157,6 +157,7 @@ pub(crate) fn mirror_project(
     let bd = Bd {
         folder: project.folder.clone().into(),
         path,
+        room: room.clone().unwrap_or_default(),
     };
     let (copy, put_back) = pass(dir, &project.id, room.as_deref(), now, |since| {
         let server = server(&project.id)?;
@@ -305,6 +306,11 @@ mod tests {
         use std::rc::Rc;
         let Some((folder, bd)) = tracker() else {
             return;
+        };
+        // The room `keep_moved` says it went to.
+        let bd = Bd {
+            room: "room".into(),
+            ..bd
         };
         let fake = Rc::new(Fake::default());
         let moved = project_tasks::import(&bd, fake.as_ref(), false).unwrap();

@@ -21,9 +21,13 @@ const BATCH_BYTES: usize = 1_500_000;
 const COMMENT_MAX: usize = 1024 * 1024;
 /// What stands in for a picture in a comment too long to send.
 const PICTURE_NOTE: &str = "[picture: kept in bd on the Mac this project came from]";
-/// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
+/// The start of the line that makes bd refuse writes, which ends by naming the room it was shut for:
+/// projects can share one bd (git worktrees do), and only the one that shut it may open it.
 const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
+
+/// Why a bd shut for another project isn't used.
+pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one.";
 
 type Row = Map<String, Value>;
 
@@ -174,6 +178,8 @@ type Held = (BTreeMap<String, Task>, BTreeMap<String, String>);
 pub struct Bd {
     pub folder: PathBuf,
     pub path: String,
+    /// The room of the project server this project moves to, or moved to.
+    pub room: String,
 }
 
 impl Bd {
@@ -250,17 +256,20 @@ impl Bd {
         Ok(Path::new(at).join("config.yaml"))
     }
 
-    /// Whether bd's own settings make it refuse writes.
-    pub(crate) fn read_only(&self) -> Result<bool, String> {
+    /// Whether bd refuses writes because it was shut for this project.
+    fn shut_here(&self) -> Result<bool, String> {
         let config = std::fs::read_to_string(self.config()?).unwrap_or_default();
-        Ok(matches!(locked(&config), Ok(None)))
+        Ok(config
+            .lines()
+            .any(|l| l.trim_end() == lock_line(&self.room)))
     }
 
-    /// Makes bd refuse writes, and checks that it does.
+    /// Makes bd refuse writes for this project, and checks that it does. A bd shut for another one is
+    /// refused.
     pub(crate) fn lock(&self) -> Result<(), String> {
         let config = self.config()?;
         let now = std::fs::read_to_string(&config).unwrap_or_default();
-        if let Some(locked) = locked(&now)? {
+        if let Some(locked) = locked(&now, &self.room)? {
             std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
@@ -270,13 +279,14 @@ impl Bd {
         }
     }
 
+    /// Lets bd take writes again, if it was shut for this project.
     pub(crate) fn unlock(&self) -> Result<(), String> {
         let config = self.config()?;
         let now =
             std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
         let open: String = now
             .split_inclusive('\n')
-            .filter(|l| l.trim_end() != LOCK)
+            .filter(|l| l.trim_end() != lock_line(&self.room))
             .collect();
         if open != now {
             std::fs::write(&config, open).map_err(|e| format!("{}: {e}", config.display()))?;
@@ -285,9 +295,16 @@ impl Bd {
     }
 }
 
-/// bd's settings with writes refused, or none when they already are.
-fn locked(config: &str) -> Result<Option<String>, String> {
+fn lock_line(room: &str) -> String {
+    format!("{LOCK} (room {room})")
+}
+
+/// bd's settings with writes refused for the project in `room`, or none when they already are.
+fn locked(config: &str, room: &str) -> Result<Option<String>, String> {
     if let Some(line) = config.lines().find(|l| l.starts_with("readonly:")) {
+        if line.starts_with(LOCK) && line.trim_end() != lock_line(room) {
+            return Err(TAKEN.into());
+        }
         let value = line["readonly:".len()..]
             .split('#')
             .next()
@@ -306,7 +323,7 @@ fn locked(config: &str) -> Result<Option<String>, String> {
     } else {
         "\n"
     };
-    Ok(Some(format!("{config}{gap}{LOCK}\n")))
+    Ok(Some(format!("{config}{gap}{}\n", lock_line(room))))
 }
 
 /// A task as the server keeps it, with nothing in it that is empty, and its comments apart.
@@ -544,9 +561,20 @@ pub enum Failed {
 /// Moves the project's tasks and memories from bd to the server, once. bd is made read-only first, so nothing changes
 /// under it, and stays so. The server's copy is compared with bd before it counts; when anything
 /// fails before that, bd is as it was and the import can be run again. `earlier` is whether an import
-/// was started before and how it ended isn't known; without one, bd must take writes now, since a
-/// failure makes it take them again.
+/// was started before and how it ended isn't known.
 pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Failed> {
+    let earlier = match bd.shut_here() {
+        // Shut for this project already: an import was started, whatever is known of it.
+        Ok(shut) => earlier || shut,
+        Err(_) if earlier => true,
+        Err(why) => {
+            return Err(Failed::Unmoved {
+                why,
+                left: false,
+                shut: false,
+            })
+        }
+    };
     let mut sent = false;
     let mut finishing = false;
     let why = match try_import(bd, server, &mut sent, &mut finishing) {
@@ -571,13 +599,14 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
         }
     }
     let (why, shut) = match bd.unlock() {
-        // With its folder gone there is no bd to open.
-        Err(_) if !bd.folder.exists() => (why, false),
         Ok(()) => (why, false),
-        Err(e) => (format!("{why} bd is still read-only: {e}"), true),
+        Err(_) if !bd.folder.exists() => (NO_FOLDER.to_string(), true),
+        Err(e) => (format!("{why} bd may still be read-only: {e}"), true),
     };
     Err(Failed::Unmoved { why, left, shut })
 }
+
+const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, press Finish the move to open it.";
 
 /// `end`, with bd read-only.
 fn keep_shut(bd: &Bd, end: Failed) -> Failed {

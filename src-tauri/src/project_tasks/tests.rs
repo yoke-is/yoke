@@ -436,14 +436,15 @@ fn batches_stay_within_what_the_server_takes() {
 
 #[test]
 fn the_lock_never_overrides_a_setting_someone_made() {
-    let locked_once = locked("actor: x").unwrap().unwrap();
-    assert_eq!(locked_once, format!("actor: x\n{LOCK}\n"));
-    assert_eq!(locked(&locked_once).unwrap(), None);
+    let locked_once = locked("actor: x", "r1").unwrap().unwrap();
+    assert_eq!(locked_once, format!("actor: x\n{LOCK} (room r1)\n"));
+    assert_eq!(locked(&locked_once, "r1").unwrap(), None);
+    assert_eq!(locked(&locked_once, "r2").unwrap_err(), TAKEN);
     assert_eq!(
-        locked("# readonly: false\nreadonly: true # mine\n").unwrap(),
+        locked("# readonly: false\nreadonly: true # mine\n", "r1").unwrap(),
         None
     );
-    assert!(locked("readonly: false\n").is_err());
+    assert!(locked("readonly: false\n", "r1").is_err());
 }
 
 #[test]
@@ -493,6 +494,7 @@ fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     let bd = Bd {
         folder: dir.path().into(),
         path: exec::path_for(&[tool.to_str().unwrap()]),
+        room: "r1".into(),
     };
     let git = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -784,6 +786,7 @@ fn bd_stays_in_the_projects_folder_whatever_the_environment_says() {
         let bd = Bd {
             folder: folder.into(),
             path: var_path(),
+            room: "r1".into(),
         };
         assert_eq!(
             bd.tasks().unwrap().into_keys().collect::<Vec<_>>(),
@@ -943,6 +946,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),
         path: var("PATH"),
+        room: var("YOKE_LIVE_ROOM"),
     };
     let start = std::time::Instant::now();
     let memories = bd.export().unwrap().1;
@@ -1223,7 +1227,8 @@ fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
     let count = seen.clone();
     // one-shot: a stand-in server that ends with the test run.
     std::thread::spawn(move || {
-        for connection in listener.incoming() {
+        // More than an ask sent once makes, so a second would be counted.
+        for connection in listener.incoming().take(3) {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut connection = connection.unwrap();
             // Read, so the ask got there, and hung up on.

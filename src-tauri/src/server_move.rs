@@ -35,6 +35,10 @@ pub struct Binding {
     /// When the server had it all, in ms. None while a move is under way or its end isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<u64>,
+    /// The server said it holds nothing of the project, and the record is kept only until bd here
+    /// takes writes again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_there: bool,
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -62,7 +66,7 @@ fn write(dir: &Path, project: &str, binding: &Binding) -> Result<(), String> {
 /// Said when something would delete, or leave behind, the room that holds a moved project.
 pub const KEPT: &str = "This project is on its project server, which holds the only live copy of its tasks and chat. Yoke can't stop sharing, move or remove it yet without erasing that for everyone.";
 
-/// Said instead while a move isn't known to have ended, or its record can't be read.
+/// Said instead while a move isn't known to have ended.
 pub const MAYBE_KEPT: &str = "A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first.";
 
 /// Refuses to go on with what would delete `project`'s room, or lose track of it, while its server is
@@ -70,8 +74,12 @@ pub const MAYBE_KEPT: &str = "A move of this project to its project server isn't
 pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
     match read(dir, project) {
         Ok(None) => Ok(()),
+        Ok(Some(b)) if b.nothing_there => Ok(()),
         Ok(Some(b)) if b.moved.is_some() => Err(KEPT.into()),
-        _ => Err(MAYBE_KEPT.into()),
+        Ok(Some(_)) => Err(MAYBE_KEPT.into()),
+        Err(e) => Err(format!(
+            "Yoke can't read {DIR}/{project}.json in its data folder, which says where a project moved, so it can't tell whether this would erase that project's only live copy: {e}"
+        )),
     }
 }
 
@@ -81,7 +89,11 @@ pub fn keep_room_id(dir: &Path, room: &str) -> Result<(), String> {
     let files = match std::fs::read_dir(dir.join(DIR)) {
         Ok(files) => files,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{MAYBE_KEPT} {e}")),
+        Err(e) => {
+            return Err(format!(
+                "Yoke can't read {DIR} in its data folder, which says which projects moved: {e}"
+            ))
+        }
     };
     for file in files.flatten() {
         let name = file.file_name().to_string_lossy().to_string();
@@ -212,8 +224,6 @@ const STOPPED: &str = "Everything was stopped, so nothing was moved.";
 const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
-/// Projects can share one bd (git worktrees do), which can be a copy of one server only.
-const TAKEN: &str = "This project's bd is already read-only, as Yoke leaves it once a project that uses it has moved to its server. Nothing was moved.";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
 /// The server, asked nothing more once everything is stopped. After the finish, which alone is asked
@@ -292,32 +302,15 @@ impl Move<'_> {
             by: self.by.name.clone(),
             asked: (self.now)(),
             moved: None,
+            nothing_there: false,
         };
+        write(self.dir, id, &binding)?;
+
         let server = WhileRunning {
             server: self.server,
             running: self.running,
             finishing: Default::default(),
         };
-        // Before the record is written: from then on bd read-only means this move made it so.
-        if before.is_none() {
-            let why = match self.bd.read_only() {
-                Ok(false) => None,
-                Ok(true) => match server.ask("GET", IMPORT, None) {
-                    Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
-                        return self.done(binding, FOUND);
-                    }
-                    Ok(_) => Some(TAKEN.to_string()),
-                    Err(r) => Some(r.why),
-                },
-                Err(why) => Some(why),
-            };
-            if let Some(why) = why {
-                self.log_end(NOTHING);
-                return Err(why);
-            }
-        }
-        write(self.dir, id, &binding)?;
-
         match project_tasks::import(self.bd, &server, before.is_some()) {
             Ok(m) => self.done(
                 binding,
@@ -329,9 +322,14 @@ impl Move<'_> {
             Err(Failed::OnServer) => self.done(binding, FOUND),
             Err(Failed::Unknown(why)) => {
                 self.log_end("Couldn't confirm whether the move to the project server finished");
-                Err(format!("{UNSURE} {why}"))
+                Err(match why == STOPPED {
+                    true => format!("{UNSURE} Everything is stopped now: press Resume first."),
+                    false => format!("{UNSURE} {why}"),
+                })
             }
-            Err(Failed::Unmoved { why, left, shut }) => Err(self.nothing_moved(why, left, shut)),
+            Err(Failed::Unmoved { why, left, shut }) => {
+                Err(self.nothing_moved(binding, why, left, shut))
+            }
         }
     }
 
@@ -352,7 +350,7 @@ impl Move<'_> {
     }
 
     /// Nothing moved, and the record goes unless bd is still `shut`. Returns why, for the person, with what may be `left` there.
-    fn nothing_moved(&self, why: String, left: bool, shut: bool) -> String {
+    fn nothing_moved(&self, mut binding: Binding, why: String, left: bool, shut: bool) -> String {
         let (end, why) = match left {
             true => (format!("{NOTHING}. {LEFT}"), format!("{why} {LEFT}")),
             false => (NOTHING.to_string(), why),
@@ -360,7 +358,11 @@ impl Move<'_> {
         self.log_end(&end);
         // The record stays while bd is shut, so that running this again opens it.
         if shut {
-            return why;
+            binding.nothing_there = true;
+            return match write(self.dir, &self.project.id, &binding) {
+                Ok(()) => why,
+                Err(e) => format!("{why} {e}"),
+            };
         }
         match std::fs::remove_file(path(self.dir, &self.project.id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -380,6 +382,7 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
         by: "Ada".into(),
         asked: 1,
         moved: Some(2),
+        nothing_there: false,
     };
     write(dir, project, &binding).unwrap();
 }

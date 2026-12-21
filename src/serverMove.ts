@@ -12,6 +12,8 @@ import { connectionsRunning } from "./stopSignal";
 
 const known = new Map<string, ServerMove>();
 const asking = new Set<string>();
+/** Pressed, and being checked before the person is asked. */
+const checking = new Set<string>();
 const moving = new Set<string>();
 const failed = new Map<string, string>();
 
@@ -42,21 +44,22 @@ export function readServerMove(p: Project, opened = false) {
 
 /** Ask the person, naming who is let in now: the row may have been drawn a while ago. */
 async function ask(p: Project, from: HTMLElement) {
-  if (asking.has(p.id) || moving.has(p.id)) return;
-  asking.add(p.id);
+  if (checking.has(p.id) || moving.has(p.id)) return;
+  checking.add(p.id);
   failed.delete(p.id);
+  redraw(p.id);
   try {
     const m = await call<ServerMove>("server_move_state", { id: p.id });
     known.set(p.id, m);
     if (m.state === "ready" || m.state === "unfinished") {
       const q = moveQuestion(p.name, m.people);
       confirmDialog({ title: q.title, detail: q.detail, yes: "Move it for good", from, act: () => void move(p) });
-    } else redraw(p.id);
+    }
   } catch (e) {
     failed.set(p.id, (e as UiError).message);
-    redraw(p.id);
   } finally {
-    asking.delete(p.id);
+    checking.delete(p.id);
+    redraw(p.id);
   }
 }
 
@@ -81,9 +84,9 @@ export function serverMoveFact(p: Project): HTMLElement[] {
   const m = known.get(p.id);
   const row = isGuestIn(p.id) ? null : moveRow(m);
   if (!row) return [];
-  const busy = moving.has(p.id);
-  const press = row.button ? focusKeyed(button(busy ? "Moving…" : row.button, () => void ask(p, press!), "link server-move"), "server-move") : null;
-  if (press) press.disabled = busy;
+  const busy = moving.has(p.id) ? "Moving…" : checking.has(p.id) ? "Checking…" : "";
+  const press = row.button ? focusKeyed(button(busy || row.button, () => void ask(p, press!), "link server-move"), "server-move") : null;
+  if (press) press.disabled = !!busy;
   const error = failed.get(p.id);
   return [
     h("dt", {}, "Project server"),

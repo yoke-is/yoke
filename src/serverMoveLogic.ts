@@ -16,7 +16,7 @@ export function moveRow(m: ServerMove | undefined): { text: string; button?: str
     case "ready":
       return { text: "Its tasks and chat are on this Mac.", button: "Move to a project server" };
     case "unfinished":
-      return { text: "A move to the project server was started, and Yoke doesn't know yet whether it finished. Until it does, bd on this Mac may be read-only.", button: "Finish the move" };
+      return { text: "A move to the project server was started and isn't settled. Until it is, bd on this Mac may be read-only.", button: "Finish the move" };
     case "moved":
       return { text: `On its project server. ${m.by} moved it on ${new Date(m.at).toLocaleDateString(undefined, { dateStyle: "medium" })}.` };
     default:
