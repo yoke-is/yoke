@@ -1255,6 +1255,9 @@ describe("a link's full copy for members", () => {
     expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
     expect((await read(r, admitted.token)).status).toBe(404);
     expect((await put(r)).status).toBe(404);
+    // Opened to anyone again, it has no full copy until the host sends one.
+    expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "anyone" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
   });
 
   it("is kept only for a link for anyone that hides sensitive data", async () => {

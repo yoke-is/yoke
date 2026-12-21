@@ -141,7 +141,11 @@ async function readItem(key, token) {
 
   const { sealed, member } = await response.json();
   let item = await openItem(key, sealed);
-  if (member === true && token && item.level === 'full') item = (await readFull(token, sealed)) ?? item;
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
   hiddenIds = item.level === 'full';

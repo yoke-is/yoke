@@ -691,8 +691,8 @@ export class Room extends DurableObject<RoomEnv> {
       "SELECT visibility, sealed, level, full, half FROM item_shares WHERE id = ?", id,
     ).toArray()[0];
     if (!row?.sealed || row.visibility !== "anyone" || row.level !== "full") return error("not_found", 404);
+    // A PUT got here from the host alone: shareActor answers anyone else host_only.
     if (method === "GET") return row.full && row.half ? json({ sealed: row.full, half: row.half }) : error("not_found", 404);
-    if (this.meta("owner") !== actor.user) return error("host_only", 403);
     const body = read?.body;
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 2 ||
         !sealedItem(body.sealed) || !fullHalf(body.half)) return error("bad_share", 400);

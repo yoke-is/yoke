@@ -314,7 +314,7 @@ try {
   /** What the member's page reads beside the hidden copy: the relay's answer, or a stand-in's. */
   const memberReads = async (answer) => {
     await hidingMember.unrouteAll();
-    if (answer) await hidingMember.route("**/full", (route) => route.fulfill(answer));
+    if (answer) await hidingMember.route("**/shares/*/full", (route) => route.fulfill(answer));
     // A load of the same address that differs only after # wouldn't load the page again.
     await hidingMember.goto("about:blank");
     await hidingMember.goto(hiding.url.href);
@@ -334,6 +334,8 @@ try {
     ["a relay without full copies", { status: 404, contentType: "application/json", body: '{"error":"not_found"}' }],
     ["another link's copy", await served(hiding.sealFull(fullItem, hiding.sealed, otherLink))],
     ["a copy from before the hidden copy changed", await served(hiding.sealFull(fullItem, "an older hidden copy"))],
+    ["a half that isn't this link's", { contentType: "application/json", body: JSON.stringify({ sealed: await hiding.sealFull(fullItem, hiding.sealed), half: randomBytes(32).toString("base64url") }) }],
+    ["another kind of item", await served(hiding.sealFull({ ...fullItem, kind: "epic" }, hiding.sealed))],
   ]) {
     await memberReads(answer);
     await hidingMember.getByText(hiddenItem.text, { exact: true }).waitFor();
