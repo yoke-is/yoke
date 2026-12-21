@@ -758,6 +758,27 @@ fn after_a_key_install_the_trust_is_undone_from_the_file_ssh_config_named() {
 }
 
 #[test]
+fn forget_waits_for_a_key_added_under_another_spelling_of_the_address() {
+    let f = Fake::new(ReachStep::HostKey);
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    f.step.set(ReachStep::Login);
+    authorize(&f, "jane@MINI.LOCAL", "hunter2").unwrap();
+    assert!(
+        look(&f, "Mini.local").unwrap().undo.is_empty(),
+        "Forget isn't offered while the key there stands"
+    );
+    let e = undo(&f, "Mini.local", "trust").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.starts_with("Remove this Mac's key there first")),
+        "{e:?}"
+    );
+    assert_ne!(f.hosts(), "", "the trusted key stays");
+    assert_eq!(look(&f, "jane@MINI.LOCAL").unwrap().undo, vec!["authorize"]);
+    undo(&f, "jane@MINI.LOCAL", "authorize").unwrap();
+    assert_eq!(look(&f, "Mini.local").unwrap().undo, vec!["trust"]);
+}
+
+#[test]
 fn undo_says_nothing_to_undo_unless_a_step_stands() {
     let f = Fake::new(ReachStep::HostKey);
     for what in ["trust", "authorize"] {

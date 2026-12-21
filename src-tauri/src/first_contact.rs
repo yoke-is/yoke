@@ -259,6 +259,27 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
     Ok(contact)
 }
 
+/// The Mac an address reaches, as the log's entries are compared for it: without the account
+/// (`name@`) and in any case.
+fn mac_of(host: &str) -> String {
+    host.rsplit_once('@')
+        .map_or(host, |(_, mac)| mac)
+        .to_ascii_lowercase()
+}
+
+/// Whether this Mac's key, added by Yoke under any spelling of `host`'s address, still stands there.
+fn key_stands_there(link: &dyn Link, host: &str) -> bool {
+    let mac = mac_of(host);
+    let spellings: std::collections::BTreeSet<String> = entries(link)
+        .into_iter()
+        .map(|e| e.host)
+        .filter(|h| mac_of(h) == mac)
+        .collect();
+    spellings
+        .iter()
+        .any(|h| active(link, h, "authorize").is_some())
+}
+
 /// The undos to offer, newest step only: taking back this Mac's key there needs the trusted
 /// host key, so Forget comes only once that key is gone. A worker that can no longer be reached
 /// keeps its known_hosts line until the person removes it themselves; Yoke doesn't drop the key
@@ -266,6 +287,9 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
 fn undoable(link: &dyn Link, host: &str) -> Vec<&'static str> {
     if active(link, host, "authorize").is_some() {
         vec!["authorize"]
+    } else if key_stands_there(link, host) {
+        // Added under another spelling of this Mac's address: Forget waits for that one's undo.
+        vec![]
     } else if active(link, host, "trust").is_some_and(|(line, file)| holds(&file, &line)) {
         vec!["trust"]
     } else {
@@ -379,7 +403,7 @@ pub fn undo(link: &dyn Link, host: &str, what: &str) -> Result<Contact> {
     };
     let (line, file) =
         active(link, host, action).ok_or_else(|| refused("Nothing to undo for that Mac."))?;
-    if action == "trust" && active(link, host, "authorize").is_some() {
+    if action == "trust" && key_stands_there(link, host) {
         return Err(refused(
             "Remove this Mac's key there first; it needs the key Yoke trusts for that Mac.",
         ));

@@ -31,6 +31,59 @@ fn failed(message: &str) -> BridgeError {
     BridgeError::Refused(message.to_string())
 }
 
+/// What Yoke says when a public key sits where it would make one, with no private key beside it.
+pub(super) const LEFTOVER_PUB: &str = "There's a public key at ~/.ssh/id_ed25519.pub with no private key beside it, so Yoke won't make a key there. Move that file aside, or put its private key back as ~/.ssh/id_ed25519, then try again.";
+
+/// Held while a key is checked for and made, so two at once can't both find none and make one.
+static MAKING_KEY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// This Mac's public key from the ssh folder `dir`, made there first when it has none; true when it
+/// was just made. A key file already there is never overwritten.
+pub(super) fn key_in(dir: &Path) -> Result<(String, bool)> {
+    let _making = MAKING_KEY.lock().unwrap_or_else(|e| e.into_inner());
+    // A public half whose private key is gone can't log in, so it isn't this Mac's key.
+    for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+        if !dir.join(name).exists() {
+            continue;
+        }
+        if let Ok(public) = std::fs::read_to_string(dir.join(format!("{name}.pub"))) {
+            return Ok((public.trim().to_string(), false));
+        }
+    }
+    if dir.join("id_ed25519").exists() {
+        return Err(failed("This Mac's SSH key is missing its public half (~/.ssh/id_ed25519.pub), so Yoke can't send it."));
+    }
+    // ssh-keygen writes both halves, so a leftover public half would be replaced.
+    if dir.join("id_ed25519.pub").symlink_metadata().is_ok() {
+        return Err(failed(LEFTOVER_PUB));
+    }
+    if !dir.exists() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+    }
+    let key = dir.join("id_ed25519");
+    let out = run(
+        KEYGEN,
+        &[
+            "-q".into(),
+            "-t".into(),
+            "ed25519".into(),
+            "-N".into(),
+            String::new(),
+            "-C".into(),
+            "yoke-worker-setup".into(),
+            "-f".into(),
+            key.display().to_string(),
+        ],
+        None,
+    )?;
+    if !out.success() {
+        return Err(failed("Yoke couldn't make an SSH key for this Mac."));
+    }
+    let public = std::fs::read_to_string(dir.join("id_ed25519.pub"))?;
+    Ok((public.trim().to_string(), true))
+}
+
 fn run(program: &str, args: &[String], stdin: Option<&str>) -> Result<exec::Output> {
     exec::run(Spec {
         program,
@@ -106,44 +159,7 @@ impl Link for Live {
     }
 
     fn public_key(&self) -> Result<(String, bool)> {
-        let dir = home().join(".ssh");
-        // A public half whose private key is gone can't log in, so it isn't this Mac's key.
-        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
-            if !dir.join(name).exists() {
-                continue;
-            }
-            if let Ok(public) = std::fs::read_to_string(dir.join(format!("{name}.pub"))) {
-                return Ok((public.trim().to_string(), false));
-            }
-        }
-        if dir.join("id_ed25519").exists() {
-            return Err(failed("This Mac's SSH key is missing its public half (~/.ssh/id_ed25519.pub), so Yoke can't send it."));
-        }
-        if !dir.exists() {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        }
-        let key = dir.join("id_ed25519");
-        let out = run(
-            KEYGEN,
-            &[
-                "-q".into(),
-                "-t".into(),
-                "ed25519".into(),
-                "-N".into(),
-                String::new(),
-                "-C".into(),
-                "yoke-worker-setup".into(),
-                "-f".into(),
-                key.display().to_string(),
-            ],
-            None,
-        )?;
-        if !out.success() {
-            return Err(failed("Yoke couldn't make an SSH key for this Mac."));
-        }
-        let public = std::fs::read_to_string(dir.join("id_ed25519.pub"))?;
-        Ok((public.trim().to_string(), true))
+        key_in(&home().join(".ssh"))
     }
 
     fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
@@ -413,6 +429,30 @@ fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leftover_public_key_with_no_private_key_is_never_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        std::fs::create_dir(&ssh).unwrap();
+        let pub_file = ssh.join("id_ed25519.pub");
+        let before = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl old\n";
+        std::fs::write(&pub_file, before).unwrap();
+        let e = key_in(&ssh).unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == LEFTOVER_PUB),
+            "{e:?}"
+        );
+        assert_eq!(
+            std::fs::read(&pub_file).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        assert!(
+            !ssh.join("id_ed25519").exists(),
+            "no private key was made beside it"
+        );
+    }
 
     #[test]
     fn a_saved_key_is_found_hashed_plain_or_on_another_port() {
