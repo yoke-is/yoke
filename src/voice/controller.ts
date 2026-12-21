@@ -326,7 +326,15 @@ export class VoiceController {
 
   /** Where each utterance not yet in the draft was said, oldest first. */
   private said: (string | undefined)[] = [];
-  private placed(place = this.said[0] ?? this.o.place?.()): void {
+  /** Where the latest one was said: words heard after its end are still its own. */
+  private lastSaid: string | undefined;
+  /** The mic opened and nothing has been said since. A session that Stop ended never says its last
+   *  utterance is over, and what the session before said comes before anything said in this one. */
+  private newSession = false;
+  private saidIn(): string | undefined {
+    return this.said[0] ?? this.lastSaid ?? this.o.place?.();
+  }
+  private placed(place = this.saidIn()): void {
     if (place !== undefined) this.o.onWords?.(place);
   }
 
@@ -717,7 +725,10 @@ export class VoiceController {
         this.s.speaking = e.speaking;
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) {
-          this.said.push(this.o.place?.());
+          if (this.newSession) this.said = [];
+          this.newSession = false;
+          this.lastSaid = this.o.place?.();
+          this.said.push(this.lastSaid);
           this.timer = noteSpeechResumed(this.timer);
           // Hold, don't cancel: only words (a partial) undo the command, not a cough.
           if (this.command) this.command.at = null;
@@ -736,7 +747,7 @@ export class VoiceController {
           const unchecked = e.voice.unchecked;
           if (unchecked) this.log("held-unchecked", { words: wordCount(e.text) });
           else this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
-          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}), place: this.said[0] ?? this.o.place?.() });
+          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}), place: this.saidIn() });
           this.showHeld();
           break;
         }
@@ -755,7 +766,7 @@ export class VoiceController {
         this.s.interim = "";
         // One cut at 8 s goes on from where the person is now.
         if (this.said.length > 1 || !this.s.speaking) this.said.shift();
-        else this.said = [this.o.place?.()];
+        else this.said = [(this.lastSaid = this.o.place?.())];
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");
@@ -885,6 +896,7 @@ export class VoiceController {
           this.s.starting = true;
           this.changed();
           try {
+            this.newSession = true;
             await this.o.backend.start({ judge });
             this.judging = judge;
             this.s.listening = true;

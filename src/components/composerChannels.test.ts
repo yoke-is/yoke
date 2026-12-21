@@ -299,6 +299,23 @@ describe("spoken words, when their channel goes", () => {
     expect(went()).toEqual([]);
     expect(asks()).toContain("for secret");
   });
+  it("said after Stop cut an earlier sentence off, they are for where they were said", async () => {
+    panel.choose("p", "general");
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    document.querySelector<HTMLButtonElement>('[data-mode="send"]')!.click();
+    await vi.advanceTimersByTimeAsync(20_000);
+    panel.choose("p", "c1");
+    draw();
+    document.querySelector<HTMLButtonElement>('[data-mode="speak"]')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    say(words);
+    expect(asks()).toBe("");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toContain("for secret");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+  });
   it("held as someone else's and claimed after a jump, they are for where they were said", async () => {
     hear!({ type: "speaking", speaking: true } as VoiceEvent);
     hear!({ type: "partial", text: words, voice: { matched: false, score: 0.1 } } as VoiceEvent);
@@ -512,6 +529,111 @@ describe("content written in more than one channel, or after the chat moved", ()
     await flush();
     expect(box().value).toBe("Our secret");
     app.state.projects = [p];
+  });
+
+  it("a paste turned into regular text is still for where it was pasted", async () => {
+    paste(long);
+    jump("m9");
+    document.querySelector<HTMLButtonElement>(".paste-strip button")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+    draw();
+    expect(box().value).toContain("a line");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  /** An edit the way the browser makes it: all the words replaced with `text`. */
+  const replaceAll = (text: string) => {
+    box().focus();
+    box().setSelectionRange(0, box().value.length);
+    const e = new InputEvent("beforeinput", { inputType: "insertFromPaste", data: text, bubbles: true, cancelable: true });
+    box().dispatchEvent(e);
+  };
+
+  it("words that replace longer ones are for where they were written, and the old ones are forgotten", async () => {
+    panel.choose("p", "general");
+    type("Hello everyone, a long note");
+    jump("m1");
+    replaceAll("Our secret");
+    expect(box().value).toBe("Our secret");
+    expect(asks()).toBe("");
+    jump("m9");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("words Undo brings back are for where they were written", async () => {
+    type("Our secret");
+    jump("m9");
+    box().setSelectionRange(0, box().value.length);
+    box().dispatchEvent(Object.assign(new Event("cut", { bubbles: true, cancelable: true }), { clipboardData: { setData: () => {} } }));
+    draw();
+    expect(box().value).toBe("");
+    expect(asks()).toBe("");
+    box().dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+    expect(box().value).toBe("Our secret");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("taking words out in another channel asks nothing about it afterwards", () => {
+    type("Our secret plan");
+    jump("m9");
+    type("Our secret");
+    jump("m1");
+    expect(asks()).toBe("");
+  });
+
+  it("a letter typed and erased while a message goes leaves nothing to ask about", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("Our secret");
+    await enter();
+    type("x");
+    type("");
+    jump("m9");
+    type("Hi all");
+    expect(asks()).toBe("");
+    take(null);
+    await flush();
+    expect(asks()).toBe("");
+  });
+
+  it.each([["goes", [["the paste", "c1"], ["Hi all", "general"]]], ["comes back", [["the paste", "c1"]]]])(
+    "a paste still being sent when the box is lent out isn't sent again with the next message, when it %s", async (how, expected) => {
+      let settle!: () => void;
+      answer = () => new Promise((yes, no) => (settle = () => (how === "goes" ? yes(null) : no({ kind: "failed", message: "no" }))));
+      paste(long);
+      await enter();
+      const by = {};
+      await composer.parkComposer(by);
+      await composer.unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      jump("m9");
+      type("Hi all");
+      await enter();
+      expect(went()).toHaveLength(1);
+      answer = async () => null;
+      settle();
+      await flush();
+      await flush();
+      expect(went().map(([t, c]) => [t.includes("a line") ? "the paste" : t, c])).toEqual(expected);
+      if (how !== "goes") {
+        expect(box().value).toBe("Hi all");
+        expect(asks()).toContain("for secret");
+      }
+    });
+
+  it("a Viewer isn't asked where words they can't send go", () => {
+    type("Our secret");
+    app.state.joined = { ...(app.state.joined as object), access: "viewer" };
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toBe("");
   });
 
   it("⌥Enter steers nobody once the channel is gone", async () => {

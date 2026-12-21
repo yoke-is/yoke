@@ -151,6 +151,9 @@ export function wroteIn(project: string, channel = currentChannel(project)) {
 /** Whether what the message box holds is noted as written in some channel. */
 export const isWritten = (project: string) => written.has(project);
 
+/** The channels what the message box holds was written in. */
+export const channelsWritten = (project: string): readonly string[] => written.get(project) ?? [];
+
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
 
