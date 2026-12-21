@@ -286,6 +286,10 @@ impl Bd {
             {
                 Ok((config, String::new()))
             }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(format!(
+                "Yoke can't read bd's settings in {}, so it left them alone. Save it as UTF-8, then try again.",
+                config.display()
+            )),
             Err(e) => Err(format!("{}: {e}", config.display())),
         }
     }

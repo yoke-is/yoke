@@ -67,6 +67,8 @@ struct Rig {
     project: Project,
     threads: Threads,
     running: Cell<bool>,
+    /// Everything is stopped while the thread is read, just before the finish.
+    stop_at_chat: Cell<bool>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -96,6 +98,7 @@ impl Rig {
             bd,
             project,
             running: Cell::new(true),
+            stop_at_chat: Cell::new(false),
             _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
@@ -119,10 +122,11 @@ impl Rig {
             running: &|| self.running.get(),
             now: &|| 1_800_000_000_000,
             said: &|| {
-                self.threads
-                    .load(ID)
-                    .map(|e| e.len())
-                    .map_err(|e| e.to_string())
+                if self.stop_at_chat.get() {
+                    self.running.set(false);
+                }
+                let said = self.threads.load(ID).map_err(|e| e.to_string())?;
+                Ok(said.len())
             },
             start_chat: &|from| crate::project_chat::start(self.dir(), &self.threads, ID, from),
         }
@@ -517,10 +521,25 @@ fn bd_settings_that_cant_be_read_are_never_replaced() {
     let mut theirs = std::fs::read(&config).unwrap();
     theirs.extend(b"# caf\xe9\n");
     std::fs::write(&config, &theirs).unwrap();
+    // Refused before anything is sent.
     let why = rig.run(&Fake::default()).unwrap_err();
-    assert!(why.contains("config.yaml"), "{why}");
+    assert!(why.contains("Save it as UTF-8"), "{why}");
     assert_eq!(std::fs::read(&config).unwrap(), theirs);
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
+
+    // A move cut short before goes on to shut bd.
+    let left = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &left).unwrap();
+    rig.run(&Fake::default()).unwrap_err();
+    assert_eq!(std::fs::read(&config).unwrap(), theirs);
 }
 
 #[test]
@@ -588,6 +607,19 @@ fn a_stop_just_before_the_finish_moves_nothing() {
         }
         None
     });
+    let why = rig.run(&server).unwrap_err();
+    assert_eq!(why, format!("{STOPPED} {LEFT}"));
+    assert!(!server.finished());
+    rig.unmoved(&config);
+}
+
+#[test]
+fn a_stop_while_the_chat_is_read_before_the_finish_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    rig.stop_at_chat.set(true);
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
     let why = rig.run(&server).unwrap_err();
     assert_eq!(why, format!("{STOPPED} {LEFT}"));
     assert!(!server.finished());
