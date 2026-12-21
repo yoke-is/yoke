@@ -608,10 +608,14 @@ pub fn set_people_from(
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
-    let had = std::mem::replace(&mut channel.people, people);
-    let before = was.map_or(had, |c| c.people);
-    let channel = channel.clone();
+    let before = was.map_or_else(|| channel.people.clone(), |c| c.people);
+    // Read back already, as this change or as a newer one, it is left as it was read.
+    if channel.people == before {
+        channel.people.clone_from(&people);
+    }
+    let mut channel = channel.clone();
     save(dir, project, &saved)?;
+    channel.people = people;
     let stays = before.is_none() && channel.people.is_some() && saved.on_server.contains_key(id);
     logged(
         dir,
@@ -668,10 +672,14 @@ pub fn set_agents_from(
     let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     };
-    let had = std::mem::replace(&mut channel.agents, agents);
-    let before = was.map_or(had, |c| c.agents);
-    let channel = channel.clone();
+    let before = was.map_or_else(|| channel.agents.clone(), |c| c.agents);
+    // Read back already, as this change or as a newer one, it is left as it was read.
+    if channel.agents == before {
+        channel.agents.clone_from(&agents);
+    }
+    let mut channel = channel.clone();
     save(dir, project, &saved)?;
+    channel.agents = agents;
     logged(
         dir,
         &Logged {

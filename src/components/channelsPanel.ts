@@ -79,6 +79,27 @@ export function watchChannels() {
   });
 }
 
+/** The channel each project's chat was in when someone else removed it. What is typed there was
+ *  meant for its people, so the chat stays in it, and a send is refused, until another is chosen. */
+const removed = new Map<string, string>();
+
+function show(project: string, channel: string) {
+  chosen.set(project, channel);
+  if (removed.delete(project)) problems.delete(project);
+}
+
+/** Take `view` as the project's channels, as just read. */
+function readAgain(project: string, view: ChannelsView) {
+  const on = chosen.get(project);
+  const was = views.get(project)?.channels.find((c) => c.id === on);
+  const there = view.channels.some((c) => c.id === on);
+  if (was && !there) {
+    removed.set(project, was.id);
+    problems.set(project, `${was.name} was removed. Choose another channel.`);
+  } else if (there && removed.delete(project)) problems.delete(project);
+  views.set(project, view);
+}
+
 /** The project's channels; General alone until they are read. */
 export function channelsOf(project: string): ChannelsView {
   if (isGuestIn(project)) return known(project)!;
@@ -92,7 +113,7 @@ async function loadChannels(project: string) {
   asked.set(project, Date.now());
   try {
     const view = readChannels(await call<unknown>("channels_list", { id: project }));
-    if (view) views.set(project, view);
+    if (view) readAgain(project, view);
   } catch (e) {
     // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
     // drawn now, or the draw would ask at once and be refused again.
@@ -111,6 +132,8 @@ async function loadChannels(project: string) {
 
 /** The channel on screen in the project's chat. */
 export function currentChannel(project: string): string {
+  const gone = removed.get(project);
+  if (gone && gone === chosen.get(project)) return gone;
   // What was read already: a send doesn't start a read.
   return shownChannel(known(project) ?? ONLY_GENERAL, chosen.get(project));
 }
@@ -125,7 +148,7 @@ export function limitedChannel(project: string, current = currentChannel(project
 /** The messages the chat shows for the channel on screen. */
 export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
   const view = channelsOf(project);
-  return inChannel(turns, view, shownChannel(view, chosen.get(project)));
+  return inChannel(turns, view, currentChannel(project));
 }
 
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
@@ -173,13 +196,13 @@ export function revealChannel(project: string, key: string, jump: object): boole
     if (loading.has(project)) return false;
   }
   revealed = jump;
-  chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
+  show(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
   return true;
 }
 
 /** Show `channel` in the project's chat. */
 export function choose(project: string, channel: string) {
-  chosen.set(project, channel);
+  show(project, channel);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   render();
@@ -201,7 +224,7 @@ async function add(project: string) {
     const view = readChannels(r.view);
     if (view) views.set(project, view);
     added.set(project, r.channel.id);
-    chosen.set(project, r.channel.id);
+    show(project, r.channel.id);
     adding = null;
   } catch (e) {
     adding = { ...form, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
@@ -214,6 +237,8 @@ async function undo(project: string, channel: string) {
   try {
     const view = readChannels(await call<unknown>("channel_remove", { id: project, channel }));
     if (view) views.set(project, view);
+    // The host's own: a chat in it goes to General.
+    if (chosen.get(project) === channel) show(project, GENERAL);
     added.delete(project);
   } catch (e) {
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
