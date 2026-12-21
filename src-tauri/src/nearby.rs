@@ -41,12 +41,12 @@ const RESOLVE: Duration = Duration::from_secs(2);
 const REACHED: &str = " can be reached at ";
 /// Where Tailscale's command line lives: inside the Mac app (App Store or standalone), or a
 /// Homebrew install of the open-source client.
-const TAILSCALE: [&str; 3] = [
+pub(crate) const TAILSCALE: [&str; 3] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
 ];
-const STATUS: Duration = Duration::from_secs(3);
+pub(crate) const STATUS: Duration = Duration::from_secs(3);
 
 /// Macs that answered within a few seconds, by name, without this Mac.
 pub fn find() -> Vec<NearbyMac> {
@@ -122,23 +122,47 @@ where
 /// The person's own Macs on the tailnet that are online now, by the first Tailscale command
 /// line found. Nothing when Tailscale isn't installed, isn't running or doesn't answer in time.
 pub(crate) fn tailnet_with(clis: &[&Path], wait: Duration) -> Vec<NearbyMac> {
-    let Some(cli) = clis.iter().find(|p| p.is_file()) else {
-        return vec![];
-    };
+    tailnet(clis, wait).unwrap_or_default()
+}
+
+/// As [`tailnet_with`], but `None` when Tailscale isn't installed, isn't running or doesn't
+/// answer in time, so a caller can tell that apart from a tailnet that lists no such Mac.
+pub(crate) fn tailnet(clis: &[&Path], wait: Duration) -> Option<Vec<NearbyMac>> {
+    let cli = clis.iter().find(|p| p.is_file())?;
     let out = listen(cli, &["status", "--json"], wait, |_| false).join("\n");
-    serde_json::from_str::<TailnetStatus>(&out)
-        .map(|s| tailnet_macs(&s))
-        .unwrap_or_default()
+    tailnet_macs(&serde_json::from_str::<TailnetStatus>(&out).ok()?)
+}
+
+/// The tailnet address of the person's Mac that `name` (a Bonjour name such as `mini` or
+/// `mini.local`) means: the one online Mac whose Tailscale name or machine name is that name.
+/// `None` when none is, or when two are, since then the name doesn't say which.
+pub(crate) fn tailnet_address(macs: &[NearbyMac], name: &str) -> Option<String> {
+    let norm = |s: &str| {
+        s.trim()
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    };
+    let label = name.strip_suffix(".local").unwrap_or(name);
+    // A dotted name (a DNS name, an address) is a place of its own, not a Bonjour name.
+    if label.is_empty() || label.contains('.') {
+        return None;
+    }
+    let want = norm(label);
+    let mut found = macs
+        .iter()
+        .filter(|m| norm(m.host.split('.').next().unwrap_or("")) == want || norm(&m.name) == want);
+    let first = found.next()?;
+    found.next().is_none().then(|| first.host.clone())
 }
 
 /// A device shared in from someone else's tailnet, or signed in as another user, is not one
 /// of the person's Macs, so it isn't offered.
-fn tailnet_macs(status: &TailnetStatus) -> Vec<NearbyMac> {
-    let Some(me) = status.me.as_ref() else {
-        return vec![];
-    };
+fn tailnet_macs(status: &TailnetStatus) -> Option<Vec<NearbyMac>> {
+    let me = status.me.as_ref()?;
     if status.backend_state != "Running" {
-        return vec![];
+        return None;
     }
     let mut found: Vec<NearbyMac> = status
         .peer
@@ -171,7 +195,7 @@ fn tailnet_macs(status: &TailnetStatus) -> Vec<NearbyMac> {
         })
         .collect();
     found.sort_by_key(|m| m.name.to_lowercase());
-    found
+    Some(found)
 }
 
 /// A host name or address ssh can't mistake for an option or a second argument.
@@ -423,6 +447,40 @@ exec sleep 30
             host: host.into(),
             via: Via::Tailscale,
         }
+    }
+
+    #[test]
+    fn finds_one_macs_tailnet_address_by_its_bonjour_name_and_never_guesses() {
+        let mac = |name: &str, host: &str| NearbyMac {
+            name: name.into(),
+            host: host.into(),
+            via: Via::Tailscale,
+        };
+        let macs = [
+            mac("Pool House Mini", "pool-house-mini.tail1.ts.net"),
+            mac("Studio", "studio.tail1.ts.net"),
+        ];
+        assert_eq!(
+            tailnet_address(&macs, "pool-house-mini.local").as_deref(),
+            Some("pool-house-mini.tail1.ts.net")
+        );
+        assert_eq!(
+            tailnet_address(&macs, "Pool-House-Mini").as_deref(),
+            Some("pool-house-mini.tail1.ts.net")
+        );
+        assert_eq!(
+            tailnet_address(&macs, "STUDIO").as_deref(),
+            Some("studio.tail1.ts.net")
+        );
+        assert_eq!(tailnet_address(&macs, "laptop.local"), None);
+        assert_eq!(tailnet_address(&macs, "studio.example.com"), None);
+        assert_eq!(tailnet_address(&macs, ""), None);
+        // Two Macs that answer to one name: the name doesn't say which, so neither is tried.
+        let twins = [
+            mac("Studio", "studio.tail1.ts.net"),
+            mac("studio", "studio-1.tail1.ts.net"),
+        ];
+        assert_eq!(tailnet_address(&twins, "studio"), None);
     }
 
     #[test]

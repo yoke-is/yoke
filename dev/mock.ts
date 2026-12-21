@@ -104,6 +104,8 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
+//                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
@@ -217,6 +219,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
 import roomTaskChanges from "../test-fixtures/room-task-changes.json";
+import roomTaskAdded from "../test-fixtures/room-task-added.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
@@ -731,6 +734,12 @@ const channelsForGuest = (project: string) => {
   const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
+/** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
+(window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
+  const saved = mockChannels(project);
+  saved.channels = saved.channels.flatMap((c) => (c.id !== channel ? [c] : people ? [{ ...c, people }] : []));
+  void emit("guest-changed", null);
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);
@@ -801,6 +810,13 @@ const hostCursors: { from: string; name: string; cursor: { doc: string | null; x
 let hostChanges = 0;
 (window as unknown as { __hostFrame: (n: number) => void }).__hostFrame = (n) => {
   hostChanges = n;
+  void emit("guest-changed", null);
+};
+/** `window.__hostAdded(n)`: the same, with the first `n` of two tasks the host put the guest on the
+ *  Consulted or Informed list of. */
+let hostAdded = 0;
+(window as unknown as { __hostAdded: (n: number) => void }).__hostAdded = (n) => {
+  hostAdded = n;
   void emit("guest-changed", null);
 };
 let host: Promise<{ room: CanvasRoom }> | null = null;
@@ -961,7 +977,9 @@ let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
-let lastMove: Record<string, unknown> | null = null;
+let lastMove: Record<string, unknown> | null = params.has("moved")
+  ? { at: Math.floor(Date.now() / 1000) - 60, project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com", at_percent: 97 }
+  : null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
 const onLiveServer = { relay: "https://yoke.is", test_server: false };
@@ -1560,6 +1578,7 @@ mockIPC(async (cmd, args) => {
     held: movedBack || params.has("moveretry")
       ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
       : [],
+    failures: params.get("moved") === "handoff" ? [{ at: Math.floor(Date.now() / 1000) - 60, detail: "The new agent couldn't start.", project: "01SEEDLOCAL", cook: "app" }] : [],
     switch_at: switchAt(),
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
@@ -2356,7 +2375,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_task_changes":
       // The host's app checks these against its own Change, so the mock can't drop a field the app reads.
-      return roomTaskChanges.slice(0, hostChanges);
+      return [...roomTaskChanges.slice(0, hostChanges), ...roomTaskAdded.slice(0, hostAdded)];
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
       return guestIn(a.id) ? {
@@ -2611,7 +2630,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
-      if (!r) throw { kind: "failed", message: "this project has no room" };
+      if (!r) throw { kind: "failed", message: "this project isn't shared" };
       const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
@@ -3112,6 +3131,27 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    // As request_cap.rs keeps it: per project, no limit until the host sets one, each change
+    // logged for Undo.
+    case "request_cap":
+    case "request_cap_set":
+    case "request_cap_undo": {
+      const x = a as unknown as { project: string; perDay: number | null; expect: number };
+      // Set by dev/requestCap.check.mjs to show a read that fails, then recovers.
+      if (localStorage.getItem("yoke-mock-request-cap-broken")) throw { kind: "io", message: "request-cap/P.json can't be read" };
+      const store = `yoke-mock-request-cap-${x.project}`;
+      const log = JSON.parse(localStorage.getItem(store) ?? "[]") as { before: number | null; after: number | null }[];
+      const now = () => (log.length ? log[log.length - 1].after : null);
+      if (cmd !== "request_cap" && x.expect !== log.length) throw { kind: "refused", message: "The limit changed since you opened Project details. Its current value is shown now." };
+      if (cmd === "request_cap_set") log.push({ before: now(), after: x.perDay });
+      if (cmd === "request_cap_undo") {
+        const last = log[log.length - 1];
+        if (!last) throw { kind: "refused", message: "There's no change to undo" };
+        log.push({ before: now(), after: last.before });
+      }
+      localStorage.setItem(store, JSON.stringify(log));
+      return { per_day: now(), changes: log.length, can_undo: log.length > 0 };
+    }
     case "hands_list":
     case "hands_refresh": return hands();
     case "hands_set_done": {
