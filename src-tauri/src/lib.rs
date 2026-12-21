@@ -87,6 +87,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+mod project_access;
 pub mod project_chat;
 mod project_gate;
 pub mod project_tasks;
@@ -622,6 +623,25 @@ fn mode_refusal(mode: guest::Mode, cmd: &str, theirs: impl FnOnce() -> bool) -> 
     (!guest_may(cmd) && (mode != guest::Mode::Host || theirs())).then(|| UiError {
         kind: "host_only".into(),
         message: "Only the host's Mac can do that.".into(),
+    })
+}
+
+/// Said for any command that would reach a project closed to whoever is signed in here. It names no
+/// project: the window that asked may not know which one it is.
+const CLOSED: &str =
+    "This project isn't open to you on this Mac. Sign in with an account in it to open it.";
+
+/// Why this window can't run `cmd` now, if a project it would reach is closed to the account signed
+/// in here (`project_access`).
+fn closed_refusal(
+    dir: &std::path::Path,
+    cmd: &str,
+    args: &tauri::ipc::InvokeBody,
+) -> Option<UiError> {
+    let closed: Vec<String> = project_access::closed(dir).into_keys().collect();
+    project_gate::refused(cmd, args, &closed).then(|| UiError {
+        kind: "closed".into(),
+        message: CLOSED.into(),
     })
 }
 
@@ -8286,6 +8306,8 @@ pub fn run() {
     let _ = memory_store::drop_legacy(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
+    let access_dir = bridge.store().dir().to_path_buf();
+    project_access::start(&access_dir);
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = tools_at_launch(&guest, &bridge);
     if host {
@@ -9121,6 +9143,14 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
+            if let Some(e) = closed_refusal(
+                &access_dir,
+                invoke.message.command(),
+                invoke.message.payload(),
+            ) {
+                invoke.resolver.reject(e);
+                return true;
+            }
             if let Some(e) =
                 host_only_refusal(&modes, invoke.message.command(), invoke.message.payload())
             {
