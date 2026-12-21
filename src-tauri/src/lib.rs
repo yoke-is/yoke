@@ -7457,7 +7457,8 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        node_server::unpair(&server, &token, &home, &node, &person.user_id)
+            .map_err(BridgeError::Failed)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
@@ -7473,8 +7474,10 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
         let token = auth::access_token()
             .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
         let dir = yoked::contract::dir(&store::home());
-        let user = auth::person().ok().flatten().map(|p| p.user_id);
-        let this = user.and_then(|user| node_local::this_node(&dir, &user));
+        let this = match auth::local_user() {
+            auth::LocalUser::Known(user) => node_local::this_node(&dir, &user),
+            _ => None,
+        };
         node_server::macs(&relay::base(), &token, this.as_deref())
             .map_err(|e| BridgeError::Failed(e).into())
     })

@@ -214,3 +214,21 @@ it("drops the list at the first draw after a sign-out, and reads again", async (
   await settle();
   expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Sign up or log in to Yoke first, then try again.");
 });
+
+it("forgets what Unpair said to the account before", async () => {
+  let who: string | null = "user_a";
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_unpair") throw "This Mac is paired with another Yoke account. Sign in with that account to unpair it.";
+    return [mine];
+  });
+  const s = yourMacsSection(call as never, () => NOW, () => who);
+  stop = s.stop;
+  await settle();
+  s.element.querySelector<HTMLButtonElement>(".your-macs-unpair")!.click();
+  await settle();
+  await settle();
+  expect(shown(s.element.querySelector(".your-macs-error"))).toBe(true);
+  who = "user_b";
+  s.redraw();
+  expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
+});

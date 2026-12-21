@@ -225,6 +225,23 @@ fn node_pairing(
             pairing::paired(&key, &dir, pending, params).map(|p| p.node)
         }
         _ => {
+            // Only the account the app unpaired: one that paired this node since keeps it. The
+            // pairing read is the one this key signed, which the node alone can write.
+            let mine = |p: &pairing::Paired| {
+                params
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .is_none_or(|u| u == p.user)
+            };
+            if let Some(saved) = key
+                .as_ref()
+                .ok()
+                .and_then(|k| pairing::Paired::read(&dir, k))
+            {
+                if !mine(&saved) {
+                    return Err(pairing::PAIRED_TO_ANOTHER.into());
+                }
+            }
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. It is made first, outside the lock, as the Keychain can be slow: if that
             // fails, the pairing stays, so Unpair can be pressed again. A signature made with the

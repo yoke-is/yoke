@@ -120,15 +120,14 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
 /// The server, node id and account this Mac's node is paired as, as `node.status` reports them:
 /// the node reads `server.json` with its own key and ignores a file it didn't sign, so unlike the
 /// file itself, which any process of the person's can edit, this is the pairing the node saved.
-/// An older node doesn't name the account; then it is the file's, read just after, while it
-/// names the same node. `None` when the node holds no pairing it signed. A node that can't read
+/// An older node doesn't name the account. `None` when the node holds no pairing it signed. A node that can't read
 /// its key can't check its pairing either, so that is an error, not `None`.
 pub fn paired(dir: &Path) -> Result<Option<(String, String, Option<String>)>, String> {
     let body = ask(dir, "node.status", json!({}))?;
     match body.get("key").and_then(Value::as_str) {
         None | Some("ready") => {}
         Some("locked") => return Err(crate::yoked::server::LOCKED.into()),
-        Some("waiting") => return Err("This Mac's Yoke node is still reading its key.".into()),
+        Some("waiting") => return Err(KEY_WAITING.into()),
         Some(_) => return Err(
             "This Mac's Yoke node can't read its key, so it can't tell whether this Mac is paired."
                 .into(),
@@ -137,12 +136,7 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String, Option<String>)>, St
     Ok(body.get("paired").and_then(|p| {
         let server = p.get("server")?.as_str()?.to_string();
         let node = p.get("node")?.as_str()?.to_string();
-        let user = match p.get("user").and_then(Value::as_str) {
-            Some(user) => Some(user.to_string()),
-            None => crate::yoked::pairing::Paired::unverified(dir)
-                .filter(|f| f.node == node)
-                .map(|f| f.user),
-        };
+        let user = p.get("user").and_then(Value::as_str).map(str::to_string);
         Some((server, node, user))
     }))
 }
@@ -151,31 +145,41 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String, Option<String>)>, St
 /// the node vouches for or, when it can't say, the one `server.json` names, and only while it is
 /// `user`'s. Two accounts can pair the same node; it is the last one's. Never act on it.
 pub fn this_node(dir: &Path, user: &str) -> Option<String> {
+    let file = crate::yoked::pairing::Paired::unverified(dir);
     let (node, owner) = match paired(dir) {
-        Ok(p) => p.map(|(_, node, owner)| (node, owner))?,
-        Err(_) => crate::yoked::pairing::Paired::unverified(dir).map(|p| (p.node, Some(p.user)))?,
+        // An older node names no account: the file's, while it names the same node.
+        Ok(p) => p.map(|(_, node, owner)| {
+            let owner = owner.or_else(|| file.filter(|f| f.node == node).map(|f| f.user));
+            (node, owner)
+        })?,
+        Err(_) => file.map(|p| (p.node, Some(p.user)))?,
     };
     (owner.as_deref() == Some(user)).then_some(node)
 }
 
-/// What Unpair says when this Mac's node is paired with someone else's account.
-pub const PAIRED_TO_ANOTHER: &str =
-    "This Mac is paired with another Yoke account. Sign in with that account to unpair it.";
+const KEY_WAITING: &str = "This Mac's Yoke node is still reading its key.";
 
-/// The server and node id Unpair acts on for `user`: the node's own pairing, and only while it is
-/// theirs, since unpairing makes the node forget it for whoever paired it last. A node that isn't
-/// running is started with `start` first, as Pair does. `None` when it holds no pairing.
+use crate::yoked::pairing::PAIRED_TO_ANOTHER;
+
+/// The server and node id Unpair acts on for `user`: the node's own pairing, and only while it
+/// says it is theirs, since unpairing makes the node forget it for whoever paired it last. The
+/// node is started and brought up to date with `start` first, as Pair does, and given a moment
+/// to read its key. `None` when it holds no pairing.
 pub fn to_unpair(
     dir: &Path,
     user: &str,
     start: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<(String, String)>, String> {
-    let found = match paired(dir) {
-        Err(e) if e == NOT_RUNNING => {
-            start()?;
-            paired(dir)?
+    start()?;
+    let mut tries = 0;
+    let found = loop {
+        match paired(dir) {
+            Err(e) if e == KEY_WAITING && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            other => break other?,
         }
-        other => other?,
     };
     match found {
         None => Ok(None),
@@ -890,8 +894,25 @@ mod tests {
                 json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa", "user": "user_b"}}),
             )
         });
-        let refused = to_unpair(d.path(), "user_a", || panic!("started a running node"));
+        let refused = to_unpair(d.path(), "user_a", || Ok(()));
         assert_eq!(refused.unwrap_err(), PAIRED_TO_ANOTHER);
+        // An older node names no account, and a file anyone can write isn't taken for it.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            crate::yoked::pairing::Paired::path(d.path()),
+            json!({"server": "https://yoke.is", "user": "user_a", "node": "n-aaaaaaaaaaaaaaaa"})
+                .to_string(),
+        )
+        .unwrap();
+        stand_in(d.path(), |id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        });
+        assert!(to_unpair(d.path(), "user_a", || Ok(()))
+            .unwrap_err()
+            .contains("couldn't tell which account"));
         // A node that couldn't be started says why.
         let d = tempfile::tempdir().unwrap();
         let failed = to_unpair(d.path(), "user_a", || Err("Couldn't start it.".into()));

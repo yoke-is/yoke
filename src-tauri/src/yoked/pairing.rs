@@ -270,6 +270,10 @@ pub fn paired(
     Ok(p)
 }
 
+/// What Unpair says when this Mac's node is paired with someone else's account.
+pub const PAIRED_TO_ANOTHER: &str =
+    "This Mac is paired with another Yoke account. Sign in with that account to unpair it.";
+
 /// `node.unpaired`: forget the server; the connection closes.
 pub fn unpaired(dir: &Path) -> Result<(), String> {
     match std::fs::remove_file(Paired::path(dir)) {

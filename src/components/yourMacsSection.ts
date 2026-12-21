@@ -34,7 +34,11 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     // Another account's list, or one read before a sign-out, isn't shown: it is read again.
     const macs = mine() ? readMacs : null;
     const readError = mine() ? readFailure : null;
-    if (!mine() && !reading && !stopped) void read();
+    if (!mine()) {
+      // Nor what an action said to the account before.
+      if (pending === null) actionError = null;
+      if (!reading && !stopped) void read();
+    }
     const rows = macs === null ? [] : yourMacRows(macs, now());
     const key = JSON.stringify([macs === null, rows, readError, actionError, pending, updating]);
     if (key === shown) return;

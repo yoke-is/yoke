@@ -2064,7 +2064,16 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     fs::write(&file, good).unwrap();
     let r = c.ask("s1c", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["server"], "https://yoke.is");
-    let r = c.ask("p6", "node.unpaired", json!({}));
+    // An unpair for another account leaves this account's pairing as it is.
+    let r = c.ask("p6a", "node.unpaired", json!({"user": "user_other"}));
+    assert_eq!(
+        body(&r)["error"],
+        super::pairing::PAIRED_TO_ANOTHER,
+        "{r:?}"
+    );
+    let r = c.ask("s1d", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["user"], "user_abc");
+    let r = c.ask("p6", "node.unpaired", json!({"user": "user_abc"}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
