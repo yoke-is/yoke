@@ -485,6 +485,13 @@ pub fn running(pid: i32) -> bool {
 }
 
 #[cfg(test)]
+/// An agent id no other run has: Stop ends every process on this Mac started for an id, including
+/// those of another copy of these tests.
+pub fn own_id(name: &str) -> String {
+    format!("{name}-{}", crate::store::new_id())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -607,10 +614,11 @@ mod tests {
 
     #[test]
     fn a_killed_process_nobody_has_reaped_yet_counts_as_ended() {
-        let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
+        let tag = &own_id("t-zombie");
+        let mut child = tagged_child("/bin/sleep".as_ref(), tag, &["60"]);
         let pid = child.id() as i32;
         let before = running(pid);
-        let ended = end(pid, Some("t-zombie"), Duration::ZERO);
+        let ended = end(pid, Some(tag), Duration::ZERO);
         let (unreaped, after) = (alive(pid), running(pid));
         let _ = child.kill();
         let _ = child.wait();
@@ -676,10 +684,11 @@ int main(int argc, char **argv) {
         let (exe, file) = (dir.path().join("titled"), dir.path().join("pid"));
         titled_program(&exe);
         let args = [file.to_str().unwrap(), "run", "dev"];
-        let mut child = tagged_child(&exe, "t-titled", &args);
+        let tag = &own_id("t-titled");
+        let mut child = tagged_child(&exe, tag, &args);
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-titled"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let ended = child.try_wait().unwrap().is_some();
         let _ = child.kill();
         let _ = child.wait();
@@ -715,11 +724,12 @@ int main(int argc, char **argv) {
             "--args",
             file.to_str().unwrap(),
         ];
-        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        let tag = &own_id("t-opener");
+        let mut open = tagged_child("/usr/bin/open".as_ref(), tag, &args);
         assert!(open.wait().unwrap().success());
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-opener"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let survived = running(pid);
         // SAFETY: kill only sends a signal, to the app this test opened.
         unsafe { libc::kill(pid, libc::SIGKILL) };
