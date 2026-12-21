@@ -1197,8 +1197,10 @@ impl Shares {
             let half = B64
                 .decode(share.half.as_deref().unwrap_or_default())
                 .map_err(|_| LOCAL_READ.to_string())?;
-            let members = redaction(Visibility::Members, false, &share.host, who, &share.names);
-            let (plain, _) = snapshot_bytes(target, snapshot, who, &members)?;
+            // Keys and invite links stay out even here: the link's key travels widely, and the
+            // relay holds the half.
+            let floor = redaction(Visibility::Anyone, false, &share.host, who, &share.names);
+            let (plain, _) = snapshot_bytes(target, snapshot, who, &floor)?;
             let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
             let sealed = seal_with(
                 &full_key(&key, &half)?,
@@ -2618,9 +2620,17 @@ mod tests {
             let mut keys: Vec<_> = full.as_object().unwrap().keys().cloned().collect();
             keys.sort();
             assert_eq!(keys, ["half", "sealed"]);
-            // Members read what a link for members only would show; anyone else, the hidden copy.
-            let members = sealed_link(kind, Visibility::Members, false).0;
-            assert_eq!(open_full(&link, &id, &full, &hidden), Some(members));
+            // Members read the item with only keys, invite links and the like hidden; anyone
+            // else, the hidden copy.
+            let opened = open_full(&link, &id, &full, &hidden).unwrap();
+            let text = strings(&opened);
+            for (input, secrets, floor) in corpus() {
+                for secret in secrets.iter().filter(|_| floor) {
+                    assert!(!text.contains(secret.as_str()), "{secret} from {input}");
+                }
+            }
+            assert!(text.contains("Dana"), "{text}");
+            assert_eq!(opened, sealed_link(kind, Visibility::Anyone, false).0);
             assert!(!strings(&decrypt(&link, &hidden)).contains("Dana"));
             made.push((link, id, hidden, full));
         }
