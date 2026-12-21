@@ -176,7 +176,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
-  // Messages their sender deleted before any agent replied: shown to no one.
+  // Messages their sender deleted before any agent replied: shown to no one here.
   const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
