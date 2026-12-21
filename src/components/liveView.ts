@@ -18,6 +18,7 @@ import { isRemoteAgent, type AgentState, type Project, type UiError } from "../l
 import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { resumeBox } from "./pausedThread";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
 
@@ -38,6 +39,8 @@ interface Live {
   headerText?: string;
   title: HTMLElement;
   error: HTMLElement;
+  /** Says the box below doesn't resume a paused agents' thread. */
+  paused: HTMLElement;
   control: HTMLElement;
   timer: number;
   briefTimer: number;
@@ -80,6 +83,7 @@ export function openLive(p: Project, cook: string) {
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
+  const paused = h("p", { class: "live-paused", hidden: "" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
@@ -90,12 +94,13 @@ export function openLive(p: Project, cook: string) {
       screen,
       error,
       popNote,
+      paused,
       control,
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -171,6 +176,9 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
+  const box = resumeBox(live.project);
+  live.paused.hidden = !box;
+  live.paused.textContent = box ? `Agents' thread paused. Typing here goes to ${shown}'s terminal and doesn't resume it. Write in ${box}.` : "";
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");

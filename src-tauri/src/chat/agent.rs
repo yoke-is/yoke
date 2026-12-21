@@ -480,7 +480,7 @@ impl Threads {
                 // One note for each run of posts: the person's last word names it.
                 let since = format!("{:x}", Sha256::digest(since.unwrap_or("").as_bytes()));
                 let file = format!("agent-thread-paused-{}.md", &since[..16]);
-                self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post."))?;
+                self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
                 // The sender may read neither the chat nor an inbox: it is told beside its file,
                 // once per run of posts.
                 // One try per run, even a failed one: a Mac that can't be reached isn't asked on

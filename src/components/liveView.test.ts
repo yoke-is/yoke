@@ -199,6 +199,51 @@ describe("live view", () => {
     lv.closeLive();
   });
 
+  it("says beside the box that typing there doesn't resume a paused agents' thread, and where to write", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const { lv, el } = await open();
+    const said = () => (lv.liveOverlay(), el.querySelector<HTMLElement>(".live-paused")!);
+    try {
+      expect([said().hidden, said().textContent]).toEqual([true, ""]);
+      chat.threads.set("p", [paused] as never);
+      const words = "Agents' thread paused. Typing here goes to app's terminal and doesn't resume it. Write in the message box at the bottom of Chat.";
+      expect([said().hidden, said().textContent]).toEqual([false, words]);
+      // Typing there leaves it: only the host's own message in the chat ends the pause.
+      const input = el.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "Testing";
+      input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await flush();
+      expect(said().textContent).toBe(words);
+      chat.threads.set("p", [paused, { type: "sent", id: "m1", at: 2, text: "Go on.", to: "p", label: "Concierge" }] as never);
+      expect([said().hidden, said().textContent]).toEqual([true, ""]);
+    } finally {
+      chat.threads.delete("p");
+      lv.closeLive();
+    }
+  });
+
+  it("names the other Mac's Chat beside the box when its agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    const ph = { id: "ph", name: "Pool House iMac", folder: "/x/arcanist-pool-house-imac", kitchen: { host: "imac", name: "arcanist-pool-house-imac" }, chief: "AP", remote_agent: true };
+    app.state.projects = [p, ph];
+    app.state.status = new Map([["ph", { kitchen_id: "k2", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->" }] as never);
+    const lv = await import("./liveView");
+    try {
+      lv.openLive(ph as never, "sous");
+      expect(lv.liveOverlay()!.querySelector(".live-paused")!.textContent).toBe("Agents' thread paused. Typing here goes to AP's terminal and doesn't resume it. Write in the message box at the bottom of Pool House iMac's Chat.");
+    } finally {
+      chat.threads.delete("ph");
+      app.state.projects = [];
+      app.state.status = new Map();
+      lv.closeLive();
+    }
+  });
+
   it("saves a pasted image where the agent runs and puts its path in the line", async () => {
     const { lv, el } = await open();
     const input = el.querySelector<HTMLInputElement>(".live-input")!;

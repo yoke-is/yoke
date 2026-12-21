@@ -469,7 +469,7 @@ describe("agents panel", () => {
       const r = row(await panel(), "Concierge");
       return [[...r.classList].find((c) => c.startsWith("mark-")), r.querySelector(".kind")!.getAttribute("title"), r.querySelector(".thread-paused")?.textContent];
     };
-    const words = "Agents' thread paused. Write in this chat to resume it.";
+    const words = "Agents' thread paused. To resume it, write in the message box at the bottom of Chat.";
     try {
       for (const open of [true, false]) {
         rows.allOpen = open;
@@ -896,7 +896,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;
     expect(ap.classList.contains("mark-green")).toBe(true);
-    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. Write in Pool House iMac's chat to resume it.");
+    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. To resume it, write in the message box at the bottom of Pool House iMac's Chat.");
   });
 
   it("shows a down swarm and clears the problem when a fresh healthy response arrives", async () => {

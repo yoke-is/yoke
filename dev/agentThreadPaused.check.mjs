@@ -18,11 +18,34 @@ try {
   assert.ok(await line.isVisible(), 'the paused line shows in the chat');
   const row = page.locator('.agent:not(.remote-cook)', { has: page.locator('.name:text-is("AD")') });
   assert.match(await row.getAttribute('class'), /\bmark-gray\b/, 'an idle Concierge stays gray');
-  const paused = row.getByText("Agents' thread paused. Write in this chat to resume it.");
+  const paused = row.getByText("Agents' thread paused. To resume it, write in the message box at the bottom of Chat.");
   await paused.waitFor();
-  const [words, panel] = [await paused.boundingBox(), await row.boundingBox()];
+  // A redraw can take an element away between two reads: try again until it is there.
+  const box = async (at) => {
+    for (let i = 0; i < 50; i++) {
+      const found = await at.boundingBox();
+      if (found) return found;
+      await page.waitForTimeout(100);
+    }
+    assert.fail('the element never held still');
+  };
+  const [words, panel] = [await box(paused), await box(row)];
   assert.ok(words.x >= panel.x && words.x + words.width <= panel.x + panel.width + 1, 'the words fit the row');
   await page.screenshot({ path: `${out}/agent-thread-paused.png` });
+  // The Concierge's live view says that its box isn't the one, and typing there changes nothing.
+  await row.getByRole('button', { name: 'Details for AD' }).click();
+  await page.locator('.agent:not(.remote-cook)').getByRole('button', { name: /^Live view of AD/ }).click();
+  const live = page.locator('.live-view');
+  const note = live.getByText("Agents' thread paused. Typing here goes to AD's terminal and doesn't resume it. Write in the message box at the bottom of Chat.");
+  await note.waitFor();
+  await live.locator('.live-input').fill('Testing');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.live-input').value === '');
+  assert.ok(await note.isVisible(), 'typing in the live view leaves the thread paused');
+  await page.locator('.live-view.entering').waitFor({ state: 'detached' });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${out}/agent-thread-paused-live-view.png` });
+  await live.getByRole('button', { name: 'Close the live view' }).click();
   await page.getByRole("textbox", { name: "Message", exact: true }).fill('Go on.');
   await page.keyboard.press('Enter');
   await paused.waitFor({ state: 'detached' });
