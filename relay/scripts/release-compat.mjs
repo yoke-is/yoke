@@ -18,7 +18,8 @@ import { execFileSync } from "node:child_process";
 const APP = ["src/", "src-tauri/", "src-tauri-ios/"];
 // A pathspec from the repo's top, so it means the same from relay/ (npm run) as from the root.
 const RELAY = ":(top)relay/src/";
-const REFUSAL = /\berror\([^)]*,\s*4\d\d\b|\bstatus:\s*4\d\d\b|\bResponse\([^)]*\b4\d\d\b/;
+// A 4xx as a call's last argument (error, json, refused and the like) or as a status field.
+const REFUSAL = /,\s*4\d\d\s*\)|\bstatus:\s*4\d\d\b/;
 
 function fail(message) {
   console.error(message);

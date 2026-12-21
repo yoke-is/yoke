@@ -67,8 +67,9 @@ only and lists every commit since then that changed `relay/src/`, against the ne
 (`--release TAG` picks another). **HOLD** marks a commit whose PR changed the app too, in a part the
 release doesn't have, and whose relay side adds a 4xx answer: the relay may now refuse what the
 released app still sends, as a relay that wanted a field only the next release sent once refused
-every anyone-link the released app made. **CHECK** marks one with only one of those two; read it. The
-script exits 1 on a HOLD. A change that refuses or alters a request the release still sends waits
+every anyone-link the released app made. **CHECK** marks one with only one of those two. The
+script exits 1 on a HOLD. The marks only sort the list: a refusal written without a 4xx status code,
+or a relay and app change split across PRs, gets no mark, so read every commit listed. A change that refuses or alters a request the release still sends waits
 for a release that sends the new form, or the relay accepts both forms first. Name what you held or
 read in the approval request.
 

@@ -50,6 +50,16 @@ it("holds a relay refusal whose app side the newest release doesn't have", () =>
   expect(r.stdout).toContain('+ if (!body.level) return error("needs_redaction", 409);');
 });
 
+it("holds a refusal made through any helper that takes the status code", () => {
+  const { commit, deployed, run } = repo();
+  const json = 'if (!body.level) return json({ error: "needs_redaction" }, 409);\n';
+  commit("Deploys need a level (#11)", { "relay/src/links.ts": `export const a = 1;\n${json}`, "src-tauri/src/links.rs": "fn a() { level() }\n" });
+  const r = run(deployed);
+  expect(r.status).toBe(1);
+  expect(r.stdout).toMatch(/^ {2}HOLD {2}[0-9a-f]{9} Deploys need a level \(#11\)$/m);
+  expect(r.stdout).toContain('+ if (!body.level) return json({ error: "needs_redaction" }, 409);');
+});
+
 it("only asks for a read once a release has the app side", () => {
   const { git, commit, deployed, run } = repo();
   commit("Links need a level (#7)", { "relay/src/links.ts": `export const a = 1;\n${refuse}`, "src-tauri/src/links.rs": "fn a() { level() }\n" });
