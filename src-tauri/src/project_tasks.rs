@@ -27,7 +27,7 @@ const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 /// Why a bd shut for another project isn't used.
-pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. If no other project uses it, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
+pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. To find it, look at Project server in your other projects' Project details: it says the project is on its server, or offers Finish the move. If none of them does, and no one moved it from another Mac, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
 
 type Row = Map<String, Value>;
 
