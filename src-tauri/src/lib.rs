@@ -7569,12 +7569,14 @@ async fn agent_hire(
 #[tauri::command]
 async fn node_agent_start(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
+    let unstopped = s.unstopped_since();
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
@@ -7602,6 +7604,7 @@ async fn node_agent_start(
             model.as_deref(),
             effort.as_deref(),
             level,
+            &unstopped,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());

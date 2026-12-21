@@ -495,6 +495,9 @@ fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (
 
 /// Why a start fails whose agent was stopped while it started.
 const CANCELLED: &str = "It was stopped while it was starting.";
+/// Why a start fails when everything was stopped after it was asked for, resumed since or not.
+const ALL_STOPPED: &str =
+    "Everything was stopped while this agent was starting, so it isn't running.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
@@ -529,6 +532,10 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     }
     let (output, tag) = {
         let mut s = shared.lock();
+        // The sign-in check can take long enough for a Stop and a Resume.
+        if s.start_stopped(id) {
+            return (State::Failed, ALL_STOPPED.into());
+        }
         let tag = match s.agents.begin(id, &start) {
             Ok(tag) => tag,
             Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
@@ -571,14 +578,18 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         json!({"kind": "agent.started", "agent": id, "name": agent.name, "project": agent.project}),
     );
     // A Stop that came while it was being spawned didn't see it running: it ends now.
-    let late = s.stopped();
+    let late = s.start_stopped(id);
     drop(s);
     if late || cancelled {
-        stop_agent(shared, id);
+        let (ended, left) = stop_agent(shared, id);
         // No thread waits for this one: reaped here, so it isn't left a zombie.
         let _ = sp.child.kill();
         let _ = sp.child.wait();
-        let why = if late { server::STOPPED } else { CANCELLED };
+        let why = match ended {
+            State::Failed => return (State::Failed, left),
+            _ if late => ALL_STOPPED,
+            _ => CANCELLED,
+        };
         return (State::Failed, why.into());
     }
     // Its tools answer the same, asked on its connection or over its own stdin and stdout.
