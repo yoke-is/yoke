@@ -21,16 +21,13 @@ try {
   assert.match(await row.getAttribute('class'), /\bmark-gray\b/, 'an idle Concierge stays gray');
   const paused = row.getByText("Agents' thread paused. To resume it, write in the message box at the bottom of Chat.");
   await paused.waitFor();
-  // A redraw can take an element away between two reads: try again until it is there.
-  const box = async (at) => {
-    for (let i = 0; i < 50; i++) {
-      const found = await at.boundingBox();
-      if (found) return found;
-      await page.waitForTimeout(100);
-    }
-    assert.fail('the element never held still');
-  };
-  const [words, panel] = [await box(paused), await box(row)];
+  // A redraw can replace either element between two reads, so read both until both are there.
+  let words = null, panel = null;
+  for (const until = Date.now() + 10_000; !(words && panel) && Date.now() < until; ) {
+    [words, panel] = [await paused.boundingBox(), await row.boundingBox()];
+    if (!(words && panel)) await page.waitForTimeout(100);
+  }
+  assert.ok(words && panel, 'the paused words and the row both have a box');
   assert.ok(words.x >= panel.x && words.x + words.width <= panel.x + panel.width + 1, 'the words fit the row');
   await page.screenshot({ path: `${out}/agent-thread-paused.png` });
   // The Concierge's live view says that its box isn't the one, and typing there changes nothing.
