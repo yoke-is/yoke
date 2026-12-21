@@ -604,4 +604,64 @@ describe("Stop sharing that gets no clear answer", () => {
     await stopSharing(el);
     expect(buttons(el, "Try again")).toHaveLength(0);
   });
+
+  describe.each([
+    ["worked", null, "Stopped sharing Website."],
+    ["was refused", "signed out; sign in again", "Stop sharing didn't go through for Website:"],
+    ["got no clear answer", UNREACHABLE, "Yoke couldn't confirm whether Website stopped being shared."],
+  ])("while one that %s is under way", (_, why, says) => {
+    /** Two rows, with a try of the list under way and then the first row's Stop sharing. */
+    async function during() {
+      observeStop(false);
+      const h = byHand();
+      const { el, stop } = roomListSection(h.call as never);
+      document.body.append(el);
+      await flush();
+      await h.answer(h.reads[0], listed([HERE, ELSEWHERE], [unread(UNREACHABLE, "another of Yoke's servers")]));
+      await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+      await stopSharing(el);
+      const finish = () => (why === null ? h.answer(h.deletes[0], null) : h.fail(h.deletes[0], why));
+      return { h, el, stop, finish };
+    }
+
+    it("drops a read's answer and reads again", async () => {
+      const { h, el, finish } = await during();
+      await h.answer(h.reads[1], listed([]));
+      expect(el.querySelectorAll("li")).toHaveLength(2);
+      await finish();
+      expect(el.textContent).toContain(says);
+      expect(h.reads).toHaveLength(3);
+    });
+
+    it("takes no other press", async () => {
+      const { h, el, finish } = await during();
+      expect(buttons(el, "Stop sharing…").every((b) => b.disabled)).toBe(true);
+      expect(buttons(el, "Try again")).toHaveLength(0);
+      await finish();
+      expect(h.deletes).toHaveLength(1);
+    });
+
+    it("draws and reads nothing more once Settings closes", async () => {
+      const { h, el, stop, finish } = await during();
+      stop();
+      const before = el.innerHTML;
+      await h.answer(h.reads[1], listed([]));
+      await finish();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(el.innerHTML).toBe(before);
+      expect(h.reads).toHaveLength(2);
+    });
+
+    it("reads once more, with no tries after it, when everything is stopped", async () => {
+      const { h, el, finish } = await during();
+      observeStop(true);
+      await h.fail(h.reads[1], unread(UNREACHABLE));
+      await finish();
+      expect(el.textContent).toContain(says);
+      await h.fail(h.reads[2], unread(UNREACHABLE));
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(h.reads).toHaveLength(3);
+      observeStop(false);
+    });
+  });
 });
