@@ -110,6 +110,17 @@ export function savedThread(id: string): readonly ChatEvent[] | undefined {
   return savedCopies.get(id);
 }
 
+/** A redraw this long freezes the window (clicks and scrolling wait), so it goes into Yoke's log. */
+export const SLOW_DRAW_MS = 1000;
+let slowDrawLogged = -Infinity;
+/** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
+ *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log. */
+export function noteDraw(ms: number, events: number, now = Date.now()) {
+  if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;
+  slowDrawLogged = now;
+  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen` }).catch(() => {});
+}
+
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
 }
@@ -311,7 +322,11 @@ export async function loadThreads(projects: Project[]) {
       .filter((p) => !chat.threads.has(p.id))
       .map(async (p) => {
         try {
-          const events = await call<ChatEvent[]>("chat_history", { id: p.id });
+          // With its cursor, so the first poll reads only what came after it, not the whole
+          // thread again; a joined room's thread (and an older backend) comes without one.
+          const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
+          const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);

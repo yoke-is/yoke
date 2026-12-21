@@ -968,6 +968,22 @@ impl Threads {
             .collect())
     }
 
+    /// `history`, with the cursor a poll picks up from, so the window's first poll after it
+    /// reads only what was recorded since instead of the whole thread again.
+    pub fn history_from(&self, thread: &str) -> io::Result<Polled> {
+        let (lines, cursor, _) = self.read_lines(thread, None)?;
+        let (lines, events) = lines.into_iter().unzip();
+        Ok(Polled {
+            events,
+            errors: Vec::new(),
+            agent_requests: Vec::new(),
+            cursor: Some(cursor),
+            full: true,
+            lines,
+        }
+        .refer_images(thread))
+    }
+
     /// The data URL an image reference (`yoke-image:<thread>.<at>.<n>.<length>`) stands for:
     /// image `n` of the line at byte `at` of the thread's file.
     pub fn image(&self, reference: &str) -> io::Result<String> {
@@ -5042,6 +5058,44 @@ exit 5
         )
         .unwrap();
         (png, gif)
+    }
+
+    #[test]
+    fn history_from_gives_the_cursor_the_next_poll_reads_on_from() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        thread_with_images(&t);
+        let from = t.history_from("T").unwrap();
+        // The same events the window's history gets, images by reference, and the whole thread.
+        assert_eq!(
+            serde_json::to_value(&from.events).unwrap(),
+            serde_json::to_value(t.history("T").unwrap()).unwrap()
+        );
+        assert!(from.full);
+        let cursor = from.cursor.unwrap();
+        assert_eq!(
+            cursor,
+            fs::metadata(d.path().join("threads/T.jsonl"))
+                .unwrap()
+                .len()
+        );
+        // Nothing recorded since: a read from that cursor is empty, not the whole thread again.
+        let (events, at, full) = t.read_since("T", Some(cursor)).unwrap();
+        assert_eq!((events.len(), at, full), (0, cursor, false));
+        t.append(
+            "T",
+            &[Event::Cancelled {
+                id: "m9".into(),
+                at: 9,
+                deleted: false,
+            }],
+        )
+        .unwrap();
+        let (events, _, full) = t.read_since("T", Some(cursor)).unwrap();
+        assert_eq!((events.len(), full), (1, false));
+        // A thread with no file yet: no events, and a cursor at its start.
+        let none = t.history_from("U").unwrap();
+        assert_eq!((none.events.len(), none.cursor), (0, Some(0)));
     }
 
     #[test]
