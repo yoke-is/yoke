@@ -2115,6 +2115,8 @@ pub fn classify(
 /// [`classify`] for this Mac's projects, read now.
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
+    // The spend caps already read: the plan asks nothing of its own.
+    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let mut agents = Vec::new();
     for p in store
         .load_projects()?
@@ -2127,10 +2129,8 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         };
         crate::hired_on::stamp(store, p, &mut st)?;
         crate::owners::stamp(store, &p.id, &mut st, || None)?;
-        agents.extend(st.agents.into_iter().map(|a| plan_input(&p.id, a)));
+        agents.extend(plan_inputs(&p.id, st, &accts));
     }
-    // The spend caps already read: the plan asks nothing of its own.
-    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let saved = accts.into_iter().map(|a| a.view.account.id).collect();
     Ok(classify(
         &agents,
@@ -2147,6 +2147,17 @@ fn lead_stays(a: &crate::bridge::AgentState) -> bool {
     a.role == "sous"
         && a.paused.as_deref().is_some_and(is_limit_pause)
         && !a.lead_cutover().is_some_and(|s| s.moving)
+}
+
+/// A project's agents as [`classify`] sees them, read as the watcher reads them: a paused one on
+/// a used-up spend cap is paused on a limit ([`spend_pauses`]), so the plan names the move the
+/// watcher or Move paused agents would make, not "not running".
+fn plan_inputs(project: &str, mut st: KitchenStatus, accts: &[Listed]) -> Vec<PlanInput> {
+    spend_pauses(&mut st, accts);
+    st.agents
+        .into_iter()
+        .map(|a| plan_input(project, a))
+        .collect()
 }
 
 /// One agent as [`classify`] sees it. The lead stays, as [`cooks_of`] leaves it out.
@@ -3154,6 +3165,25 @@ mod tests {
         let cooks: Vec<_> = cooks_of("p", st).collect();
         let moved = pick_at(&cooks, &accts, Some(&me()), NOW, None).map(|m| (m.cook, m.to));
         assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
+        // The banner's plan reads it the same way, so it doesn't say the agent stays as not running.
+        let saved = ["claude-default".to_string(), "team".to_string()].into();
+        let mut st = parse();
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let plan = classify(
+            &plan_inputs("p", st, &accts),
+            &saved,
+            Some(&me()),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let iris = plan.iter().find(|p| p.cook == "iris").unwrap();
+        assert_eq!(iris.how, PlanHow::Replaced);
     }
 
     #[test]
