@@ -211,9 +211,15 @@ pub fn forget(dir: &Path, host: &str, id: &str) {
     }
 }
 
-/// `k`'s status failed with `e`. `held` is true while the person keeps it down (everything
-/// stopped, or a swarm the stop suspended): then it is never reopened.
-pub fn on_down(b: &Arc<KitchenBridge>, held: bool, k: &KitchenRef, e: BridgeError) -> Down {
+/// `k`'s status failed with `e`. While the person keeps it down (everything stopped, or a swarm
+/// the stop suspended) it is never reopened.
+pub fn on_down(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    k: &KitchenRef,
+    e: BridgeError,
+) -> Down {
+    let held = stop.is_stopped() || stop.suspended(k);
     let dir = b.store().dir().to_path_buf();
     let Some(saved) = not_open(&e) else {
         return Down::Error(e);
@@ -236,7 +242,7 @@ pub fn on_down(b: &Arc<KitchenBridge>, held: bool, k: &KitchenRef, e: BridgeErro
         Phase::Running => {
             seen[i].phase = Phase::Reopening { since: now_ms() };
             save(&dir, &seen);
-            reopen_later(b, &seen[i]);
+            reopen_later(b, stop, &seen[i], Phase::Running);
             Down::Starting
         }
         Phase::Reopening { since } => {
@@ -261,7 +267,7 @@ pub fn on_down(b: &Arc<KitchenBridge>, held: bool, k: &KitchenRef, e: BridgeErro
 /// one down is handled by `on_down`, held while everything is stopped or the stop suspended it.
 pub fn status(
     b: &Arc<KitchenBridge>,
-    stop: &crate::stop::Stop,
+    stop: &Arc<crate::stop::Stop>,
     project: &crate::store::Project,
 ) -> Result<crate::bridge::KitchenStatus, Down> {
     let started = read_starts();
@@ -276,17 +282,14 @@ pub fn status(
             seen_running(b.store().dir(), &kitchen, &st.kitchen_id, started);
             Ok(st)
         }
-        Err(e) => {
-            let held = stop.is_stopped() || stop.suspended(&kitchen);
-            Err(on_down(b, held, &kitchen, e))
-        }
+        Err(e) => Err(on_down(b, stop, &kitchen, e)),
     }
 }
 
 /// The person's Try again on a failed reopen: one more reopen, or why there is none.
 pub fn retry(
     b: &Arc<KitchenBridge>,
-    stop: &crate::stop::Stop,
+    stop: &Arc<crate::stop::Stop>,
     k: &KitchenRef,
 ) -> Result<(), String> {
     if stop.is_stopped() || stop.suspended(k) {
@@ -304,35 +307,52 @@ pub fn retry(
         Phase::Reopening { .. } => return Err("These agents are already starting again.".into()),
         Phase::Running => return Err("These agents are running again.".into()),
     }
-    s.phase = Phase::Reopening { since: now_ms() };
+    let before = std::mem::replace(&mut s.phase, Phase::Reopening { since: now_ms() });
     let s = s.clone();
     save(&dir, &seen);
-    reopen_later(b, &s);
+    reopen_later(b, stop, &s, before);
     Ok(())
 }
 
-/// Reopen `s` off the caller's thread: a reopen on another Mac can take a while.
-fn reopen_later(b: &Arc<KitchenBridge>, s: &Seen) {
-    let (b, s) = (Arc::clone(b), s.clone());
+/// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
+/// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
+/// back to `before`), and a Stop pressed while it opens waits for it, then suspends what it
+/// opened.
+fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen, before: Phase) {
+    let (b, stop, s) = (Arc::clone(b), Arc::clone(stop), s.clone());
     crate::stop::spawn("kitchen-revive", move || {
         let k = s.kitchen();
-        eprintln!(
-            "yoke: kitchen {} on {} is not open; starting it again",
-            k.name, k.host
-        );
-        let answer = b.reopen_kitchen(&k, s.id.as_deref());
-        // Opened meanwhile by someone else (kitchen refuses a second open): that's the outcome
-        // wanted, not a failure.
-        let answer = match answer {
-            Err(e) if running(&b.list_kitchens(&k.host), &s) => {
-                eprintln!("yoke: kitchen {} on {} runs already: {e}", k.name, k.host);
-                Ok(())
+        let answer = stop.unless_stopped_in_turn(|| {
+            eprintln!(
+                "yoke: kitchen {} on {} is not open; starting it again",
+                k.name, k.host
+            );
+            match b.reopen_kitchen(&k, s.id.as_deref()) {
+                // Opened meanwhile by someone else (kitchen refuses a second open): that's the
+                // outcome wanted, not a failure.
+                Err(e) if running(&b.list_kitchens(&k.host), &s) => {
+                    eprintln!("yoke: kitchen {} on {} runs already: {e}", k.name, k.host);
+                    Ok(())
+                }
+                r => r,
             }
-            r => r,
-        };
+        });
         let dir = b.store().dir().to_path_buf();
         let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = load(&dir);
+        let Some(answer) = answer else {
+            eprintln!(
+                "yoke: not starting kitchen {} on {} again: everything was stopped",
+                k.name, k.host
+            );
+            if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
+                if matches!(e.phase, Phase::Reopening { .. }) {
+                    e.phase = before;
+                    save(&dir, &seen);
+                }
+            }
+            return;
+        };
         if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
             if let (Err(err), Phase::Reopening { .. }) = (&answer, &e.phase) {
                 eprintln!(
@@ -700,6 +720,50 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 1, "{:?}", f.calls());
         assert!(matches!(phase(&f.b, &k), Some(Phase::Failed { .. })));
+    }
+
+    #[test]
+    fn a_stop_pressed_after_the_decision_opens_nothing() {
+        for try_again in [false, true] {
+            let f = fake();
+            let k = kitchen("local");
+            f.project("local");
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            fs::remove_file(f.path("up")).unwrap();
+            if try_again {
+                fs::write(f.path("open-fails"), "").unwrap();
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
+                until("the reopen fails", || {
+                    matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
+                });
+                fs::remove_file(f.path("open-fails")).unwrap();
+            }
+            let opened = f.opens();
+            // Another kitchen job holds the turn, so the reopen waits between the decision and
+            // the open; Stop is pressed then.
+            let turn = f.stop.hold_kitchen_turn();
+            if try_again {
+                assert_eq!(retry(&f.b, &f.stop, &k), Ok(()));
+            } else {
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            f.stop.stop("key");
+            drop(turn);
+            f.stop.wait_for_reopens();
+            until("the stop settles", || f.stop.state().settled);
+            std::thread::sleep(Duration::from_millis(300));
+            f.stop.wait_for_reopens();
+            assert_eq!(f.opens(), opened, "try again {try_again}: {:?}", f.calls());
+            assert!(!f.path("up").exists());
+            // It goes back to what it was, so nothing shows it starting while stopped.
+            match phase(&f.b, &k) {
+                Some(Phase::Failed { .. }) if try_again => {}
+                Some(Phase::Running) if !try_again => {}
+                other => panic!("try again {try_again}: {other:?}"),
+            }
+        }
     }
 
     #[test]
