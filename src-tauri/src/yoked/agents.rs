@@ -666,6 +666,8 @@ pub trait Tools {
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+    /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
+    fn used(&self, by: &Agent, id: &str) -> Option<bool>;
 }
 
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
@@ -738,6 +740,17 @@ pub struct Served {
     tools: Arc<dyn Tools + Send + Sync>,
     starting: Arc<std::sync::atomic::AtomicUsize>,
     reported: Mutex<usize>,
+    /// The starts asked for over stdio that are under way or whose agent is live.
+    called: Arc<Mutex<Vec<Called>>>,
+}
+
+/// One start asked for over stdio.
+struct Called {
+    name: String,
+    prompt: String,
+    /// The request id it was given.
+    id: String,
+    under_way: bool,
 }
 
 impl Served {
@@ -747,7 +760,68 @@ impl Served {
             tools,
             starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             reported: Mutex::new(0),
+            called: Arc::default(),
         })
+    }
+
+    /// Answer tool call `id` over the agent's own stdin and stdout, as [`Served::handle`] does.
+    /// The runtime makes up a new id for every call, so a start goes under the new agent's name
+    /// instead, numbered when that is used, and the same start again (its name and prompt) while
+    /// the first is under way or its agent is live is that one, not another.
+    pub fn call(
+        &self,
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+        later: impl FnOnce(Message) + Send + 'static,
+    ) -> Option<Message> {
+        let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let (name, prompt) = (text("name").to_string(), text("prompt").to_string());
+        // A name that can't be an id is refused by the start itself, which says why.
+        if method != "start_agent" || !contract::valid_id(&name) {
+            return self.handle(id, method, params, later);
+        }
+        let start = {
+            let mut called = self.called.lock().unwrap_or_else(|e| e.into_inner());
+            let used = |id: &str| self.tools.used(&self.agent, id);
+            called.retain(|c| c.under_way || used(&c.id) == Some(true));
+            let before = called.iter().find(|c| c.name == name && c.prompt == prompt);
+            if before.is_some_and(|c| c.under_way) {
+                return Some(Message::error(&id, "That start is still running."));
+            }
+            if let Some(c) = before {
+                let start = c.id.clone();
+                drop(called);
+                return self.handle(start, method, params, later);
+            }
+            let start = (1..)
+                .map(|n| numbered(&name, n))
+                .find(|id| called.iter().all(|c| c.id != *id) && used(id).is_none())
+                .expect("numbers don't run out");
+            called.push(Called {
+                name,
+                prompt,
+                id: start.clone(),
+                under_way: true,
+            });
+            start
+        };
+        let (called, ended) = (self.called.clone(), start.clone());
+        let end = move || {
+            let mut called = called.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = called.iter_mut().find(|c| c.id == ended) {
+                c.under_way = false;
+            }
+        };
+        let end_later = end.clone();
+        let now = self.handle(start, method, params, move |m| {
+            end_later();
+            later(m);
+        });
+        if now.is_some() {
+            end();
+        }
+        now
     }
 
     /// Answer request `id`. A start, which checks the runtime's sign-in first, is answered on a
@@ -760,8 +834,8 @@ impl Served {
         params: Map<String, Value>,
         later: impl FnOnce(Message) + Send + 'static,
     ) -> Option<Message> {
-        // fd 3 checks this when it parses a request; a call over stdio comes with the id Claude
-        // Code gave it, which becomes part of a started agent's id and so of its folder's path.
+        // fd 3 checks this when it parses a request; a call over stdio can come with the id
+        // Claude Code gave it. A start's becomes part of its agent's id and so of its folder's path.
         if !contract::valid_id(&id) {
             return Some(Message::error(
                 &id,
@@ -812,6 +886,15 @@ impl Served {
         }
         Some(reply)
     }
+}
+
+/// `name` as an id, with `n` after it from the second on; a long name is cut to leave room.
+fn numbered(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_string();
+    }
+    let n = format!("-{n}");
+    format!("{}{n}", &name[..name.len().min(64 - n.len())])
 }
 
 /// A node answer as a tool's: its result as JSON text, or its error.
