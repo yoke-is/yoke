@@ -27,12 +27,14 @@ try {
     else assert.equal(c.bg, 'rgb(255, 255, 255)', 'A task card stays white');
   }
   assert(colours.some((c) => c.epic && c.bg !== 'rgb(255, 255, 255)'), 'An epic card is dark');
-  await page.locator('.board-kinds [name="show-tasks"]').click();
+  const item = (kind) => page.locator(`.board-filter-menu .filter-item[data-value="${kind}"]`);
+  await page.locator('button[name="filter-show"]').click();
+  await item('tasks').click();
   assert.deepEqual([...new Set(await kinds())], ['epic'], 'Unticking Tasks leaves the epics');
-  assert(await page.locator('.board-kinds [name="show-epics"]').isDisabled(), "The one left can't be unticked");
+  assert(await item('epics').isDisabled(), "The one left can't be unticked");
   await page.screenshot({ path: `${out}/board-kinds-epics-${tag}.png` });
-  await page.locator('.board-kinds [name="show-tasks"]').click();
-  await page.locator('.board-kinds [name="show-epics"]').click();
+  await item('tasks').click();
+  await item('epics').click();
   assert.deepEqual([...new Set(await kinds())], ['task'], 'Unticking Epics leaves the tasks');
   await page.screenshot({ path: `${out}/board-kinds-tasks-${tag}.png` });
   console.log({ screenshots: out, both: both.length });

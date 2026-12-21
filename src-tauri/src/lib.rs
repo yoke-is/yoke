@@ -22,6 +22,8 @@ mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod builder_index;
+pub mod builder_index_report;
+pub mod builder_index_usage;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -29,6 +31,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+mod concierge_brief;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -84,6 +87,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_chat;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -113,6 +117,7 @@ pub mod setup;
 mod share_image;
 pub mod share_privacy;
 mod shared_item_link;
+mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
@@ -257,6 +262,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "screenshot_take",
+    "short_clip_record",
     "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
@@ -411,7 +417,6 @@ const HOST_ONLY: &[&str] = &[
     "library_add_attachment",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
@@ -1100,10 +1105,14 @@ async fn auth_sign_in(
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
     prepare_organization: Option<bool>,
+    log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(prepare_organization.unwrap_or(false))?;
+        let person = auth::sign_in(
+            prepare_organization.unwrap_or(false),
+            log_in.unwrap_or(false),
+        )?;
         g.signed_in();
         Ok(person)
     })
@@ -1556,10 +1565,11 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_with_storage(
+        Ok(setup::add_project(
             b,
+            &store::home(),
             &host,
-            folder.trim(),
+            &folder,
             &name,
             storage.unwrap_or_default(),
         )?)
@@ -2295,7 +2305,7 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
         preview_project(b.store(), &id)?;
         let fail = || UiError {
             kind: "failed".into(),
-            message: "Couldn't open the preview. Sign in and try again.".into(),
+            message: "Couldn't open the preview. Log in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
         let (base, token) = (relay::base(), relay::clerk_token());
@@ -4195,6 +4205,7 @@ struct SparkleView {
     projects: Vec<String>,
     /// Ticked projects whose agents' conversations may go too.
     agent_projects: Vec<String>,
+    transcript_projects: Vec<String>,
     has_key: bool,
 }
 
@@ -4308,6 +4319,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
                 agent_projects: c.sparkle_agent_projects,
+                transcript_projects: c.sparkle_transcript_projects,
                 has_key: sparkle::has_key(),
             },
         })
@@ -4563,12 +4575,6 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
         Ok(enabled)
     })
     .await
-}
-
-/// Whether the person turned on the Builder Index report in Settings → Integrations.
-#[tauri::command]
-async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
-    blocking(&b, |b| Ok(b.config().builder_index)).await
 }
 
 #[tauri::command]
@@ -5493,6 +5499,7 @@ async fn room_memory(
                 notice: None,
                 key: None,
                 ask_agents: false,
+                ask_transcripts: false,
             }),
             Ok(_) => Err(library_room::OTHER_REPLY.into()),
             Err(e) => Err(library_room::memory_refusal(e)),
@@ -5522,17 +5529,30 @@ async fn memory_read(
         let config = b.config();
         if config.no_ai_enabled {
             let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
-            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+            if let sparkle::MemoryState::Ready {
+                ask_agents,
+                ask_transcripts,
+                ..
+            } = &mut state
+            {
                 *ask_agents = config.sparkle_agents_pending(&id);
+                *ask_transcripts = config.sparkle_transcripts_pending(&id);
             }
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);
+        let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
+        let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
-            if let sparkle::MemoryState::Ready { ask_agents: a, .. } = &mut state {
+            if let sparkle::MemoryState::Ready {
+                ask_agents: a,
+                ask_transcripts: tr,
+                ..
+            } = &mut state
+            {
                 *a = ask_agents;
+                *tr = ask_transcripts;
             }
             state
         };
@@ -5589,7 +5609,7 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
             return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
         }
         applog::write(&format!(
-            "Agents' conversations allowed to go to Sparkle for project {id}"
+            "Agents' conversations and terminal-session transcripts allowed to go to Sparkle for project {id}"
         ));
         Ok(())
     })
@@ -5634,6 +5654,7 @@ fn memory_read_in(
                 notice: None,
                 key,
                 ask_agents: false,
+                ask_transcripts: false,
             }
         }
         Err(message) => sparkle::paused(dir, id, &message),
@@ -7483,9 +7504,10 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
-/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
-/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
-/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+/// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
+/// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
+/// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
+/// last pass left it.
 #[tauri::command]
 async fn bd_mirror_now(
     b: State<'_, Bridge>,
@@ -7505,13 +7527,13 @@ async fn bd_mirror_now(
         let dir = b.store().dir();
         let path = b.local_search_path()?;
         let running = || !s.is_stopped();
-        Ok(Some(bd_mirror::mirror_project(
+        Ok(Some(bd_mirror::for_board(
             dir,
             &project,
             path,
             &bd_mirror::server_of(dir),
             &running,
-            false,
+            &chat::now_ms,
         )?))
     })
     .await
@@ -7822,6 +7844,53 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     }
 }
 
+/// Record a short vertical video of the middle of this window, `seconds` long, as an MP4 in a
+/// private temp folder; its path, or null when Stop ended it. Fails with kind "screen-denied"
+/// when Yoke lacks Screen Recording, which macOS needs before it records anything.
+#[tauri::command]
+async fn short_clip_record(
+    window: tauri::WebviewWindow,
+    s: State<'_, Arc<stop::Stop>>,
+    seconds: u32,
+) -> R<Option<String>> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a short.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let rect = short_clip::vertical(at.x, at.y, size.width, size.height)
+        .ok_or_else(|| BridgeError::Invalid("The window is too small to record.".into()))?;
+    let stop = s.inner().clone();
+    // one-shot: records one clip, which Stop ends early
+    let clip = tauri::async_runtime::spawn_blocking(move || {
+        short_clip::record(rect, seconds, &|| stop.is_stopped())
+    })
+    .await
+    .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())))?;
+    Ok(match clip {
+        short_clip::Clip::Made(p) => Some(p.to_string_lossy().into_owned()),
+        short_clip::Clip::Stopped => None,
+    })
+}
+
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
@@ -8023,9 +8092,14 @@ async fn agent_paste_image(
     .await
 }
 
-/// The numbered choice each named cook's screen is stopped at, if any.
+/// The numbered choice each named cook's screen is stopped at, if any, and the cooks whose
+/// screens couldn't be read.
 #[tauri::command]
-async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
+async fn agent_prompts(
+    b: State<'_, Bridge>,
+    id: String,
+    cooks: Vec<String>,
+) -> R<agents::PromptRead> {
     blocking(&b, move |b| {
         Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
     })
@@ -8144,6 +8218,8 @@ pub fn run() {
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
     }
+    // Reports only while the person has it on in Settings → Integrations; each cycle checks.
+    builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -8269,6 +8345,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
+    let brief_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(concierge_brief::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = concierge_brief::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Concierge briefs: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -8280,6 +8370,20 @@ pub fn run() {
             }
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("bd copies: {e}"));
+            }
+        })
+    };
+    // Posts and reads the chat of each moved project on its project server.
+    let project_chat_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(project_chat::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("chats on project servers: {e}"));
             }
         })
     };
@@ -8451,8 +8555,12 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
+            brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
+            project_chat_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -8711,7 +8819,6 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
-            builder_index_status,
             forget_builder_index,
             set_builder_index,
             set_builder_index_account,
@@ -8906,6 +9013,7 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            short_clip_record,
             blog_list,
             blog_connect,
             blog_disconnect,
@@ -9181,7 +9289,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, "sharing_throttled");
         assert!(!error.message.contains("429"));
-        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        let other = crate::from_room::<()>(Err("Log in again.".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 

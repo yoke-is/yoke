@@ -368,54 +368,11 @@ fn hash(parts: &[&str]) -> String {
         .collect()
 }
 
-/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
-/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
-/// in its own line or in the lines' text inside the prompt's box glued end to end, and a glued
-/// word is hidden on each line it crosses. Gluing can also join two unrelated words at a break
-/// and hide both: hiding too much is the safe side.
-fn redact_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
-    use crate::secrets::{spans, MARKER};
-    let lines: Vec<&str> = lines.collect();
-    // Each line's text inside the box, as a range of the line, and where it starts in `glued`.
-    let mut glued = String::new();
-    let cores: Vec<(std::ops::Range<usize>, usize)> = lines
-        .iter()
-        .map(|l| {
-            let core = inner(l);
-            let start = core.as_ptr() as usize - l.as_ptr() as usize;
-            let at = glued.len();
-            glued.push_str(core);
-            (start..start + core.len(), at)
-        })
-        .collect();
-    let across = spans(&glued, false);
-    lines
-        .iter()
-        .zip(&cores)
-        .map(|(l, (core, at))| {
-            let end = at + core.len();
-            let mut hide = spans(l, false);
-            hide.extend(
-                across
-                    .iter()
-                    .filter(|s| s.start < end && s.end > *at)
-                    .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
-            );
-            hide.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(l.len());
-            let mut done = 0;
-            for r in hide {
-                if r.end <= done {
-                    continue;
-                }
-                out.push_str(&l[done..r.start.max(done)]);
-                out.push_str(MARKER);
-                done = r.end;
-            }
-            out.push_str(&l[done..]);
-            out
-        })
-        .collect()
+/// `text`'s lines with keys hidden, a key the terminal wrapped onto the next line included, gluing
+/// the text inside the prompt's box so its borders don't split a wrapped key.
+fn redact_box(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    crate::secrets::redact_lines_glued(&lines, inner).join("\n")
 }
 
 /// The ask for a prompt on `agent`'s screen. Its id covers the screen around
@@ -433,8 +390,8 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         agent: agent.into(),
         bead: None,
         question: crate::secrets::redact(&p.question),
-        subject: redact_lines(p.subject.split('\n')).join("\n"),
-        excerpt: redact_lines(p.excerpt.split('\n')).join("\n"),
+        subject: redact_box(&p.subject),
+        excerpt: redact_box(&p.excerpt),
         options: p
             .options
             .iter()

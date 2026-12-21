@@ -791,6 +791,20 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
+  is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
+  `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
+  they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
+  day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
+  `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
+  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
+  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
+  sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
+  namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
+  Worker answers 400 `invalid_worker`, or `invalid_module` with the module's name as `path`, and
+  413 `too_many_modules` or `too_many_vars`.
 - `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
   serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
   again returns to the newer upload. A version carries its own static assets. Answers 200
@@ -822,8 +836,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `deploy-access.jsonl`.
 - `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
-  read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
-  or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
+  read why): 200 `{ state, paid_until, price_credits, workers }`, where `state` is `none`, `live`, `paused`
+  or `down`, `paid_until` is epoch milliseconds (null before the first deploy), and `workers` is
+  true when this relay takes a Worker project's code (namespace hosting is configured).
 - Deploy pack: a live preview costs 5 credits for each 30 days it is up, debited from the person's
   `CreditAccount` as `deploy:<ydp-name>:<period>` (feature `deploy_pack`), so a retried charge
   never debits twice. A deploy outside a paid period charges before anything reaches Cloudflare;
