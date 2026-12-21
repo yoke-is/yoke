@@ -275,6 +275,29 @@ fn remove_wraps_the_new_key_to_every_remaining_device_and_none_of_the_removed_me
 }
 
 #[test]
+fn a_link_made_again_keeps_who_made_it_and_their_role() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    // A Team lead made it, so a Team lead may still revoke the one made in its place.
+    h.room.links[0].by = Some(crate::room::Maker::Owner(ANN.into()));
+    h.room.links[0].by_role = Some(RoomRole::Lead);
+    let old = h.room.links[0].id.clone();
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &sous, &relay);
+    assert!(h.room.migrated);
+    assert_eq!(h.room.links.len(), 1);
+    assert_ne!(h.room.links[0].id, old);
+    assert_eq!(
+        h.room.links[0].by,
+        Some(crate::room::Maker::Owner(ANN.into()))
+    );
+    assert_eq!(h.room.links[0].by_role, Some(RoomRole::Lead));
+}
+
+#[test]
 fn a_relay_that_cannot_retire_the_old_links_does_not_stop_the_change() {
     let d = tempfile::tempdir().unwrap();
     let relay = Relay::default();

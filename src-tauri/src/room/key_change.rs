@@ -352,6 +352,7 @@ impl HostRoom {
                     secret,
                     created,
                     by: was.by.clone(),
+                    by_role: was.by_role,
                 });
                 // The old one leaves the list at once; retiring it at the relay is tried again
                 // until it goes, and doesn't hold up the change.
