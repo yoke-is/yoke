@@ -158,6 +158,23 @@ describe("people", () => {
     );
   });
 
+  it("redacts a thousand texts for 100 people about as fast as for nobody, building their names once", () => {
+    const filler = "The build on the staging branch passed after the retry; ".repeat(15);
+    const texts = Array.from({ length: 1_000 }, (_, i) => `${filler}Member${i % 100} Surname${i % 100} will check it.`);
+    const hundred: People = { host: "Hollis Quent", names: Array.from({ length: 100 }, (_, i) => `Member${i} Surname${i}`), agents: ["maple"] };
+    const time = (who: People) => {
+      const started = performance.now();
+      for (const text of texts) redact(text, "full", who);
+      return performance.now() - started;
+    };
+    time({ host: null, names: [], agents: [] });
+    const nobody = time({ host: null, names: [], agents: [] });
+    const named = time(hundred);
+    // Rebuilding the names' pattern for each text took about 50 times as long as the texts alone.
+    expect(named).toBeLessThan(3 * nobody + 500);
+    expect(redact(texts[42], "full", hundred)).toBe(`${filler}\uE000n20\uE001 will check it.`);
+  });
+
   it("reads a null host as no host", () => {
     expect(redact("ask Dana Example", "full", { host: null, names: ["Dana Example"], agents: [] })).toBe("ask \uE000n12\uE001");
   });

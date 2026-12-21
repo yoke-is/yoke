@@ -11,8 +11,11 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::net::Ipv6Addr;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 pub const OPEN: char = '\u{E000}';
@@ -77,7 +80,7 @@ impl Level {
 
 /// The people the host's Mac knows by name. `names` are hidden at `Full`;
 /// the host's own name and the agents' names are not.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
     pub names: Vec<String>,
@@ -644,27 +647,89 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
+    let names = NAMES.with(|kept| {
+        kept.borrow_mut()
+            .get(people, limit, || names(people, limit))
+    });
+    match &*names {
+        Names::Patterns(regexes) => {
+            for regex in regexes {
+                for m in regex.find_iter(text) {
+                    hits.push((m.range(), Kind::Person));
+                }
+            }
+        }
+        Names::Unmatchable => hits.push((0..text.len(), Kind::Withheld)),
+    }
+}
+
+/// What finds one set of people's names in a text.
+enum Names {
+    /// Every pattern to search with; none when there is no name to hide.
+    Patterns(Vec<Regex>),
+    /// The names can't be matched, so every text is withheld whole.
+    Unmatchable,
+}
+
+/// Builds the patterns for `people`'s names: one for every name, or one per
+/// 64 names if that is too big to build within `limit`.
+fn names(people: &People, limit: usize) -> Names {
+    #[cfg(test)]
+    tests::BUILT.with(|n| n.set(n.get() + 1));
     let forms = name_forms(people);
     if forms.is_empty() {
-        return;
+        return Names::Patterns(Vec::new());
     }
     let pattern = |forms: &[String]| names_pattern(forms, limit);
-    // One pattern for every name, or one per 64 names if that is too big to
-    // build; names that still can't be matched withhold the whole text.
-    let regexes: Vec<Regex> = match pattern(&forms) {
-        Ok(regex) => vec![regex],
+    match pattern(&forms) {
+        Ok(regex) => Names::Patterns(vec![regex]),
         Err(_) => match forms.chunks(64).map(pattern).collect() {
-            Ok(each) => each,
-            Err(_) => {
-                hits.push((0..text.len(), Kind::Withheld));
-                return;
-            }
+            Ok(each) => Names::Patterns(each),
+            Err(_) => Names::Unmatchable,
         },
-    };
-    for regex in &regexes {
-        for m in regex.find_iter(text) {
-            hits.push((m.range(), Kind::Person));
+    }
+}
+
+/// How many sets of people each thread keeps compiled. Building a set's
+/// pattern costs far more than searching a text with it (about 200 ms for
+/// 8,000 names), and a stream or a share link redacts every one of its texts
+/// for the same set; a few more cover a server redacting for several projects.
+const NAMES_KEPT: usize = 4;
+
+thread_local! {
+    static NAMES: RefCell<NamesCache> = RefCell::new(NamesCache::new(NAMES_KEPT));
+}
+
+/// The most recently used sets of people with their compiled names, newest
+/// first.
+struct NamesCache {
+    kept: VecDeque<(People, usize, Rc<Names>)>,
+    cap: usize,
+}
+
+impl NamesCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            kept: VecDeque::with_capacity(cap),
+            cap,
         }
+    }
+
+    /// The names for `people` within `limit`, built with `build` only when
+    /// they aren't kept, and then kept in place of the least recently used.
+    fn get(&mut self, people: &People, limit: usize, build: impl FnOnce() -> Names) -> Rc<Names> {
+        let found = self
+            .kept
+            .iter()
+            .position(|(p, l, _)| *l == limit && p == people);
+        let entry = match found.and_then(|i| self.kept.remove(i)) {
+            Some(entry) => entry,
+            None => (people.clone(), limit, Rc::new(build())),
+        };
+        let names = Rc::clone(&entry.2);
+        self.kept.push_front(entry);
+        self.kept.truncate(self.cap);
+        names
     }
 }
 
@@ -672,6 +737,12 @@ fn people_spans_within(
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times this thread has built a set of people's names.
+        pub(super) static BUILT: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn people() -> People {
         People {
@@ -985,6 +1056,60 @@ mod tests {
         assert!(found.contains(&"Dana Example"), "{found:?}");
         assert!(found.contains(&"Pérsön Number999"), "{found:?}");
         assert!(!found.iter().any(|f| f.contains("otter")), "{found:?}");
+    }
+
+    #[test]
+    fn a_set_of_names_is_built_once_while_it_is_kept() {
+        let mut cache = NamesCache::new(2);
+        let built = Cell::new(0);
+        let mut get = |people: &People, limit: usize| {
+            cache.get(people, limit, || {
+                built.set(built.get() + 1);
+                Names::Patterns(Vec::new())
+            });
+            built.get()
+        };
+        let (a, b, c) = (member_names(1), member_names(2), member_names(3));
+        assert_eq!(get(&a, NAMES_LIMIT), 1);
+        assert_eq!(get(&a, NAMES_LIMIT), 1, "kept");
+        assert_eq!(get(&b, NAMES_LIMIT), 2);
+        assert_eq!(get(&a, NAMES_LIMIT), 2, "still kept, and now the newest");
+        assert_eq!(get(&c, NAMES_LIMIT), 3, "drops b, the least recently used");
+        assert_eq!(get(&a, NAMES_LIMIT), 3);
+        assert_eq!(get(&b, NAMES_LIMIT), 4, "b was dropped");
+        let mut renamed = b.clone();
+        renamed.names[0] = "Pérsön Renamed".into();
+        assert_eq!(
+            get(&renamed, NAMES_LIMIT),
+            5,
+            "changed people are a new set"
+        );
+        assert_eq!(get(&renamed, 1 << 12), 6, "another limit, another pattern");
+    }
+
+    #[test]
+    fn a_thousand_texts_for_a_hundred_people_build_their_names_once() {
+        let people = People {
+            host: Some("Hollis Quent".into()),
+            names: (0..100)
+                .map(|i| format!("Member{i:02} Surname{i:02}"))
+                .collect(),
+            agents: vec!["maple".into(), "otter".into()],
+        };
+        let filler = "The build on the staging branch passed after the retry; ".repeat(15);
+        let before = BUILT.with(Cell::get);
+        for i in 0..1000 {
+            let text = format!(
+                "{filler}Member{:02} Surname{:02} will check it.",
+                i % 100,
+                i % 100
+            );
+            assert!(text.len() > 850, "{}", text.len());
+            let out = redact(&text, Level::Full, &people);
+            assert!(!out.contains("Surname"), "{out}");
+            assert!(out.ends_with("\u{E000}n20\u{E001} will check it."), "{out}");
+        }
+        assert_eq!(BUILT.with(Cell::get) - before, 1);
     }
 
     #[test]
