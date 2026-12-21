@@ -120,13 +120,16 @@ export function createStream(sql: SqlStorage, id: string, body: Record<string, u
 /** Changes who can watch stream `id`, or pauses or resumes it. Each read is redacted at the
  *  stream's level then, so widening exposes nothing it sent before; anyone with the link still
  *  needs Hide, so a members stream never widens to anyone. `change` numbers the Mac's changes to
- *  the stream, each above the last: one that arrives after a newer one of its kind is refused, so a Resume held
- *  up on the way can't undo a Stop. */
+ *  the stream. A pause, and a narrowing to members, end exposure, so they are always taken, whatever
+ *  their number: a clock can be set back, or be another Mac's. Each moves the newest number of its
+ *  kind on. A resume or a widening must be above that, so one held up on the way can't undo a Stop. */
 export function changeStream(sql: SqlStorage, id: string, body: Record<string, unknown>, now: number): StreamAnswer {
   const { visibility, state, change } = body;
   const keys = Object.keys(body);
-  if (keys.length !== 2 || (visibility === undefined && state === undefined)) return refused("bad_stream", 400);
-  if (!Number.isSafeInteger(change) || (change as number) < 1) return refused("bad_stream", 400);
+  if (keys.some((k) => k !== "visibility" && k !== "state" && k !== "change") || (visibility === undefined) === (state === undefined)) return refused("bad_stream", 400);
+  const closes = state === "paused" || visibility === "members";
+  const numbered = Number.isSafeInteger(change) && (change as number) >= 1;
+  if (!numbered && !closes) return refused("bad_stream", 400);
   if (visibility === "domain") return refused("visibility_unavailable", 400);
   if (visibility !== undefined && visibility !== "anyone" && visibility !== "members") return refused("bad_stream", 400);
   if (state !== undefined && (typeof state !== "string" || !STATES.includes(state))) return refused("bad_stream", 400);
@@ -136,9 +139,10 @@ export function changeStream(sql: SqlStorage, id: string, body: Record<string, u
   if (!current || current.ended) return refused("not_found", 404);
   // Each kind has its own order: a pause doesn't replace a change of who can watch, nor the reverse.
   const kind = visibility !== undefined ? "visibility_change" : "state_change";
-  if ((change as number) <= current[kind]) return refused("late_change", 409);
+  const at = numbered ? (change as number) : 0;
+  if (!closes && at <= current[kind]) return refused("late_change", 409);
   // Counted also when it changes nothing: an older one may still be on its way.
-  const count = () => sql.exec(`UPDATE streams SET ${kind} = ? WHERE id = ?`, change as number, id);
+  const count = () => sql.exec(`UPDATE streams SET ${kind} = ? WHERE id = ?`, closes ? Math.max(at, current[kind] + 1) : at, id);
   if (visibility !== undefined) {
     if (WIDTH[visibility] > WIDTH[current.visibility] && current.hide !== 1) return refused("needs_hide", 409);
     count();

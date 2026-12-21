@@ -93,7 +93,7 @@ pub trait StreamApi {
         token_hash: &str,
     ) -> Result<Created, CreateError>;
     /// Change who can watch it. `change` numbers this Mac's changes to the stream: the server
-    /// refuses one that arrives after a newer one of the same kind.
+    /// always takes a narrowing, and refuses a widening that arrives after a newer change.
     fn set_stream_visibility(
         &self,
         id: &str,
@@ -101,7 +101,8 @@ pub trait StreamApi {
         change: u64,
     ) -> Result<(), String>;
     /// Pause it, so nothing new reaches its viewers, or set it live again. False when the server
-    /// says it has ended: it reached its end, or its room is gone. `change` as above.
+    /// says it has ended: it reached its end, or its room is gone. `change` as
+    /// above: the server always takes a pause, and may refuse a resume.
     fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String>;
     /// End it. Ok when the server says it is ended or never had it.
     fn end_stream(&self, id: &str) -> Result<(), String>;
@@ -756,14 +757,15 @@ mod tests {
             }
         }
 
-        /// The server's rule: a change that isn't newer than the last is refused.
-        fn newer(&self, id: &str, change: u64) -> Result<(), String> {
+        /// The server's rule: a change that `closes` is always taken and moves the newest number on;
+        /// another that isn't newer than the last is refused.
+        fn newer(&self, id: &str, change: u64, closes: bool) -> Result<(), String> {
             let mut newest = self.newest.borrow_mut();
             let last = newest.entry(id.into()).or_default();
-            if change <= *last {
+            if !closes && change <= *last {
                 return Err("late_change".into());
             }
-            *last = change;
+            *last = change.max(*last + 1);
             Ok(())
         }
 
@@ -807,7 +809,8 @@ mod tests {
             self.changes.borrow_mut().push(change);
             let v = serde_json::to_string(&visibility).unwrap();
             self.answer(format!("PATCH {id} {v}"))?;
-            self.newer(&format!("{id} visibility"), change)?;
+            let closes = visibility == Visibility::Members;
+            self.newer(&format!("{id} visibility"), change, closes)?;
             self.visibility.borrow_mut().insert(id.into(), visibility);
             self.arrives()
         }
@@ -818,7 +821,7 @@ mod tests {
                 self.held.borrow_mut().push((id.into(), paused, change));
                 return Err("timed out".into());
             }
-            self.newer(&format!("{id} state"), change)?;
+            self.newer(&format!("{id} state"), change, paused)?;
             self.paused.borrow_mut().insert(id.into(), paused);
             if let Some(path) = &*self.reads.borrow() {
                 *self.read.borrow_mut() = fs::read_to_string(path).unwrap();

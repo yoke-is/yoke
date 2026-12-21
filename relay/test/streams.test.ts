@@ -131,11 +131,51 @@ it("refuses a change that arrives after a newer one, so a late Resume can't undo
   await change(p.host, s.at, { visibility: "members" }, 22);
   expect((await change(p.host, s.at, { state: "paused" }, 21)).body).toMatchObject({ state: "paused" });
   await change(p.host, s.at, { state: "live" }, 23);
-  // One with no number, or one that isn't a whole number above 0, isn't taken.
-  for (const bad of [{ state: "paused" }, { state: "paused", change: "24" }, { state: "paused", change: 1.5 }, { state: "paused", change: 0 }, { state: "paused", change: 2 ** 60 }]) {
-    expect((await call(p.host, "PATCH", s.at, bad)).body).toEqual({ error: "bad_stream" });
+  // A resume or a widening with no number, or one that isn't a whole number above 0, isn't taken.
+  await change(p.host, s.at, { state: "paused" }, 24);
+  for (const n of [undefined, "25", 1.5, 0, 2 ** 60]) {
+    expect((await call(p.host, "PATCH", s.at, { state: "live", change: n })).body).toEqual({ error: "bad_stream" });
+    expect((await call(p.host, "PATCH", s.at, { visibility: "anyone", change: n })).body).toEqual({ error: "bad_stream" });
   }
-  expect((await now()).streams[0].state).toBe("live");
+  expect((await now()).streams[0]).toMatchObject({ state: "paused", visibility: "members" });
+});
+
+// Each pair ends exposure, then opens it again.
+for (const [ends, opens] of [[{ state: "paused" }, { state: "live" }], [{ visibility: "members" }, { visibility: "anyone" }]]) {
+  const [name] = Object.values(ends);
+  it(`always takes "${name}", whatever its number, and an older "${Object.values(opens)[0]}" still loses`, async () => {
+    const p = await project();
+    const s = await made(p);
+    const at = Date.now();
+    // The clock is set back an hour after the stream was opened again, and its last number was lost.
+    await change(p.host, s.at, ends, at);
+    await change(p.host, s.at, opens, at + 10);
+    expect(await change(p.host, s.at, ends, at - 3600_000)).toMatchObject({ status: 200, body: ends });
+    for (const late of [at - 3600_001, at + 5, at + 10, at + 11]) {
+      expect((await change(p.host, s.at, opens, late)).body).toEqual({ error: "late_change" });
+    }
+    // One Mac opens it again. A second, its clock a day behind, ends that, and again.
+    expect((await change(p.host, s.at, opens, at + 20)).body).toMatchObject(opens);
+    expect((await change(p.host, s.at, ends, at - DAY)).body).toMatchObject(ends);
+    expect((await change(p.host, s.at, ends, at - DAY + 1)).body).toMatchObject(ends);
+    expect((await change(p.host, s.at, opens, at + 20)).body).toEqual({ error: "late_change" });
+    // No number at all, or one that makes no sense, doesn't stop it either.
+    for (const n of [undefined, 0, -1, 1.5, "7", null, 2 ** 60]) {
+      await change(p.host, s.at, opens, at + DAY + ++changes);
+      expect((await call(p.host, "PATCH", s.at, { ...ends, change: n })).body).toMatchObject(ends);
+    }
+  });
+}
+
+it("takes a pause and a narrowing that the other, or a newer change of either kind, overtook", async () => {
+  const p = await project();
+  const s = await made(p);
+  // Pause, 11, is held up while who can watch is narrowed, 12, and the reverse.
+  await change(p.host, s.at, { visibility: "members" }, 12);
+  expect((await change(p.host, s.at, { state: "paused" }, 11)).body).toMatchObject({ state: "paused", visibility: "members" });
+  await change(p.host, s.at, { visibility: "anyone" }, 20);
+  await change(p.host, s.at, { state: "live" }, 22);
+  expect((await change(p.host, s.at, { visibility: "members" }, 21)).body).toMatchObject({ state: "live", visibility: "members" });
 });
 
 it("keeps a stream made before changes had numbers", async () => {
