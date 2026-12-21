@@ -263,7 +263,7 @@ it("forgets a deleted room's streams with it: an end is still answered, and none
   const p = await project();
   const s = await made(p);
   expect(s.sent.status).toBe(201);
-  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
   const end = await call(p.host, "DELETE", s.at);
   expect(end.status).toBe(404);
   expect(["not_found", "no_room"]).toContain((end.body as { error: string }).error);
