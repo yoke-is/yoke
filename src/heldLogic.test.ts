@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heldSince } from "./heldLogic";
+import { approveTip, denyTip, heldSince, heldTo } from "./heldLogic";
 
 describe("heldSince", () => {
   const held = { member: "m1", id: "c1", text: "hi" };
@@ -14,5 +14,14 @@ describe("heldSince", () => {
   });
   it("reads a time a little ahead of this clock as just now", () => {
     expect(heldSince({ ...held, held_at: now + 5_000 }, now)).toBe("held just now");
+  });
+});
+
+describe("an Owner's own agent held for Approve", () => {
+  const held = { member: "m1", id: "c1", text: "Let scout, a Gemini agent on their Mac, join", offer: { name: "scout", runtime: "gemini" } };
+  it("reads as letting their agent join, not as a message or a new agent", () => {
+    expect(heldTo(held)).toBe("let their agent scout join");
+    expect(approveTip(held)).toBe("Let scout join; it runs on their Mac, and isn't asked about again");
+    expect(denyTip(held, "Sam")).toBe("Don't let it join; Sam is told you declined it");
   });
 });

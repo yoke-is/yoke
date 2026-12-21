@@ -183,7 +183,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and sign in again.";
+    "The relay didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -314,7 +314,7 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
 /// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
 /// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "Sharing for this project doesn't recognize your signed-in account. Sign in as whoever shared it; if that's you, use Report a problem.";
+    "Sharing for this project doesn't recognize your signed-in account. Log in as whoever shared it; if that's you, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.

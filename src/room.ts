@@ -51,6 +51,8 @@ export interface Held {
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
+  /** An Owner's own agent, on their Mac, offered to the project: the host approves its first join. */
+  offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
   held_at?: number;
 }
@@ -828,12 +830,12 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
-      const recipient = x.cook || x.hire ? heldTo(x) : null;
+      const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
       return h(
         "div",
         { class: "room-held" },
-        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire ? "" : ": "}` : `${nameOf(x.member)}: `),
-        x.hire ? null : x.text,
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
+        x.hire || x.offer ? null : x.text,
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
