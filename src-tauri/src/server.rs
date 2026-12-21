@@ -132,17 +132,11 @@ pub fn active() -> Option<Choice> {
 /// Saves `to` (`None` for yoke.is) and logs the change; gives back what was chosen before.
 pub fn choose(dir: &Path, to: Option<Choice>, at: u64) -> std::io::Result<Option<Choice>> {
     let from = chosen_in(dir);
-    match &to {
-        Some(c) => write_json(&file(dir), c)?,
-        None => match std::fs::remove_file(file(dir)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        },
-    }
+    // The log line first, so a change that can't be logged isn't made.
     let line = serde_json::to_string(&Change {
         at,
         from: from.clone(),
-        to,
+        to: to.clone(),
     })
     .map_err(std::io::Error::other)?;
     std::fs::OpenOptions::new()
@@ -150,6 +144,13 @@ pub fn choose(dir: &Path, to: Option<Choice>, at: u64) -> std::io::Result<Option
         .append(true)
         .open(dir.join("server-changes.jsonl"))
         .and_then(|mut f| writeln!(f, "{line}"))?;
+    match &to {
+        Some(c) => write_json(&file(dir), c)?,
+        None => match std::fs::remove_file(file(dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
+    }
     Ok(from)
 }
 
@@ -159,7 +160,7 @@ pub fn undo(dir: &Path, at: u64) -> std::io::Result<Option<Choice>> {
     let last = log
         .lines()
         .filter_map(|l| serde_json::from_str::<Change>(l).ok())
-        .last();
+        .next_back();
     let Some(last) = last else {
         return Ok(chosen_in(dir));
     };

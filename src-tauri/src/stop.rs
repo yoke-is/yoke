@@ -1068,6 +1068,8 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
+    ("server_check", "ask a server how to sign in to it"),
+    ("server_set", "change the server Yoke uses"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1198,6 +1200,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
+    // Which server Yoke uses: reading it, and Undo, which puts back a saved choice without asking it.
+    "server_get",
+    "server_undo",
     "set_agent_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.

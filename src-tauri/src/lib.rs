@@ -218,6 +218,10 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "server_check",
+    "server_get",
+    "server_set",
+    "server_undo",
     "set_agent_sessions",
     "set_allocation",
     "set_autonomy_instructions",
@@ -1165,8 +1169,8 @@ async fn server_check(address: String) -> R<server::Choice> {
 async fn server_set(choice: Option<server::Choice>) -> R<Option<server::Choice>> {
     on_auth(move || {
         if let Some(c) = &choice {
-            if server::announced(&c.address).as_ref() != Ok(c) {
-                return Ok(Err(format!("{}{}", c.address, auth::SIGN_IN_CHANGED)));
+            if let Err(e) = auth::unchanged(c, server::announced(&c.address)) {
+                return Ok(Err(e.to_string()));
             }
         }
         let dir = store::Store::default_dir();

@@ -264,6 +264,14 @@ pub struct Keychain {
     pub account: String,
 }
 
+impl Keychain {
+    /// Where the label of `account`'s token is kept: `refresh-for` beside Yoke's own `refresh`,
+    /// `refresh-for:<address>` beside a server's, a name no server's token item can have.
+    fn label_account(&self) -> String {
+        self.account.replacen("refresh", "refresh-for", 1)
+    }
+}
+
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
         match crate::keychain::get(&self.service, &self.account) {
@@ -285,22 +293,18 @@ impl Vault for Keychain {
         crate::keychain::delete(&self.service, &self.account)
             .map_err(|code| format!("Keychain delete failed ({code})"))?;
         // A label left behind names no token: its fingerprint matches none saved after.
-        let _ = crate::keychain::delete(&self.service, &format!("{}-for", self.account));
+        let _ = crate::keychain::delete(&self.service, &self.label_account());
         Ok(())
     }
     fn label(&self) -> Result<Option<String>, String> {
-        match crate::keychain::get(&self.service, &format!("{}-for", self.account)) {
+        match crate::keychain::get(&self.service, &self.label_account()) {
             Ok(bytes) => Ok(bytes.and_then(|b| String::from_utf8(b).ok())),
             Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set_label(&self, label: &str) -> Result<(), String> {
-        crate::keychain::set(
-            &self.service,
-            &format!("{}-for", self.account),
-            label.as_bytes(),
-        )
-        .map_err(|code| format!("Keychain write failed ({code})"))
+        crate::keychain::set(&self.service, &self.label_account(), label.as_bytes())
+            .map_err(|code| format!("Keychain write failed ({code})"))
     }
 }
 
@@ -1128,17 +1132,21 @@ fn for_server<T>(
     server: &str,
     f: impl FnOnce(&mut Auth) -> Result<T, AuthError>,
 ) -> Result<T, AuthError> {
-    match chosen_for(server, crate::server::chosen()) {
+    let overridden = std::env::var_os("YOKE_RELAY").is_some();
+    match chosen_for(server, crate::server::chosen(), overridden) {
         Some(c) => with_chosen(&c, f),
         None => with_own(f),
     }
 }
 
+/// The chosen server's sign-in, when `server` is that server and `YOKE_RELAY` doesn't override
+/// the choice; with it overriding, Yoke's own sign-in answers, for the servers it covers alone.
 fn chosen_for(
     server: &str,
     chosen: Option<crate::server::Choice>,
+    overridden: bool,
 ) -> Option<crate::server::Choice> {
-    chosen.filter(|c| server_name(server) == server_name(&c.address))
+    chosen.filter(|c| !overridden && server_name(server) == server_name(&c.address))
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1248,7 +1256,7 @@ pub const SIGN_IN_CHANGED: &str =
     " now asks for a different sign-in. Check it in Settings → Server before you sign in.";
 
 /// Refuses a sign-in to `c`'s server unless it still names the sign-in the person confirmed.
-fn unchanged(
+pub(crate) fn unchanged(
     c: &crate::server::Choice,
     now: Result<crate::server::Choice, String>,
 ) -> Result<(), AuthError> {
@@ -1814,14 +1822,49 @@ pub(crate) mod tests {
 
         // A request takes the chosen sign-in only for that server; Yoke's own takes the rest.
         assert_eq!(
-            chosen_for("https://MY.server/", Some(mine.clone())),
+            chosen_for("https://MY.server/", Some(mine.clone()), false),
             Some(mine.clone())
         );
-        assert_eq!(chosen_for(PRODUCTION_RELAY, Some(mine.clone())), None);
-        assert_eq!(chosen_for("https://my.server", None), None);
+        assert_eq!(
+            chosen_for(PRODUCTION_RELAY, Some(mine.clone()), false),
+            None
+        );
+        assert_eq!(chosen_for("https://my.server", None, false), None);
         // Each keeps its refresh token in its own Keychain item; Yoke's own keeps today's.
         assert_eq!(vault_for(None).account, "refresh");
         assert_eq!(vault_for(Some(&mine)).account, "refresh:https://my.server");
+        assert_eq!(vault_for(None).label_account(), "refresh-for");
+        let label = vault_for(Some(&mine)).label_account();
+        assert_eq!(label, "refresh-for:https://my.server");
+        let lookalike = crate::server::Choice {
+            address: "https://my.server-for".into(),
+            ..mine.clone()
+        };
+        assert_ne!(vault_for(Some(&lookalike)).account, label);
+    }
+
+    #[test]
+    fn with_yoke_relay_overriding_the_choice_a_token_goes_only_where_it_was_issued_for() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mine = crate::server::Choice {
+            address: "https://my.server".into(),
+            issuer: "https://clerk.my.server".into(),
+            client_id: "mac".into(),
+        };
+        // The chosen server's sign-in isn't asked, even for the chosen server's own address.
+        assert_eq!(chosen_for("https://my.server", Some(mine), true), None);
+        // Yoke's own sign-in, set up for the server YOKE_RELAY names, answers for that one alone.
+        let mut own = Auth::new(cfg.clone(), Box::new(vault));
+        own.servers = Servers::for_config(&cfg, "https://relay.override");
+        assert!(own.token_for("https://relay.override").is_ok());
+        let asked = seen.lock().unwrap().len();
+        assert_eq!(
+            own.token_for("https://my.server"),
+            Err(AuthError::NotCovered("https://my.server".into()))
+        );
+        assert_eq!(seen.lock().unwrap().len(), asked, "Clerk was asked for it");
     }
 
     #[test]
