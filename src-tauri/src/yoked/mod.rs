@@ -448,11 +448,15 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     let late = s.start_stopped(id);
     drop(s);
     if late || cancelled {
-        stop_agent(shared, id);
+        let (ended, left) = stop_agent(shared, id);
         // No thread waits for this one: reaped here, so it isn't left a zombie.
         let _ = sp.child.kill();
         let _ = sp.child.wait();
-        let why = if late { ALL_STOPPED } else { CANCELLED };
+        let why = match ended {
+            State::Failed => return (State::Failed, left),
+            _ if late => ALL_STOPPED,
+            _ => CANCELLED,
+        };
         return (State::Failed, why.into());
     }
     // An agent already gone fails this write; its exit is recorded below all the same.

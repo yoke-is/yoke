@@ -543,12 +543,12 @@ impl Server {
                         "agent.autonomy names the agent and its autonomy level",
                     ));
                 }
+                if method == "stop" {
+                    // First, so they count as stopped even when nothing can be saved.
+                    self.starting.values_mut().for_each(|s| *s = true);
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
-                }
-                if method == "stop" {
-                    // First, so they count as stopped even when saving the Stop fails.
-                    self.starting.values_mut().for_each(|s| *s = true);
                 }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;

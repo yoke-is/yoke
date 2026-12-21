@@ -395,7 +395,8 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     Err("This Mac's Yoke node didn't start.".into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
+/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
+/// for only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
@@ -406,14 +407,8 @@ pub fn start_agent(
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_from(
-        home,
-        &bundled()?,
-        Path::new("/bin/launchctl"),
-        START_TIMEOUT,
-    )?;
     let mut params = json!({
         "name": name,
         "project": project,
@@ -428,11 +423,30 @@ pub fn start_agent(
     if let Some(e) = effort {
         params["effort"] = e.into();
     }
-    let body = ask(&contract::dir(home), "agent.start", params)?;
+    let launchctl = Path::new("/bin/launchctl");
+    let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+}
+
+/// Send `agent.start` with `params` once the node runs. Another start's sign-in check or an
+/// install can hold this up for long enough for a Stop and a Resume, so `go_on` is asked last.
+fn start_from(
+    home: &Path,
+    bundled: &Path,
+    launchctl: &Path,
+    wait: Duration,
+    params: Value,
+    go_on: &dyn Fn() -> bool,
+) -> Result<Map<String, Value>, String> {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_from(home, bundled, launchctl, wait)?;
+    if !go_on() {
+        return Err("Everything was stopped before this agent was started, so it wasn't.".into());
+    }
+    ask(&contract::dir(home), "agent.start", params)
 }
 
 /// Whether `folder` is `project` or inside it, by their real paths: an agent started for a
@@ -1013,6 +1027,30 @@ mod tests {
         let mac = Mac::running("0.1.2", ended);
         mac.ensure().unwrap();
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn a_start_isnt_sent_when_all_was_stopped_and_resumed_while_the_node_was_installed() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let start = |mac: &Mac, go_on: &dyn Fn() -> bool| {
+            let (home, wait) = (mac.home.path(), Duration::from_secs(5));
+            start_from(home, &mac.bundled, &mac.launchctl, wait, json!({}), go_on)
+        };
+        let mac = Mac::running("0.1.2", json!([]));
+        let unstopped = stop.unstopped_since();
+        let e = start(&mac, &|| {
+            assert_eq!(mac.did(), (REPLACED.into(), true), "asked too early");
+            stop.stop("test");
+            stop.resume(&[]).unwrap();
+            unstopped()
+        });
+        assert_eq!(
+            e.unwrap_err(),
+            "Everything was stopped before this agent was started, so it wasn't."
+        );
+        // One asked for after the Resume goes.
+        start(&mac, &stop.unstopped_since()).unwrap();
     }
 
     #[test]
