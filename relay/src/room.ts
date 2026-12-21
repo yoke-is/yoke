@@ -134,7 +134,7 @@ export const CLOSE_DELETED = 4005;
 /** Whose frame it counts as when a full backlog gives one up: its `from`, except that one the relay
  *  writes about a member (a join, a leave, a new name or photo) is that member's. */
 function senderOf(frame: Frame): string {
-  return frame.from ?? "";
+  return frame.from === RELAY && frame.member ? frame.member : frame.from ?? "";
 }
 
 export interface Frame {
@@ -386,7 +386,8 @@ export class Room extends DurableObject<RoomEnv> {
         this.sql.exec("ALTER TABLE frames ADD COLUMN sender TEXT NOT NULL DEFAULT ''");
         // As `senderOf` reads a frame.
         this.sql.exec(
-          `UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN json_extract(frame, '$.from') END, '')`,
+          `UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN CASE WHEN json_extract(frame, '$.from') = '${RELAY}'
+             THEN coalesce(json_extract(frame, '$.member'), '${RELAY}') ELSE json_extract(frame, '$.from') END END, '')`,
         );
       }
       this.sql.exec(`
