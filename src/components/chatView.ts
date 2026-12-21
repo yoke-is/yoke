@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -1294,7 +1294,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   if (!hasChannels(p.id) || !text.includes("#")) return [text];
   return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
     if (!channel) return t;
-    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
     return pill;
   });
