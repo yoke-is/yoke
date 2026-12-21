@@ -13,7 +13,10 @@ pub(crate) enum ItemKind {
 pub(crate) struct Link {
     pub room: String,
     pub kind: ItemKind,
+    /// Empty when the link names its item by `share` instead.
     pub id: String,
+    /// The shared link a task or epic was sealed from under an alias, which its host looks up.
+    pub share: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -112,7 +115,7 @@ impl Link {
         {
             return None;
         }
-        let (mut room, mut kind, mut id) = (None, None, None);
+        let (mut room, mut kind, mut id, mut share) = (None, None, None, None);
         for (field, value) in url.query_pairs() {
             match field.as_ref() {
                 "room" if room.is_none() => room = Some(value.into_owned()),
@@ -125,14 +128,32 @@ impl Link {
                     });
                 }
                 "id" if id.is_none() => id = Some(value.into_owned()),
+                "share" if share.is_none() => share = Some(value.into_owned()),
                 _ => return None,
             }
         }
-        let (room, kind, id) = (room?, kind?, id?);
-        (room.len() == 32
-            && room.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            && valid_id(kind, &id))
-        .then_some(Self { room, kind, id })
+        let (room, kind) = (room?, kind?);
+        if room.len() != 32 || !room.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        match (id, share) {
+            (Some(id), None) => valid_id(kind, &id).then_some(Self {
+                room,
+                kind,
+                id,
+                share: None,
+            }),
+            (None, Some(share)) => {
+                (kind != ItemKind::Message && (1..=64).contains(&share.len()) && id_part(&share))
+                    .then_some(Self {
+                        room,
+                        kind,
+                        id: String::new(),
+                        share: Some(share),
+                    })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -162,6 +183,7 @@ mod tests {
                     room: ROOM.into(),
                     kind: expected_kind,
                     id: expected.into(),
+                    share: None,
                 })
             );
         }
@@ -173,6 +195,41 @@ mod tests {
         assert_eq!(
             serde_json::to_value(destination).unwrap(),
             serde_json::json!({"project": "local-project", "kind": "epic", "id": "yoke-3"})
+        );
+    }
+
+    #[test]
+    fn a_hidden_task_or_epic_is_named_by_its_link_alone() {
+        assert_eq!(
+            parse(&format!(
+                "yoke://shared-item?room={ROOM}&kind=task&share=AbC_1-2"
+            )),
+            Some(Link {
+                room: ROOM.into(),
+                kind: ItemKind::Task,
+                id: String::new(),
+                share: Some("AbC_1-2".into()),
+            })
+        );
+        for query in [
+            "kind=message&share=s1",
+            "kind=task&share=s1&id=yoke-1",
+            "kind=task&share=",
+            "kind=task&share=a.b",
+            "kind=task&share=s1&share=s2",
+        ] {
+            assert_eq!(
+                parse(&format!("yoke://shared-item?room={ROOM}&{query}")),
+                None,
+                "{query}"
+            );
+        }
+        let long = "s".repeat(65);
+        assert_eq!(
+            parse(&format!(
+                "yoke://shared-item?room={ROOM}&kind=epic&share={long}"
+            )),
+            None
         );
     }
 
