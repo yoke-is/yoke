@@ -38,6 +38,10 @@ pub struct Paired {
     pub server: String,
     pub user: String,
     pub node: String,
+    /// Made anew by each `node.paired`, so pairing again with the same server is told from the
+    /// pairing before. Not signed: changing it only makes the node connect and send output again.
+    #[serde(default)]
+    pub id: String,
 }
 
 impl Paired {
@@ -276,6 +280,7 @@ pub fn paired(
     if p.node != key.id() {
         return Err("that node id isn't this node's key".into());
     }
+    p.id = ulid::Ulid::new().to_string();
     p.save(dir, key)
         .map_err(|e| format!("couldn't save the pairing: {e}"))?;
     Ok(p)
