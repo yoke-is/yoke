@@ -34,10 +34,45 @@ const RETRY_CAP: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the app looks again whether an older node can be replaced.
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
+/// How often a wait on the node looks again.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// Held while the app starts an agent or installs the node, so neither an install nor an update
 /// takes the node away from under a start.
 static NODE: Mutex<()> = Mutex::new(());
+
+/// The start this app is waiting on the node in a folder to answer, with whether everything was
+/// stopped since it was sent. [`NODE`] is held meanwhile, so there is at most one.
+static AT_NODE: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+
+fn at_node() -> MutexGuard<'static, Option<(PathBuf, bool)>> {
+    AT_NODE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the node in `dir` still has a start sent before everything was stopped. A node from
+/// before it kept count of that itself refuses such a start only while it is stopped, so it isn't
+/// resumed until it has answered.
+fn start_before_stop(dir: &Path) -> bool {
+    at_node()
+        .as_ref()
+        .is_some_and(|(d, stopped)| *stopped && d == dir)
+}
+
+/// A start at the node in `dir`, until this is dropped.
+struct AtNode;
+
+impl AtNode {
+    fn new(dir: &Path) -> AtNode {
+        *at_node() = Some((dir.to_path_buf(), false));
+        AtNode
+    }
+}
+
+impl Drop for AtNode {
+    fn drop(&mut self) {
+        *at_node() = None;
+    }
+}
 
 /// [`NODE`], unless it's held now.
 fn node_free() -> Option<MutexGuard<'static, ()>> {
@@ -67,6 +102,12 @@ fn new_id(what: &str) -> String {
 /// Ask the node listening in `dir` one request: its response body when it answers `ok`, else its
 /// error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
+    ask_as(dir, &id, method, params)
+}
+
+/// [`ask`], with the request's id.
+fn ask_as(dir: &Path, id: &str, method: &str, params: Value) -> Result<Map<String, Value>, String> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let conn = UnixStream::connect(dir.join(contract::CALL_SOCKET)).map_err(|e| {
         if matches!(e.kind(), NotFound | ConnectionRefused) {
@@ -78,14 +119,13 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
     // One deadline for the whole answer: the node's pings don't extend it.
     let until = Instant::now() + ASK_TIMEOUT;
     let mut out = conn.try_clone().map_err(|e| e.to_string())?;
-    let id = new_id(method.split('.').next_back().unwrap_or("ask"));
     let lines = [
         Message::request(
             "c0",
             "connect",
             json!({"versions": [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX], "client": "app"}),
         ),
-        Message::request(&id, method, params),
+        Message::request(id, method, params),
     ];
     for m in &lines {
         writeln!(out, "{}", m.to_line()).map_err(|e| e.to_string())?;
@@ -193,10 +233,7 @@ fn idle(dir: &Path) -> bool {
         });
     // The node has the last word, as a start from another Mac may have just come; it refuses
     // them from here on. One too old to know `node.replace` goes by its list.
-    idle && match ask(dir, "node.replace", json!({})) {
-        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
-        Err(e) => e.starts_with(REFUSED),
-    }
+    idle && replaceable(dir)
 }
 
 /// The node's launchd agent file.
@@ -237,7 +274,13 @@ fn install_with(
     match find(&contract::dir(home), bin)? {
         Found::Current => Ok("This Mac's node is already as new as the app's; it was left as it is.".into()),
         Found::OlderBusy => Err("An agent runs on this Mac's older node, so it wasn't replaced. Stop its agents, then try again.".into()),
-        Found::Missing | Found::Older => install(home, bin, launchctl, wait).map(|()| format!("Installed {} as this Mac's node.", bin.display())),
+        found @ (Found::Missing | Found::Older) => {
+            match install(home, bin, launchctl, wait, matches!(found, Found::Older)) {
+                Ok(()) => Ok(format!("Installed {} as this Mac's node.", bin.display())),
+                Err(e) if e == BUSY_NOW => Err("An agent started on this Mac's older node meanwhile, so it wasn't replaced. Stop its agents, then try again.".into()),
+                Err(e) => Err(e),
+            }
+        }
     }
 }
 
@@ -281,6 +324,24 @@ fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
     ))
 }
 
+/// Whether the node says it can be replaced now, which also has it refuse starts for a while. A
+/// node too old to know the question goes by its list; any other refusal, or no answer, counts
+/// as busy.
+fn replaceable(dir: &Path) -> bool {
+    match ask(dir, "node.replace", json!({})) {
+        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+        Err(e) => doesnt_know(&e, "node.replace"),
+    }
+}
+
+fn doesnt_know(e: &str, method: &str) -> bool {
+    e.strip_prefix(REFUSED) == Some(contract::not_taken(method).as_str())
+}
+
+/// An agent started on the older node while the new one was being copied: it stays, and is
+/// replaced once no agent runs on it.
+const BUSY_NOW: &str = "an agent started on this Mac's node meanwhile";
+
 /// The `yoked` built beside the app.
 fn bundled() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -297,7 +358,16 @@ fn ensure_from(
 ) -> Result<(), String> {
     match find(&contract::dir(home), bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
-        Found::Missing | Found::Older => install(home, bundled, launchctl, wait),
+        found @ (Found::Missing | Found::Older) => match install(
+            home,
+            bundled,
+            launchctl,
+            wait,
+            matches!(found, Found::Older),
+        ) {
+            Err(e) if e == BUSY_NOW => Ok(()),
+            done => done,
+        },
     }
 }
 
@@ -330,11 +400,14 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
         }
         Err(_) => false,
         Ok(Found::Older) => {
-            let done =
-                install(home, bundled, launchctl, wait).and_then(|()| match find(&dir, bundled)? {
-                    Found::Current => Ok(()),
-                    _ => Err("the older one still answers".into()),
-                });
+            let done = install(home, bundled, launchctl, wait, true);
+            if done.as_ref().is_err_and(|e| e == BUSY_NOW) {
+                return false;
+            }
+            let done = done.and_then(|()| match find(&dir, bundled)? {
+                Found::Current => Ok(()),
+                _ => Err("the older one still answers".into()),
+            });
             crate::applog::write(&match done {
                 Ok(()) => format!("this Mac's node updated to {VERSION}"),
                 Err(e) => format!("this Mac's node wasn't updated to {VERSION}: {e}"),
@@ -345,8 +418,16 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
 }
 
 /// Install `bundled` in `~/.yoke/yoked/bin` and load its launchd agent, in place of any node
-/// already there. The caller holds [`NODE`].
-fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Result<(), String> {
+/// already there. `replacing` when an older node said it can be replaced: it is asked again just
+/// before it goes, and given its starts back if the install stops short. The caller holds
+/// [`NODE`].
+fn install(
+    home: &Path,
+    bundled: &Path,
+    launchctl: &Path,
+    wait: Duration,
+    replacing: bool,
+) -> Result<(), String> {
     let dir = contract::dir(home);
     if !bundled.is_file() {
         return Err("This build of Yoke has no node to run agents with.".into());
@@ -356,18 +437,48 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     std::fs::create_dir_all(bin.parent().expect("in a folder"))
         .map_err(|e| fail("make the node's folder", e))?;
     let tmp = bin.with_extension(format!("new-{}", std::process::id()));
-    std::fs::copy(bundled, &tmp).map_err(|e| fail("copy the node", e))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| fail("make the node runnable", e))?;
+    // Until the old node is taken down, a step that fails gives its starts back at once.
+    let give_up = |e: String| {
+        let _ = std::fs::remove_file(&tmp);
+        if replacing {
+            let _ = ask(&dir, "node.replace", json!({"cancel": true}));
+        }
+        e
+    };
+    let staged = std::fs::copy(bundled, &tmp)
+        .map_err(|e| fail("copy the node", e))
+        .and_then(|_| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| fail("make the node runnable", e))
+        });
+    staged.map_err(give_up)?;
+    // Asked again now, so starts stay refused from here through bootout however long the copy
+    // took, and a start that came meanwhile keeps the old node. One not running has nothing to
+    // keep; one that doesn't answer isn't replaced, and gets its starts back.
+    if replacing {
+        match ask(&dir, "node.replace", json!({})) {
+            Ok(b) if b.get("replacing") == Some(&Value::Bool(true)) => {}
+            Ok(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(BUSY_NOW.into());
+            }
+            Err(e) if e == NOT_RUNNING || doesnt_know(&e, "node.replace") => {}
+            Err(e) => return Err(give_up(e)),
+        }
     }
-    std::fs::rename(&tmp, &bin).map_err(|e| fail("install the node", e))?;
     let plist = plist_of(home);
-    std::fs::create_dir_all(plist.parent().expect("in a folder"))
-        .map_err(|e| fail("make LaunchAgents", e))?;
-    std::fs::write(&plist, contract::launchd_plist(home))
-        .map_err(|e| fail("write the node's launchd agent", e))?;
+    std::fs::rename(&tmp, &bin)
+        .map_err(|e| fail("install the node", e))
+        .and_then(|()| {
+            std::fs::create_dir_all(plist.parent().expect("in a folder"))
+                .map_err(|e| fail("make LaunchAgents", e))
+        })
+        .and_then(|()| {
+            std::fs::write(&plist, contract::launchd_plist(home))
+                .map_err(|e| fail("write the node's launchd agent", e))
+        })
+        .map_err(give_up)?;
     let session = domain();
     let launchctl = |args: &[&str]| {
         std::process::Command::new(launchctl)
@@ -395,7 +506,8 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     Err("This Mac's Yoke node didn't start.".into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
+/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
+/// for only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
@@ -406,14 +518,8 @@ pub fn start_agent(
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_from(
-        home,
-        &bundled()?,
-        Path::new("/bin/launchctl"),
-        START_TIMEOUT,
-    )?;
     let mut params = json!({
         "name": name,
         "project": project,
@@ -428,11 +534,73 @@ pub fn start_agent(
     if let Some(e) = effort {
         params["effort"] = e.into();
     }
-    let body = ask(&contract::dir(home), "agent.start", params)?;
+    let launchctl = Path::new("/bin/launchctl");
+    let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+}
+
+/// Send `agent.start` with `params` once the node runs. Another start's sign-in check or an
+/// install can hold this up for long enough for a Stop and a Resume, so `go_on` is asked last.
+fn start_from(
+    home: &Path,
+    bundled: &Path,
+    launchctl: &Path,
+    wait: Duration,
+    params: Value,
+    go_on: &dyn Fn() -> bool,
+) -> Result<Map<String, Value>, String> {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_from(home, bundled, launchctl, wait)?;
+    let dir = contract::dir(home);
+    // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there.
+    let _at = AtNode::new(&dir);
+    // It may not have heard of the person's Resume yet.
+    let until = Instant::now() + wait;
+    loop {
+        if !go_on() {
+            return Err(
+                "Everything was stopped before this agent was started, so it wasn't.".into(),
+            );
+        }
+        let id = new_id("start");
+        let said = ask_as(&dir, &id, "agent.start", params.clone());
+        let refused = |e: &String| e.starts_with(REFUSED) || e == NOT_RUNNING;
+        let while_stopped = format!("{REFUSED}{}", crate::yoked::server::STOPPED);
+        let while_stopped = said.as_ref().is_err_and(|e| *e == while_stopped);
+        if go_on() {
+            if !while_stopped {
+                return said;
+            }
+            if Instant::now() < until {
+                std::thread::sleep(LOOK);
+                continue;
+            }
+            return Err("This Mac's Yoke node is still stopped, so this agent wasn't started. Try again in a moment.".into());
+        }
+        // A node that heard of the Stop refused it. One that didn't, or gave no answer, may run it.
+        return match said {
+            // Its own words ask for a Resume, which may have come since.
+            Err(_) if while_stopped => Err(
+                "Everything was stopped while this agent was starting, so it isn't running.".into(),
+            ),
+            Err(e) if refused(&e) => Err(e),
+            _ => Err(end_started(&dir, &id)),
+        };
+    }
+}
+
+/// End agent `id`, started though everything was stopped meanwhile, and say how that went.
+fn end_started(dir: &Path, id: &str) -> String {
+    let how = ask(dir, "agent.stop", json!({"agent": id}));
+    match how.as_ref().ok().and_then(|b| b.get("result")?.as_str()) {
+        Some("cancelled" | "already_finished") => {
+            "Everything was stopped while this agent was starting, so it was ended.".into()
+        }
+        _ => "Everything was stopped while this agent was starting, and this Mac's Yoke node didn't confirm that it ended. If it shows in the project's agents, stop it there.".into(),
+    }
 }
 
 /// Whether `folder` is `project` or inside it, by their real paths: an agent started for a
@@ -502,6 +670,7 @@ type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>
 /// older node, on the same thread, so a Stop that comes meanwhile goes to the new one.
 pub struct Follower {
     want: Want,
+    dir: PathBuf,
 }
 
 impl Follower {
@@ -539,13 +708,19 @@ impl Follower {
     ) -> Follower {
         let want: Want = Default::default();
         let w = want.clone();
+        let of = dir.clone();
         // process-lifetime: the one thread that tells the node about Stop and Resume, and updates it.
         std::thread::spawn(move || follow(&dir, &w, update, &missed, &log, retry, update_every));
-        Follower { want }
+        Follower { want, dir: of }
     }
 
     /// The app is now stopped (`true`) or resumed.
     pub fn set(&self, stopped: bool) {
+        if stopped {
+            if let Some((d, since)) = at_node().as_mut() {
+                *since |= *d == self.dir;
+            }
+        }
         let (m, wake) = &*self.want;
         *m.lock().unwrap_or_else(|e| e.into_inner()) = Some(stopped);
         wake.notify_one();
@@ -672,6 +847,11 @@ fn follow(
         };
         again = None;
         down = false;
+        if !stopped && start_before_stop(dir) {
+            // Looked at again soon; a new Stop meanwhile goes at once.
+            again = Some((false, 0, Instant::now() + LOOK));
+            continue;
+        }
         let method = if stopped { "stop" } else { "resume" };
         // Kitchens stay the app's to suspend and reopen: the node ends only its own agents.
         let params = if stopped {
@@ -879,7 +1059,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&launchctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         // The stand-in loads nothing, so no node answers: install says so after its wait.
-        let e = install(h, &bundled, &launchctl, Duration::from_millis(300)).unwrap_err();
+        let e = install(h, &bundled, &launchctl, Duration::from_millis(300), false).unwrap_err();
         assert_eq!(e, "This Mac's Yoke node didn't start.");
         let bin = contract::binary(h);
         assert_eq!(std::fs::read_to_string(&bin).unwrap(), "the node");
@@ -943,7 +1123,8 @@ mod tests {
                 for c in l.incoming().flatten() {
                     let mut out = c.try_clone().unwrap();
                     for line in BufReader::new(c).lines().map_while(Result::ok) {
-                        let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                        let Ok(Message::Request { id, method, params }) = Message::parse(&line)
+                        else {
                             continue;
                         };
                         let read = |f: &str| std::fs::read_to_string(h.join(f)).unwrap();
@@ -952,13 +1133,31 @@ mod tests {
                             "agent.list" => {
                                 json!({"agents": serde_json::from_str::<Value>(&read("agents")).unwrap()})
                             }
-                            "node.replace" => serde_json::from_str(&read("replace")).unwrap(),
+                            "node.replace" if params.get("cancel").is_some() => {
+                                Mac::note(&h, "cancel");
+                                json!({"replacing": false})
+                            }
+                            "node.replace" => {
+                                Mac::note(&h, "replace");
+                                let mut answers: Value =
+                                    serde_json::from_str(&read("replace")).unwrap();
+                                match answers.as_array_mut() {
+                                    Some(next) if next.len() > 1 => {
+                                        let first = next.remove(0);
+                                        std::fs::write(h.join("replace"), answers.to_string())
+                                            .unwrap();
+                                        first
+                                    }
+                                    Some(next) => next[0].clone(),
+                                    None => answers,
+                                }
+                            }
                             _ => json!({}),
                         };
-                        let m = if body.is_null() {
-                            Message::error(&id, "This Mac's Yoke node doesn't take that.")
-                        } else {
-                            Message::ok(&id, body)
+                        let m = match body {
+                            Value::Null => Message::error(&id, &contract::not_taken(&method)),
+                            Value::String(why) => Message::error(&id, &why),
+                            body => Message::ok(&id, body),
                         };
                         let _ = writeln!(out, "{}", m.to_line());
                     }
@@ -971,7 +1170,24 @@ mod tests {
             std::fs::write(self.home.path().join("agents"), agents.to_string()).unwrap();
         }
 
-        /// What the node answers `node.replace`; null for one that doesn't know it.
+        /// Note one `node.replace` the node was asked: `replace` or `cancel`.
+        fn note(h: &Path, what: &str) {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(h.join("asked"))
+                .unwrap();
+            writeln!(f, "{what}").unwrap();
+        }
+
+        /// Each `node.replace` the node was asked, in order.
+        fn asked(&self) -> String {
+            std::fs::read_to_string(self.home.path().join("asked")).unwrap_or_default()
+        }
+
+        /// What the node answers `node.replace`: a body, a string it refuses with, null for one
+        /// that doesn't know it, or a list of those to answer in turn, the last for good.
         fn set_replace(&self, answer: Value) {
             std::fs::write(self.home.path().join("replace"), answer.to_string()).unwrap();
         }
@@ -1016,15 +1232,109 @@ mod tests {
     }
 
     #[test]
+    fn a_start_isnt_sent_when_all_was_stopped_and_resumed_while_the_node_was_installed() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let start = |mac: &Mac, go_on: &dyn Fn() -> bool| {
+            let (home, wait) = (mac.home.path(), Duration::from_secs(5));
+            start_from(home, &mac.bundled, &mac.launchctl, wait, json!({}), go_on)
+        };
+        let mac = Mac::running("0.1.2", json!([]));
+        let unstopped = stop.unstopped_since();
+        let e = start(&mac, &|| {
+            assert_eq!(mac.did(), (REPLACED.into(), true), "asked too early");
+            stop.stop("test");
+            stop.resume(&[]).unwrap();
+            unstopped()
+        });
+        assert_eq!(
+            e.unwrap_err(),
+            "Everything was stopped before this agent was started, so it wasn't."
+        );
+        // One asked for after the Resume goes.
+        start(&mac, &stop.unstopped_since()).unwrap();
+    }
+
+    #[test]
     fn the_older_node_has_the_last_word_unless_it_doesnt_know_the_question() {
         let mac = Mac::running("0.1.2", json!([]));
         mac.set_replace(json!({"replacing": false}));
         assert!(!mac.update());
         mac.ensure().unwrap();
         assert_eq!(mac.did(), (String::new(), false));
+        // A refusal for any other reason isn't a node too old to ask.
+        mac.set_replace(json!("This Mac's Yoke node is busy."));
+        assert!(!mac.update());
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
         mac.set_replace(Value::Null);
         assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn the_older_node_is_asked_again_just_before_it_is_taken_down() {
+        let mac = Mac::running("0.1.2", json!([]));
+        assert!(mac.update());
+        assert_eq!(mac.asked(), "replace\nreplace\n");
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+
+        // An agent started on it while the new node was copied: it stays, and is tried again.
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
+        assert!(!mac.update());
+        assert_eq!(mac.did(), (String::new(), false));
+        let left: Vec<_> = std::fs::read_dir(contract::binary(mac.home.path()).parent().unwrap())
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "the copy is cleaned up: {left:?}");
+        mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+
+        // One that refuses the second ask isn't said to be busy: it's an error, and the node
+        // gets its starts back.
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!([{"replacing": true}, "This Mac's Yoke node is busy."]));
+        let e = mac.ensure().unwrap_err();
+        assert_eq!(
+            e,
+            "This Mac's Yoke node refused: This Mac's Yoke node is busy."
+        );
+        assert_eq!(mac.asked(), "replace\nreplace\ncancel\n");
+        assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn yoked_install_from_leaves_an_older_node_an_agent_started_on_meanwhile() {
+        let wait = Duration::from_secs(5);
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
+        let e = install_with(mac.home.path(), &mac.bundled, &mac.launchctl, wait).unwrap_err();
+        assert_eq!(e, "An agent started on this Mac's older node meanwhile, so it wasn't replaced. Stop its agents, then try again.");
+        assert_eq!(mac.asked(), "replace\nreplace\n");
+        assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn a_node_installed_where_none_ran_goes_ahead_whatever_answers_meanwhile() {
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!("This Mac's Yoke node is still starting."));
+        let wait = Duration::from_secs(5);
+        install(mac.home.path(), &mac.bundled, &mac.launchctl, wait, false).unwrap();
+        assert_eq!(mac.asked(), "");
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn an_install_that_stops_short_gives_the_older_node_its_starts_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::running("0.1.2", json!([]));
+        std::fs::set_permissions(&mac.bundled, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = mac.ensure().unwrap_err();
+        assert!(e.starts_with("couldn't copy the node"), "{e}");
+        assert_eq!(mac.asked(), "replace\ncancel\n");
+        assert_eq!(mac.did(), (String::new(), false));
     }
 
     #[test]
@@ -1378,6 +1688,154 @@ mod tests {
             *seen.lock().unwrap(),
             ["stop agents", "stop agents", "resume"]
         );
+    }
+
+    /// A stand-in for v0.1.29's node, in the home `h`. It answers a start only once `gate` lets it,
+    /// as after a sign-in check, and refuses it only if everything is stopped then. It records
+    /// each request but `connect` and `node.status`, with the agent an `agent.stop` names, and
+    /// answers `agent.stop` with `ended`.
+    fn node_without_count(
+        h: &Path,
+        gate: std::sync::mpsc::Receiver<()>,
+        ended: &'static str,
+    ) -> (Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let dir = contract::dir(h);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let (seen, stopped) = (Seen::default(), Arc::new(AtomicBool::new(false)));
+        let (s, st) = (seen.clone(), Arc::clone(&stopped));
+        let gate = Arc::new(Mutex::new(gate));
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let (s, st, gate) = (s.clone(), Arc::clone(&st), gate.clone());
+                // one-shot: one connection to it.
+                std::thread::spawn(move || {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        let Ok(Message::Request { id, method, params }) = Message::parse(&line)
+                        else {
+                            continue;
+                        };
+                        let note = |what: String| s.lock().unwrap().push(what);
+                        let m = match method.as_str() {
+                            "connect" => Message::ok(&id, json!({})),
+                            "node.status" => Message::ok(&id, json!({"node": VERSION})),
+                            "agent.start" => {
+                                note(format!("start {id}"));
+                                let _ = gate.lock().unwrap().recv();
+                                if st.load(SeqCst) {
+                                    Message::error(&id, crate::yoked::server::STOPPED)
+                                } else {
+                                    Message::ok(&id, json!({"result": id}))
+                                }
+                            }
+                            "agent.stop" => {
+                                note(format!("end {}", params["agent"].as_str().unwrap()));
+                                Message::ok(&id, json!({"result": ended}))
+                            }
+                            other => {
+                                st.store(other == "stop", SeqCst);
+                                note(other.into());
+                                Message::ok(&id, json!({}))
+                            }
+                        };
+                        let _ = writeln!(out, "{}", m.to_line());
+                    }
+                });
+            }
+        });
+        (seen, stopped)
+    }
+
+    fn start_on(h: &Path, go_on: &dyn Fn() -> bool) -> Result<Map<String, Value>, String> {
+        let none = h.join("none");
+        start_from(h, &none, &none, Duration::from_secs(5), json!({}), go_on)
+    }
+
+    #[test]
+    fn a_node_isnt_resumed_while_it_has_a_start_from_before_the_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_without_count(&h, gate, "not_found");
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+        wired(&contract::dir(&h), &stop);
+        let go_on = stop.unstopped_since();
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || start_on(&h, &go_on));
+        until(|| seen.lock().unwrap().len() == 1);
+        stop.stop("test");
+        until(|| seen.lock().unwrap().len() == 2);
+        stop.resume(&[]).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(seen.lock().unwrap()[1..], ["stop"], "resumed too early");
+        // A Stop that comes meanwhile goes at once.
+        stop.stop("test");
+        until(|| seen.lock().unwrap().len() == 3);
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop"]);
+        stop.resume(&[]).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop"]);
+        open.send(()).unwrap();
+        assert_eq!(
+            started.join().unwrap().unwrap_err(),
+            "Everything was stopped while this agent was starting, so it isn't running."
+        );
+        until(|| seen.lock().unwrap().len() == 4);
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop", "resume"]);
+    }
+
+    #[test]
+    fn a_start_the_node_ran_though_all_was_stopped_since_is_ended() {
+        for (ended, said) in [
+            ("cancelled", "Everything was stopped while this agent was starting, so it was ended."),
+            ("not_found", "Everything was stopped while this agent was starting, and this Mac's Yoke node didn't confirm that it ended. If it shows in the project's agents, stop it there."),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path().to_path_buf();
+            let (open, gate) = std::sync::mpsc::channel();
+            let (seen, _) = node_without_count(&h, gate, ended);
+            // Nothing carries this Stop to the node.
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+            let go_on = stop.unstopped_since();
+            // one-shot: a test's start, joined below.
+            let started = std::thread::spawn(move || start_on(&h, &go_on));
+            until(|| seen.lock().unwrap().len() == 1);
+            stop.stop("test");
+            stop.resume(&[]).unwrap();
+            open.send(()).unwrap();
+            assert_eq!(started.join().unwrap().unwrap_err(), said);
+            let seen = seen.lock().unwrap();
+            let id = seen[0].strip_prefix("start ").unwrap();
+            assert_eq!(seen[1..], [format!("end {id}")]);
+        }
+    }
+
+    #[test]
+    fn a_start_asked_for_after_resume_waits_for_the_node_to_hear_of_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, stopped) = node_without_count(home.path(), gate, "not_found");
+        drop(open);
+        stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (s, tries) = (stopped.clone(), seen.clone());
+        // one-shot: resumes the stand-in once it has refused a start.
+        std::thread::spawn(move || {
+            until(|| tries.lock().unwrap().len() >= 3);
+            s.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        let none = home.path().join("none");
+        let start = |wait| start_from(home.path(), &none, &none, wait, json!({}), &|| true);
+        assert_eq!(
+            start(Duration::ZERO).unwrap_err(),
+            "This Mac's Yoke node is still stopped, so this agent wasn't started. Try again in a moment."
+        );
+        let body = start(Duration::from_secs(5)).unwrap();
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last, format!("start {}", body["result"].as_str().unwrap()));
     }
 
     #[test]
