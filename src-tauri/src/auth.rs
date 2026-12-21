@@ -2051,6 +2051,8 @@ pub(crate) mod tests {
         let first = auth.access_token().unwrap();
         assert_eq!(auth.access_token().unwrap(), first);
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-2"));
+        // The rotated token is labelled too, so the next launch still uses it.
+        assert_eq!(auth.saved(), Ok(Some("rt-2".into())));
         let calls = seen.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(
