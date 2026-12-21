@@ -85,7 +85,9 @@ anywhere else over plain HTTP. Choose one of these setups:
   domain over HTTPS and forward to `127.0.0.1:8787`. Set `YOKE_TRUST_PROXY=1`, and have the proxy
   *overwrite* `CF-Connecting-IP` with the client's address and `X-Forwarded-Proto` with `https`, never
   pass through what a client sent. The server's rate limits per address count what that header says.
-  With Caddy:
+  Have it pass on the client's `Host` too: once `NODE_SERVER_ORIGIN` is set (below), a request for any
+  other host gets 421. Caddy does this by default; nginx doesn't, so add `proxy_set_header Host $host;`
+  there. With Caddy:
 
   ```
   yoke.example.com {
