@@ -2,7 +2,7 @@
 // to workerd on a private Unix socket. workerd never learns a client's address, so this is what tells the
 // relay: it sets CF-Connecting-IP and X-Forwarded-Proto on every request, replacing any a client sent, unless
 // a proxy the operator runs sits in front and sets them (`proxied`).
-import { connect, isIP } from "node:net";
+import { isIP } from "node:net";
 import { createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
 
@@ -19,10 +19,14 @@ export function frontHeaders(headers, remote, { proxied, tls }) {
 }
 
 /** Listens on host:port and forwards to the workerd socket at `socketPath`. Answers the listening server. */
-export function serveFront({ host, port, socketPath, proxied, cert, key }) {
+export function serveFront({ host, port, socketPath, proxied, cert, key, origin }) {
   const tls = !!cert;
   const headersFor = (req) => frontHeaders(req.headers, req.socket.remoteAddress, { proxied, tls });
+  // With NODE_SERVER_ORIGIN set, only its host is served, so no link the server builds names another.
+  const originHost = origin ? new URL(origin).host.toLowerCase() : "";
+  const wrongHost = (req) => !!originHost && (req.headers.host ?? "").toLowerCase() !== originHost;
   const handle = (req, res) => {
+    if (wrongHost(req)) return res.writeHead(421).end();
     const headers = headersFor(req);
     for (const h of HOP) delete headers[h];
     const upstream = request({ socketPath, method: req.method, path: req.url, headers }, (answer) => {
@@ -41,19 +45,43 @@ export function serveFront({ host, port, socketPath, proxied, cert, key }) {
     req.pipe(upstream);
   };
   const server = tls ? createHttps({ cert, key }, handle) : createHttp(handle);
+  // A socket is joined to workerd only once workerd accepts the upgrade (101). Any other answer is passed on
+  // and the connection closed, so no later request on it reaches workerd without the front's headers.
+  const answerAndClose = (client, status, rawHeaders = [], body = Buffer.alloc(0)) => {
+    const lines = [`HTTP/1.1 ${status}`];
+    for (let i = 0; i < rawHeaders.length; i += 2) if (!HOP.has(rawHeaders[i].toLowerCase()) && rawHeaders[i].toLowerCase() !== "content-length") lines.push(`${rawHeaders[i]}: ${rawHeaders[i + 1]}`);
+    client.end(Buffer.concat([Buffer.from(`${[...lines, `content-length: ${body.length}`, "connection: close"].join("\r\n")}\r\n\r\n`), body]));
+  };
   server.on("upgrade", (req, client, head) => {
-    const upstream = connect(socketPath, () => {
-      const headers = headersFor(req);
-      const lines = [`${req.method} ${req.url} HTTP/1.1`];
-      for (const [name, value] of Object.entries(headers)) for (const v of [value].flat()) lines.push(`${name}: ${String(v).replace(/[\r\n]/g, "")}`);
-      upstream.write(lines.join("\r\n") + "\r\n\r\n");
-      if (head?.length) upstream.write(head);
-      upstream.pipe(client);
-      client.pipe(upstream);
+    client.on("error", () => client.destroy());
+    if (wrongHost(req)) return answerAndClose(client, "421 Misdirected Request");
+    // The upgrade carries no body, so no framing header goes on, and its socket is never pooled.
+    const headers = headersFor(req);
+    delete headers["content-length"];
+    delete headers["transfer-encoding"];
+    const upstream = request({ socketPath, method: req.method, path: req.url, headers, agent: false });
+    const drop = () => upstream.destroy();
+    client.on("close", drop);
+    upstream.on("upgrade", (answer, socket, rest) => {
+      client.off("close", drop);
+      const lines = [`HTTP/1.1 101 ${answer.statusMessage}`];
+      for (let i = 0; i < answer.rawHeaders.length; i += 2) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+      client.write(lines.join("\r\n") + "\r\n\r\n");
+      if (rest?.length) client.write(rest);
+      if (head?.length) socket.write(head);
+      socket.pipe(client).on("close", () => socket.destroy());
+      client.pipe(socket);
+      socket.on("error", () => client.destroy());
     });
-    const end = () => (client.destroy(), upstream.destroy());
-    upstream.on("error", end);
-    client.on("error", end);
+    upstream.on("response", (answer) => {
+      const parts = [];
+      let size = 0;
+      answer.on("data", (c) => (size += c.length) > 65536 ? answer.destroy() : parts.push(c));
+      answer.on("end", () => answerAndClose(client, `${answer.statusCode} ${answer.statusMessage}`, answer.rawHeaders, Buffer.concat(parts)));
+      answer.on("close", () => answer.complete || answerAndClose(client, "502 Bad Gateway"));
+    });
+    upstream.on("error", () => answerAndClose(client, "502 Bad Gateway"));
+    upstream.end();
   });
   server.listen(port, host);
   return server;
