@@ -249,6 +249,14 @@ impl Mover for Remote<'_> {
         self.live().kept()
     }
 
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        super::full_until(self.b.store(), &self.host)
+    }
+
+    fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+        super::set_full_until(self.b.store(), &self.host, until)
+    }
+
     /// The agents of this Mac's projects whose kitchens run on `host`, and the accounts there. A
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
