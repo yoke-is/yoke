@@ -13,7 +13,7 @@ sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
 mirrors=${YOKE_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 config=$(mktemp)
 echo 'APT::Get::Download-Only "true";' > "$config"
-if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 90 npx playwright-core install-deps chromium "$@"; then
+if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 5 npx playwright-core install-deps chromium "$@"; then
   echo "::warning::The Ubuntu packages didn't download within 90 seconds, or failed to; trying again"
   if grep -v 'azure\.' "$mirrors" 2>/dev/null | grep -q ubuntu; then
     echo "Leaving out the azure mirror"
