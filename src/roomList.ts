@@ -175,7 +175,9 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     // The rows of a server that wasn't read this time stay.
     // The test server is asked only while a project on this Mac is shared there, so a read with no
     // room from it doesn't tell of one shared from another Mac: that row stays, to press again.
-    const untold = (x: OwnedRoom) => x.test_server && x.project === null && unsure.has(x.room) && !now.some((n) => n.test_server);
+    // One without a row was already missing from an answer of that server's.
+    const before = new Set(rooms.map((x) => x.room));
+    const untold = (x: OwnedRoom) => x.test_server && x.project === null && unsure.has(x.room) && before.has(x.room) && !now.some((n) => n.test_server);
     const kept = rooms.filter((x) => (unread(x, problems) || untold(x)) && !now.some((n) => n.room === x.room || (n.project !== null && n.project === x.project)));
     still = new Set(now.map((x) => x.room).filter((room) => unsure.has(room)));
     // That one is gone takes a read of every server: a moved project has a share on each of two.

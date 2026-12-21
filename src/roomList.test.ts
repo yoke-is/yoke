@@ -674,6 +674,32 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).toContain("Press Stop sharing again to make sure.");
   });
 
+  it.each([
+    ["listed once more first", true],
+    ["gone at once", false],
+  ])("settles a test server project whose row that server already took away (%s)", async (_, again) => {
+    const far = { ...TEST, room: "aaaabbbbccccddddeeeeffff00001111", project: null, name: null };
+    const blog = { ...HERE, room: "11112222333344445555666677778888", project: "p7", name: "Blog" };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([blog, far, TEST]));
+    await stopSharing(el, 1);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    if (again) {
+      await h.answer(h.reads.at(-1)!, listed([blog, far, TEST]));
+      await stopSharing(el);
+      await h.answer(h.deletes.at(-1)!, null);
+    }
+    // The test server answers without it, while the live one can't be read.
+    await h.answer(h.reads.at(-1)!, listed([TEST], [unread(UNREACHABLE)]));
+    // Then the last project here on the test server goes, so that server isn't asked again.
+    await stopSharing(el, buttons(el, "Stop sharing…").length - (again ? 1 : 2));
+    await h.answer(h.deletes.at(-1)!, null);
+    await h.answer(h.reads.at(-1)!, listed([]));
+    expect(el.textContent).toContain("That project is no longer shared.");
+    expect(el.textContent).not.toContain("Press Stop sharing again");
+  });
+
   it("keeps an unconfirmed stop in view while another project is stopped", async () => {
     const h = byHand();
     const el = await mount(h.call);
