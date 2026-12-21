@@ -2,9 +2,11 @@
 //! (`KitchenBridge::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
 //! (`kitchen peek --full`) is cut down to the lines that are new since the last read, stripped
 //! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact`)
-//! before it is kept in `memory/transcripts-<project>.json`. Each chunk then goes once, as an
-//! agent turn of the project's live Sparkle conversation, with the chat. Unticking the project
-//! deletes the file (`sparkle::forget`).
+//! before it is kept in `memory/transcripts-<project>.json`, with the runtime id of the swarm it
+//! was read from. Each chunk then goes once, as an agent turn of the project's live Sparkle
+//! conversation, with the chat, and only while the project is in that same swarm: one read from
+//! a swarm the project has since left, or kept before chunks named theirs, never goes.
+//! Unticking the project deletes the file (`sparkle::forget`).
 
 use crate::chat::{AgentPeer, Event};
 use crate::store::{read_json, write_json};
@@ -36,6 +38,9 @@ pub struct Chunk {
     pub at: u64,
     pub cook: String,
     pub lines: Vec<String>,
+    /// The swarm runtime's id for the swarm whose screen this was.
+    #[serde(default)]
+    pub swarm: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -198,11 +203,13 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Take what is new on each agent's screen (`screens`: agent name and raw screen lines) into
-/// the project's log, redacted. The caller has checked the project's consent.
+/// Take what is new on each agent's screen (`screens`: agent name and raw screen lines, read
+/// from the swarm whose runtime id is `swarm`) into the project's log, redacted. The caller has
+/// checked the project's consent.
 pub fn capture(
     dir: &Path,
     project: &str,
+    swarm: &str,
     screens: impl IntoIterator<Item = (String, Vec<String>)>,
     now: u64,
 ) -> std::io::Result<()> {
@@ -255,6 +262,7 @@ pub fn capture(
             at: now,
             cook,
             lines,
+            swarm: Some(swarm.to_string()),
         });
     }
     let drop = log.chunks.len().saturating_sub(MAX_CHUNKS);
@@ -262,14 +270,16 @@ pub fn capture(
     write_json(&file, &log)
 }
 
-/// The project's chunks as agent turns for Memory, oldest first.
-pub fn events(dir: &Path, project: &str) -> Vec<Event> {
+/// The project's chunks read from swarm `swarm` (a runtime id) as agent turns for Memory,
+/// oldest first. A chunk from another swarm, or one that names none, is left out.
+pub fn events(dir: &Path, project: &str, swarm: &str) -> Vec<Event> {
     let log = read_json::<Log>(&path(dir, project))
         .ok()
         .flatten()
         .unwrap_or_default();
     log.chunks
         .into_iter()
+        .filter(|c| c.swarm.as_deref() == Some(swarm))
         .map(|c| Event::AgentChat {
             id: format!("{ID_PREFIX}{}", c.id),
             at: c.at,
@@ -473,7 +483,7 @@ mod tests {
                 "● done".to_string(),
             ],
         )];
-        capture(d.path(), "P", screen, 1).unwrap();
+        capture(d.path(), "P", "i1", screen, 1).unwrap();
         let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
         assert!(
             !raw.contains(first) && !raw.contains(rest),
@@ -487,8 +497,8 @@ mod tests {
         let screen: Vec<String> = (0..400)
             .map(|i| format!("line {i:03} {}", "x".repeat(60)))
             .collect();
-        capture(d.path(), "P", vec![("eng1".into(), screen)], 1).unwrap();
-        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+        capture(d.path(), "P", "i1", vec![("eng1".into(), screen)], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P", "i1")[0] else {
             unreachable!()
         };
         assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
@@ -502,8 +512,8 @@ mod tests {
         std::fs::create_dir_all(d.path().join("memory")).unwrap();
         std::fs::write(path(d.path(), "P"), "not json").unwrap();
         let line = format!("{}END", "word ".repeat(2_000));
-        capture(d.path(), "P", vec![("eng1".into(), vec![line])], 1).unwrap();
-        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+        capture(d.path(), "P", "i1", vec![("eng1".into(), vec![line])], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P", "i1")[0] else {
             unreachable!()
         };
         assert!(text.ends_with("END") && text.chars().count() <= 8_000);
@@ -514,7 +524,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(path(d.path(), "P")).unwrap();
         assert!(!due(d.path(), "P", 1));
-        assert!(capture(d.path(), "P", Vec::new(), 1).is_err());
+        assert!(capture(d.path(), "P", "i1", Vec::new(), 1).is_err());
         assert!(path(d.path(), "P").is_dir());
     }
 
@@ -522,7 +532,7 @@ mod tests {
     fn screens_are_read_again_only_a_minute_after_the_last_read() {
         let d = tempfile::tempdir().unwrap();
         assert!(due(d.path(), "P", 5));
-        capture(d.path(), "P", Vec::new(), 1_000).unwrap();
+        capture(d.path(), "P", "i1", Vec::new(), 1_000).unwrap();
         assert!(!due(d.path(), "P", 1_000 + MIN_GAP_MS - 1));
         assert!(due(d.path(), "P", 1_000 + MIN_GAP_MS));
     }
@@ -536,15 +546,15 @@ mod tests {
             "eng1".to_string(),
             lines(&[wide, "$ export KEY=", key, "ok"]),
         )];
-        capture(d.path(), "P", first, 1_000).unwrap();
+        capture(d.path(), "P", "i1", first, 1_000).unwrap();
         let second = vec![(
             "eng1".to_string(),
             lines(&[wide, "$ export KEY=", key, "ok", "$ cargo test", "passed"]),
         )];
-        capture(d.path(), "P", second, 2_000).unwrap();
+        capture(d.path(), "P", "i1", second, 2_000).unwrap();
         let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
         assert!(!raw.contains(key), "the key is never kept: {raw}");
-        let ev = events(d.path(), "P");
+        let ev = events(d.path(), "P", "i1");
         let texts: Vec<_> = ev
             .iter()
             .map(|e| match e {
@@ -569,9 +579,49 @@ mod tests {
         );
         // Nothing new: nothing added.
         let same = vec![("eng1".to_string(), lines(&["$ cargo test", "passed"]))];
-        capture(d.path(), "P", same, 3_000).unwrap();
-        assert_eq!(events(d.path(), "P").len(), 2);
+        capture(d.path(), "P", "i1", same, 3_000).unwrap();
+        assert_eq!(events(d.path(), "P", "i1").len(), 2);
         forget(d.path(), "P");
-        assert!(events(d.path(), "P").is_empty());
+        assert!(events(d.path(), "P", "i1").is_empty());
+    }
+
+    #[test]
+    fn a_chunk_goes_only_while_the_project_is_in_the_swarm_it_was_read_from() {
+        let d = tempfile::tempdir().unwrap();
+        // A log kept before chunks named their swarm.
+        std::fs::create_dir_all(d.path().join("memory")).unwrap();
+        std::fs::write(
+            path(d.path(), "P"),
+            r#"{"chunks":[{"id":"old","at":1,"cook":"eng1","lines":["from before"]}]}"#,
+        )
+        .unwrap();
+        capture(
+            d.path(),
+            "P",
+            "i1",
+            vec![("eng1".into(), lines(&["in one"]))],
+            2,
+        )
+        .unwrap();
+        capture(
+            d.path(),
+            "P",
+            "i2",
+            vec![("eng1".into(), lines(&["in two"]))],
+            3,
+        )
+        .unwrap();
+        let text = |swarm: &str| -> Vec<String> {
+            events(d.path(), "P", swarm)
+                .into_iter()
+                .map(|e| match e {
+                    Event::AgentChat { text, .. } => text,
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        assert_eq!(text("i1"), ["(terminal session)\nin one"]);
+        assert_eq!(text("i2"), ["(terminal session)\nin two"]);
+        assert!(text("i3").is_empty());
     }
 }

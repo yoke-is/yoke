@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long Memory's check waits for a swarm's Mac to name the swarm (`swarm_ids_of`); a Mac that
+/// How long Memory's check waits for a swarm's Mac to name the swarm (`memory_swarm`); a Mac that
 /// takes longer counts as one whose agents' sessions can't go.
 pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
@@ -954,17 +954,35 @@ impl KitchenBridge {
         Ok(ids)
     }
 
-    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found within
-    /// `SWARM_LOOKUP`. Asks the swarm's Mac (`kitchen ls`) once, so a caller holding a lock finds
-    /// them first; a project whose swarm isn't named yet has none, rather than waiting on the
-    /// longer search that names it.
-    pub fn swarm_ids_of(&self, id: &str) -> Vec<String> {
+    /// Project `p`'s swarm by the runtime's id now: the id, and `p` pointed at that swarm by it
+    /// alone (`store::BY_KITCHEN_ID`), so what is then read is the swarm whose id was checked.
+    /// None when the swarm's Mac doesn't name exactly one swarm within `SWARM_LOOKUP`; a project
+    /// whose swarm isn't named yet has none, rather than waiting on the longer search that names
+    /// it. Asks the Mac (`kitchen ls`) once, so a caller holding a lock finds it first.
+    pub fn memory_swarm(&self, p: &Project) -> Option<(String, Project)> {
+        if p.kitchen.name.is_empty() {
+            return None;
+        }
+        let k = self.kitchen_of(p).ok()?;
+        let ids = self.swarm_ids(&k, SWARM_LOOKUP).ok()?;
+        let [id] = ids.as_slice() else {
+            return None;
+        };
+        let mut pinned = p.clone();
+        pinned.kitchen = KitchenRef {
+            host: k.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
+        Some((id.clone(), pinned))
+    }
+
+    /// `memory_swarm`'s id for project `id`, as one list for `Config`'s checks.
+    fn memory_swarm_of(&self, id: &str) -> Vec<String> {
         self.store
             .get_project(id)
             .ok()
-            .filter(|p| !p.kitchen.name.is_empty())
-            .and_then(|p| self.kitchen_of(&p).ok())
-            .and_then(|k| self.swarm_ids(&k, SWARM_LOOKUP).ok())
+            .and_then(|p| self.memory_swarm(&p))
+            .map(|(swarm, _)| vec![swarm])
             .unwrap_or_default()
     }
 
@@ -975,7 +993,7 @@ impl KitchenBridge {
         if !self.config().sparkle_transcripts_chosen(id) {
             return false;
         }
-        let swarm = self.swarm_ids_of(id);
+        let swarm = self.memory_swarm_of(id);
         self.config().sparkle_transcripts_allowed(id, &swarm)
     }
 
@@ -986,7 +1004,7 @@ impl KitchenBridge {
         if !self.config().sparkle_transcripts_unasked(id) {
             return false;
         }
-        let swarm = self.swarm_ids_of(id);
+        let swarm = self.memory_swarm_of(id);
         self.config().sparkle_transcripts_pending(id, &swarm)
     }
 
@@ -3704,6 +3722,19 @@ pub(crate) mod tests {
             "its Mac by another name"
         );
         assert!(b.sparkle_transcripts_allowed(&apart.id), "another swarm");
+        // Memory reads the swarm it checked by that id alone, for the list and each screen.
+        let (swarm, read) = b.memory_swarm(&apart).unwrap();
+        assert_eq!(swarm, "i0");
+        let _ = b.status(&read);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i0"]
+        );
+        let _ = crate::agents::peek(b, &read, "eng1", true);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["peek", "--kitchen-id", "i0", "--full", "--", "eng1"]
+        );
 
         // Renamed: a project that names it by its new name is kept out, and one by its old name,
         // which the runtime no longer knows, never sends.
@@ -3750,6 +3781,9 @@ pub(crate) mod tests {
             b.config().imessage_swarms.is_empty(),
             "nothing went, so nothing is marked"
         );
+        // Nor does Memory read a swarm it can't tell apart.
+        assert!(b.memory_swarm(&p).is_none());
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
     }
 
     #[test]
