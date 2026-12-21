@@ -295,16 +295,26 @@ describe("room list when the server can't be reached", () => {
     expect(el.textContent).not.toContain("out of date");
   });
 
-  it("keeps another server's rows too, but never one project twice", async () => {
-    const other = { ...ELSEWHERE, relay: "https://other.example" };
+  it("keeps the rows of the server that wasn't read, and only those, on an app with its own server", async () => {
+    const own = { ...HERE, relay: "https://relay.example" };
     const h = byHand();
     const el = await mount(h.call);
-    const partly = { rooms: [TEST], quota: 50, unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] };
-    await h.answer(h.reads[0], { ...partly, rooms: [other, { ...HERE, project: TEST.project }] });
+    await h.answer(h.reads[0], listed([own, ELSEWHERE], [unread(UNREACHABLE)]));
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
-    await h.answer(h.reads[1], partly);
+    // The app's own server answers, without the project someone stopped elsewhere.
+    await h.answer(h.reads[1], { rooms: [], quota: 50, unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] });
     const names = [...el.querySelectorAll(".room-name")].map((n) => n.textContent?.split(" · ")[0]);
-    expect(names).toEqual(["Arcanist", "Not open on this Mac"]);
+    expect(names).toEqual(["Not open on this Mac"]);
+  });
+
+  it("never shows one project twice", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([{ ...HERE, project: TEST.project }]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([TEST], [unread(UNREACHABLE)]));
+    expect(el.querySelectorAll("li")).toHaveLength(1);
   });
 
   it("doesn't call an empty list out of date, and says each thing once to a screen reader", async () => {
@@ -489,7 +499,7 @@ describe("Stop sharing that gets no clear answer", () => {
   });
 
   it.each([
-    [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through."],
+    [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem."],
     [[ELSEWHERE], [], "Website is no longer shared."],
     [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still shared: it's in the list below."],
     [[TEST], [unread("The relay didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
@@ -574,6 +584,46 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).toContain("Website is no longer shared.");
     expect(el.textContent).not.toContain("didn't go through");
     expect(el.textContent).not.toContain("couldn't confirm");
+  });
+
+  it("says it is still shared as soon as a server lists it, and why a press was refused", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el);
+    await h.fail(h.deletes[1], "Sharing is busy right now.");
+    // The test server never answers.
+    await h.answer(h.reads.at(-1)!, listed([HERE], [unread("sign-in failed: Keychain read failed (-25300)", "Yoke's test server")]));
+    expect(el.textContent).toContain("Website is still listed as shared, so Stop sharing hasn't gone through.");
+    expect(el.textContent).toContain("Sharing is busy right now.");
+    expect(el.textContent).not.toContain("couldn't confirm");
+  });
+
+  it("doesn't say a project is gone from the test server when that server may not have been asked", async () => {
+    // Shared from another Mac: the Mac app asks the test server only while a project here is on it.
+    const far = { ...TEST, room: "aaaabbbbccccddddeeeeffff00001111", project: null, name: null };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE, far, TEST]));
+    await stopSharing(el, 1);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el, 2);
+    await h.answer(h.deletes[1], null);
+    await h.answer(h.reads.at(-1)!, listed([HERE]));
+    expect(el.textContent).toContain("Yoke couldn't confirm whether that project stopped being shared. Press Stop sharing again to make sure.");
+    expect(el.textContent).not.toContain("no longer shared");
+    expect(el.querySelectorAll("li")).toHaveLength(2);
+    // One already gone is fine to the server, so pressing again settles it.
+    await stopSharing(el, 1);
+    await h.answer(h.deletes[2], null);
+    await h.answer(h.reads.at(-1)!, listed([HERE]));
+    expect(el.textContent).toContain("Stopped sharing that project.");
+    expect(el.textContent).not.toContain("couldn't confirm");
+    expect(el.querySelectorAll("li")).toHaveLength(1);
   });
 
   it("keeps an unconfirmed stop in view while another project is stopped", async () => {

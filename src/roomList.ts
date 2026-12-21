@@ -40,6 +40,20 @@ const SIGNED_OUT = /signed out; sign in again/;
  *  project is still shared. Any other failure can come after the server acted, and doesn't tell. */
 const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know/;
 
+/** Yoke's relays, as the Mac app names them in `unlisted` (server_name in src-tauri/src/rooms.rs). */
+const TEST_RELAY = "https://relay-staging.yoke.is";
+const LIVE_RELAY = "https://yoke.is";
+
+/** Whether `problems` says the server `r` is on couldn't be read. */
+function unread(r: OwnedRoom, problems: string[]): boolean {
+  const relay = r.relay.replace(/\/+$/, "");
+  const named = (server: string) => problems.some((p) => p.includes(`shared on ${server} aren't listed`));
+  if (relay === TEST_RELAY) return named("Yoke's test server");
+  // The live server is "another" only to an app whose own server is a different one.
+  if (relay === LIVE_RELAY && named("another of Yoke's servers")) return true;
+  return named("Yoke's server");
+}
+
 /** What a room is called in the list: its project here, if this Mac has it open. */
 export function roomLabel(r: OwnedRoom): string {
   if (r.name) return r.name;
@@ -76,7 +90,7 @@ const sameProject = (a: OwnedRoom, b: OwnedRoom) => a.room === b.room || (a.proj
 /** What a read of every server says about a Stop sharing of `r` that got no clear answer. */
 function outcome(r: OwnedRoom, now: OwnedRoom[]): string {
   const name = capital(nameOf(r));
-  if (now.some((x) => x.room === r.room)) return `${name} is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop.`;
+  if (now.some((x) => x.room === r.room)) return `${name} is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem.`;
   // Another share of it: Stop sharing this one may well have worked.
   if (now.some((x) => sameProject(x, r))) return `${name} is still shared: it's in the list below.`;
   return `${name} is no longer shared.`;
@@ -157,18 +171,18 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     quota = typeof r?.quota === "number" ? r.quota : null;
     problems = Array.isArray(r?.unlisted) ? r.unlisted : [];
     // The rows of a server that wasn't read this time stay.
-    const names = (server: string) => problems.some((p) => p.includes(server));
-    const unread = (x: OwnedRoom) =>
-      x.test_server
-        ? names("Yoke's test server")
-        : problems.length > 0 && (quota === null || (names("another of Yoke's servers") && !now.some((n) => n.relay === x.relay)));
-    const kept = rooms.filter((x) => unread(x) && !now.some((n) => n.room === x.room || (n.project !== null && n.project === x.project)));
-    // Only a read of every server tells: a moved project has a share on each of two.
-    if (unsure.size && !problems.length) {
-      const asked = [...unsure.values()];
-      outcomes = [...new Set(asked.map((u) => outcome(u, now)))];
-      if (refused && asked.some((u) => sameProject(u, refused!))) status = "";
-      unsure.clear();
+    // The test server is asked only while a project on this Mac is shared there, so a read with no
+    // room from it doesn't tell of one shared from another Mac: that row stays, to press again.
+    const untold = (x: OwnedRoom) => x.test_server && x.project === null && unsure.has(x.room) && !now.some((n) => n.test_server);
+    const kept = rooms.filter((x) => (unread(x, problems) || untold(x)) && !now.some((n) => n.room === x.room || (n.project !== null && n.project === x.project)));
+    // A room this read lists is still shared. That it is gone takes a read of every server: a
+    // moved project has a share on each of two.
+    const told = [...unsure.values()].filter((u) => (!problems.length && !untold(u)) || now.some((x) => x.room === u.room));
+    if (told.length) {
+      outcomes = [...new Set([...outcomes, ...told.map((u) => outcome(u, now))])];
+      // Why a later press was refused still matters while the room is there to press again.
+      if (refused && told.some((u) => sameProject(u, refused!)) && !now.some((x) => x.room === refused!.room)) status = "";
+      for (const u of told) unsure.delete(u.room);
     }
     rooms = [...now, ...kept];
     stale = kept.length > 0;
@@ -269,7 +283,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     }) : null;
     const lines = [...new Set(problems.map((p) => listProblem(p, stale)))];
     const kids: [string, string][] = [];
-    const unconfirmed = [...unsure.values()].map((u) => `Yoke couldn't confirm whether ${nameOf(u)} stopped being shared. The list shows what is still shared once Yoke can read it again.`);
+    const unconfirmed = [...unsure.values()].map((u) => `Yoke couldn't confirm whether ${nameOf(u)} stopped being shared. ${problems.length || reading ? "The list shows what is still shared once Yoke can read it again." : "Press Stop sharing again to make sure."}`);
     for (const l of new Set([...unconfirmed, ...outcomes, ...(status ? [status] : [])])) kids.push(["notice", l]);
     for (const l of lines) kids.push(["notice", l]);
     if (problems.length && stale && rooms.length) kids.push(["help", "This list may be out of date."]);
