@@ -51,7 +51,7 @@ fn request(
 ) -> Result<serde_json::Value, String> {
     // Reuse the credit reader's trusted-origin validation before obtaining a token.
     let url = crate::ai::endpoint_for(base, path)?;
-    let token = token().map_err(|_| UNAVAILABLE.to_string())?;
+    let token = token(base).map_err(|e| crate::relay::token_refusal(e, UNAVAILABLE))?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(if path.ends_with("/settle") {
             10
@@ -321,7 +321,7 @@ mod tests {
         );
         let funded = Funded {
             base: String::new(),
-            token: std::sync::Arc::new(|| Err("unused".into())),
+            token: std::sync::Arc::new(|_| Err("unused".into())),
             http: Http::new("test-only-credential".into()),
             allowance: Allowance {
                 operation: "unused".into(),
@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn signed_in() -> Token {
-        std::sync::Arc::new(|| Ok("test-token".into()))
+        std::sync::Arc::new(|_| Ok("test-token".into()))
     }
 
     fn own_key_used(status: &'static str, body: &'static str) -> bool {

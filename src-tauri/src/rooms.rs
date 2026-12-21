@@ -2070,7 +2070,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("host-token".into()));
+        r.token = Arc::new(|_| Ok("host-token".into()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         HostRoom::new(
             d.path(),
@@ -2239,7 +2239,7 @@ mod tests {
             }
         });
         let d = tempfile::tempdir().unwrap();
-        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let token: relay::Token = Arc::new(|_| Ok("host-token".into()));
         let own = room::new_room("p", &base, ROOM, "org_1", 0);
         let mut h = HostRoom::new(d.path(), own.clone()).unwrap();
         let rooms = JoinRooms::new(
@@ -2373,7 +2373,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("host-token".into()));
+        r.token = Arc::new(|_| Ok("host-token".into()));
         let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
         item.item_shares_only = true;
         save_item_room(d.path(), &item).unwrap();
@@ -2416,7 +2416,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
@@ -2552,7 +2552,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = relay::STAGING_RELAY.into();
-        r.token = Arc::new(move || Ok(token.clone()));
+        r.token = Arc::new(move |_| Ok(token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
@@ -2653,7 +2653,7 @@ mod tests {
         let mut r = rooms(d.path());
         r.relay = base.into();
         let host_token = host.token.clone();
-        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(host.org)))
@@ -2872,7 +2872,7 @@ mod tests {
     fn hosting(dir: &Path, base: &str) -> Rooms {
         let mut r = rooms(dir);
         r.relay = base.into();
-        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         r.halted.store(true, Ordering::SeqCst);
         HostRoom::new(dir, room::new_room("p", base, ROOM, "org_1", 0)).unwrap();
         r.create("p").unwrap();
@@ -3294,7 +3294,7 @@ mod tests {
         });
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         let room = room::new_room("P", &base, ROOM, "org_1", 0);
         let task = Target {
             kind: Kind::Task,

@@ -34,7 +34,7 @@ fn ask(
 ) -> Result<Value, (u16, String)> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/links{link}"))
         .map_err(|_| (0, String::new()))?;
-    let token = token().map_err(|_| (401, String::new()))?;
+    let token = token(base).map_err(|_| (401, String::new()))?;
     let read = |r: ureq::Response| -> Value {
         serde_json::from_reader(std::io::Read::take(r.into_reader(), 64 * 1024)).unwrap_or_default()
     };
@@ -372,7 +372,7 @@ mod tests {
             let (base, _) = relay(vec![(code, body)]);
             assert_eq!(list(&store, &base, &token(), "p"), None, "{code} {body}");
         }
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|_| Err("signed out".into()));
         assert_eq!(list(&store, NOWHERE, &signed_out, "p"), None);
         let (base, _) = relay(vec![("200 OK", r#"{"links":[]}"#)]);
         assert_eq!(list(&store, &base, &token(), "p"), Some(vec![]));

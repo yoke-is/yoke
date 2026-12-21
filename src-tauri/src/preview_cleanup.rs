@@ -53,7 +53,7 @@ pub fn start(bridge: Bridge, stop: Arc<stop::Stop>) {
                 // keep the identity steady across a legacy meter read and its DELETE.
                 let account = site_deploy::DeployAccount::default();
                 let token = account.token();
-                let user = auth::sub_claim(&token().ok()?)?;
+                let user = auth::sub_claim(&token(relay).ok()?)?;
                 let active =
                     || !stopped() && auth::local_user() == auth::LocalUser::Known(user.clone());
                 if !active() {

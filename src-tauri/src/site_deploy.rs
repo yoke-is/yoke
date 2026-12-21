@@ -490,8 +490,14 @@ pub fn deploy_for_room_at(
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Sign up or log in to Yoke to deploy.");
+    let token = match token(base) {
+        Ok(t) => t,
+        Err(e) => {
+            return refused(crate::relay::token_refusal(
+                e,
+                "Sign up or log in to Yoke to deploy.",
+            ))
+        }
     };
     if stopped() {
         return refused("Everything is stopped. Resume to deploy a preview.");
@@ -533,7 +539,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
         .redirects(0)
         .build()
         .get(&url)
-        .set("Authorization", &format!("Bearer {}", token().ok()?))
+        .set("Authorization", &format!("Bearer {}", token(base).ok()?))
         .call()
         .ok()?;
     let value: serde_json::Value =
@@ -575,7 +581,10 @@ pub fn set_access_at(
             "Authorization",
             &format!(
                 "Bearer {}",
-                token().map_err(|_| "Log in to change preview access.")?
+                token(base).map_err(|e| crate::relay::token_refusal(
+                    e,
+                    "Log in to change preview access."
+                ))?
             ),
         )
         .send_json(body)
@@ -626,7 +635,10 @@ pub fn open_access_at(
         .post(&endpoint)
         .set(
             "Authorization",
-            &format!("Bearer {}", token().map_err(|_| fail())?),
+            &format!(
+                "Bearer {}",
+                token(base).map_err(|e| crate::relay::token_refusal(e, &fail()))?
+            ),
         )
         .call()
         .map_err(|_| fail())?;
@@ -710,7 +722,7 @@ impl Pack {
 /// waits for it, and a missing line costs less than a slow tab.
 pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -745,7 +757,7 @@ pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
         previews: Vec<Hosted>,
     }
     let url = crate::ai::endpoint_for(base, "/api/deploys").ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -851,8 +863,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to take the preview down.");
+    let token = match token(base) {
+        Ok(t) => t,
+        Err(e) => {
+            return refused(crate::relay::token_refusal(
+                e,
+                "Log in to Yoke to take the preview down.",
+            ))
+        }
     };
     match agent()
         .delete(&url)
@@ -877,8 +895,14 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to roll the preview back.");
+    let token = match token(base) {
+        Ok(t) => t,
+        Err(e) => {
+            return refused(crate::relay::token_refusal(
+                e,
+                "Log in to Yoke to roll the preview back.",
+            ))
+        }
     };
     match agent()
         .post(&url)
@@ -923,9 +947,10 @@ pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
 impl DeployAccount {
     pub(crate) fn token(&self) -> Token {
         let cached = Arc::clone(&self.0);
-        Arc::new(move || {
+        Arc::new(move |server| {
+            crate::auth::covers(server).map_err(|e| e.to_string())?;
             cached
-                .get_or_init(|| crate::auth::access_token().map_err(|e| e.to_string()))
+                .get_or_init(|| crate::auth::access_token_for(server).map_err(|e| e.to_string()))
                 .clone()
         })
     }
@@ -1416,7 +1441,31 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn token() -> Token {
-        Arc::new(|| Ok("test-token".into()))
+        Arc::new(|_| Ok("test-token".into()))
+    }
+
+    #[test]
+    fn each_preview_request_asks_for_the_token_of_the_relay_it_goes_to() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&asked);
+        let token: Token = Arc::new(move |server| {
+            log.lock().unwrap().push(server.to_string());
+            Err("not this server's sign-in".into())
+        });
+        assert_eq!(access_at(&base, &token, "p"), None);
+        assert!(set_access_at(&base, &token, "p", "public", None).is_err());
+        assert!(open_access_at(&base, &token, "p", "https://p.example", false).is_err());
+        assert_eq!(pack_at(&base, &token, "p"), None);
+        assert_eq!(hosted_at(&base, &token), None);
+        let _ = take_down_at(&base, &token, "p");
+        let _ = roll_back_at(&base, &token, "p");
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() >= 7, "{asked:?}");
+        assert!(asked.iter().all(|s| *s == base), "{asked:?}");
+        assert!(l.accept().is_err(), "a request went out without a token");
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -1753,7 +1802,7 @@ pub(crate) mod tests {
             .starts_with("GET /api/deploys/01P "));
         assert_eq!(pack_at(&base, &token(), "01P"), None);
         assert_eq!(pack_at(&base, &token(), "01P"), None);
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|_| Err("signed out".into()));
         assert_eq!(pack_at("http://127.0.0.1:9", &signed_out, "01P"), None);
     }
 

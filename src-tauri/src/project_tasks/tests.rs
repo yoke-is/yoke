@@ -836,7 +836,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let server = Project::new(
         &var("YOKE_LIVE_RELAY"),
         &var("YOKE_LIVE_ROOM"),
-        std::sync::Arc::new(move || Ok(token.clone())),
+        std::sync::Arc::new(move |_| Ok(token.clone())),
     );
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),

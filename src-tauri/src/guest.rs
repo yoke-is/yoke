@@ -726,7 +726,7 @@ impl GuestRoom {
         if clean.is_empty() {
             return Err("Pick a name the host will see.".into());
         }
-        let (member, name) = relay.redeem(&i, &clean, &token()?)?;
+        let (member, name) = relay.redeem(&i, &clean, &token(&i.relay)?)?;
         let key_ask = i
             .key
             .is_none()
@@ -2356,7 +2356,7 @@ pub fn follow(
         return None;
     }
     // A sign-in that can't be read now is tried again, like a relay that can't be reached.
-    let member = match token() {
+    let member = match token(&invite.relay) {
         Ok(t) => redeem.redeem(&invite, &name, &t),
         Err(e) => {
             eprintln!("yoke: following the host's move, to try again: not signed in: {e}");
@@ -2456,7 +2456,7 @@ fn session(
     changed: &dyn Fn(),
 ) -> bool {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&crate::relay::socket_server(url)) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("yoke: joined room: not signed in: {e}");
@@ -3383,7 +3383,7 @@ pub(crate) mod tests {
     /// A token source that hands out `guest-1`, `guest-2`, ... one per call.
     fn tokens() -> crate::relay::Token {
         let n = std::sync::atomic::AtomicUsize::new(0);
-        Arc::new(move || Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
+        Arc::new(move |_| Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
     /// The relay's `hello` to the host's app, naming the room's newest seq.
@@ -5753,7 +5753,7 @@ pub(crate) mod tests {
         use crate::relay::{self, Api, Token};
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
         let base = var("YOKE_TEST_RELAY");
-        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let fixed = |t: String| -> Token { Arc::new(move |_| Ok(t.clone())) };
         let (host_token, guest_token) = (
             fixed(var("YOKE_TEST_HOST_TOKEN")),
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
@@ -5805,7 +5805,7 @@ pub(crate) mod tests {
             });
             (t, tx)
         };
-        let guest_bearer = guest_token().unwrap();
+        let guest_bearer = guest_token("").unwrap();
         // The guest joins and types before anyone is connected.
         let mut g = GuestRoom::join(
             &d.path().join("guest"),
@@ -5956,7 +5956,7 @@ pub(crate) mod tests {
         use crate::room::Members;
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
         let base = var("YOKE_TEST_RELAY");
-        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let fixed = |t: String| -> Token { Arc::new(move |_| Ok(t.clone())) };
         let (host_token, guest_token) = (
             fixed(var("YOKE_TEST_HOST_TOKEN")),
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
@@ -6584,7 +6584,7 @@ pub(crate) mod tests {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::json!({ "sub": user }).to_string());
         let token = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
-        Arc::new(move || Ok(token.clone()))
+        Arc::new(move |_| Ok(token.clone()))
     }
 
     /// One socket that the relay closes with `code` and `reason`, for a guest signed in as `user`.
@@ -6873,7 +6873,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unverified_token_user_reads_a_session_tokens_sub_and_nothing_else() {
-        let t = token_for("user_2abc")().unwrap();
+        let t = token_for("user_2abc")("").unwrap();
         assert_eq!(unverified_token_user(&t).as_deref(), Some("user_2abc"));
         assert_eq!(unverified_token_user("guest-1"), None);
         assert_eq!(unverified_token_user("a.!!!.c"), None);
@@ -6899,7 +6899,7 @@ pub(crate) mod tests {
         }
         let asked = Arc::new(AtomicBool::new(false));
         let a = Arc::clone(&asked);
-        let token: crate::relay::Token = Arc::new(move || {
+        let token: crate::relay::Token = Arc::new(move |_| {
             a.store(true, Ordering::SeqCst);
             Ok("secret".into())
         });
@@ -7033,7 +7033,7 @@ pub(crate) mod tests {
             });
             // `pair` used guest-1 to redeem; each connection gets a fresh token.
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -7060,7 +7060,7 @@ pub(crate) mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -7085,7 +7085,7 @@ pub(crate) mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -7097,7 +7097,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_full_room_quota_is_explained_in_the_relays_words() {
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let (base, t) = http_once(
             403,
             r#"{"error":"room_quota","message":"You've reached 50 shared projects. Stop sharing one you no longer use to share another."}"#,
@@ -7117,7 +7117,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_host_lists_and_deletes_its_rooms() {
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let (base, t) = http_once(
             200,
             r#"{"rooms":[{"room":"0123456789abcdef0123456789abcdef","org":"org_1","kind":"project","created":5}],"quota":50}"#,
@@ -7301,7 +7301,7 @@ pub(crate) mod tests {
     #[test]
     fn leaving_tells_the_room_as_the_signed_in_guest() {
         let (base, t) = http_once(204, "");
-        let tok: crate::relay::Token = Arc::new(|| Ok("guest-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("guest-tok".into()));
         let got = crate::relay::leave_room(&base, &tok, ROOM);
         let req = t.join().unwrap();
         assert_eq!(got, Ok(()));
@@ -7321,7 +7321,7 @@ pub(crate) mod tests {
         let g = Guest::new(d.path().join("guest"));
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
-        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        g.profile_changed_with(Arc::new(|_| Ok("guest-tok".into())));
         let req = t.join().unwrap();
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/profile-changed ")),
@@ -7341,7 +7341,7 @@ pub(crate) mod tests {
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.halted.store(true, Ordering::SeqCst);
-        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        g.profile_changed_with(Arc::new(|_| Ok("guest-tok".into())));
         let asked = listener.accept();
         assert!(
             matches!(&asked, Err(e) if e.kind() == io::ErrorKind::WouldBlock),
@@ -7355,7 +7355,7 @@ pub(crate) mod tests {
             201,
             r#"{"room":"0123456789abcdef0123456789abcdef","org":"org_1"}"#,
         );
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let got = crate::relay::create(&base, &tok, "org_1");
         let req = t.join().unwrap();
         assert_eq!(got, Ok("0123456789abcdef0123456789abcdef".into()));
@@ -7379,7 +7379,7 @@ pub(crate) mod tests {
         assert_eq!(g.mode(), Mode::Guest);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
-        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        g.leave_with(Arc::new(|_| Ok("guest-tok".into()))).unwrap();
         // A folder that never hosted goes back to choosing.
         assert_eq!(g.mode(), Mode::Fresh);
         let req = t.join().unwrap();
@@ -7453,7 +7453,7 @@ pub(crate) mod tests {
         assert_eq!(g.mode(), Mode::Host);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
-        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        g.leave_with(Arc::new(|_| Ok("guest-tok".into()))).unwrap();
         t.join().unwrap();
         assert_eq!(g.mode(), Mode::Host);
     }
@@ -7565,7 +7565,8 @@ pub(crate) mod tests {
         again.connect_saved();
         assert_eq!(again.mode(), Mode::Host, "the next launch");
         assert_eq!(again.view().unwrap().room, ROOM, "the room opens again");
-        g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+        g.leave_with(Arc::new(|_| Err("signed out".into())))
+            .unwrap();
         assert_eq!(g.mode(), Mode::Host, "leaving");
         assert!(g.view().is_none() && !dir.join(FILE).exists());
     }
@@ -7599,7 +7600,8 @@ pub(crate) mod tests {
                 "{state}: room"
             );
             if joined {
-                g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+                g.leave_with(Arc::new(|_| Err("signed out".into())))
+                    .unwrap();
             }
             let left = if hosting { Mode::Host } else { Mode::Fresh };
             assert_eq!(g.mode(), left, "{state}: after leaving");
@@ -7657,7 +7659,8 @@ pub(crate) mod tests {
         // A page or message with no project could be the joined one's.
         let hosts = |g: &Guest| ["01JF0000000000000000000000", ROOM, ""].map(|id| g.hosts(id));
         assert_eq!(hosts(&g), [true, false, false]);
-        g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+        g.leave_with(Arc::new(|_| Err("signed out".into())))
+            .unwrap();
         assert_eq!(g.mode_in(ROOM), Mode::Host, "left: no project is theirs");
         assert_eq!(hosts(&g), [true; 3]);
 

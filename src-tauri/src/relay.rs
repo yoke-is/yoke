@@ -48,7 +48,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
+pub(crate) const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -164,16 +164,29 @@ pub const UNREACHABLE: &str =
 pub const SHARING_FAILED: &str =
     "Sharing didn't work just now. Try again; if it keeps failing, use Report a problem.";
 
-/// Where a Clerk access token comes from: the signed-in session, or a stand-in in tests.
-pub type Token = std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+/// Where a Clerk access token comes from: the signed-in session, or a stand-in in tests. It is
+/// called with the server the token is for, so it can refuse one its sign-in isn't.
+pub type Token = std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
-/// The signed-in person's access token, refreshed when it is about to expire.
+/// The signed-in person's token: each time it is asked for, refused unless this sign-in is the
+/// server's it is asked for.
 pub fn clerk_token() -> Token {
-    std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()))
+    std::sync::Arc::new(|server| crate::auth::access_token_for(server).map_err(|e| e.to_string()))
 }
 
-fn bearer(token: &Token) -> Result<String, String> {
-    Ok(format!("Bearer {}", token()?))
+/// What a token that couldn't be had says to the person: one refused because the sign-in isn't
+/// the server's says so, naming it; any other failure reads as `or`.
+pub fn token_refusal(e: String, or: &str) -> String {
+    if e.starts_with(crate::auth::NOT_COVERED) {
+        e
+    } else {
+        or.to_string()
+    }
+}
+
+/// The Authorization header for a request to `server`.
+fn bearer(token: &Token, server: &str) -> Result<String, String> {
+    Ok(format!("Bearer {}", token(server)?))
 }
 
 /// Shared with UI error classification so only rejected sharing requests offer Retry.
@@ -243,7 +256,7 @@ pub struct OwnedRooms {
 pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
     agent()
         .get(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .call()
         .map_err(identity)?
         .into_json()
@@ -259,7 +272,7 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> 
     gone(
         agent()
             .delete(&format!("{base}/api/rooms/{room}"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .call(),
         &["no_room"],
     )
@@ -271,7 +284,7 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> 
 pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .call()
         .map(drop)
         .map_err(why)
@@ -284,7 +297,7 @@ pub fn profile_changed(base: &str, token: &Token, room: &str) -> Result<(), Stri
         .post(&format!("{base}/api/rooms/{room}/profile-changed"))
         // The save it follows has already worked: a slow room keeps it waiting no longer.
         .timeout(Duration::from_secs(5))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .call()
         .map(drop)
         .map_err(why)
@@ -301,7 +314,7 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     }
     let made: Made = agent()
         .post(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .send_json(serde_json::json!({ "org": org }))
         .map_err(identity)?
         .into_json()
@@ -320,7 +333,7 @@ pub fn own_org(base: &str, token: &Token) -> Result<String, String> {
     const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
     let got: serde_json::Value = match agent()
         .post(&format!("{base}/api/orgs/own"))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .send_json(serde_json::json!({}))
     {
         // A relay from before this route.
@@ -360,7 +373,7 @@ pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, St
     const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
     let made: serde_json::Value = agent()
         .post(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set("Authorization", &bearer(token, base)?)
         .send_json(serde_json::json!({ "org": org, "guest_scope": "project" }))
         .map_err(identity)?
         .into_json()
@@ -418,6 +431,8 @@ fn emailable(link: &str) -> bool {
 #[derive(Clone)]
 pub struct Api {
     url: String,
+    /// The server `url` is on: the one the token is asked for.
+    relay: String,
     token: Token,
 }
 
@@ -453,8 +468,13 @@ impl Api {
     pub fn at(relay: &str, room: &str, token: Token) -> Api {
         Api {
             url: format!("{}/api/rooms/{room}", relay.trim_end_matches('/')),
+            relay: relay.trim_end_matches('/').to_string(),
             token,
         }
+    }
+
+    fn auth(&self) -> Result<String, String> {
+        bearer(&self.token, &self.relay)
     }
 
     /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
@@ -469,7 +489,7 @@ impl Api {
     ) -> Result<(String, String, bool), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .send_json(serde_json::json!({ "role": role }))
             .map_err(identity)?
             .into_json()
@@ -487,7 +507,7 @@ impl Api {
     /// False when it couldn't (the email service failing, a send limit, or no sign-in), or when
     /// `link` isn't one the relay may see: then nothing goes to it.
     pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
-        let (true, Ok(auth)) = (emailable(link), bearer(&self.token)) else {
+        let (true, Ok(auth)) = (emailable(link), self.auth()) else {
             return false;
         };
         agent()
@@ -505,7 +525,7 @@ impl Api {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
-                .set("Authorization", &bearer(&self.token)?)
+                .set("Authorization", &self.auth()?)
                 .call(),
             &["no_invite", "no_room"],
         )
@@ -531,7 +551,7 @@ impl Api {
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
-        let auth = bearer(&self.token)?;
+        let auth = self.auth()?;
         // Getting the access token can refresh it over the network.
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
@@ -690,7 +710,7 @@ impl Api {
         {
             return Err("That isn't a live stream id.".into());
         }
-        let auth = bearer(&self.token)?;
+        let auth = self.auth()?;
         Ok(ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .redirects(0)
@@ -823,7 +843,7 @@ impl crate::room::Links for Api {
     fn create_link(&self, role: crate::room::RoomRole) -> Result<(String, String, u64), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .send_json(serde_json::json!({ "role": role, "reusable": true }))
             .map_err(identity)?
             .into_json()
@@ -839,7 +859,7 @@ impl crate::room::Links for Api {
     fn invites(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .call();
         if let Err(ureq::Error::Status(404, _)) = r {
             return Err(match gone(r, &["no_room"]) {
@@ -859,7 +879,7 @@ impl Members for Api {
         }
         let r = agent()
             .get(&format!("{}/members", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .call();
         if let Err(ureq::Error::Status(404, _)) = r {
             gone(r, &["no_room"])?;
@@ -875,7 +895,7 @@ impl Members for Api {
         let member = member_segment(member)?;
         agent()
             .post(&format!("{}/members/{member}/admit", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .call()
             .map_err(identity)
             .map(drop)
@@ -885,7 +905,7 @@ impl Members for Api {
         recorded(
             agent()
                 .delete(&format!("{}/members/{member}", self.url))
-                .set("Authorization", &bearer(&self.token)?)
+                .set("Authorization", &self.auth()?)
                 .call(),
         )
     }
@@ -908,7 +928,7 @@ impl Members for Api {
             .timeout(JOIN_REQUESTS_WAIT)
             .build()
             .get(&format!("{}/join-requests", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .call();
         // A relay from before requests to join has none to list.
         if let Err(ureq::Error::Status(404 | 405, _)) = r {
@@ -928,7 +948,7 @@ impl Members for Api {
             .timeout(JOIN_REQUESTS_WAIT)
             .build()
             .request("PATCH", &format!("{url}/name"))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }));
         match r {
             Ok(_) => Ok(true),
@@ -945,7 +965,7 @@ impl Members for Api {
         let member = member_segment(member)?;
         let r = agent()
             .request("PATCH", &format!("{}/join-requests/{member}", self.url))
-            .set("Authorization", &bearer(&self.token)?)
+            .set("Authorization", &self.auth()?)
             .send_json(serde_json::json!({ "status": status }));
         match r {
             Ok(_) => Ok(()),
@@ -974,6 +994,17 @@ pub fn socket_url(room: &Room) -> String {
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
     format!("{base}/api/rooms/{}/ws", room.room)
+}
+
+/// The server a room socket's `url` is on: the one its sign-in goes to.
+pub(crate) fn socket_server(url: &str) -> String {
+    let url = url
+        .replacen("wss://", "https://", 1)
+        .replacen("ws://", "http://", 1);
+    match url.find("/api/rooms/") {
+        Some(at) => url[..at].to_string(),
+        None => url,
+    }
 }
 
 /// Frames on their way to the relay. A frame leaves only once a pong confirms
@@ -1207,7 +1238,7 @@ const POST_WAIT: Duration = Duration::from_secs(15);
 /// Send `frames` to room `room` on `relay`, as its host, over one short connection; Ok once a
 /// pong says the relay took them all. A frame the relay refuses ends it with the relay's code.
 pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> Result<(), String> {
-    let token = token()?;
+    let token = token(relay)?;
     let base = relay
         .trim_end_matches('/')
         .replacen("https://", "wss://", 1)
@@ -1361,7 +1392,7 @@ fn session(
     out: &mut Outgoing,
 ) -> (bool, Result<(), String>) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&socket_server(url)) {
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
@@ -1565,6 +1596,91 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
+    /// A token that records which server it was asked for, and is refused.
+    fn refused_token() -> (Token, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&asked);
+        let token: Token = std::sync::Arc::new(move |server| {
+            log.lock().unwrap().push(server.to_string());
+            Err("not this server's sign-in".into())
+        });
+        (token, asked)
+    }
+
+    #[test]
+    fn each_request_asks_for_the_token_of_the_server_it_goes_to_and_sends_nothing_without_one() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (token, asked) = refused_token();
+        let room = crate::room::new_room("P", &format!("{base}/"), "r1", "org_1", 0);
+        let api = Api::with_token(&room, token.clone());
+        type Call<'a> = Box<dyn Fn() -> bool + 'a>;
+        let calls: Vec<(&str, Call)> = vec![
+            (
+                "owned_rooms",
+                Box::new(|| owned_rooms(&base, &token).is_err()),
+            ),
+            (
+                "delete_room",
+                Box::new(|| delete_room(&base, &token, &"a".repeat(32)).is_err()),
+            ),
+            (
+                "leave_room",
+                Box::new(|| leave_room(&base, &token, "r1").is_err()),
+            ),
+            (
+                "profile_changed",
+                Box::new(|| profile_changed(&base, &token, "r1").is_err()),
+            ),
+            (
+                "create",
+                Box::new(|| create(&base, &token, "org_1").is_err()),
+            ),
+            (
+                "share_project",
+                Box::new(|| share_project(&base, &token, None).is_err()),
+            ),
+            (
+                "post_frames",
+                Box::new(|| post_frames(&base, "r1", &token, &[]).is_err()),
+            ),
+            (
+                "invite",
+                Box::new(|| api.invite(crate::room::RoomRole::Owner).is_err()),
+            ),
+            (
+                "set_name",
+                Box::new(|| api.set_name("Launch plan").is_err()),
+            ),
+        ];
+        for (what, call) in calls {
+            let before = asked.lock().unwrap().len();
+            assert!(call(), "{what} went on without a token");
+            assert!(
+                asked.lock().unwrap().len() > before,
+                "{what} didn't ask for a token"
+            );
+        }
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().all(|s| *s == base), "{asked:?}");
+        assert!(l.accept().is_err(), "a request went out without a token");
+    }
+
+    #[test]
+    fn a_room_socket_names_the_server_it_connects_to() {
+        assert_eq!(
+            socket_server("wss://yoke.is/api/rooms/r1/ws"),
+            PRODUCTION_RELAY
+        );
+        assert_eq!(
+            socket_server("ws://127.0.0.1:8787/api/rooms/r1/ws"),
+            "http://127.0.0.1:8787"
+        );
+        let room = crate::room::new_room("P", STAGING_RELAY, "r1", "org_1", 0);
+        assert_eq!(socket_server(&socket_url(&room)), STAGING_RELAY);
+    }
+
     #[test]
     fn answering_a_request_to_join_says_why_the_relay_refused() {
         use crate::room::JoinStatus;
@@ -1576,7 +1692,7 @@ mod tests {
             json_reply("404 Not Found", "{}"),
         ]);
         let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
-        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let token: Token = std::sync::Arc::new(|_| Ok("fake-clerk-token".into()));
         let api = Api::with_token(&room, token);
         api.set_join_request("user_a", JoinStatus::Dismissed)
             .unwrap();
@@ -1610,7 +1726,7 @@ mod tests {
             }
         });
         let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
-        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let token: Token = std::sync::Arc::new(|_| Ok("fake-clerk-token".into()));
         let api = Api::with_token(&room, token);
         assert_eq!(api.set_name("Launch plan"), Ok(true));
         let sent = rx.recv().unwrap();
@@ -1900,7 +2016,7 @@ mod tests {
                 json_reply("201 Created", &body),
                 json_reply("200 OK", "{}"),
             ]);
-            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+            let token: Token = std::sync::Arc::new(|_| Ok("fake-clerk-token".into()));
             let got = create_project(&base, &token, "org_owner").unwrap_err();
             assert!(got.contains(error), "{got}");
             assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
@@ -2017,7 +2133,7 @@ mod tests {
                 "POST /api/rooms/r1/invite-email HTTP/1.1"
             );
         }
-        let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
+        let no_sign_in: Token = std::sync::Arc::new(|_| Err("signed out".into()));
         assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
             .email_invite("a@b.co", KEYLESS, "p"));
     }
@@ -2069,7 +2185,7 @@ mod tests {
     fn sharing_without_a_team_makes_the_person_owner_of_their_own() {
         let room = "0123456789abcdef0123456789abcdef";
         let made = format!(r#"{{"room":"{room}","org":"org_mine","guest_scope":"project"}}"#);
-        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let token: Token = std::sync::Arc::new(|_| Ok("fake-clerk-token".into()));
         // No organization at sign-in: the relay's own-org answer, then the room under it.
         let (base, rx) = reply_each(vec![
             json_reply("200 OK", r#"{"org":"org_mine","name":"Yoke project"}"#),
@@ -2128,7 +2244,7 @@ mod tests {
             (r#"{"room":"abc","org":"org_owner"}"#, false),
         ] {
             let (base, _) = reply_once(json_reply("201 Created", body));
-            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+            let token: Token = std::sync::Arc::new(|_| Ok("fake-clerk-token".into()));
             assert_eq!(create_project(&base, &token, "org_owner").is_ok(), ok);
         }
     }
@@ -2255,7 +2371,7 @@ mod tests {
     /// A token source that hands out `host-1`, `host-2`, ... one per call.
     fn tokens() -> Token {
         let n = std::sync::atomic::AtomicUsize::new(0);
-        std::sync::Arc::new(move || Ok(format!("host-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
+        std::sync::Arc::new(move |_| Ok(format!("host-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
     /// A relay stand-in on a local socket: checks the auth frame, then plays `frames`.
@@ -3328,7 +3444,7 @@ mod tests {
     fn a_one_shot_post_with_no_sign_in_sends_nothing() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        let none: Token = std::sync::Arc::new(|| Err("not signed in".into()));
+        let none: Token = std::sync::Arc::new(|_| Err("not signed in".into()));
         let room = "0123456789abcdef0123456789abcdef";
         assert!(post_frames(&base, room, &none, &[notice("user_a")]).is_err());
         l.set_nonblocking(true).unwrap();

@@ -1150,7 +1150,8 @@ async fn auth_delete_account(
     on_auth(move || {
         auth::delete_account(
             &expected_user,
-            |token| yoke_account::delete(&relay::base(), token, &erases),
+            &relay::base(),
+            |server, token| yoke_account::delete(server, token, &erases),
             |user| memory_store::clear_deleted(&store, user),
         )
     })
@@ -1161,8 +1162,9 @@ async fn auth_delete_account(
 #[tauri::command]
 async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::projects(&base, &token).map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -1176,8 +1178,9 @@ async fn auth_project_read(
     since: u64,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::project_part(&base, &token, &project, &part, since)
             .map_err(auth::AuthError::Account)
     })
     .await
@@ -1204,8 +1207,8 @@ async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R
 async fn auth_photo(expected_user: String) -> R<Option<String>> {
     on_auth(move || {
         let unread = || "Your photo couldn't be loaded.".to_string();
-        let person = auth::read_profile(&expected_user, |token| {
-            yoke_account::profile(&relay::base(), token).map_err(|_| unread())
+        let person = auth::read_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::profile(server, token).map_err(|_| unread())
         })?;
         let Some(photo) = person.photo else {
             return Ok(None);
@@ -1221,8 +1224,8 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_name(&relay::base(), token, &name)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_name(server, token, &name)
         })?;
         // The room they joined hears of it now, not when it next asks Clerk.
         g.profile_changed();
@@ -1240,8 +1243,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_photo(&relay::base(), token, &jpeg)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_photo(server, token, &jpeg)
         })?;
         g.profile_changed();
         Ok(person)
@@ -1253,8 +1256,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
 async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::remove_photo(&relay::base(), token)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::remove_photo(server, token)
         })?;
         g.profile_changed();
         Ok(person)
@@ -7430,8 +7433,8 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
         let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
         let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
         let (base, home) = (relay::base(), store::home());
+        let token = auth::access_token_for(&base).map_err(|e| covered(e, signed_in))?;
         let ends = node_server::Live {
             base: &base,
             token: &token,
@@ -7454,7 +7457,6 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
         let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
@@ -7468,6 +7470,7 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
+        let token = auth::access_token_for(&server).map_err(|e| covered(e, signed_in))?;
         node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
@@ -7477,16 +7480,27 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// A sign-in that isn't for the server says so; any other failure to get a token reads as `or`.
+fn covered(e: auth::AuthError, or: impl FnOnce() -> BridgeError) -> BridgeError {
+    match e {
+        auth::AuthError::NotCovered(_) => BridgeError::Invalid(e.to_string()),
+        _ => or(),
+    }
+}
+
 /// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
-        let token = auth::access_token()
-            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        let base = relay::base();
+        let token = auth::access_token_for(&base).map_err(|e| {
+            covered(e, || {
+                BridgeError::Invalid(node_server::SIGN_IN_FIRST.into())
+            })
+        })?;
         let dir = yoked::contract::dir(&store::home());
         let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
-        node_server::macs(&relay::base(), &token, this.as_deref())
-            .map_err(|e| BridgeError::Failed(e).into())
+        node_server::macs(&base, &token, this.as_deref()).map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }

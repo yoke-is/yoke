@@ -25,6 +25,9 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 const FORGET_FAILED: &str =
     "Yoke couldn't remove its saved sign-in from this Mac; it is dropped the next time Yoke uses it.";
 
+/// How a refusal to send the sign-in to a server it isn't for begins; the server's address follows.
+pub const NOT_COVERED: &str = "This Mac's sign-in isn't for ";
+
 /// What a confirmation says when someone else signed in after it opened.
 const ACCOUNT_CHANGED: &str = "A different account is signed in now. Close this and try again.";
 
@@ -54,6 +57,8 @@ pub enum AuthError {
     Failed(String),
     /// An account action that failed, in words already fit to show the person.
     Account(String),
+    /// A server this sign-in doesn't belong to: its token isn't sent there.
+    NotCovered(String),
 }
 
 impl std::fmt::Display for AuthError {
@@ -65,6 +70,10 @@ impl std::fmt::Display for AuthError {
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
+            AuthError::NotCovered(server) => write!(
+                f,
+                "{NOT_COVERED}{server}, so Yoke doesn't send it there. Give Yoke that server's own sign-in settings, or use yoke.is."
+            ),
         }
     }
 }
@@ -119,6 +128,45 @@ impl Config {
             issuer,
             client_id: cfg.client_id,
         })
+    }
+}
+
+/// Whether `cfg` is the sign-in this build was compiled with: Yoke's own.
+fn yokes_own(cfg: &Config) -> bool {
+    built_in().is_some_and(|b| {
+        b.issuer.trim_end_matches('/') == cfg.issuer && b.client_id == cfg.client_id
+    })
+}
+
+/// The servers a sign-in's tokens may go to. Yoke's own sign-in goes only to Yoke's servers. Another
+/// sign-in (from `YOKE_CLERK_*` or `clerk.json`) goes to the server `YOKE_RELAY` names, which is the
+/// one it was set up for, or, with no other server named, to Yoke's (a development sign-in).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Servers {
+    Yokes,
+    Only(String),
+}
+
+fn server_name(s: &str) -> String {
+    s.trim_end_matches('/').to_ascii_lowercase()
+}
+
+impl Servers {
+    pub(crate) fn of(own: bool, relay: Option<&str>) -> Servers {
+        match relay.map(server_name) {
+            Some(r) if !own && !crate::relay::KNOWN_RELAYS.contains(&r.as_str()) => {
+                Servers::Only(r)
+            }
+            _ => Servers::Yokes,
+        }
+    }
+
+    pub(crate) fn covers(&self, server: &str) -> bool {
+        let server = server_name(server);
+        match self {
+            Servers::Yokes => crate::relay::KNOWN_RELAYS.contains(&server.as_str()),
+            Servers::Only(only) => server == *only,
+        }
     }
 }
 
@@ -210,6 +258,8 @@ pub struct Auth {
     person: Option<Person>,
     /// The room relay, asked for an org's name the token leaves out; `None` asks no one.
     relay: Option<String>,
+    /// The servers this sign-in's tokens may go to.
+    servers: Servers,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
     /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
@@ -223,13 +273,14 @@ impl Auth {
             .redirects(0)
             .build();
         Auth {
-            cfg,
             vault,
             http,
             access: None,
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
+            servers: Servers::of(yokes_own(&cfg), std::env::var("YOKE_RELAY").ok().as_deref()),
+            cfg,
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
         }
@@ -272,7 +323,9 @@ impl Auth {
         wait: Duration,
         cancel: &AtomicBool,
     ) -> Result<Person, AuthError> {
-        let done = self.relay.as_deref().map(signed_in_page);
+        let done = (self.relay.as_deref())
+            .filter(|r| self.servers.covers(r))
+            .map(signed_in_page);
         let grant = authorize(&self.cfg, open, wait, cancel, done.as_deref())?;
         self.exchange(grant)
     }
@@ -295,8 +348,19 @@ impl Auth {
             .ok_or(AuthError::SignedOut)
     }
 
-    /// A current access token, refreshed when it is within five minutes of expiring.
-    pub fn access_token(&mut self) -> Result<String, AuthError> {
+    /// A current access token for `server`, refused unless this sign-in is that server's.
+    pub fn token_for(&mut self, server: &str) -> Result<String, AuthError> {
+        if !self.servers.covers(server) {
+            return Err(AuthError::NotCovered(
+                server.trim_end_matches('/').to_string(),
+            ));
+        }
+        self.access_token()
+    }
+
+    /// A current access token, refreshed when it is within five minutes of expiring. Only for
+    /// Clerk itself: a token for a server comes from `token_for`.
+    fn access_token(&mut self) -> Result<String, AuthError> {
         if let Some(a) = &self.access {
             if (self.clock)() < a.renew_at {
                 return Ok(a.token.clone());
@@ -433,12 +497,13 @@ impl Auth {
     pub fn delete_account(
         &mut self,
         expected: &str,
-        delete: impl FnOnce(&str) -> Result<(), String>,
+        server: &str,
+        delete: impl FnOnce(&str, &str) -> Result<(), String>,
         clear: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), AuthError> {
         let person = self.confirm(expected)?;
-        let token = self.access_token()?;
-        delete(&token).map_err(AuthError::Account)?;
+        let token = self.token_for(server)?;
+        delete(server, &token).map_err(AuthError::Account)?;
         let cleared = clear(&person.user_id);
         // The account is gone, so its session is too, whatever happened to the local files.
         // Whatever fails from here on, the person hears first that the account is gone.
@@ -462,10 +527,10 @@ impl Auth {
         }
     }
 
-    /// A current token of `expected`'s, refused once someone else is signed in.
-    pub fn token_of(&mut self, expected: &str) -> Result<String, AuthError> {
+    /// A current token of `expected`'s for `server`, refused once someone else is signed in.
+    pub fn token_of(&mut self, expected: &str, server: &str) -> Result<String, AuthError> {
         self.confirm(expected)?;
-        self.access_token()
+        self.token_for(server)
     }
 
     /// `expected` changed their own name or photo and Clerk now holds `kept`, which is who they are
@@ -593,6 +658,9 @@ impl Auth {
     /// Only for the chip: any failure leaves the name out and sign-in goes on.
     fn org_name_from_relay(&self, token: &str, id: &str) -> Option<String> {
         let relay = self.relay.as_deref()?.trim_end_matches('/');
+        if !self.servers.covers(relay) {
+            return None;
+        }
         if !id.starts_with("org_") || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return None;
         }
@@ -917,10 +985,14 @@ pub fn configured() -> Result<(), AuthError> {
 /// fixes the token's grants; Clerk's own consent would return a token without one every time.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
 pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
-    let hosted = prepare_organization.then(crate::relay::base);
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
         |u| {
+            // The relay's sign-in page only on a server this sign-in is for: on another, the
+            // browser goes straight to Clerk.
+            let hosted = prepare_organization
+                .then(crate::relay::base)
+                .filter(|base| covers(base).is_ok());
             crate::links::open(&sign_in_page(hosted.as_deref(), u, log_in))
                 .map_err(|e| e.to_string())
         },
@@ -955,14 +1027,32 @@ fn browser_grant(
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
-    let done = signed_in_page(&crate::relay::base());
-    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag, Some(&done)));
+    let grant = cfg().and_then(|cfg| {
+        // Sent on to the relay's page only on a server this sign-in is for.
+        let base = crate::relay::base();
+        let done = covers(&base).is_ok().then(|| signed_in_page(&base));
+        authorize(&cfg, open, wait, &flag, done.as_deref())
+    });
     release_pending(&flag);
     grant
 }
 
-pub fn access_token() -> Result<String, AuthError> {
-    with(|a| a.access_token())
+/// Refused unless this sign-in is `server`'s, so its token may go there.
+pub fn covers(server: &str) -> Result<(), AuthError> {
+    with(|a| {
+        if a.servers.covers(server) {
+            Ok(())
+        } else {
+            Err(AuthError::NotCovered(
+                server.trim_end_matches('/').to_string(),
+            ))
+        }
+    })
+}
+
+/// A current access token to send `server`; refused unless this sign-in is that server's.
+pub fn access_token_for(server: &str) -> Result<String, AuthError> {
+    with(|a| a.token_for(server))
 }
 
 pub fn person() -> Result<Option<Person>, AuthError> {
@@ -1015,8 +1105,8 @@ pub fn remove_mac(
     with(|a| a.remove_mac(expected, clear))
 }
 
-pub fn token_of(expected: &str) -> Result<String, AuthError> {
-    with(|a| a.token_of(expected))
+pub fn token_of(expected: &str, server: &str) -> Result<String, AuthError> {
+    with(|a| a.token_of(expected, server))
 }
 
 /// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
@@ -1024,10 +1114,11 @@ pub fn token_of(expected: &str) -> Result<String, AuthError> {
 /// nothing else that needs the sign-in.
 pub fn edit_profile(
     expected: &str,
-    change: impl FnOnce(&str) -> Result<Profile, String>,
+    server: &str,
+    change: impl FnOnce(&str, &str) -> Result<Profile, String>,
 ) -> Result<Person, AuthError> {
-    let token = token_of(expected)?;
-    let kept = change(&token).map_err(AuthError::Account)?;
+    let token = token_of(expected, server)?;
+    let kept = change(server, &token).map_err(AuthError::Account)?;
     with(|a| a.edited(expected, kept))
 }
 
@@ -1035,19 +1126,21 @@ pub fn edit_profile(
 /// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
 pub fn read_profile(
     expected: &str,
-    ask: impl FnOnce(&str) -> Result<Profile, String>,
+    server: &str,
+    ask: impl FnOnce(&str, &str) -> Result<Profile, String>,
 ) -> Result<Person, AuthError> {
-    let (token, before) = with(|a| Ok((a.token_of(expected)?, a.confirm(expected)?)))?;
-    let kept = ask(&token).map_err(AuthError::Account)?;
+    let (token, before) = with(|a| Ok((a.token_of(expected, server)?, a.confirm(expected)?)))?;
+    let kept = ask(server, &token).map_err(AuthError::Account)?;
     with(|a| a.found(&before, kept))
 }
 
 pub fn delete_account(
     expected: &str,
-    delete: impl FnOnce(&str) -> Result<(), String>,
+    server: &str,
+    delete: impl FnOnce(&str, &str) -> Result<(), String>,
     clear: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), AuthError> {
-    with(|a| a.delete_account(expected, delete, clear))
+    with(|a| a.delete_account(expected, server, delete, clear))
 }
 
 #[cfg(test)]
@@ -1398,8 +1491,94 @@ pub(crate) mod tests {
         vault.set("rt-1").unwrap();
         let relay = cfg.issuer.clone();
         let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only(relay.clone());
         auth.relay = Some(relay);
         (auth, seen)
+    }
+
+    #[test]
+    fn a_relay_the_sign_in_isnt_for_is_not_asked_for_the_orgs_name() {
+        let (mut auth, seen) = one_org((200, r#"{"name":"From the relay"}"#));
+        auth.servers = Servers::Yokes;
+        let p = auth.person().unwrap().unwrap();
+        assert_eq!(p.org.as_deref(), Some("org_9"));
+        assert_eq!(p.org_name, None);
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.0.starts_with("/api/")),
+            "the token went to a relay it isn't for"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_goes_only_to_the_servers_it_belongs_to() {
+        use crate::relay::{PRODUCTION_RELAY, STAGING_RELAY};
+        let yokes = Servers::of(true, None);
+        for s in [
+            PRODUCTION_RELAY,
+            "https://yoke.is/",
+            "HTTPS://Yoke.is",
+            STAGING_RELAY,
+        ] {
+            assert!(yokes.covers(s), "{s}");
+        }
+        for s in [
+            "https://my.server",
+            "https://yoke.is.my.server",
+            "http://yoke.is",
+            "https://yoke.is:443",
+            "https://yoke.is/api",
+            "http://127.0.0.1:8787",
+            "",
+        ] {
+            assert!(!yokes.covers(s), "{s}");
+        }
+        // Yoke's own sign-in pointed at another server still goes to Yoke's alone.
+        assert_eq!(Servers::of(true, Some("https://my.server")), Servers::Yokes);
+        // Another sign-in, set up for the server YOKE_RELAY names, goes to that one alone.
+        let mine = Servers::of(false, Some("https://My.Server/"));
+        assert!(mine.covers("https://my.server"));
+        assert!(!mine.covers(PRODUCTION_RELAY));
+        assert!(!mine.covers(STAGING_RELAY));
+        assert!(!mine.covers("https://my.server.example"));
+        // Local development, and a development sign-in for Yoke's servers.
+        let local = Servers::of(false, Some("http://127.0.0.1:8787"));
+        assert!(local.covers("http://127.0.0.1:8787/"));
+        assert!(!local.covers("http://127.0.0.1:8788"));
+        assert_eq!(Servers::of(false, None), Servers::Yokes);
+        assert_eq!(Servers::of(false, Some(STAGING_RELAY)), Servers::Yokes);
+    }
+
+    #[test]
+    fn a_token_for_a_server_the_sign_in_isnt_for_is_never_handed_out() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only("https://my.server".into());
+        let refused = auth.token_for("https://yoke.is/").unwrap_err();
+        assert_eq!(refused, AuthError::NotCovered("https://yoke.is".into()));
+        assert!(
+            refused.to_string().contains("isn't for https://yoke.is,"),
+            "{refused}"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "Clerk was asked for it");
+        assert!(auth
+            .token_for("https://my.server")
+            .unwrap()
+            .starts_with("h."));
+        // Nor is the token it now holds.
+        assert_eq!(
+            auth.token_for(crate::relay::STAGING_RELAY),
+            Err(AuthError::NotCovered(crate::relay::STAGING_RELAY.into()))
+        );
+        assert_eq!(
+            auth.token_of("user_1", "https://other.server"),
+            Err(AuthError::NotCovered("https://other.server".into()))
+        );
     }
 
     #[test]
@@ -2017,10 +2196,13 @@ pub(crate) mod tests {
         vault.set("rt-1").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault));
         assert_eq!(
-            auth.token_of("user_other"),
+            auth.token_of("user_other", crate::relay::PRODUCTION_RELAY),
             Err(AuthError::Account(ACCOUNT_CHANGED.into()))
         );
-        assert!(auth.token_of("user_1").unwrap().starts_with("h."));
+        assert!(auth
+            .token_of("user_1", crate::relay::PRODUCTION_RELAY)
+            .unwrap()
+            .starts_with("h."));
     }
 
     #[test]
@@ -2096,7 +2278,8 @@ pub(crate) mod tests {
         assert_eq!(
             auth.delete_account(
                 "user_other",
-                |_| panic!("deleted another account"),
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| panic!("deleted another account"),
                 |_| panic!("cleared another account"),
             ),
             Err(AuthError::Account(ACCOUNT_CHANGED.into()))
@@ -2104,7 +2287,8 @@ pub(crate) mod tests {
         assert_eq!(
             auth.delete_account(
                 "user_1",
-                |_| Err("Try again.".into()),
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Err("Try again.".into()),
                 |_| panic!("cleared before the account was deleted"),
             ),
             Err(AuthError::Account("Try again.".into()))
@@ -2116,7 +2300,8 @@ pub(crate) mod tests {
         let order = std::cell::RefCell::new(Vec::new());
         auth.delete_account(
             "user_1",
-            |token| {
+            crate::relay::PRODUCTION_RELAY,
+            |_, token| {
                 assert!(token.starts_with("h."), "sent a current access token");
                 order.borrow_mut().push("delete".to_string());
                 Ok(())
@@ -2138,7 +2323,12 @@ pub(crate) mod tests {
         vault.set("rt-1").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let e = auth
-            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Ok(()),
+                |_| Err("Couldn't remove.".into()),
+            )
             .unwrap_err();
         assert_eq!(e.to_string(), "Your account was deleted. Couldn't remove.");
         assert_eq!(vault.get().unwrap(), None);
@@ -2164,7 +2354,12 @@ pub(crate) mod tests {
         vault.set("rt-1").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault));
         let e = auth
-            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Ok(()),
+                |_| Err("Couldn't remove.".into()),
+            )
             .unwrap_err();
         assert_eq!(
             e,
