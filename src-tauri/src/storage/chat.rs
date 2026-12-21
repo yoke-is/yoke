@@ -138,24 +138,25 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
         return Ok(());
     }
     // The host's iMessages, and the answers to them, stay on this Mac (`chat::host_only`). Which
-    // messages those are is read from the whole thread only when the batch may hold an answer.
-    let answers: [&[u8]; 3] = [
-        b"\"type\":\"reply\"",
-        b"\"type\":\"cancelled\"",
-        b"\"type\":\"interrupted\"",
-    ];
-    let events: Vec<crate::chat::Event> = if answers
-        .iter()
-        .any(|a| batch.windows(a.len()).any(|w| w == *a))
-    {
-        let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
-        String::from_utf8_lossy(&thread)
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
-    } else {
-        Vec::new()
+    // messages those are is read from the whole thread only when the batch holds an answer.
+    let answer = |e: crate::chat::Event| {
+        matches!(
+            e,
+            crate::chat::Event::Reply { .. }
+                | crate::chat::Event::Cancelled { .. }
+                | crate::chat::Event::Interrupted { .. }
+        )
     };
+    let events: Vec<crate::chat::Event> =
+        if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(answer)) {
+            let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
+            String::from_utf8_lossy(&thread)
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()
+        } else {
+            Vec::new()
+        };
     let lines = shareable_lines(&batch, &crate::chat::private_ids(&events));
     let shared: Vec<u8> = (lines.iter())
         .filter(|(_, keep)| *keep)

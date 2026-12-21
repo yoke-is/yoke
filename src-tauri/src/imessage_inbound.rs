@@ -151,7 +151,15 @@ fn tick_at(
 ) -> Result<usize> {
     let path = dir.join(STATE);
     let mut state: State = crate::store::read_json(&path)?.unwrap_or_default();
-    let since = state.since.get_or_insert_with(|| now.to_string()).clone();
+    let since = match &state.since {
+        Some(s) => s.clone(),
+        None => {
+            // Saved at once, so a pass that fails later doesn't move it on.
+            state.since = Some(now.to_string());
+            crate::store::write_json(&path, &state)?;
+            now.to_string()
+        }
+    };
     let mut sent = 0;
     for chat in source.chats()? {
         let Some(owner) = &chat.owner else {
@@ -200,6 +208,8 @@ fn tick_at(
                         seen.retain(|u| u != &m.uid);
                     }
                     crate::store::write_json(&path, &state)?;
+                    // The rest of this chat waits too, so the lead gets them in order.
+                    break;
                 }
             }
         }
@@ -492,13 +502,19 @@ mod tests {
             "cht_a",
             from_host("a1", "lead was away", "2026-12-21T02:00:00Z"),
         );
+        // A later message in the same chat, there in the same pass.
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a2", "and then this", "2026-12-21T02:05:00Z"),
+        );
         arrive(&f, "cht_b", from_host("b1", "in b", "2026-12-21T02:00:00Z"));
         let mut got = Vec::new();
         tick_at(
             d.path(),
             &f,
             &mut |from, body| {
-                if from.chat == "cht_a" {
+                if from.message == "a1" {
                     return Err(BridgeError::Failed("ticket".into()));
                 }
                 got.push(body.to_string());
@@ -507,12 +523,16 @@ mod tests {
             "2026-12-21T02:10:00Z",
         )
         .unwrap();
-        assert_eq!(got, ["in b"], "the other chat's message still went");
+        assert_eq!(
+            got,
+            ["in b"],
+            "the other chat's message still went; the later one in the failed chat waits"
+        );
         let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
         assert_eq!(
             bodies,
-            ["lead was away"],
-            "the failed one goes next pass, once"
+            ["lead was away", "and then this"],
+            "the failed one goes next pass, once, before the later one"
         );
         assert!(run(d.path(), &f).is_empty());
     }
