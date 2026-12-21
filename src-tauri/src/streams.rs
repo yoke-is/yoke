@@ -822,7 +822,15 @@ impl Streams {
                 Err(PAUSED_SINCE.to_string())
             }
             Ok(Answer::Ended) => Err(NO_STREAM.to_string()),
-            Err(e) => Err(e),
+            Err(e) => {
+                // Paused once more or not, a pause only adds to one: it is still held, and Set
+                // live is still the way to set it live. Once that pause has a number, the retry
+                // undoes it, as asked.
+                if s.pause_number.is_none() {
+                    s.paused = was;
+                }
+                Err(e)
+            }
         };
         self.save(&streams)?;
         outcome?;
@@ -2311,5 +2319,26 @@ mod tests {
         *api.offline.borrow_mut() = false;
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         assert!(api.paused.borrow()[&view.id]);
+    }
+
+    #[test]
+    fn a_set_live_whose_first_pause_cant_get_through_leaves_the_stream_held_and_owes_nothing() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&view.id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        *api.offline.borrow_mut() = true;
+        assert!(s.set_live("p", &view.id, &api, &|| false).is_err());
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!((shown.state, shown.held), (StreamState::Paused, true));
+        assert!(
+            !s.pause_pending(false),
+            "nothing for the retry to set live unasked"
+        );
+        *api.offline.borrow_mut() = false;
+        let shown = s.set_live("p", &view.id, &api, &|| false).unwrap();
+        assert_eq!((shown.state, shown.held), (StreamState::Live, false));
     }
 }

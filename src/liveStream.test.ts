@@ -7,6 +7,7 @@ let streams: StreamView[] = [];
 let stopConfirms = true;
 /** Another Mac narrowed the stream since, so the server refuses this Mac's widening. */
 let narrowedSince = false;
+let setLiveFails = false;
 
 vi.mock("./app", () => ({
   showNotice: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("./app", () => ({
     }
     if (cmd === "stream_set_live") {
       const s = streams.find((x) => x.id === args.stream)!;
+      if (setLiveFails) throw { kind: "other", message: "Couldn't reach the server. Try again." };
       s.state = "live";
       s.held = false;
       return { ...s };
@@ -52,6 +54,7 @@ beforeEach(async () => {
   streams = [];
   stopConfirms = true;
   narrowedSince = false;
+  setLiveFails = false;
   localStorage.clear();
   Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
   const { observeStop } = await import("./stopSignal");
@@ -242,4 +245,19 @@ it("still says a stream is paused, and when it ends, while who can watch is unco
   const { openLiveStream } = await import("./liveStream");
   const dialog = (await openLiveStream("p", "Launch plan"))!;
   expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM.");
+});
+
+it("keeps offering Set live for a held stream while who can watch is unconfirmed, and after a Set live that fails", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: true, hide: true, state: "paused", held: true, ends_at: null, viewers: 0 }];
+  setLiveFails = true;
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  const setLive = buttonIn(dialog, "Set live");
+  expect(setLive.hidden).toBe(false);
+  setLive.click();
+  await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("Couldn't reach the server. Try again."));
+  // Read again from the Mac: still held, so the button is still the way to set it live.
+  expect(calls.filter((c) => c.cmd === "stream_state").length).toBe(2);
+  expect(dialog.textContent).toContain("Press Set live to set it live again");
+  expect(setLive.hidden).toBe(false);
 });

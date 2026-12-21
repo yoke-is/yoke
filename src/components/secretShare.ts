@@ -336,7 +336,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     email.disabled = send.disabled = busy || !link || !!pending;
     revoke.disabled = busy || !link;
     if (setLive) {
-      setLive.hidden = link?.paused !== "held" || !!pending;
+      // Who can watch being unconfirmed doesn't change whether it can go live.
+      setLive.hidden = link?.paused !== "held" || pending === "revoke";
       setLive.disabled = busy;
     }
   }
