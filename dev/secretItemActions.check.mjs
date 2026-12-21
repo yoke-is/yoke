@@ -204,7 +204,7 @@ try {
   }
 
   // The task case persists a compact width, so capture the wide epic first.
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await boardItem('epic', 'yoke-7k2', 'Voice composer');
   const task = 'Detect when speech starts and stops';
   await page.locator('.board-view .card', { hasText: task }).locator('button.t').click();

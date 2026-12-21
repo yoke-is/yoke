@@ -126,6 +126,8 @@ classify_case merge_group src/components/toolbar.ts false true
 classify_case merge_group package-lock.json true true
 classify_case merge_group scripts/check-app-bar-fit.mjs true true
 classify_case merge_group docs/ci.md false false
+classify_case merge_group AGENTS.md false false
+classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
@@ -201,7 +203,8 @@ web_project_case() { # event, changed paths, want web_project
 web_project_case pull_request relay/src/projectLog.ts false
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
   dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
-  scripts/web-bundle-origin.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
+  scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
+  package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true
 done
 for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
@@ -218,27 +221,75 @@ else
   fail=1
 fi
 
-# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
+# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down. The sixth
+# argument is how the package download, tried before the install, ends (124 or 137: cut short).
+# The seventh changes the runner: no-mirrors (no mirror file), azure-only, or stuck (an apt-get that
+# can't be ended).
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
   export apt_fixture
-  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}"
+  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}" download_status="${6:-0}" runner="${7:-}"
+  export YOKE_APT_MIRRORS="$apt_fixture/apt-mirrors.txt"
+  printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\n' > "$YOKE_APT_MIRRORS"
+  case "$runner" in
+    no-mirrors) rm "$YOKE_APT_MIRRORS" ;;
+    azure-only) sed -i.bak '/azure/!d' "$YOKE_APT_MIRRORS" ;;
+  esac
   touch "$apt_fixture/ubuntu.sources" "$apt_fixture/microsoft-prod.list"
   sudo() {
-    [ "$*" = 'rm -f /etc/apt/sources.list.d/microsoft-prod.list' ] || return 2
-    rm -f "$apt_fixture/microsoft-prod.list"
+    case "$*" in
+      'rm -f /etc/apt/sources.list.d/microsoft-prod.list') rm -f "$apt_fixture/microsoft-prod.list" ;;
+      "env PATH=$PATH APT_CONFIG="*" timeout -s KILL 90 npx playwright-core install-deps chromium${browsers:+ $browsers}")
+        local config="${3#APT_CONFIG=}"
+        grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
+        touch "$apt_fixture/downloaded"
+        # On the runner, timeout ends npx but the apt-get it started lives on, holding apt's lock.
+        [ "$download_status" = 0 ] || touch "$apt_fixture/apt-running"
+        return "$download_status"
+        ;;
+      'pkill -KILL -x apt-get')
+        [ -f "$apt_fixture/apt-running" ] || return 1
+        if [ "$runner" = stuck ]; then
+          echo >> "$apt_fixture/kills"
+          [ "$(wc -l < "$apt_fixture/kills")" -lt 100 ] || touch "$apt_fixture/spun"
+          [ ! -f "$apt_fixture/spun" ]
+          return
+        fi
+        rm -f "$apt_fixture/apt-running"
+        ;;
+      "sed -i "*) sed -i.bak "$3" "$4" ;;
+      *) return 2 ;;
+    esac
   }
   npx() {
     [ "$*" = "playwright-core install --with-deps chromium${browsers:+ $browsers}" ] || return 2
-    if [ "$RUNNER_OS" = Linux ] && [ -f "$apt_fixture/microsoft-prod.list" ]; then
-      echo 'packages.microsoft.com 403 Forbidden' >&2
-      return 100
+    if [ "$RUNNER_OS" = Linux ]; then
+      if [ -f "$apt_fixture/microsoft-prod.list" ]; then
+        echo 'packages.microsoft.com 403 Forbidden' >&2
+        return 100
+      fi
+      [ -f "$apt_fixture/downloaded" ] || return 2
+      if [ -f "$apt_fixture/apt-running" ]; then
+        echo 'E: Could not get lock /var/lib/apt/lists/lock' >&2
+        return 100
+      fi
+      # The install stays on the runner's first mirror unless the download from it failed.
+      if [ "$download_status" = 0 ]; then
+        grep -q azure "$YOKE_APT_MIRRORS" || return 2
+      else
+        case "$runner" in
+          no-mirrors) [ ! -e "$YOKE_APT_MIRRORS" ] || return 2 ;;
+          azure-only) grep -q azure "$YOKE_APT_MIRRORS" || return 2 ;;
+          *) [ "$(cat "$YOKE_APT_MIRRORS")" = "$(printf 'https://archive.ubuntu.com/ubuntu/\tpriority:2')" ] || return 2 ;;
+        esac
+      fi
     fi
     touch "$apt_fixture/attempted"
     return "$install_status"
   }
-  export -f sudo npx
+  sleep() { :; }
+  export -f sudo npx sleep
   install=$(awk -v job="$2" '
     $0 == "  " job ":" { found = 1; next }
     found && /^  [^ ]/ { exit }
@@ -247,6 +298,10 @@ chromium_install() (
   [ -n "$install" ] || exit 1
   status=0
   bash -eu -c "$install" || status=$?
+  if [ "$runner" = stuck ]; then
+    [ "$status" = 100 ] && [ ! -f "$apt_fixture/spun" ]
+    exit
+  fi
   [ "$status" = "$install_status" ] && [ -f "$apt_fixture/attempted" ] && [ -f "$apt_fixture/ubuntu.sources" ] || exit 1
   if [ "$RUNNER_OS" = macOS ]; then
     [ -f "$apt_fixture/microsoft-prod.list" ]
@@ -271,6 +326,31 @@ if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
   echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
 else
   echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
+  fail=1
+fi
+
+for cut in 124 137 100; do
+  if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&
+      chromium_install .github/workflows/ci.yml web-project Linux 42 webkit "$cut"; then
+    echo "ok   a package download that ends with $cut is tried again on another mirror, and a failure there still fails"
+  else
+    echo "FAIL a package download that ends with $cut must be tried again on another mirror, and a failure there must fail"
+    fail=1
+  fi
+done
+
+for runner in no-mirrors azure-only; do
+  if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 "$runner"; then
+    echo "ok   $runner: the install is tried again with the mirrors as they were"
+  else
+    echo "FAIL $runner: the install must be tried again with the mirrors as they were"
+    fail=1
+  fi
+done
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 stuck 2>/dev/null; then
+  echo "ok   an apt-get that can't be ended fails the install instead of holding the job"
+else
+  echo "FAIL an apt-get that can't be ended must fail the install, not hold the job"
   fail=1
 fi
 
