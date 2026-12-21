@@ -197,11 +197,12 @@ impl Presence {
         let loaded = store::read_json::<Saved>(&self.dir.join("presence.json"))?;
         let fresh = loaded.is_none();
         let mut state = loaded.unwrap_or_else(|| Saved::new(now));
+        let old = state.clone();
         // Saved Away before it said since when: Away from now on, so old messages don't end it.
+        // After `old`, so the stamp is saved and holds still from then on.
         if state.mode == Mode::Away && state.away_since == 0 {
             state.away_since = now;
         }
-        let old = state.clone();
         let value = change(&mut state)?;
         if fresh || state != old {
             self.audit(&old, &state, now)?;
@@ -2113,6 +2114,22 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(snap.mode, Mode::Away, "an old message doesn't end it");
         host_says(&s, "m2", 6_000);
         assert_eq!(tick(&s, 7_000, true).mode, Mode::Here, "a new one does");
+    }
+
+    #[test]
+    fn an_old_away_stamped_on_a_read_holds_that_stamp_for_the_next_message() {
+        let s = setup();
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        // The window reads it, with nothing new in the thread.
+        assert_eq!(s.presence.state(2_000, false).unwrap().mode, Mode::Away);
+        host_says(&s, "m1", 3_000);
+        // Read later than the message: the stamp from the first read still holds.
+        assert_eq!(tick(&s, 9_000, true).mode, Mode::Here);
     }
 
     #[test]
