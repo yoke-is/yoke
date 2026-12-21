@@ -16,7 +16,7 @@ pub(crate) struct Link {
     pub id: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Destination {
     pub project: String,
     pub kind: ItemKind,
@@ -43,6 +43,60 @@ fn valid_id(kind: ItemKind, id: &str) -> bool {
         },
         ItemKind::Task | ItemKind::Epic => id.split('.').all(id_part),
     }
+}
+
+/// A link Yoke was opened with: a shared item, still to be found among this Mac's projects, or a
+/// message by its project's id.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Opened {
+    Item(Link),
+    Message(Destination),
+}
+
+impl Opened {
+    pub(crate) fn parse(url: &Url) -> Option<Self> {
+        Link::parse(url)
+            .map(Self::Item)
+            .or_else(|| message_link(url).map(Self::Message))
+    }
+}
+
+/// A Yoke ULID: 26 Crockford base-32 characters, the first at most 7.
+fn ulid(id: &str) -> bool {
+    id.len() == 26
+        && id.bytes().enumerate().all(|(i, b)| {
+            matches!(b, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z')
+                && (i > 0 || b <= b'7')
+        })
+}
+
+/// `yoke://message?project=<id>&id=<id>`, as a message link's page opens it: the ids of a project
+/// and of a message in it, and nothing else.
+fn message_link(url: &Url) -> Option<Destination> {
+    if url.scheme() != "yoke"
+        || url.host_str() != Some("message")
+        || !url.path().is_empty()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let (mut project, mut id) = (None, None);
+    for (field, value) in url.query_pairs() {
+        match field.as_ref() {
+            "project" if project.is_none() => project = Some(value.into_owned()),
+            "id" if id.is_none() => id = Some(value.into_owned()),
+            _ => return None,
+        }
+    }
+    let (project, id) = (project?, id?);
+    (ulid(&project) && ulid(&id)).then_some(Destination {
+        project,
+        kind: ItemKind::Message,
+        id,
+    })
 }
 
 impl Link {
@@ -155,6 +209,62 @@ mod tests {
             ),
         ] {
             assert!(parse(&url).is_none(), "{url}");
+        }
+    }
+
+    const PROJECT: &str = "01M9HVYV5NYG2WAZ2W2D2HCSFV";
+    const MESSAGE: &str = "01MAB89KXCXZPW1PS1HE3E6YJK";
+
+    fn opened(url: &str) -> Option<Opened> {
+        Opened::parse(&Url::parse(url).ok()?)
+    }
+
+    #[test]
+    fn a_message_link_opens_the_message_in_the_project_it_names() {
+        assert_eq!(
+            opened(&format!("yoke://message?project={PROJECT}&id={MESSAGE}")),
+            Some(Opened::Message(Destination {
+                project: PROJECT.into(),
+                kind: ItemKind::Message,
+                id: MESSAGE.into(),
+            }))
+        );
+        assert!(matches!(
+            opened(&format!(
+                "yoke://shared-item?room={ROOM}&kind=task&id=yoke-2"
+            )),
+            Some(Opened::Item(_))
+        ));
+    }
+
+    #[test]
+    fn a_message_link_with_anything_but_two_ids_opens_nothing() {
+        let query = format!("project={PROJECT}&id={MESSAGE}");
+        for url in [
+            format!("https://message?{query}"),
+            format!("yoke://shared-item?{query}"),
+            format!("yoke://message/extra?{query}"),
+            format!("yoke://message/?{query}"),
+            format!("yoke://user:secret@message?{query}"),
+            format!("yoke://message:80?{query}"),
+            format!("yoke://message?{query}#k=secret"),
+            format!("yoke://message?{query}&key=secret"),
+            format!("yoke://message?{query}&token=x"),
+            format!("yoke://message?{query}&id={MESSAGE}"),
+            format!("yoke://message?{query}&project={PROJECT}"),
+            format!("yoke://message?project={PROJECT}"),
+            format!("yoke://message?id={MESSAGE}"),
+            format!(
+                "yoke://message?project={}&id={MESSAGE}",
+                PROJECT.to_lowercase()
+            ),
+            format!("yoke://message?project={PROJECT}&id=msg-{MESSAGE}"),
+            format!("yoke://message?project={PROJECT}&id={MESSAGE}0"),
+            format!("yoke://message?project={PROJECT}&id=8{}", &MESSAGE[1..]),
+            format!("yoke://message?project={PROJECT}&id={}U", &MESSAGE[..25]),
+            format!("yoke://message?project=../{}&id={MESSAGE}", &PROJECT[3..]),
+        ] {
+            assert!(opened(&url).is_none(), "{url}");
         }
     }
 }
