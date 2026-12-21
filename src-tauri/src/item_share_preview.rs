@@ -98,7 +98,7 @@ mod tests {
     use super::*;
 
     fn no_ids() -> Ids {
-        Ids::new([])
+        Ids::new([], ["yoke"])
     }
 
     fn people() -> People {
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn hides_task_epic_and_pr_numbers_before_cutting() {
-        let ids = Ids::new(["yoke-0cajl.1", "yoke-0cajl"]).with_epics(["yoke-0cajl"]);
+        let ids = Ids::new(["yoke-0cajl.1", "yoke-0cajl"], []).with_epics(["yoke-0cajl"]);
         let text = "Shipped task-0cajl.1 for epic-0cajl in PR #1979; next yoke-squ.16.";
         let preview = build("Dragon", text, people(), &ids).unwrap();
         assert_eq!(

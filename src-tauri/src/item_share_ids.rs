@@ -9,16 +9,31 @@ use std::sync::LazyLock;
 /// What a hidden id or number shows instead.
 pub const MASK: &str = "•••";
 
-/// The aliases of one snapshot's tasks and epics, and the prefixes their ids start with.
+/// The aliases of one snapshot's tasks and epics, and how it finds an id in words.
 pub struct Ids {
     aliases: Vec<(String, String)>,
     prefixes: Vec<String>,
     epics: Vec<String>,
+    pattern: Regex,
+}
+
+/// The distinct prefixes of `ids` (`yoke` for `yoke-7k2.5`).
+pub fn prefixes<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = ids.into_iter().filter_map(prefix).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 impl Ids {
-    /// Aliases for `ids`, in the order given, each once.
-    pub fn new<'a>(ids: impl IntoIterator<Item = &'a str>) -> Ids {
+    /// Aliases for `ids`, in the order given, each once. `project` is the prefixes of the
+    /// project's ids as its tracker read them: an id the words name needs no alias to be found.
+    /// With none known at all (the tracker couldn't be read), any word shaped like an id is
+    /// masked, since hiding a harmless word costs less than sealing an id.
+    pub fn new<'a>(
+        ids: impl IntoIterator<Item = &'a str>,
+        project: impl IntoIterator<Item = &'a str>,
+    ) -> Ids {
         let mut aliases: Vec<(String, String)> = Vec::new();
         for id in ids {
             if !id.is_empty() && !aliases.iter().any(|(real, _)| real == id) {
@@ -26,13 +41,29 @@ impl Ids {
                 aliases.push((id.to_string(), alias));
             }
         }
-        let mut prefixes: Vec<String> = aliases.iter().filter_map(|(id, _)| prefix(id)).collect();
+        let mut prefixes = prefixes(aliases.iter().map(|(id, _)| id.as_str()));
+        prefixes.extend(
+            project
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .map(String::from),
+        );
         prefixes.sort();
         prefixes.dedup();
+        let heads = if prefixes.is_empty() {
+            r"[a-z][a-z0-9]*".to_string()
+        } else {
+            let mut words = vec!["task".to_string(), "epic".to_string()];
+            words.extend(prefixes.iter().map(|p| regex::escape(p)));
+            words.join("|")
+        };
+        let pattern = Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*"))
+            .expect("valid pattern");
         Ids {
             aliases,
             prefixes,
             epics: Vec::new(),
+            pattern,
         }
     }
 
@@ -64,16 +95,9 @@ impl Ids {
     }
 
     fn ids(&self, text: &str, masked: bool) -> String {
-        let mut words = vec!["task".to_string(), "epic".to_string()];
-        words.extend(self.prefixes.iter().map(|p| regex::escape(p)));
-        let pattern = Regex::new(&format!(
-            r"(?i)(?:{})-[a-z0-9]{{3,}}(?:\.[0-9]+)*",
-            words.join("|")
-        ))
-        .expect("valid pattern");
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
-        for m in pattern.find_iter(text) {
+        for m in self.pattern.find_iter(text) {
             let before = text[..m.start()].chars().next_back();
             let after = &text[m.end()..];
             // The same boundaries the page draws pills by (withPills in shared-item-client.js).
@@ -140,7 +164,7 @@ mod tests {
     use super::*;
 
     fn ids() -> Ids {
-        Ids::new(["yoke-0cajl.5", "yoke-0cajl", "yoke-0cajl.1"])
+        Ids::new(["yoke-0cajl.5", "yoke-0cajl", "yoke-0cajl.1"], ["yoke"])
     }
 
     #[test]
@@ -186,6 +210,26 @@ mod tests {
         assert_eq!(
             ids.masked("yoke-0cajl.5 under yoke-0cajl, after task-0cajl.1 and PR #1979"),
             "task-••• under epic-•••, after task-••• and PR #•••"
+        );
+    }
+
+    #[test]
+    fn an_id_with_no_pill_is_masked_by_the_projects_own_prefix() {
+        // A message whose words name a task the tracker didn't resolve to a pill.
+        let ids = Ids::new([], ["yoke"]);
+        assert_eq!(
+            ids.text("see yoke-zo7py and task-squ.16"),
+            "see task-••• and task-•••"
+        );
+        assert_eq!(ids.text("a follow-up re-run"), "a follow-up re-run");
+    }
+
+    #[test]
+    fn with_no_prefix_known_any_word_shaped_like_an_id_is_masked() {
+        let ids = Ids::new([], []);
+        assert_eq!(
+            ids.text("see yoke-zo7py, then a sign-off"),
+            "see task-•••, then a task-•••"
         );
     }
 

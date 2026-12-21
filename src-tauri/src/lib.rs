@@ -6718,7 +6718,8 @@ fn item_share_snapshot(
     };
     // The preview masks the tasks and epics the message names, which its snapshot has just read.
     let refs = &snapshot.more.refs;
-    let ids = item_share_ids::Ids::new(refs.iter().map(|r| r.id.as_str()))
+    let prefixes = snapshot.more.id_prefixes.iter().map(String::as_str);
+    let ids = item_share_ids::Ids::new(refs.iter().map(|r| r.id.as_str()), prefixes)
         .with_epics(refs.iter().filter(|r| r.epic).map(|r| r.id.as_str()));
     snapshot.preview = match target.kind {
         item_shares::Kind::Message => {

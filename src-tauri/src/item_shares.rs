@@ -122,6 +122,10 @@ pub struct More {
     /// The pill of each task or epic the item names or holds: never its title or words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<Ref>,
+    /// The prefixes of the project's task and epic ids (`yoke`), as its tracker read them, so
+    /// Hide sensitive data finds an id the item names even without a pill. Never sealed.
+    #[serde(skip)]
+    pub id_prefixes: Vec<String>,
 }
 
 #[derive(Clone, Serialize, PartialEq, Debug)]
@@ -284,17 +288,19 @@ impl Saved {
 /// The project and item that this Mac's link `share` in `room` publishes, for Open in app on a
 /// page whose ids are hidden.
 pub fn shared_in(dir: &std::path::Path, room: &str, share: &str) -> Option<(String, Target)> {
-    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
-    saved
-        .into_iter()
-        .find(|s| s.id == share && s.room == room)
+    saved_link(dir, share)
+        .filter(|s| s.room == room)
         .map(|s| (s.project, s.target))
+}
+
+fn saved_link(dir: &std::path::Path, share: &str) -> Option<Saved> {
+    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
+    saved.into_iter().find(|s| s.id == share)
 }
 
 /// The item that the shared link `share` in `dir` publishes, as this Mac saved it.
 pub fn shared_item(dir: &std::path::Path, share: &str) -> Option<Target> {
-    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
-    saved.into_iter().find(|s| s.id == share).map(|s| s.target)
+    saved_link(dir, share).map(|s| s.target)
 }
 
 /// The longest reply, in characters, that a shared item page may post.
@@ -980,11 +986,12 @@ fn snapshot_bytes(
     let mut id = snapshot.id.clone();
     let hidden = (level == Level::Full).then(|| {
         let own = (snapshot.kind != Kind::Message).then_some(snapshot.id.as_str());
+        // Only what the page draws as a pill gets an alias; an epic's `children` all have one.
         let ids = crate::item_share_ids::Ids::new(
             own.into_iter()
                 .chain(more.parent.as_deref())
-                .chain(more.children.iter().map(String::as_str))
                 .chain(more.refs.iter().map(|r| r.id.as_str())),
+            more.id_prefixes.iter().map(String::as_str),
         )
         .with_epics(
             own.filter(|_| snapshot.kind == Kind::Epic)
@@ -1733,7 +1740,7 @@ mod tests {
             "Dragon",
             text,
             people,
-            &crate::item_share_ids::Ids::new([]),
+            &crate::item_share_ids::Ids::new([], ["yoke"]),
         )
         .unwrap()
     }
@@ -2264,6 +2271,7 @@ mod tests {
             size: Some("S".into()),
         };
         snapshot.more.refs = vec![mark("yoke-0cajl.1", false), mark("yoke-0cajl", true)];
+        snapshot.more.id_prefixes = vec!["yoke".into()];
         if kind == Kind::Task {
             snapshot.more.parent = Some("yoke-0cajl".into());
         }
@@ -2277,6 +2285,16 @@ mod tests {
             },
             snapshot,
         )
+    }
+
+    #[test]
+    fn a_message_naming_an_id_with_no_pill_seals_none_of_it() {
+        let (target, mut snapshot) = item(Kind::Message, "Ask about yoke-zo7py, PR 12.");
+        snapshot.more.id_prefixes = vec!["yoke".into()];
+        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["text"], "Ask about task-•••, PR •••.");
     }
 
     #[test]

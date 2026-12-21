@@ -21,6 +21,8 @@ let blurred = false;
  *  sensitive data on seals them: their pills say `task-•••` and open nothing in the app. */
 let hiddenIds = false;
 const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
+/** The id of the item this page shows: only it can be opened by the page's own link. */
+let ownId = null;
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -39,6 +41,7 @@ function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
   // The app finds a task or epic sealed under an alias by its link, which its host keeps.
   if (kind !== 'message' && isHidden(id)) {
+    if (id !== ownId) return null;
     const share = main.dataset.item?.split('/').pop();
     return share && /^[A-Za-z0-9_-]{1,64}$/.test(share) ? new URLSearchParams({ room: main.dataset.room, kind, share }) : null;
   }
@@ -94,6 +97,7 @@ async function readItem(key, token) {
 
   blurred = item.level === 'floor' || item.level === 'full';
   hiddenIds = item.level === 'full';
+  ownId = item.id;
   title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
