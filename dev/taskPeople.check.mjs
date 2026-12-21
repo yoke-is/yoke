@@ -64,10 +64,13 @@ try {
   const more = drawer.locator('.arci-consulted .task-people-add');
   await pick(consulted, 'sam', 'Sam Ortiz');
   await toast('Sam Ortiz is Consulted now.');
-  // Someone is listed: + opens the box for the next.
-  await more.click();
+  // The box stays open, with focus, for the next name.
+  assert.equal(await consulted.evaluate(el => el === document.activeElement), true, 'the box keeps focus after a pick');
   await pick(consulted, 'bo', 'Bo Chen');
   await toast('Bo Chen is Consulted now.');
+  // Leaving it empty closes it onto +.
+  await consulted.blur();
+  await more.waitFor();
   await remove('Bo Chen', 'Consulted').click();
   await toast('Removed from Consulted.');
   assert.equal(await more.evaluate(el => el === document.activeElement), true, 'focus goes to + while Sam is still listed');
