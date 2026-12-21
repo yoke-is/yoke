@@ -71,6 +71,7 @@ export function serveFront({ host, port, socketPath, proxied, cert, key, origin 
       if (head?.length) socket.write(head);
       socket.pipe(client).on("close", () => socket.destroy());
       client.pipe(socket);
+      client.on("close", () => socket.destroy());
       socket.on("error", () => client.destroy());
     });
     upstream.on("response", (answer) => {
