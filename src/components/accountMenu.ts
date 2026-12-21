@@ -1,4 +1,4 @@
-// The sidebar's bottom row: who is signed in (or Sign up / Sign in), and a menu above it with
+// The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
@@ -151,7 +151,7 @@ export function accountMenu(): HTMLElement {
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
     const main = signInUnchecked()
       ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")
-      : button([icon(LogIn), h("span", { class: "label" }, "Sign up / Sign in")], () => { close(); startSignIn(); }, "btn sign-in");
+      : button([icon(LogIn), h("span", { class: "label" }, "Sign up or log in")], () => { close(); startSignIn(); }, "btn sign-in");
     row = h("div", { class: "account-row signed-out" }, main, more);
   }
   // A ready update marks the row, so it is seen without opening the menu.

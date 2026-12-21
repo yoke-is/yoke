@@ -33,7 +33,7 @@ export function orphanPreviews(call: Call): HTMLElement {
       settingsHelp("A project removed before Yoke took previews down with it may have left its preview up, renewing with your credits. Check asks the relay which previews your account has up, and lists those this Mac deployed whose project is no longer in Yoke. Previews deployed from your other Macs aren't listed here."),
       h("div", { class: "row" }, check),
       failed ? h("p", { role: "alert" }, failed) : null,
-      found === null ? h("p", { class: "help" }, "Couldn't reach the relay. Sign in and try again.") : null,
+      found === null ? h("p", { class: "help" }, "Couldn't reach the relay. Log in and try again.") : null,
       found?.length === 0 ? h("p", { class: "help" }, "None: every preview this Mac deployed that is up belongs to a project in Yoke.") : null,
       found?.length ? h("ul", { class: "orphan-preview-list" }, ...found.map(row)) : null,
     ];

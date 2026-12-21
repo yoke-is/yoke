@@ -39,6 +39,13 @@ const app = {
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", () => ({ chat: {} }));
+const dm = vi.hoisted(() => ({ dmLists: new Map<string, unknown>(), open: null as string | null, openDm: (() => {}) as (p: string, w: string) => void }));
+vi.mock("../dm", () => ({
+  dmLists: dm.dmLists,
+  dmName: (_p: string, m: string) => ({ ann: "Ann Lee", bo: "Bo Diaz" } as Record<string, string>)[m] ?? m,
+  dmOpen: () => dm.open,
+  openDm: (p: string, w: string) => dm.openDm(p, w),
+}));
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -714,5 +721,32 @@ describe("a channel's settings panel, when things go wrong", () => {
     drawCooks();
     expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("Saved who can see it, but not its agents: Choose at least one agent.");
     expect(document.querySelector<HTMLButtonElement>(".channel-settings-cancel")!.disabled).toBe(false);
+  });
+});
+
+describe("direct messages above the channels", () => {
+  const last = (from: string, when: number) => ({ id: `d-${when}`, from, to: "me", text: "hi", at: when, delivered: true, when });
+
+  it("isn't there while the project has no conversations", () => {
+    dm.dmLists.clear();
+    draw();
+    expect(document.querySelector('section[aria-label="Direct messages"]')).toBeNull();
+  });
+
+  it("lists each conversation by the other person's name, newest first, with its unread count, and opens one", () => {
+    dm.dmLists.set("p", { me: "me", conversations: [{ with: "ann", last: last("ann", 3), unread: 2 }, { with: "bo", last: last("bo", 9), unread: 0 }] });
+    dm.open = "bo";
+    const opened: string[] = [];
+    dm.openDm = (project, other) => void opened.push(`${project}:${other}`);
+    draw();
+    const section = document.querySelector('section[aria-label="Direct messages"]')!;
+    // Above the channels.
+    expect(section.nextElementSibling?.textContent).toContain("Channels");
+    const rows = [...section.querySelectorAll(".dm-row")].map((r) => [r.querySelector(".dm-row-name")!.textContent, r.querySelector(".dm-row-unread")?.getAttribute("aria-label") ?? "", r.getAttribute("aria-current")]);
+    expect(rows).toEqual([["Bo Diaz", "", "true"], ["Ann Lee", "2 unread", null]]);
+    section.querySelector<HTMLButtonElement>('[data-with="ann"]')!.click();
+    expect(opened).toEqual(["p:ann"]);
+    dm.dmLists.clear();
+    dm.open = null;
   });
 });

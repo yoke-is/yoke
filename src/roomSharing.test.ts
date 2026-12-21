@@ -320,7 +320,7 @@ it("has no Open, Check for guests, Close room or Hold setting: every room asks b
 it("does not offer a sharing Retry for an identity refusal", async () => {
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and sign in again." };
+    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and log in again." };
     return null;
   });
   mount(project("sharing-identity-refused"));
@@ -333,7 +333,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Create secret link")).toBeUndefined();
 });

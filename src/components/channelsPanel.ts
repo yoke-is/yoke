@@ -9,6 +9,8 @@ import { isGuestIn } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
+import { dmLists, dmName, dmOpen, openDm } from "../dm";
+import { dmRows } from "../dmLogic";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -333,12 +335,33 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
   return h("nav", { class: "channels", "aria-label": "Channels" },
+    dmSection(p.id),
     h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
     h("ul", {}, ...rows),
     form,
     editing?.project === p.id ? editForm(p, cooks, people) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+}
+
+/** This project's direct-message conversations, above its channels; each opens beside the chat. */
+function dmSection(project: string): HTMLElement | null {
+  const rows = dmRows(dmLists.get(project), dmOpen(project));
+  if (!rows.length) return null;
+  return h("section", { class: "dm-list", "aria-label": "Direct messages" },
+    h("div", { class: "channels-head" }, h("span", {}, "Direct messages")),
+    h("ul", {}, ...rows.map((r) => {
+      const name = dmName(project, r.with);
+      const said = `${r.unread} unread`;
+      const row = button(
+        [h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
+        () => openDm(project, r.with),
+        r.current ? "dm-row current" : "dm-row",
+      );
+      row.dataset.with = r.with;
+      if (r.current) row.setAttribute("aria-current", "true");
+      return h("li", {}, row);
+    })));
 }
 
 /** A channel's count of messages that @-mention the person, worded as the sidebar's project count. */

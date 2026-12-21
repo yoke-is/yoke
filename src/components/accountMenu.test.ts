@@ -57,10 +57,10 @@ describe("account menu", () => {
     vi.unstubAllGlobals();
   });
 
-  it("signed out, the row is Sign up / Sign in, and its caret still opens Settings, Help and the version", () => {
+  it("signed out, the row is Sign up or log in, and its caret still opens Settings, Help and the version", () => {
     const el = draw();
     expect(el.querySelector(".account-menu")).toBeNull();
-    press(el, "Sign up / Sign in");
+    press(el, "Sign up or log in");
     expect(signin.startSignIn).toHaveBeenCalled();
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
     const open = draw();
