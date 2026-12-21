@@ -90,6 +90,7 @@ describe("Library recording and Stop", () => {
     expect(view).not.toContain("Stop recording");
     // What was recorded before Stop is kept for Save or Discard.
     expect(view).toContain("Save to Library");
+    expect([...show().querySelectorAll("button")].find((b) => b.textContent === "Discard")!.classList.contains("danger")).toBe(true);
   });
 
   it("doesn't start one when the microphone is granted after Stop", async () => {

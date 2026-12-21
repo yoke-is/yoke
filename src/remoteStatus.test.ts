@@ -57,6 +57,8 @@ it.each([
   ["ssh: Could not resolve hostname imac", "Address not found", "Check the saved address for {host}.", "unreachable"],
   ["Name or service not known", "Address not found", "Check the saved address for {host}.", "unreachable"],
   ["nodename nor servname provided", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["mini: ssh: Could not resolve hostname mini.local: nodename nor servname provided, or not known. This Mac may be on another network than mini: connect both to the same network, or turn on Tailscale on both Macs", "Address not found", "This Mac may be on another network than {host}. Join the same network, or turn on Tailscale on both Macs.", "unreachable"],
+  ["mini: ssh: Could not resolve hostname mini.local: nodename nor servname provided, or not known. This Mac may be on another network than mini, and mini isn't online on your tailnet: check that it's awake and signed in to Tailscale", "Address not found", "This Mac may be on another network. Check that {host} is awake and signed in to Tailscale.", "unreachable"],
   ["No route to host", "Offline · Mac unreachable", "Check that {host} is awake and online.", "unreachable"],
   ["kitchen: permission denied", "Swarm unavailable", "Check the swarm on {host}.", "failed"],
   ["authentication token missing in kitchen status", "Swarm unavailable", "Check the swarm on {host}.", "parse"],
@@ -86,4 +88,10 @@ it("shows the year for older sightings without a repeated live announcement", as
   const note = remoteProblemNote(p, { label: "Mac unreachable", action: "Check the Mac." });
   expect(note.querySelector("time")?.textContent).toContain(String(year));
   expect(note.getAttribute("role")).not.toBe("status");
+});
+
+it("leaves a kitchen Yoke is starting again, or couldn't, to the agents panel's note", async () => {
+  const { remoteProblem } = await import("./remoteStatus");
+  expect(remoteProblem(p, { kind: "restarting", message: "This project's agents are starting again." })).toBeNull();
+  expect(remoteProblem(p, { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" })).toBeNull();
 });
