@@ -7,13 +7,15 @@ import { call, refreshProject, render, state } from "../app";
 import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
-import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { atTip } from "../agentPrompts";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
 import { h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import { isRemoteAgent, type AgentState, type Project, type UiError } from "../logic";
+import type { AgentState, Project, UiError } from "../logic";
+import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -142,8 +144,7 @@ export function closeLive() {
 export function liveOverlay(): HTMLElement | null {
   if (!live) return null;
   const mac = live.project.id;
-  const anyChat = isRemoteAgent(live.project) && state.projects.some((p) => p.id === mac) && !!state.selected && !isGuestIn(state.selected);
-  const shown = state.selected === mac || anyChat;
+  const shown = state.selected === mac || !!macOverChat(mac);
   if (!shown || state.view !== "chat" || state.mode.kind !== "view") {
     closeLive();
     return null;
@@ -168,7 +169,7 @@ function paint() {
   if (!live) return;
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
