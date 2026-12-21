@@ -11,9 +11,10 @@ export default function ({ limit, period }) {
       const now = Date.now();
       let w = windows.get(key);
       if (!w || now - w.start >= span) {
-        // Many distinct keys at once: drop the windows that have ended before adding another.
+        // Many distinct keys at once: drop the windows that have ended, else the oldest, before adding another.
         if (windows.size >= MAX_KEYS) for (const [k, old] of windows) if (now - old.start >= span) windows.delete(k);
-        if (windows.size >= MAX_KEYS) return { success: false };
+        if (windows.size >= MAX_KEYS) windows.delete(windows.keys().next().value);
+        windows.delete(key);
         w = { start: now, count: 0 };
         windows.set(key, w);
       }

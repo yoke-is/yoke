@@ -146,7 +146,7 @@ child.on("error", (e) => {
 });
 let front;
 try {
-  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, ...certificate });
+  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, origin: env.NODE_SERVER_ORIGIN?.trim(), ...certificate });
 } catch (e) {
   child.kill("SIGTERM");
   clean();

@@ -602,7 +602,7 @@ certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` 
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
 client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
-takes any `Host` a caller sends.
+takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes

@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
+import { get } from "node:http";
+import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
@@ -20,6 +22,8 @@ import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./w
 const node = process.execPath;
 const WORKERD = resolve("node_modules/.bin/workerd");
 const shown = (line) => console.log(`  | ${line}`);
+/** A GET /api/health with the given headers, through node:http, which lets a test set Host. */
+const fetchStatus = (base, headers) => new Promise((done, no) => get(`${base}/api/health`, { headers }, (r) => (r.resume(), done(r.statusCode))).on("error", no));
 
 /** The stand-in rate limiter on its own, on a clock this sets. */
 async function limiterAlone() {
@@ -36,13 +40,13 @@ async function limiterAlone() {
     assert.equal(await ok("rooms:user_a"), true, "a new window starts after it");
     const full = limiter({ limit: 1, period: 60 });
     for (let i = 0; i < MAX_KEYS; i++) await full.limit({ key: `k${i}` });
-    assert.equal((await full.limit({ key: "one-more" })).success, false, "past MAX_KEYS live windows a new key is refused");
-    now += 60_000;
-    assert.equal((await full.limit({ key: "one-more" })).success, true, "ended windows make room");
+    assert.equal((await full.limit({ key: "one-more" })).success, true, "past MAX_KEYS live windows a new key still gets one");
+    assert.equal((await full.limit({ key: `k${MAX_KEYS - 1}` })).success, false, "the newer windows keep their counts");
+    assert.equal((await full.limit({ key: "k0" })).success, true, "the oldest window made room, so k0 starts over");
   } finally {
     Date.now = realNow;
   }
-  console.log("PASS the stand-in rate limiter: a fixed window per key, a fresh one after the period, and a cap on live keys.");
+  console.log("PASS the stand-in rate limiter: a fixed window per key, a fresh one after the period, and the oldest window dropped once the map is full.");
 }
 
 function frontDoor() {
@@ -117,7 +121,8 @@ async function check() {
 
   const base = `http://127.0.0.1:${port}`;
   const start = async () => {
-    const child = run(node, [launcher], { ...clean, YOKE_LISTEN: `127.0.0.1:${port}` }, { env: { ...clean, YOKE_LISTEN: `127.0.0.1:${port}` } });
+    const env = { ...clean, YOKE_LISTEN: `127.0.0.1:${port}`, NODE_SERVER_ORIGIN: `http://127.0.0.1:${port}` };
+    const child = run(node, [launcher], env, { env });
     child.stdout.on("data", (c) => String(c).trim().split("\n").forEach(shown));
     await until("the server", async () => (await fetch(`${base}/api/health`)).ok);
     return child;
@@ -134,6 +139,20 @@ async function check() {
   assert(readdirSync(data, { recursive: true }).some((f) => /\.sqlite$/.test(String(f))), "projects are kept in YOKE_DATA");
   console.log(`PASS two people on different teams share one project on the unpacked server ${version}: tasks, members, chat and an agent request outlast a restart, and the one who was away is sent exactly what they missed.`);
 
+  // One connection: an upgrade workerd refuses, then room creations each claiming another address. Only the
+  // refusal may come back: the connection closes, so none of the rest reaches workerd unexamined.
+  const raw = await new Promise((done, no) => {
+    const s = connect(port, "127.0.0.1", () => {
+      s.write(`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+      for (let i = 0; i < 11; i++) s.write(`POST /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nCF-Connecting-IP: 198.51.100.${i}\r\nContent-Length: 0\r\n\r\n`);
+    });
+    let got = "";
+    s.on("data", (c) => (got += c)).on("close", () => done(got)).on("error", no);
+  });
+  assert.deepEqual(raw.match(/HTTP\/1\.1 \d+/g), ["HTTP/1.1 200"], `after a refused upgrade: ${raw}`);
+  const misdirected = await fetchStatus(base, { host: "evil.example" });
+  assert.equal(misdirected, 421, "a Host other than NODE_SERVER_ORIGIN's is refused");
+  console.log("PASS a refused WebSocket upgrade closes its connection, so requests after it can't reach workerd unexamined; a Host other than NODE_SERVER_ORIGIN's gets 421.");
   const tries = [];
   for (let i = 0; i < 11; i++) tries.push((await fetch(`${base}/api/rooms`, { method: "POST", headers: { "cf-connecting-ip": `203.0.113.${i}` } })).status);
   assert.deepEqual(tries, [401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 429]);
