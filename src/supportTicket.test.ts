@@ -26,6 +26,7 @@ describe("support ticket", () => {
     app.call.mockReset();
     app.render.mockReset();
     signin.signedIn.mockClear();
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
     stop.running = true;
   });
 
@@ -78,6 +79,21 @@ describe("support ticket", () => {
     made.resolve(ticket([["user", "help"]]));
     expect(await first).toBe(true);
     expect(app.call).toHaveBeenCalledTimes(1);
+    t.resetTicket();
+  });
+
+  it("makes one ticket from two presses while the sign-in is still being read", async () => {
+    const t = await import("./supportTicket");
+    t.startTicket(P, "");
+    const waiting: (() => void)[] = [];
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    app.call.mockResolvedValue(ticket([["user", "help"]]));
+    const first = t.sendTicket("help");
+    const second = t.sendTicket("help");
+    for (const then of waiting) then();
+    expect([await first, await second]).toEqual([true, false]);
+    expect(app.call.mock.calls.filter((c) => c[0] === "support_ticket_create")).toHaveLength(1);
+    expect(app.call.mock.calls.filter((c) => c[0] === "support_ticket_send")).toHaveLength(0);
     t.resetTicket();
   });
 

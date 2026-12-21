@@ -102,6 +102,8 @@ export function sendTicket(text: string): Promise<boolean> {
     return Promise.resolve(false);
   }
   const go = async () => {
+    // A second press made while the sign-in was read waits here too: one ticket, not two.
+    if (o.sending) return false;
     o.sending = true;
     o.error = null;
     sends += 1;
