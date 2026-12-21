@@ -7717,7 +7717,7 @@ async fn agent_autonomy_undo(
 
 /// Only the host, whose agents they are, reads or changes a project's limit on other people's
 /// requests to them.
-fn request_cap_host(g: &GuestState<'_>, project: &str) -> Result<(), UiError> {
+fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     if g.hosts(project) {
         return Ok(());
     }
@@ -10004,6 +10004,20 @@ mod tests {
         // A Mac that only joins has one room, whatever a message names.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
         assert_eq!(super::send_mode(&fresh, "x", "y"), Ok(Mode::Fresh));
+    }
+
+    #[test]
+    fn only_the_host_of_a_project_reads_or_changes_its_request_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        assert!(super::request_cap_host(&g, "mine").is_ok());
+        let why = super::request_cap_host(&g, crate::guest::tests::ROOM).unwrap_err();
+        assert_eq!(
+            why.message,
+            "Only the host, whose agents these are, can change this limit."
+        );
+        let fresh = crate::guest::Guest::new(d.path().join("fresh"));
+        assert!(super::request_cap_host(&fresh, "mine").is_err());
     }
 
     #[test]
