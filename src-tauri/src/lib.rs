@@ -7445,9 +7445,11 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
-        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Failed)?
-            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        let start = || node_local::ensure(&home);
+        let (server, node) =
+            node_local::to_unpair(&yoked::contract::dir(&home), &person.user_id, start)
+                .map_err(BridgeError::Refused)?
+                .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
             return Err(BridgeError::Invalid(
@@ -7471,7 +7473,8 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
         let token = auth::access_token()
             .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
         let dir = yoked::contract::dir(&store::home());
-        let this = node_local::this_node(&dir);
+        let user = auth::person().ok().flatten().map(|p| p.user_id);
+        let this = user.and_then(|user| node_local::this_node(&dir, &user));
         node_server::macs(&relay::base(), &token, this.as_deref())
             .map_err(|e| BridgeError::Failed(e).into())
     })

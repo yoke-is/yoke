@@ -178,3 +178,39 @@ it("a half-finished unpair keeps Unpair on this Mac's row, so it can be pressed 
   expect(texts(s.element)).toEqual(["StudioOnline"]);
   expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
 });
+
+it("never shows one account's Macs to another: a read that answers after a switch is read again", async () => {
+  let who: string | null = "user_a";
+  let answer: (m: NodeMac[]) => void = () => {};
+  const call = vi.fn(() => new Promise<NodeMac[]>((r) => (answer = r)));
+  const s = yourMacsSection(call as never, () => NOW, () => who);
+  stop = s.stop;
+  // Signed in as someone else while Ana's list loads.
+  who = "user_b";
+  answer([mine, studio]);
+  await settle();
+  expect(texts(s.element)).toEqual([]);
+  expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Checking your Macs…");
+  expect(call).toHaveBeenCalledTimes(2);
+  answer([air]);
+  await settle();
+  expect(texts(s.element)).toEqual(["AirLast seen 2 h ago"]);
+});
+
+it("drops the list at the first draw after a sign-out, and reads again", async () => {
+  let who: string | null = "user_a";
+  const call = vi.fn(async () => {
+    if (!who) throw "Sign up or log in to Yoke first, then try again.";
+    return [mine, studio];
+  });
+  const s = yourMacsSection(call as never, () => NOW, () => who);
+  stop = s.stop;
+  await settle();
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnline"]);
+  who = null;
+  s.redraw();
+  expect(texts(s.element)).toEqual([]);
+  expect(s.element.querySelector(".your-macs-unpair")).toBeNull();
+  await settle();
+  expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Sign up or log in to Yoke first, then try again.");
+});

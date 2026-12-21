@@ -2048,6 +2048,7 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["result"], key.id());
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
+    assert_eq!(body(&r)["paired"]["user"], "user_abc");
 
     // An agent can write the file, but naming another server there, with nothing confirmed,
     // leaves the node paired with none.

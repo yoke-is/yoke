@@ -37,7 +37,7 @@ import { dmPanel } from "./components/dmPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, settingsView } from "./settings";
+import { closeSettings, settingsDrawn, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
@@ -171,6 +171,7 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
+    settingsDrawn();
   } else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));

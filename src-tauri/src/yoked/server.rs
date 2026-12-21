@@ -299,7 +299,7 @@ impl Server {
             "stopped": self.stopped,
             "key": self.node_key.name(),
             "server": self.uplink,
-            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
+            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node, "user": p.user})),
         })
     }
 

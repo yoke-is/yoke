@@ -8,16 +8,17 @@ type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 const EVERY_MS = 10_000;
 
-/** The section, and a stop for its reads (Settings calls it when it closes). */
-export function yourMacsSection(call: Call, now: () => number = Date.now): { element: HTMLElement; stop: () => void } {
+/** The section, a stop for its reads (Settings calls it when it closes), and a redraw for when the
+ *  signed-in account may have changed. `who`: that account's id, whose Macs alone are shown. */
+export function yourMacsSection(call: Call, now: () => number = Date.now, who: () => string | null = () => null): { element: HTMLElement; stop: () => void; redraw: () => void } {
   const list = h("ul", { class: "your-macs" });
   const note = h("p", { class: "your-macs-note", role: "status" });
   const failure = h("p", { class: "error your-macs-error", role: "alert" });
   failure.hidden = true;
   const pair = button("Pair this Mac", () => void act("node_pair"), "btn your-macs-pair");
   pair.hidden = true;
-  let macs: NodeMac[] | null = null;
-  let readError: string | null = null;
+  let readMacs: NodeMac[] | null = null;
+  let readFailure: string | null = null;
   let actionError: string | null = null;
   let pending: "node_pair" | "node_unpair" | null = null;
   // The pending action ended, and the list is being read again.
@@ -25,8 +26,15 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
   let stopped = false;
   let reading: Promise<void> | null = null;
   let shown = "";
+  /** Whose account the list or its error was read for. */
+  let readFor: string | null | undefined;
+  const mine = () => readFor === who();
 
   const draw = () => {
+    // Another account's list, or one read before a sign-out, isn't shown: it is read again.
+    const macs = mine() ? readMacs : null;
+    const readError = mine() ? readFailure : null;
+    if (!mine() && !reading && !stopped) void read();
     const rows = macs === null ? [] : yourMacRows(macs, now());
     const key = JSON.stringify([macs === null, rows, readError, actionError, pending, updating]);
     if (key === shown) return;
@@ -68,17 +76,21 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
   };
 
   const readOnce = async () => {
+    const asked = who();
     try {
-      macs = await call<NodeMac[]>("node_macs");
-      readError = null;
+      readMacs = await call<NodeMac[]>("node_macs");
+      readFailure = null;
     } catch (e) {
-      macs = null;
-      readError = refusalText(e);
+      readMacs = null;
+      readFailure = refusalText(e);
     }
-    if (!stopped) draw();
+    readFor = asked;
   };
   /** One read at a time: the one under way, or a new one. */
-  const read = () => (reading ??= readOnce().finally(() => { reading = null; }));
+  const read = (): Promise<void> => (reading ??= readOnce().finally(() => {
+    reading = null;
+    if (!stopped) draw();
+  }));
   /** A read begun from now on: one already under way may answer with what was true before. */
   const readAgain = async () => {
     while (reading) await reading;
@@ -122,6 +134,9 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     stop: () => {
       stopped = true;
       clearInterval(timer);
+    },
+    redraw: () => {
+      if (!stopped) draw();
     },
   };
 }
