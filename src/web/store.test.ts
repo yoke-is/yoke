@@ -6,7 +6,7 @@ const record = { room: 'room', relay: 'https://yoke.is', key: 'test-key', name: 
 describe('browser ownership transactions', () => {
   it('purges content, preserves keys, and refuses stale writes', async () => {
     const s = await BrowserStore.open(new IDBFactory()); await s.signIn(person('A')); await s.write('A', record);
-    await s.signOut('A'); await expect(s.write('A', record)).rejects.toThrow('Sign in again');
+    await s.signOut('A'); await expect(s.write('A', record)).rejects.toThrow('Log in again');
     expect(await s.rooms('A')).toEqual([]);
     await s.signIn(person('A')); expect(await s.rooms('A')).toEqual([{ room: 'room', relay: record.relay, key: record.key, member: 'member', name: 'Project', join_id: expect.any(String) }]);
   });

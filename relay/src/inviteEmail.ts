@@ -91,7 +91,7 @@ export function addressInviteMail(i: { inviter: string; project: string; role: s
     subject: `${inviter} invited you to ${project} on Yoke`,
     text:
       `${inviter} invited you to ${project} on Yoke as ${ROLE_LABELS[i.role] ?? "Collaborator"}.\n\n` +
-      `Sign in with ${i.to} to join, in any browser:\n${i.app}\n\n` +
+      `Sign up or log in with ${i.to} to join, in any browser:\n${i.app}\n\n` +
       `Only someone signed in with this address can use the invite.\n` +
       `Not expecting this? You can ignore it.\n`,
   };

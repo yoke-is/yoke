@@ -79,11 +79,12 @@ export interface NewProjectForm {
 
 export const LOCAL = "local";
 
-/** Problems that stop a project from being added; empty when it can be. */
+/** Problems that stop a project from being added; empty when it can be. A project on this Mac
+ *  with no folder gets a new one under ~/Projects; another Mac's needs its folder named. */
 export function validateNewProject(f: NewProjectForm): string[] {
   const errs: string[] = [];
   if (!f.name.trim()) errs.push("Give the project a name.");
-  if (!f.folder.trim()) errs.push("Pick the project's folder.");
+  if (!f.folder.trim() && isRemote(f.host)) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
   if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
   return errs;
@@ -111,6 +112,12 @@ export function isRemoteAgent(p: Project): boolean {
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
+}
+
+/** "Hosted on this Mac" / "Hosted on imac" / "Hosted on yoke.is": where a project lives, the
+ *  server's address for one on the server, else the Mac its swarm runs on. */
+export function hostedOn(p: Project, server?: string | null): string {
+  return `Hosted on ${server || (p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host)}`;
 }
 
 /** A project's name, and where its swarm runs when another project has the same name, so two

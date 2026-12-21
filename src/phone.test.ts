@@ -179,7 +179,7 @@ describe("Your phone", () => {
     const el = mount(call);
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(unpairAll(el)).toBeDefined();
+    expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
     state.listError = "couldn't reach the relay";
     pairButton(el).click();
     await flush();
@@ -310,13 +310,13 @@ describe("Your phone", () => {
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "phone_devices") return { paired: false, devices: [], error: null };
-      throw { kind: "failed", message: "Sign in first to pair a phone." };
+      throw { kind: "failed", message: "Sign up or log in first to pair a phone." };
     });
     const el = mount(call);
     await flush();
     pairButton(el).click();
     await flush();
-    expect(el.textContent).toContain("Sign in first to pair a phone.");
+    expect(el.textContent).toContain("Sign up or log in first to pair a phone.");
     expect(pairButton(el).disabled).toBe(false);
   });
 });

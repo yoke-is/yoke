@@ -101,7 +101,7 @@ describe("@all, @all-people and @all-agents", () => {
     try {
       const { type, rows } = await composerOn();
       await type("@al");
-      expect(rows()).toEqual(["@All Person here", "@all-people Every person here", "@all-agents Every agent here"]);
+      expect(rows()).toEqual(["All", "@all-people Every person here", "@all-agents Every agent here"]);
       const { knownMentions } = await import("./chatView");
       const { isGroupMention } = await import("../groupMentionLogic");
       expect(knownMentions(p as never).filter(isGroupMention).map((m) => m.handle)).toEqual(["all-people", "all-agents"]);

@@ -332,6 +332,10 @@ pub struct KitchenBridge {
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
     /// Each project's `bd list` now running, which other reads of it wait on.
     pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
+    /// In tests, the HOME this Mac's own scripts run with, so a fixture never reads or writes
+    /// the real ~/.yoke.
+    #[cfg(test)]
+    local_home: Option<PathBuf>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -389,6 +393,8 @@ impl KitchenBridge {
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            local_home: None,
         }
     }
 
@@ -766,6 +772,24 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Pin this Mac's Builder Index id for `username`, unless one is already pinned for it or
+    /// the username changed meanwhile. Returns the id to report with, or `None` when the
+    /// username is no longer the saved one.
+    pub fn pin_builder_index_client_id(&self, username: &str, id: &str) -> Result<Option<String>> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_username.as_deref() != Some(username) {
+            return Ok(None);
+        }
+        if let Some(pinned) = &config.builder_index_client_id {
+            return Ok(Some(pinned.clone()));
+        }
+        let mut next = config.clone();
+        next.builder_index_client_id = Some(id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(Some(id.to_string()))
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -780,6 +804,7 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_client_id = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -1299,6 +1324,8 @@ impl KitchenBridge {
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
     /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
+        // One suspended on purpose stays down even if its Mac then restarts.
+        crate::kitchen_revive::forget(self.store().dir(), host, id);
         self.kitchen_call_within(
             host,
             "",
@@ -1568,10 +1595,12 @@ impl KitchenBridge {
             id,
             &project.id,
             &threads,
+            false,
         )
     }
 
-    /// Preserve recovery activity in the project that initiated the message.
+    /// Preserve recovery activity in the project that initiated the message. With `hand_off`,
+    /// the lead's preamble says how to hand a slow question to one of its researchers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_ticket_in_thread(
         &self,
@@ -1583,13 +1612,16 @@ impl KitchenBridge {
         id: &str,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+        self.send_ticket_id_with(
+            project, agent, id, text, context, author, thread, threads, hand_off,
+        )
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
@@ -1627,6 +1659,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
         )
         .map(|_| ())
     }
@@ -1750,6 +1783,7 @@ impl KitchenBridge {
         author: &Author,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -1798,6 +1832,7 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2274,6 +2309,14 @@ impl KitchenBridge {
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
+            #[cfg(test)]
+            let script = &match &self.local_home {
+                Some(home) => format!(
+                    "HOME={}; export HOME\n{script}",
+                    sh_quote(&home.to_string_lossy())
+                ),
+                None => script.to_string(),
+            };
             return exec::run(Spec {
                 program: "/bin/sh",
                 args: &args,
@@ -2327,7 +2370,7 @@ impl KitchenBridge {
         })
         .map(|(out, _)| out)
         .map_err(|e| match e {
-            BridgeError::Unreachable(_) => BridgeError::Unreachable(host.into()),
+            BridgeError::Unreachable(why) => worker_unreachable(host, &why),
             other => other,
         })
     }
@@ -2641,6 +2684,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        hand_off: false,
     }
 }
 
@@ -3206,6 +3250,57 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
 /// What `host_key_unconfirmed` says, for telling that failure apart from the rest.
 const HOST_KEY_UNCONFIRMED: &str = "Yoke couldn't confirm that the Mac answering is the one";
 
+/// Worker setup's words for each way ssh can fail to reach the worker Mac. The window matches
+/// the openings of the Remote Login and sign-in ones to show their fix (`workerFix`).
+pub(crate) const WORKER_REMOTE_LOGIN_OFF: &str = "Remote Login is off on that Mac. Turn it on \
+    in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing \
+    don't let Yoke in.";
+pub(crate) const WORKER_ASLEEP: &str = "That Mac didn't answer. It may be asleep, turned off \
+    or on another network. Wake it, then try again.";
+pub(crate) const WORKER_NOT_FOUND: &str = "No Mac answered to that address. Check its name, \
+    or pick the Mac from the list.";
+pub(crate) const WORKER_SIGNIN_SAME_NAME: &str = "That Mac turned down the sign-in. Yoke signs \
+    in with your account name on this Mac: if yours is different there, type the address as \
+    name@address. If it's the same, that Mac doesn't accept this Mac's key yet.";
+pub(crate) const WORKER_SIGNIN_TYPED_NAME: &str = "That Mac turned down the sign-in. Check the \
+    account name before the @. If it's right, that Mac doesn't accept this Mac's key yet.";
+
+/// Why worker setup couldn't reach `host`, from what ssh said (`why`), in words for the person.
+/// Only fixed sentences, and Yoke's own host-key message, go on screen: ssh's text stays here.
+/// sshd answers a wrong account name and a key it doesn't accept the same way, so the sign-in
+/// sentence names both.
+fn worker_unreachable(host: &str, why: &str) -> BridgeError {
+    if let Some(at) = why.find(HOST_KEY_UNCONFIRMED) {
+        let sentence = why[at..].lines().next().unwrap_or_default();
+        return BridgeError::Refused(sentence.into());
+    }
+    // The address is free text, so only what ssh said after it is matched.
+    let prefix = format!("{host}: ");
+    let said = why.strip_prefix(prefix.as_str()).unwrap_or(why);
+    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+    let sentence = if has(&["Connection refused"]) {
+        WORKER_REMOTE_LOGIN_OFF
+    } else if has(&["Permission denied", "Too many authentication failures"]) {
+        if host.contains('@') {
+            WORKER_SIGNIN_TYPED_NAME
+        } else {
+            WORKER_SIGNIN_SAME_NAME
+        }
+    } else if has(&["Could not resolve hostname"]) {
+        WORKER_NOT_FOUND
+    } else if has(&[
+        "timed out",
+        "No route to host",
+        "Host is down",
+        "Network is unreachable",
+    ]) {
+        WORKER_ASLEEP
+    } else {
+        return BridgeError::Unreachable(host.into());
+    };
+    BridgeError::Refused(sentence.into())
+}
+
 /// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
 pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
@@ -3697,6 +3792,26 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn a_rig_runs_this_macs_own_scripts_in_its_fake_home() {
+        let rig = Rig::new();
+        // First, so on a bridge without the fake HOME this fails before anything reads ~/.yoke.
+        let home = rig.bridge.run_script(LOCAL, "printf %s \"$HOME\"").unwrap();
+        assert_eq!(home.stdout, rig.dir.path().to_str().unwrap());
+        let d = rig.dir.path().join(".yoke/outbox/p1");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.md"), "from the rig").unwrap();
+        let out = rig
+            .bridge
+            .run_script(LOCAL, &format!("set -- p1\n{OUTBOX_POLL_SCRIPT}"))
+            .unwrap();
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert_eq!(
+            parse_files(&out.stdout),
+            [("a.md".into(), "from the rig".into())]
+        );
     }
 
     #[test]
@@ -4238,7 +4353,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
             .bridge
             .worker_script("nowhere", ":", Duration::from_secs(5), &|| false)
             .unwrap_err();
-        assert!(matches!(err, BridgeError::Unreachable(_)), "{err}");
+        assert_eq!(err, BridgeError::Refused(WORKER_NOT_FOUND.into()));
         assert_eq!(
             ssh_calls(&rig).len(),
             2,
@@ -4476,8 +4591,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     }
 
     /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
-    /// stub ssh runs the script locally with HOME set to the temp dir; host
-    /// "down" fails like an unreachable host.
+    /// stub ssh runs the script locally with HOME set to the temp dir, and this
+    /// Mac's own scripts (`run_script` on LOCAL) get that HOME too; host "down"
+    /// fails like an unreachable host.
     pub(crate) struct Rig {
         pub(crate) dir: tempfile::TempDir,
         pub(crate) bridge: KitchenBridge,
@@ -4599,6 +4715,13 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
+# How a Mac turns ssh away, one host each.
+case "$host" in
+  refused) echo "ssh: connect to host refused port 22: Connection refused" >&2; exit 255 ;;
+  denied|*@denied) echo "$host: Permission denied (publickey,password,keyboard-interactive)." >&2; exit 255 ;;
+  nowhere|nowhere.local) echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255 ;;
+  reset) echo "kex_exchange_identification: read: Connection reset by peer" >&2; exit 255 ;;
+esac
 # Hosts named slow… never answer, like a Mac that's asleep or on a bad link.
 case "$host" in slow*) exec sleep 60 ;; esac
 # Answers once, with no tools, and never again.
@@ -4629,7 +4752,9 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             config.remote_tools.insert("box".into(), tools);
             let store = Store::new(d.join("support"));
-            let bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            let mut bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            // This Mac's own scripts get the same fake HOME as the fake remote host.
+            bridge.local_home = Some(d.to_path_buf());
             Rig { dir, bridge }
         }
 
@@ -6529,6 +6654,27 @@ esac
     }
 
     #[test]
+    fn worker_setup_shows_yokes_own_host_key_words_and_none_of_sshs() {
+        let confirm = host_key_unconfirmed("mini", "mini.local", Some("mini"));
+        assert_eq!(
+            worker_unreachable("mini", &format!("mini: {confirm}")),
+            BridgeError::Refused(confirm.clone())
+        );
+        assert_eq!(
+            worker_unreachable("mini", &format!("{confirm}\nssh: more from the other Mac")),
+            BridgeError::Refused(confirm)
+        );
+        // Words in the address itself don't pick a sentence.
+        assert_eq!(
+            worker_unreachable(
+                "refused.local",
+                "refused.local: kex_exchange_identification: reset"
+            ),
+            BridgeError::Unreachable("refused.local".into())
+        );
+    }
+
+    #[test]
     fn errors_are_classified() {
         let rig = Rig::new();
         let down = rig.project("down", "k", "/x");
@@ -6764,6 +6910,25 @@ esac
             .set_builder_index_account("ada", "bi_fake_key", &keys)
             .unwrap();
         assert_eq!(builder_index::ready(&bridge.config(), &keys), Ok(()));
+        assert_eq!(
+            bridge
+                .pin_builder_index_client_id("ada", "cid-1")
+                .unwrap()
+                .as_deref(),
+            Some("cid-1")
+        );
+        assert_eq!(
+            bridge
+                .pin_builder_index_client_id("ada", "cid-2")
+                .unwrap()
+                .as_deref(),
+            Some("cid-1"),
+            "pinned once"
+        );
+        assert_eq!(
+            bridge.pin_builder_index_client_id("lin", "cid-3").unwrap(),
+            None
+        );
 
         // A Keychain that can't delete the key forgets nothing.
         let broken = builder_index::tests::Fake {
@@ -6782,6 +6947,7 @@ esac
         assert!(!saved.builder_index);
         assert_eq!(saved.builder_index_username, None);
         assert_eq!(saved.builder_index_consented_at, None);
+        assert_eq!(saved.builder_index_client_id, None);
         assert_eq!(
             builder_index::ready(&saved, &keys),
             Err(builder_index::Skip::Off)
