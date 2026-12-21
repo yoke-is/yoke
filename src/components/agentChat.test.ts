@@ -224,6 +224,28 @@ it("marks a waiting question answered without sending anything, and Undo brings 
   expect(chatView(p as never).querySelector('.agent-needs-you[data-msg="ask"]')).not.toBeNull();
 });
 
+it("offers Mark answered again when a reviewer's edit rewords a question the viewer marked", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const asked = { type: "posted" as const, id: "t", at: 1, file: "t.md", text: `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nProd?` };
+  chat.threads.set("p", [asked]);
+  chatView(p as never).querySelector<HTMLButtonElement>(".mark-answered-row .mark-answered")!.click();
+  expect(chatView(p as never).querySelector(".marked-answered")?.textContent).toBe("Marked answered, nothing sent · Undo");
+  chat.threads.set("p", [asked, { type: "posted", id: "e", at: 2, file: "e.md", text: `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks both_\n\nProd or staging?\n\nReply check for msg-t.` }]);
+  const view = chatView(p as never);
+  expect(view.querySelector(".marked-answered")).toBeNull();
+  view.querySelector<HTMLButtonElement>(".mark-answered-row .mark-answered")!.click();
+  expect(JSON.parse(localStorage.getItem("yoke.answered")!)).toEqual({ host: { p: ["posted|t", "posted|t>posted|e"] } });
+  const marked = chatView(p as never);
+  expect(marked.querySelector(".marked-answered")?.textContent).toBe("Marked answered, nothing sent · Undo");
+  // Undo there takes off the mark on the words it stands under, not the earlier one.
+  marked.querySelector<HTMLButtonElement>(".mark-answered-undo")!.click();
+  expect(JSON.parse(localStorage.getItem("yoke.answered")!)).toEqual({ host: { p: ["posted|t"] } });
+  expect(chatView(p as never).querySelector(".mark-answered-row .mark-answered")?.textContent).toBe("Mark answered");
+  expect(app.call).not.toHaveBeenCalled();
+});
+
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");

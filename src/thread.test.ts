@@ -818,6 +818,27 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou(events, HOST, agents, new Set(["posted|o9", "o1", "a1"]))).toBe(3);
   });
 
+  it("waits again when a reviewer's edit rewords a question the viewer marked answered", () => {
+    const shownAsk = reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`);
+    const revised: ChatEvent = { type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->` };
+    const before = [sent("m", 1), shownAsk];
+    expect([...waitingKeys(before, HOST, new Set())]).toEqual(["reply|m|m.md"]);
+    const marked = new Set(["reply|m|m.md"]);
+    expect(waitingAsks(before, HOST, new Set(), marked)).toEqual([]);
+    // The same reply delivered twice is still the question marked.
+    expect(waitingAsks([...before, shownAsk], HOST, new Set(), marked)).toEqual([]);
+    // The edit asks something the person never marked: it waits, under a key of its own.
+    const after = [...before, revised];
+    expect(waitingAsks(after, HOST, new Set(), marked).map((e) => ("text" in e ? stripMarkers(e.text) : ""))).toEqual(["Which plan should I bill?"]);
+    expect([...waitingKeys(after, HOST, new Set(), marked)]).toEqual(["reply|m|m.md>reply|m|m.2.md"]);
+    expect(waitingOnYou(after, HOST, new Set(), new Set(["reply|m|m.md>reply|m|m.2.md"]))).toBe(0);
+    // A posted correction the same way.
+    const deploying: ChatEvent = { type: "posted", id: "t", at: 1, file: "t.md", text: `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nProd?` };
+    const correction: ChatEvent = { type: "posted", id: "e", at: 2, file: "e.md", text: `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks both_\n\nProd or staging?\n\nReply check for msg-t.` };
+    expect(waitingOnYou([deploying], HOST, new Set(), new Set(["posted|t"]))).toBe(0);
+    expect([...waitingKeys([deploying, correction], HOST, new Set(), new Set(["posted|t"]))]).toEqual(["posted|t>posted|e"]);
+  });
+
   it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {
     const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };

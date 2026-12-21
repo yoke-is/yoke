@@ -59,7 +59,14 @@ export interface ReplyPart {
   key: string;
   /** A reviewer's edit replaced the words: why, and what the agent first said. */
   review?: Review;
+  /** The `eventKey` of the later edit whose words replaced the ones first shown, if one did. */
+  revisedBy?: string;
 }
+
+/** The key a reply's "marked answered" is kept under: its own `eventKey` while its words are the
+ *  ones first shown, else one that names the edit as well, so a mark on the first words doesn't
+ *  hide the question an edit asks instead. */
+export const markKey = (r: Pick<ReplyPart, "key" | "revisedBy">): string => (r.revisedBy === undefined ? r.key : `${r.key}>${r.revisedBy}`);
 
 export interface Review {
   note: string;
@@ -167,7 +174,7 @@ export function turns(events: ChatEvent[]): Turn[] {
       const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
       const edit = POSTED_EDIT.exec(e.text);
       const target = edit && out.find((t) => t.posted && t.id === edit[2]);
-      if (edit && target && applyEdit(target.replies[0], edit[1])) continue;
+      if (edit && target && applyEdit(target.replies[0], edit[1], reply.key)) continue;
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
     }
   }
@@ -651,12 +658,13 @@ const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*
 
 /** Puts a follow-up edit's words in place of `reply`, which was shown before review. Its markers
  *  (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
-function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
+function applyEdit(reply: ReplyPart | undefined, followUp: string, by: string): boolean {
   const { markers, rest } = leadingMarkers(followUp);
   const edit = EDIT.exec(rest);
   if (!reply || reply.review || !edit || reviewNotice(reply.text) !== "Shown before review.") return false;
   reply.review = { note: edit[1], original: stripMarkers(reply.text) };
   reply.text = markers.map((m) => `${m}\n`).join("") + edit[2];
+  reply.revisedBy = by;
   return true;
 }
 
@@ -673,7 +681,7 @@ function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
     }
     const named = REVIEWS.exec(r.text);
     const target = named ? replies.find((k) => k.key === `reply|${turn}|${named[1]}`) : undefined;
-    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index))) kept.push(r);
+    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index), r.key)) kept.push(r);
   }
   return kept;
 }
@@ -737,7 +745,8 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
  * the viewer hasn't written since the reply or since the edit. One the viewer marked answered
- * without writing (its key, as the chat draws it, in `answered`) isn't waiting either.
+ * without writing (its `markKey`, as the chat draws it, in `answered`) isn't waiting either: a
+ * mark on a reply's first words doesn't cover the words a later edit shows.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ChatEvent[] {
   return waitingAsksAt(events, viewer, reachable, answered).map((w) => w.ask);
@@ -747,14 +756,14 @@ const NO_KEYS: ReadonlySet<string> = new Set();
 
 const keysOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; keys: ReadonlySet<string> }>();
 
-/** The keys (`eventKey`, as the chat draws each one) of the questions `waitingAsks` finds, for the
+/** The keys (`markKey`, as the chat draws each one) of the questions `waitingAsks` finds, for the
  *  chat to offer marking each answered. Kept per thread while the viewer, roster and marks stay. */
 export function waitingKeys(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlySet<string> {
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort(), events.length]);
   const last = keysOf.get(events);
   if (last?.asked === asked && last.answered === answered) return last.keys;
-  const places = drawnPlaces(events);
-  const keys = new Set(waitingAsksAt(events, viewer, reachable, answered).map(({ at }) => places[at].key));
+  const drawn = drawnReplies(events);
+  const keys = new Set(waitingAsksAt(events, viewer, reachable, answered).map(({ at }) => drawn[at]?.mark ?? eventKey(events[at])));
   keysOf.set(events, { asked, answered, keys });
   return keys;
 }
@@ -802,7 +811,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !answered.has(key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    if ((open || openEdits.has(key)) && asked && !answered.has(shown?.mark ?? key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
@@ -929,7 +938,7 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const e = events[i];
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
-    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
+    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text, mark: eventKey(e) };
     const resolver = by.get(`${asker}\0${at.id}`);
     // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
@@ -949,7 +958,7 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
 /** A reply as the chat draws it: its key in its turn (`eventKey`, numbered `#n` like a second bot
  *  line of the same moment), its message id, the key that shows it (a posted message's id, else
  *  `id#n`) and its text after any reviewer's edit. */
-type Drawn = { key: string; id: string; show: string; text: string };
+type Drawn = { key: string; id: string; show: string; text: string; mark: string };
 
 const drawnCache = new WeakMap<ChatEvent[], (Drawn | undefined)[]>();
 
@@ -961,7 +970,7 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   const byKey = new Map<string, Drawn>();
   for (const t of turns(events)) {
     t.replies.forEach((r, n) => {
-      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
+      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text, mark: markKey(r) });
     });
   }
   const seen = new Map<string, number>();
