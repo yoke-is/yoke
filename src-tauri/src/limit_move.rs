@@ -50,6 +50,10 @@ const UNREACHED: &str = "Yoke moved this agent but couldn't confirm that all of 
 /// The person's line for a failed handover logged before the Concierge took these over.
 const UNCONFIRMED_BEFORE: &str =
     "Yoke couldn't confirm that all of this agent's work reached the new agent.";
+/// A replacement took over but Yoke couldn't confirm that the old agent stopped: logged under
+/// the old agent after its move, it holds that agent for [`RETRY_AFTER`] so the watcher doesn't
+/// hire a second replacement while it may still run.
+const OLD_UNCONFIRMED: &str = "old_unconfirmed";
 /// How long a handover may sit started before the watcher counts it as cut off (Yoke quit or
 /// stopped mid-way) and tells the Concierge.
 const STALLED_AFTER: i64 = 10 * 60;
@@ -59,6 +63,10 @@ const RETRY_AFTER: i64 = 60 * 60;
 /// [`Live::log_failure`].
 static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
     std::sync::Mutex::new(BTreeMap::new());
+/// The moves in flight whose old agent wasn't confirmed stopped, by project and agent, for
+/// [`Live::log`] to hold once the move is logged ([`log_moved`]).
+static HOLD_OLD: std::sync::Mutex<BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(BTreeSet::new());
 /// When each agent the watcher let wait for its limit ([`RESETS_SOON`]) is due to work again, by
 /// project and agent. Forgotten once due, so each wait ends in at most one release.
 static WAITED: std::sync::Mutex<BTreeMap<(String, String), i64>> =
@@ -449,6 +457,10 @@ impl StayWhy {
     /// `retry_in` the seconds until the watcher tries it again, for a move that didn't start.
     fn words(&self, held_by: Option<&str>, retry_in: Option<i64>) -> String {
         match self {
+            StayWhy::Held if held_by == Some(OLD_UNCONFIRMED) => {
+                let minutes = (retry_in.unwrap_or(0) + 59).max(60) / 60;
+                format!("Yoke replaced it but couldn't confirm it stopped, so it leaves it for the Concierge to check for {minutes} more minutes, or press Move paused agents to move it now")
+            }
             StayWhy::Held if retry_in.is_some() => {
                 let minutes = (retry_in.unwrap_or(0) + 59).max(60) / 60;
                 let when = if minutes == 1 {
@@ -853,6 +865,16 @@ pub fn log_move(store: &Store, m: &Move, how: &str, at: i64) -> Result<()> {
     log_move_detail(store, m, how, at, None)
 }
 
+/// [`log_move`], then, when the old agent wasn't confirmed stopped, a line that holds it under
+/// its old name ([`OLD_UNCONFIRMED`]): written after the move, which would otherwise let it go.
+fn log_moved(store: &Store, m: &Move, how: &str, at: i64, old_runs: bool) -> Result<()> {
+    log_move(store, m, how, at)?;
+    if old_runs {
+        log_move_detail(store, m, OLD_UNCONFIRMED, at, None)?;
+    }
+    Ok(())
+}
+
 fn log_move_detail(
     store: &Store,
     m: &Move,
@@ -890,6 +912,12 @@ fn log_move_line(
         if let Some(Some(name)) = retry {
             line["replacement"] = name.into();
         }
+    } else if how == OLD_UNCONFIRMED {
+        line["outcome"] = format!(
+            "Yoke couldn't confirm that {} stopped after its replacement took over: it leaves it alone for an hour",
+            m.cook
+        )
+        .into();
     } else if how == REFUSED && detail == Some(UNCHECKED) {
         line["outcome"] = format!(
             "{} stayed on {}: Yoke couldn't check {}'s Claude sign-in. It tries again in a minute.",
@@ -997,6 +1025,7 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
                         | HANDOFF_PENDING
                         | CONCIERGE_TOLD
                         | CONCIERGE_UNREACHED
+                        | OLD_UNCONFIRMED
                         | LEAD_PENDING
                         | LEAD_BUTTON_PENDING
                         | LEAD_UNDO_PENDING
@@ -1193,12 +1222,23 @@ pub fn move_state(store: &Store, switch_at: u8, move_paused: bool, now: i64) -> 
     })
 }
 
+/// How a handover failure logged before the Concierge took these over began, after
+/// [`HANDOFF_PROBLEM`]: each asked the person to check agents and resend tickets by id.
+const OLD_HANDOVER_DETAILS: [&str; 3] = [
+    OLD_RETIRED,
+    "The new agent is ready but Yoke couldn't ",
+    "Check the handover to the new agent.",
+];
+/// The middle of an earlier Yoke's failure for a ticket it queued but couldn't route
+/// ("Ticket ID was queued to …").
+const OLD_UNROUTED: &str =
+    " was queued to the new agent, but Yoke couldn't save its new Chat reference.";
+
 /// A failure's words as the person sees them. A handover's failure logged before the Concierge
-/// took these over asked the person to check and resend tickets by id: it is said plainly.
+/// took these over ([`OLD_HANDOVER_DETAILS`]) is said plainly; any other is shown as it is.
 fn plain_detail(detail: &str) -> String {
-    let old_handover = detail.starts_with(OLD_RETIRED)
-        || detail.starts_with("Check the handover")
-        || detail.to_lowercase().contains("ticket");
+    let old_handover = OLD_HANDOVER_DETAILS.iter().any(|p| detail.starts_with(p))
+        || (detail.starts_with("Ticket ") && detail.contains(OLD_UNROUTED));
     if old_handover {
         UNCONFIRMED_BEFORE.into()
     } else {
@@ -1229,10 +1269,21 @@ fn tell_concierge(
         .sous()
         .map(|a| a.name.clone())
         .ok_or_else(|| failed("the swarm has no Concierge"))?;
+    send_to_concierge(b, project, &lead, text, ask)
+}
+
+/// Ticket `lead`, `project`'s Concierge, `text` from Yoke: an ask, or a notice.
+fn send_to_concierge(
+    b: &KitchenBridge,
+    project: &crate::store::Project,
+    lead: &str,
+    text: &str,
+    ask: bool,
+) -> Result<()> {
     let sent = if ask {
-        b.send_yoke_ask(project, &lead, text)
+        b.send_yoke_ask(project, lead, text)
     } else {
-        b.send_notice(project, &lead, text)
+        b.send_notice(project, lead, text)
     };
     match sent {
         // It may have been queued: sent again, the Concierge would get it twice.
@@ -1276,6 +1327,15 @@ fn stalled_note(line: &serde_json::Value) -> String {
     )
 }
 
+/// Why a swarm's Concierge couldn't be told of a cut-off handover.
+#[derive(Debug)]
+enum NotTold {
+    /// It never can be: the project is gone, or its swarm has no Concierge.
+    Never(BridgeError),
+    /// It may be later: the swarm isn't open yet, or the send failed.
+    Yet(BridgeError),
+}
+
 /// Tell each swarm's Concierge, once, of a handover Yoke started and never finished, so neither
 /// the person nor a stale ticket is left to sort it out. A move under way in this run holds
 /// [`MOVE`], and is left to finish.
@@ -1288,6 +1348,35 @@ pub fn tell_of_stalled_handovers(
         return Ok(());
     };
     let store = b.store();
+    tell_stalled(store, stop, now, &|project, note| {
+        let p = store.get_project(project).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                NotTold::Never(e.into())
+            } else {
+                NotTold::Yet(e.into())
+            }
+        })?;
+        let lead = b
+            .status(&p)
+            .map_err(NotTold::Yet)?
+            .sous()
+            .map(|a| a.name.clone())
+            .ok_or_else(|| NotTold::Never(failed("the swarm has no Concierge")))?;
+        send_to_concierge(b, &p, &lead, note, true).map_err(NotTold::Yet)
+    })
+}
+
+/// [`tell_of_stalled_handovers`], telling through `tell` (project, note). A Concierge told is
+/// logged ([`CONCIERGE_TOLD`]) so it is never told twice. One that can't be told yet (the swarm
+/// may not be open at launch) is tried again on the next pass, until the handover has stalled
+/// for [`STALLED_AFTER`] more; then, or at once when it never can be, the person gets the one
+/// line of [`CONCIERGE_UNREACHED`] and it isn't tried again.
+fn tell_stalled(
+    store: &Store,
+    stop: &crate::stop::Stop,
+    now: i64,
+    tell: &dyn Fn(&str, &str) -> std::result::Result<(), NotTold>,
+) -> Result<()> {
     for line in stalled_handovers(&move_log(store)?, now) {
         if stop.is_stopped() {
             return Ok(());
@@ -1295,20 +1384,25 @@ pub fn tell_of_stalled_handovers(
         let (Some(project), Some(cook)) = (line["project"].as_str(), line["cook"].as_str()) else {
             continue;
         };
-        let told = store
-            .get_project(project)
-            .map_err(BridgeError::from)
-            .and_then(|p| tell_concierge(b, &p, &stalled_note(&line), true));
-        match told {
+        match tell(project, &stalled_note(&line)) {
             Ok(()) => append(
                 store,
                 &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
             )?,
-            Err(e) => {
+            Err(not) => {
+                let (never, e) = match not {
+                    NotTold::Never(e) => (true, e),
+                    NotTold::Yet(e) => (false, e),
+                };
                 crate::applog::write(&format!(
                     "Telling the Concierge of {cook}'s cut-off handover failed: {e}"
                 ));
-                log_unreached(store, project, cook, cook, now)?;
+                let overdue = line["at"]
+                    .as_i64()
+                    .is_some_and(|at| now - at >= 2 * STALLED_AFTER);
+                if never || overdue {
+                    log_unreached(store, project, cook, cook, now)?;
+                }
             }
         }
     }
@@ -1388,7 +1482,7 @@ fn held_until(store: &Store, now: i64) -> Result<BTreeMap<(String, String), Opti
 fn retry_at(v: &serde_json::Value) -> Option<i64> {
     v["at"]
         .as_i64()
-        .filter(|_| v["how"] == "failed" && v["retry"] == true)
+        .filter(|_| (v["how"] == "failed" && v["retry"] == true) || v["how"] == OLD_UNCONFIRMED)
         .map(|at| at.saturating_add(RETRY_AFTER))
 }
 
@@ -1411,7 +1505,8 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
         // A failed attempt left the agent under its old name; a move, under its new one.
         let name = match v["how"].as_str() {
             Some(
-                "failed" | HANDOFF_PENDING | LEAD_PENDING | LEAD_BUTTON_PENDING | LEAD_UNDO_PENDING,
+                "failed" | HANDOFF_PENDING | OLD_UNCONFIRMED | LEAD_PENDING | LEAD_BUTTON_PENDING
+                | LEAD_UNDO_PENDING,
             ) => v["cook"].as_str(),
             _ => v["renamed"].as_str().or(v["cook"].as_str()),
         };
@@ -1437,6 +1532,7 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
                 "undo"
                     | "failed"
                     | HANDOFF_PENDING
+                    | OLD_UNCONFIRMED
                     | LEAD_PENDING
                     | LEAD_BUTTON_PENDING
                     | LEAD_UNDO_PENDING
@@ -1865,6 +1961,9 @@ trait Hands {
     /// Record, for the person, that the Concierge couldn't be told what Yoke left of the
     /// handover from `m`'s agent to `name`.
     fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()>;
+    /// Hold `m`'s agent, which may still run beside its replacement, for [`RETRY_AFTER`]
+    /// ([`OLD_UNCONFIRMED`]).
+    fn hold_old(&self, m: &Move) -> Result<()>;
 }
 
 /// Hire the replacement before stopping the old agent. Replay what retirement interrupted
@@ -1948,16 +2047,21 @@ fn rehire(
         eprintln!("yoke: couldn't record the handover to {name}: {e}");
         let gone = h.retire(&name).is_ok();
         return Err(failed(&format!(
-            "the agent {} \"{}\": Yoke couldn't record the handover, so the agent keeps its work.{}",
+            "the agent {} \"{}\": Yoke couldn't record the handover, so the agent keeps its work{}",
             self::stays(m),
             m.from_label,
-            if gone { "" } else { " Check the swarm for the new agent before moving it again" },
+            if gone {
+                ""
+            } else {
+                ". Check the swarm for the new agent before moving it again"
+            },
         )));
     }
     // From here the new agent has taken over. What Yoke can't confirm goes to the swarm's
     // Concierge to check and hand over, never to the person.
     let mut left = Vec::new();
-    let (sent, tasks) = if h.retire(&m.cook).is_err() {
+    let old_runs = h.retire(&m.cook).is_err();
+    let (sent, tasks) = if old_runs {
         // It may still be running its tickets: handed to the new agent too, they could be done
         // twice, so none go, and the Concierge sees to both agents.
         left.push(format!(
@@ -1980,6 +2084,11 @@ fn rehire(
             if let Err(e) = h.concierge_unreached(m, &name) {
                 eprintln!("yoke: couldn't log that the Concierge wasn't told: {e}");
             }
+        }
+    }
+    if old_runs {
+        if let Err(e) = h.hold_old(m) {
+            eprintln!("yoke: couldn't hold {}, which may still run: {e}", m.cook);
         }
     }
     Ok(Some(name))
@@ -2010,18 +2119,28 @@ fn hand_over(
             m.cook
         ));
     }
-    let tickets: Vec<_> = h
+    let read = h
         .interrupted(&m.cook, pending)
-        .or_else(|_| h.interrupted(&m.cook, pending))
-        .map(|found| {
-            found
-                .into_iter()
-                .filter(|t| !before.contains(t.id.as_str()))
-                .collect()
-        })
-        .unwrap_or_default();
+        .or_else(|_| h.interrupted(&m.cook, pending));
+    let read_failed = read.is_err();
+    let tickets: Vec<_> = match read {
+        Ok(found) => found
+            .into_iter()
+            .filter(|t| !before.contains(t.id.as_str()))
+            .collect(),
+        Err(e) => {
+            // Even with no ticket seen before, the retirement may have cut one off.
+            eprintln!("yoke: couldn't read {}'s interrupted tickets: {e}", m.cook);
+            left.push(format!(
+                "Yoke couldn't read which of {}'s tickets its retirement cut off{}, so none went to {name}.",
+                m.cook,
+                ticket_list(pending),
+            ));
+            Vec::new()
+        }
+    };
     // Its tickets were seen before the retirement but none can be found cut off by it now.
-    if !pending.is_empty() && tickets.is_empty() {
+    if !read_failed && !pending.is_empty() && tickets.is_empty() {
         left.push(format!(
             "Yoke couldn't confirm which of {}'s tickets its retirement cut off{}, so none went to {name}.",
             m.cook,
@@ -2650,11 +2769,13 @@ impl Mover for Live<'_> {
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
-        TRIED
+        let key = (m.project.clone(), m.cook.clone());
+        TRIED.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        let old_runs = HOLD_OLD
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&(m.project.clone(), m.cook.clone()));
-        log_move(self.b.store(), m, how, now_secs())
+            .remove(&key);
+        log_moved(self.b.store(), m, how, now_secs(), old_runs)
     }
 
     fn signed_in(&self, to: &AccountView) -> Option<SignIn> {
@@ -2886,6 +3007,14 @@ impl Hands for LiveHands<'_> {
 
     fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()> {
         log_unreached(self.b.store(), &m.project, name, &m.cook, now_secs())
+    }
+
+    fn hold_old(&self, m: &Move) -> Result<()> {
+        HOLD_OLD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((m.project.clone(), m.cook.clone()));
+        Ok(())
     }
 
     fn retire(&self, name: &str) -> Result<()> {
@@ -5116,7 +5245,11 @@ mod tests {
             active: Some("now".into()),
             ..eng_to_work()
         };
-        let error = rehire(&h, &running, &[], &["now-full".into()]).unwrap_err();
+        // The move landed: what didn't goes to the Concierge, not back to the person.
+        assert_eq!(
+            rehire(&h, &running, &[], &["now-full".into()]).unwrap(),
+            Some("eng-moved".into())
+        );
         let tickets = h.tickets.borrow();
         assert_eq!(tickets.len(), 1, "{tickets:?}");
         assert!(
@@ -5135,9 +5268,12 @@ mod tests {
             "{}",
             tickets[0]
         );
-        assert!(
-            error.to_string().contains("Its tickets went to the new agent, but Yoke couldn't confirm that its tasks moved."),
-            "{error}"
+        assert_eq!(
+            *h.concierge.borrow(),
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 1 interrupted ticket, and was told to check each against its PR and the Board before acting. Yoke couldn't move eng's open tasks on the Board to eng-moved; eng-moved was asked to take them itself. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                true
+            )]
         );
     }
 
@@ -5320,6 +5456,10 @@ mod tests {
         }
         fn concierge_unreached(&self, _m: &Move, name: &str) -> Result<()> {
             self.steps.borrow_mut().push(format!("unreached {name}"));
+            Ok(())
+        }
+        fn hold_old(&self, m: &Move) -> Result<()> {
+            self.steps.borrow_mut().push(format!("hold {}", m.cook));
             Ok(())
         }
         fn prepare_handoff(&self, _m: &Move, replacement: &str, _pending: &[String]) -> Result<()> {
@@ -5532,9 +5672,13 @@ mod tests {
                 "ready? eng-moved",
                 "prepare eng-moved",
                 "retire eng",
-                "ticket eng-moved"
+                "ticket eng-moved",
+                "concierge"
             ]
         );
+        // All went: the Concierge is only told, not asked.
+        assert_eq!(h.concierge.borrow().len(), 1);
+        assert!(!h.concierge.borrow()[0].1);
     }
 
     #[test]
@@ -5579,7 +5723,8 @@ mod tests {
                 "prepare eng-moved",
                 "retire eng",
                 "ticket eng-moved",
-                "ticket eng-moved"
+                "ticket eng-moved",
+                "concierge"
             ]
         );
         let tickets = h.tickets.borrow();
@@ -5590,28 +5735,50 @@ mod tests {
         );
     }
 
+    /// The old agent may still be running its tickets: none go to the new one, and the Concierge
+    /// is asked to see to both agents.
     #[test]
     fn an_unconfirmed_retirement_does_not_replay_live_tickets() {
         let h = FakeHands {
             retire_fails: true,
             in_progress_task_assignee: RefCell::new(Some("eng".into())),
+            after: r#"{
+                "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+                "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]
+            }"#,
             ..hands(Ok(None))
         };
-        assert!(rehire(&h, &eng_to_work(), &[], &[]).is_err());
+        assert_eq!(
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap(),
+            Some("eng-moved".into())
+        );
         assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
+        assert!(h.tickets.borrow().is_empty());
         assert_eq!(
             *h.steps.borrow(),
             [
                 "hire eng-moved",
                 "ready? eng-moved",
                 "prepare eng-moved",
-                "retire eng"
+                "retire eng",
+                "concierge",
+                "hold eng"
             ]
+        );
+        assert_eq!(
+            *h.concierge.borrow(),
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't confirm that eng stopped, so it sent eng-moved none of eng's tickets (ticket t1). If eng still runs, retire it before eng-moved takes them. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                true
+            )]
         );
     }
 
+    /// A retirement whose interruption reports Yoke doesn't recognize leaves it unsure which
+    /// tickets it cut off: none are replayed, the new agent still gets its brief, and the
+    /// Concierge is asked to check the tickets by id.
     #[test]
-    fn unrecognized_interruption_reports_flag_a_pending_handover() {
+    fn unrecognized_interruption_reports_ask_the_concierge_to_check_the_tickets() {
         let h = FakeHands {
             after: r#"{
                 "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
@@ -5619,18 +5786,33 @@ mod tests {
             }"#,
             ..hands(Ok(None))
         };
-        let BridgeError::Failed(error) =
-            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap_err()
-        else {
-            panic!("expected a handover error");
-        };
-        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
-        assert!(detail.contains("the new agent") && detail.contains("t1"));
-        assert!(h.tickets.borrow().is_empty());
+        assert_eq!(
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap(),
+            Some("eng-moved".into())
+        );
+        let tickets = h.tickets.borrow();
+        assert_eq!(tickets.len(), 1, "{tickets:?}");
+        assert!(
+            tickets[0].starts_with("You take over from eng,"),
+            "{}",
+            tickets[0]
+        );
+        assert!(
+            !tickets[0].contains("Continue interrupted ticket"),
+            "{}",
+            tickets[0]
+        );
+        assert_eq!(
+            *h.concierge.borrow(),
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't confirm which of eng's tickets its retirement cut off (ticket t1), so none went to eng-moved. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                true
+            )]
+        );
     }
 
     #[test]
-    fn an_unconfirmed_handoff_stops_replay_and_records_an_actionable_failure() {
+    fn an_unconfirmed_handoff_stops_replay_and_asks_the_concierge_about_the_rest() {
         let h = FakeHands {
             handoff_fails: true,
             after: r#"{
@@ -5646,9 +5828,11 @@ mod tests {
             ..hands(Ok(None))
         };
         let m = eng_to_work();
-        let BridgeError::Failed(error) = rehire(&h, &m, &[], &["t1".into()]).unwrap_err() else {
-            panic!("expected a handoff error");
-        };
+        assert_eq!(
+            rehire(&h, &m, &[], &["t1".into()]).unwrap(),
+            Some("eng-moved".into())
+        );
+        // The first ticket may have gone: neither it nor the next is sent again.
         assert_eq!(
             *h.steps.borrow(),
             [
@@ -5656,12 +5840,19 @@ mod tests {
                 "ready? eng-moved",
                 "prepare eng-moved",
                 "retire eng",
-                "ticket eng-moved"
+                "ticket eng-moved",
+                "concierge"
             ]
         );
-        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
-        assert!(detail.contains("the new agent") && detail.contains("ticket t1"));
+        assert_eq!(
+            *h.concierge.borrow(),
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't confirm that eng-moved got eng's interrupted tickets (tickets t1, t2). Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                true
+            )]
+        );
 
+        // While the handover runs, the agent is held and the person sees nothing to do.
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         log_move_detail(
@@ -5676,7 +5867,17 @@ mod tests {
         assert!(held_agents(&store, NOW)
             .unwrap()
             .contains(&("p".into(), "eng".into())));
-        log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
+        assert!(handoff_failures(&store).unwrap().is_empty());
+        // A failed handover logged by an earlier Yoke asked the person to resend tickets by id:
+        // it is shown plainly.
+        log_move_detail(
+            &store,
+            &m,
+            "failed",
+            NOW,
+            Some("The old agent was retired. Check the new agent's queue before resending interrupted ticket t1 or any later tickets from the swarm's history."),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(move_state(&store, 0, true, NOW).unwrap()).unwrap(),
             serde_json::json!({
@@ -5685,7 +5886,12 @@ mod tests {
                 "switch_at": 0,
                 "move_paused": true,
                 "kept": [],
-                "failures": [{"at": NOW, "detail": detail, "project": "p", "cook": "eng"}]
+                "failures": [{
+                    "at": NOW,
+                    "detail": "Yoke couldn't confirm that all of this agent's work reached the new agent.",
+                    "project": "p",
+                    "cook": "eng"
+                }]
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
@@ -5794,15 +6000,19 @@ mod tests {
             ..eng
         };
         log_move(store, &renamed, "auto", NOW + 1).unwrap();
-        let h = FakeHands {
-            after: "",
-            ..hands(Ok(None))
-        };
-        let error = rehire(&h, &eng_to_work(), &[], &[]).unwrap_err();
+        // Qa's failure, as an earlier Yoke logged a handover whose tickets it couldn't read.
+        let error = BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}The old agent was retired. Check its interrupted tickets in the swarm's history before sending them to the new agent."
+        ));
         live.log_failure(&qa, &error).unwrap();
         assert_eq!(held(), names(&[]));
-        // The person is still told to check that handover.
-        assert_eq!(handoff_failures(store).unwrap().len(), 1);
+        // The person still sees that line, said plainly.
+        let failures = handoff_failures(store).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            failures[0].detail,
+            "Yoke couldn't confirm that all of this agent's work reached the new agent."
+        );
 
         let mut f = fake(false, false);
         f.held = held();
@@ -5884,14 +6094,6 @@ mod tests {
         };
         let mut gone = eng_to_work();
         gone.cook = "qa".into();
-        let interrupted = r#"{
-            "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
-            "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]
-        }"#;
-        let unrecognized = r#"{
-            "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
-            "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
-        }"#;
         let texts = [
             err(rehire(
                 &hands(Ok(Some(
@@ -5919,8 +6121,19 @@ mod tests {
                 &[],
                 &[],
             )),
+            // A handover that couldn't be recorded, whose new agent did or didn't stop again.
             err(rehire(
                 &FakeHands {
+                    prepare_fails: true,
+                    ..hands(Ok(None))
+                },
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &FakeHands {
+                    prepare_fails: true,
                     retire_fails: true,
                     ..hands(Ok(None))
                 },
@@ -5928,38 +6141,23 @@ mod tests {
                 &[],
                 &[],
             )),
-            err(rehire(
-                &FakeHands {
-                    after: unrecognized,
-                    ..hands(Ok(None))
-                },
-                &eng_to_work(),
-                &[],
-                &["t1".into()],
-            )),
-            err(rehire(
-                &FakeHands {
-                    handoff_fails: true,
-                    ..hands(Ok(None))
-                },
-                &eng_to_work(),
-                &[],
-                &[],
-            )),
-            err(rehire(
-                &FakeHands {
-                    handoff_fails: true,
-                    after: interrupted,
-                    ..hands(Ok(None))
-                },
-                &eng_to_work(),
-                &[],
-                &["t1".into()],
-            )),
         ];
         for text in &texts {
             assert!(text.contains("Yoke couldn't move the agent: "), "{text}");
             assert!(!names_a_cook(text), "{text}");
+        }
+        // What the person sees of a handover: the line for a Concierge Yoke couldn't reach, and
+        // an earlier Yoke's failed handover, which named the agents' tickets.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log_unreached(&store, "p", "eng-moved", "eng", NOW).unwrap();
+        let mut qa = eng_to_work();
+        qa.cook = "qa".into();
+        log_move_detail(&store, &qa, "failed", NOW, Some("Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again. Tickets seen before retirement: eng-1.")).unwrap();
+        let shown = handoff_failures(&store).unwrap();
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        for failure in &shown {
+            assert!(!names_a_cook(&failure.detail), "{}", failure.detail);
         }
         let detail = handover_detail(&["t1".into()]);
         assert!(detail.contains("t1") && !names_a_cook(&detail), "{detail}");
@@ -6076,23 +6274,31 @@ mod tests {
         fail("api", hands(Err("timed out".into())), NOW);
         // The lead's account change failed.
         log_failed(&store, &move_of("sous"), &failed("refused"), None, NOW).unwrap();
-        // A handover that went wrong after the new agent started holds for the person.
+        // A handover that couldn't be recorded moved nothing: the new agent stopped again, and
+        // the agent is tried again too.
         let prepare = FakeHands {
             prepare_fails: true,
             ..hands(Ok(None))
         };
         fail("ops", prepare, NOW);
-        let retire = FakeHands {
-            retire_fails: true,
-            ..hands(Ok(None))
-        };
-        fail("qa", retire, NOW);
-        // So do a Move back and an older line that doesn't say to try again.
+        // A handover that went wrong after the old agent stopped, as an earlier Yoke logged it,
+        // holds for the person, as do a Move back and an older line that doesn't say to try again.
+        let old_handover = BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
+        ));
+        log_failed(
+            &store,
+            &move_of("qa"),
+            &old_handover,
+            Some("eng-moved"),
+            NOW,
+        )
+        .unwrap();
         log_move(&store, &move_of("back"), "undo", NOW).unwrap();
         log_move(&store, &move_of("old"), "failed", NOW).unwrap();
 
         let all = ["api", "back", "eng", "old", "ops", "qa", "sous"];
-        let for_good = ["back", "old", "ops", "qa"];
+        let for_good = ["back", "old", "qa"];
         assert_eq!(held(NOW + RETRY_AFTER - 1), names(&all));
         assert_eq!(held(NOW + RETRY_AFTER), names(&for_good));
         assert_eq!(held(NOW + 24 * RETRY_AFTER), names(&for_good));
@@ -6103,14 +6309,15 @@ mod tests {
             .filter_map(|h| h.retry_at.map(|at| (h.cook.as_str(), at)))
             .collect();
         let at = NOW + RETRY_AFTER;
-        assert_eq!(retry, [("api", at), ("eng", at), ("sous", at)]);
+        assert_eq!(retry, [("api", at), ("eng", at), ("ops", at), ("sous", at)]);
         let check: BTreeSet<_> = state.failures.iter().map(|f| f.cook.as_str()).collect();
-        assert_eq!(check, ["ops", "qa", "sous"].into());
+        assert_eq!(check, ["qa", "sous"].into());
         // A retry first looks for the new agent the failed hire may have started.
         let tried = |cook| tried_before(&store, "p", cook).unwrap();
         assert_eq!(tried("eng").as_deref(), Some("eng-moved"));
         assert_eq!(tried("api").as_deref(), Some("eng-moved"));
-        assert_eq!(tried("ops"), None);
+        assert_eq!(tried("ops").as_deref(), Some("eng-moved"));
+        assert_eq!(tried("qa"), None);
         assert_eq!(tried("sous"), None);
         // When that agent is running, the retry hires no second one and asks the person to check.
         let started = FakeHands {
@@ -6161,6 +6368,426 @@ mod tests {
         let undated = r#"{"how":"failed","retry":true,"project":"p","cook":"x"}"#;
         std::fs::write(dir.path().join(LOG), format!("{text}{undated}\n")).unwrap();
         assert!(held(NOW + 24 * RETRY_AFTER).contains(&("p".into(), "x".into())));
+    }
+
+    /// Nothing has moved when the handover can't be recorded: the new agent stops again, the
+    /// old one keeps its work, and there is nothing for the Concierge.
+    #[test]
+    fn a_handover_that_cant_be_recorded_stops_the_new_agent_and_the_old_one_keeps_its_work() {
+        let h = FakeHands {
+            prepare_fails: true,
+            in_progress_task_assignee: RefCell::new(Some("eng".into())),
+            ..hands(Ok(None))
+        };
+        let BridgeError::Failed(error) =
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap_err()
+        else {
+            panic!("expected a failed move");
+        };
+        assert_eq!(
+            error,
+            "Yoke couldn't move the agent: the agent stays paused on \"Main\": Yoke couldn't record the handover, so the agent keeps its work."
+        );
+        assert_eq!(
+            *h.steps.borrow(),
+            [
+                "hire eng-moved",
+                "ready? eng-moved",
+                "prepare eng-moved",
+                "retire eng-moved"
+            ]
+        );
+        assert!(h.tickets.borrow().is_empty());
+        assert!(h.concierge.borrow().is_empty());
+        assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
+    }
+
+    /// A move whose old agent wasn't confirmed stopped holds that agent for an hour: the next
+    /// watcher pass doesn't hire a second replacement while it may still run.
+    #[test]
+    fn an_unconfirmed_retirement_holds_the_old_agent_so_the_next_pass_hires_no_second_replacement()
+    {
+        struct ThroughHands<'a> {
+            hands: FakeHands,
+            store: &'a Store,
+            now: Cell<i64>,
+        }
+        impl Mover for ThroughHands<'_> {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn held(&self) -> Result<BTreeSet<(String, String)>> {
+                held_agents(self.store, self.now.get())
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                // Its retirement failed, so the swarm still lists it, paused.
+                Ok((
+                    vec![cook("eng", None, Some(SPEND), Some(me()))],
+                    vec![
+                        acct("claude-default", "Main", Some(100.0)),
+                        acct("w", "Work", Some(5.0)),
+                    ],
+                    Some(me()),
+                ))
+            }
+            fn apply(&self, m: &Move, _: &str) -> Result<Applied> {
+                rehire(&self.hands, m, &[], &[]).map(|name| match name {
+                    Some(name) => Applied::Moved(Some(name)),
+                    None => Applied::Waits,
+                })
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                let held = format!("hold {}", m.cook);
+                let old_runs = self.hands.steps.borrow().contains(&held);
+                log_moved(self.store, m, how, self.now.get(), old_runs)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let t = ThroughHands {
+            hands: FakeHands {
+                retire_fails: true,
+                ..hands(Ok(None))
+            },
+            store: &store,
+            now: Cell::new(NOW),
+        };
+        let hires = || {
+            t.hands
+                .steps
+                .borrow()
+                .iter()
+                .filter(|s| s.starts_with("hire "))
+                .count()
+        };
+        assert!(matches!(
+            move_next(&t, NOW, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
+        assert_eq!(hires(), 1);
+        assert_eq!(
+            held_agents(&store, NOW).unwrap(),
+            [("p".to_string(), "eng".to_string())].into()
+        );
+        t.now.set(NOW + 60);
+        assert!(!matches!(
+            move_next(&t, NOW + 60, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
+        assert_eq!(hires(), 1);
+        // Nothing for the person: the Concierge was asked. The banner says when it is tried again.
+        let state = move_state(&store, 90, true, NOW + 60).unwrap();
+        assert!(state.failures.is_empty());
+        assert_eq!(state.last.map(|l| l.moved.cook), Some("eng".to_string()));
+        assert_eq!(
+            state.held,
+            [Held {
+                project: "p".into(),
+                cook: "eng".into(),
+                retry_at: Some(NOW + 60 * 60)
+            }]
+        );
+        assert!(held_agents(&store, NOW + 60 * 60).unwrap().is_empty());
+    }
+
+    /// A handover that went through tells the Concierge who replaced whom and what went, as a
+    /// notice, naming no login.
+    #[test]
+    fn a_finished_handover_sends_the_concierge_one_notice_that_names_no_login() {
+        let h = FakeHands {
+            in_progress_task_assignee: RefCell::new(Some("eng".into())),
+            after: r#"{"tickets":[{"id":"now","full_id":"now-full","cook":"eng","status":"interrupted","text":"Fix the build"}],"reports":[{"ticket":"now","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]}"#,
+            ..hands(Ok(None))
+        };
+        let running = Move {
+            active: Some("now".into()),
+            at_percent: Some(98),
+            ..eng_to_work()
+        };
+        assert_eq!(
+            rehire(&h, &running, &[], &["now-full".into()]).unwrap(),
+            Some("eng-moved".into())
+        );
+        let told = h.concierge.borrow();
+        assert_eq!(
+            *told,
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login reached 98% of its usage limit. eng-moved got 1 interrupted ticket and 1 task, and was told to check each against its PR and the Board before acting.".to_string(),
+                false
+            )]
+        );
+        for word in ["Main", "Work", "@"] {
+            assert!(!told[0].0.contains(word), "{word}: {}", told[0].0);
+        }
+        assert!(!h.steps.borrow().iter().any(|s| s.starts_with("unreached")));
+    }
+
+    #[test]
+    fn a_failed_task_handover_asks_the_concierge_once_to_see_the_tasks_moved() {
+        let h = FakeHands {
+            transfer_fails: true,
+            ..hands(Ok(None))
+        };
+        rehire(&h, &eng_to_work(), &[], &[]).unwrap();
+        assert_eq!(
+            *h.concierge.borrow(),
+            [(
+                "Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't move eng's open tasks on the Board to eng-moved; eng-moved was asked to take them itself. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them.".to_string(),
+                true
+            )]
+        );
+    }
+
+    /// Even with no ticket seen before the retirement, one may have come in since: a history
+    /// that can't be read is the Concierge's to check.
+    #[test]
+    fn an_unreadable_history_asks_the_concierge_to_check_the_tickets_even_with_none_seen_before() {
+        for (pending, ids) in [(vec![], ""), (vec!["t1".to_string()], " (ticket t1)")] {
+            let h = FakeHands {
+                interrupted_fails: true,
+                ..hands(Ok(None))
+            };
+            rehire(&h, &eng_to_work(), &[], &pending).unwrap();
+            assert_eq!(
+                *h.concierge.borrow(),
+                [(
+                    format!("Yoke replaced eng with eng-moved because its Claude login hit its usage limit. eng-moved got 0 interrupted tickets, and was told to check each against its PR and the Board before acting. Yoke couldn't read which of eng's tickets its retirement cut off{ids}, so none went to eng-moved. Check each against its PR and the Board, then hand eng-moved what still needs doing. Tell the person only what needs them."),
+                    true
+                )]
+            );
+            // The new agent still gets its brief.
+            assert_eq!(h.tickets.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_concierge_that_cant_be_asked_is_recorded_but_the_move_stands() {
+        let ask = FakeHands {
+            concierge_fails: true,
+            transfer_fails: true,
+            ..hands(Ok(None))
+        };
+        assert_eq!(
+            rehire(&ask, &eng_to_work(), &[], &[]).unwrap(),
+            Some("eng-moved".into())
+        );
+        assert_eq!(
+            ask.steps.borrow().last().map(String::as_str),
+            Some("unreached eng-moved")
+        );
+        // A notice that couldn't go asked nothing of anyone: nothing is recorded.
+        let notice = FakeHands {
+            concierge_fails: true,
+            ..hands(Ok(None))
+        };
+        assert_eq!(
+            rehire(&notice, &eng_to_work(), &[], &[]).unwrap(),
+            Some("eng-moved".into())
+        );
+        let steps = notice.steps.borrow();
+        assert_eq!(steps.last().map(String::as_str), Some("concierge"));
+        assert!(
+            !steps.iter().any(|s| s.starts_with("unreached")),
+            "{steps:?}"
+        );
+    }
+
+    /// A handover cut off by a restart is told to the Concierge once it has stalled, and never
+    /// again: each pass reads the log from disk, as one after a restart does.
+    #[test]
+    fn a_cut_off_handover_is_told_to_the_concierge_once_even_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = eng_to_work();
+        let pending = handover_detail(&["t1".into(), "t2".into()]);
+        log_move_line(
+            &store,
+            &m,
+            HANDOFF_PENDING,
+            NOW,
+            Some(&pending),
+            Some(Some("eng-moved")),
+        )
+        .unwrap();
+        let stalled = |now| stalled_handovers(&move_log(&store).unwrap(), now);
+        assert!(stalled(NOW + STALLED_AFTER - 1).is_empty());
+        let found = stalled(NOW + STALLED_AFTER);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["cook"], "eng");
+        assert_eq!(
+            stalled_note(&found[0]),
+            "Yoke was replacing eng with eng-moved, because eng's Claude login was at its usage limit, when Yoke stopped part way. It can't tell how much of eng's work reached eng-moved (tickets t1, t2). Check whether eng still runs, and what eng-moved has, against each ticket's PR and the Board; retire eng if it still runs, then hand eng-moved what still needs doing. Tell the person only what needs them."
+        );
+        // Neither the person nor the banner is asked about it meanwhile.
+        assert!(handoff_failures(&store).unwrap().is_empty());
+
+        let stop = crate::stop::Stop::load(store.dir());
+        let sent = RefCell::new(Vec::new());
+        let tell = |project: &str, note: &str| {
+            sent.borrow_mut()
+                .push((project.to_string(), note.to_string()));
+            Ok(())
+        };
+        tell_stalled(&store, &stop, NOW + STALLED_AFTER, &tell).unwrap();
+        assert_eq!(sent.borrow().len(), 1);
+        assert_eq!(sent.borrow()[0].0, "p");
+        let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        assert!(
+            log.lines()
+                .last()
+                .unwrap()
+                .contains(r#""how":"concierge_told""#),
+            "{log}"
+        );
+        tell_stalled(&store, &stop, NOW + 3 * STALLED_AFTER, &tell).unwrap();
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(stalled(NOW + 3 * STALLED_AFTER).is_empty());
+        assert!(handoff_failures(&store).unwrap().is_empty());
+
+        // A told line written by hand hides it the same way.
+        let other = tempfile::tempdir().unwrap();
+        let other = Store::new(other.path().to_path_buf());
+        log_move_line(
+            &other,
+            &m,
+            HANDOFF_PENDING,
+            NOW,
+            Some(&pending),
+            Some(Some("eng-moved")),
+        )
+        .unwrap();
+        append(
+            &other,
+            &serde_json::json!({"at": NOW + STALLED_AFTER, "how": "concierge_told", "project": "p", "cook": "eng"}),
+        )
+        .unwrap();
+        assert!(stalled_handovers(&move_log(&other).unwrap(), NOW + STALLED_AFTER).is_empty());
+    }
+
+    /// The swarm may not be open yet at launch: a Concierge that can't be told yet is tried again,
+    /// and the person hears of it only once it has failed for another [`STALLED_AFTER`], or at
+    /// once when it never can be told.
+    #[test]
+    fn a_concierge_not_reachable_yet_is_tried_again_before_the_person_hears() {
+        let m = eng_to_work();
+        let start = |dir: &std::path::Path| {
+            let store = Store::new(dir.to_path_buf());
+            log_move_line(
+                &store,
+                &m,
+                HANDOFF_PENDING,
+                NOW,
+                None,
+                Some(Some("eng-moved")),
+            )
+            .unwrap();
+            store
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = start(dir.path());
+        let stop = crate::stop::Stop::load(store.dir());
+        let tries = Cell::new(0);
+        let not_yet = |_: &str, _: &str| {
+            tries.set(tries.get() + 1);
+            Err(NotTold::Yet(failed("the swarm isn't open")))
+        };
+        tell_stalled(&store, &stop, NOW + STALLED_AFTER, &not_yet).unwrap();
+        tell_stalled(&store, &stop, NOW + 2 * STALLED_AFTER - 1, &not_yet).unwrap();
+        assert_eq!(tries.get(), 2);
+        assert!(handoff_failures(&store).unwrap().is_empty());
+        tell_stalled(&store, &stop, NOW + 2 * STALLED_AFTER, &not_yet).unwrap();
+        assert_eq!(tries.get(), 3);
+        let shown = handoff_failures(&store).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].cook, "eng");
+        assert_eq!(
+            shown[0].detail,
+            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check."
+        );
+        // Not tried again.
+        tell_stalled(&store, &stop, NOW + 3 * STALLED_AFTER, &not_yet).unwrap();
+        assert_eq!(tries.get(), 3);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = start(dir.path());
+        let never = |_: &str, _: &str| Err(NotTold::Never(failed("the swarm has no Concierge")));
+        tell_stalled(&store, &stop, NOW + STALLED_AFTER, &never).unwrap();
+        assert_eq!(handoff_failures(&store).unwrap().len(), 1);
+    }
+
+    /// What the person sees of handovers: nothing for one the Concierge took over, one plain line
+    /// for a Concierge Yoke couldn't reach, an earlier Yoke's handover failure said plainly, and
+    /// any other failure as it is. No line carries a ticket id.
+    #[test]
+    fn the_person_sees_one_plain_line_only_when_the_concierge_couldnt_be_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let of = |cook: &str| Move {
+            cook: cook.into(),
+            ..eng_to_work()
+        };
+        log_move_detail(
+            &store,
+            &of("eng"),
+            HANDOFF_PENDING,
+            NOW,
+            Some("Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again. Tickets seen before retirement: t1."),
+        )
+        .unwrap();
+        append(
+            &store,
+            &serde_json::json!({"at": NOW + 600, "how": "concierge_told", "project": "p", "cook": "eng"}),
+        )
+        .unwrap();
+        log_unreached(&store, "p", "ops-moved", "ops", NOW).unwrap();
+        log_move_detail(
+            &store,
+            &of("qa"),
+            "failed",
+            NOW,
+            Some("The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."),
+        )
+        .unwrap();
+        log_move_detail(
+            &store,
+            &of("db"),
+            "failed",
+            NOW,
+            Some("Ticket t9 was queued to the new agent, but Yoke couldn't save its new Chat reference. Check the new agent's queue before sending any remaining tickets."),
+        )
+        .unwrap();
+        log_move_detail(
+            &store,
+            &of("api"),
+            "failed",
+            NOW,
+            Some("The swarm refused the ticket queue."),
+        )
+        .unwrap();
+        let shown: BTreeMap<_, _> = move_state(&store, 90, true, NOW + 700)
+            .unwrap()
+            .failures
+            .into_iter()
+            .map(|f| (f.cook, f.detail))
+            .collect();
+        let unconfirmed =
+            "Yoke couldn't confirm that all of this agent's work reached the new agent.";
+        assert_eq!(
+            shown,
+            [
+                ("api".to_string(), "The swarm refused the ticket queue.".to_string()),
+                ("db".to_string(), unconfirmed.to_string()),
+                (
+                    "ops-moved".to_string(),
+                    "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check.".to_string()
+                ),
+                ("qa".to_string(), unconfirmed.to_string()),
+            ]
+            .into()
+        );
+        for detail in shown.values() {
+            assert!(!detail.contains("t1") && !detail.contains("t9"), "{detail}");
+        }
     }
 
     struct Failing {
