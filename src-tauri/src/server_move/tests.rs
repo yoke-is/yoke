@@ -511,6 +511,19 @@ fn a_first_move_that_fails_leaves_a_bd_with_no_settings_file_free_to_move() {
 }
 
 #[test]
+fn bd_settings_that_cant_be_read_are_never_replaced() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig._folder.path().join(".beads/config.yaml");
+    let mut theirs = std::fs::read(&config).unwrap();
+    theirs.extend(b"# caf\xe9\n");
+    std::fs::write(&config, &theirs).unwrap();
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert!(why.contains("config.yaml"), "{why}");
+    assert_eq!(std::fs::read(&config).unwrap(), theirs);
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+}
+
+#[test]
 fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     let Some(mut rig) = Rig::new() else { return };
     let config = rig.config();
