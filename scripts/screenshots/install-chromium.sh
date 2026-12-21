@@ -15,7 +15,10 @@ echo 'APT::Get::Download-Only "true";' > "$config"
 if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 90 npx playwright-core install-deps chromium "$@"; then
   echo "::warning::The Ubuntu packages didn't download within 90 seconds, or failed to; trying again"
   # timeout ends npx, but the apt-get it started can live on and hold the lock the install needs.
-  while sudo pkill -KILL -x apt-get; do sleep 1; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sudo pkill -KILL -x apt-get || break
+    sleep 1
+  done
   if grep -v 'azure\.' "$mirrors" 2>/dev/null | grep -q ubuntu; then
     echo "Leaving out the azure mirror"
     sudo sed -i '/azure\./d' "$mirrors"
