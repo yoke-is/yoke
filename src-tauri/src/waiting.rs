@@ -152,7 +152,7 @@ pub fn file_name(at: u64, id: &str) -> String {
 /// messages that joined it.
 pub fn brief(project: &str, agent: &str) -> String {
     format!(
-        "- More messages from people may wait for you in ~/{}/, one .md file each, named by\n  when they were sent (skip names that start with a dot: those are still being written).\n  Once you have answered this message, read each file there in name order and answer it as\n  its own message: each has its own preamble and message id, and its answer goes in its own\n  reply file. Skip a file whose reply file already exists; Yoke removes answered files.\n",
+        "- More messages from people may wait for you in ~/{}/, one .md file each, named by\n  when they were sent (skip names that start with a dot: those are still being written).\n  Once you have answered this message, read each file there in name order and answer it as\n  its own message: each has its own preamble and message id, and its answer goes in its own\n  reply file. Skip a file whose reply is already in ~/.yoke/replies/ or ~/.yoke/replies/shown/;\n  Yoke removes answered files.\n",
         folder(project, agent)
     )
 }
@@ -244,10 +244,19 @@ mod tests {
         assert_eq!(next(&e, false, false, 60_000), Next::Resend);
         let again = Entry { resent: true, ..e };
         assert_eq!(next(&again, false, false, 60_000), Next::Release);
-        assert!(is_over(None) && is_over(Some("completed")) && is_over(Some("interrupted")));
-        assert!(
-            !is_over(Some("queued")) && !is_over(Some("delivering")) && !is_over(Some("paused"))
-        );
+    }
+
+    #[test]
+    fn each_status_the_swarm_records_is_read_as_ended_or_not() {
+        // Every status in the swarm runtime's ticket records on 2026-12-21, and a missing ticket.
+        let ended: Vec<_> = [None, Some("completed"), Some("interrupted"), Some("failed")]
+            .into_iter()
+            .filter(|s| is_over(*s))
+            .collect();
+        assert_eq!(ended.len(), 4);
+        for live in ["queued", "delivering", "delivered", "paused"] {
+            assert!(!is_over(Some(live)), "{live}");
+        }
     }
 
     #[test]
