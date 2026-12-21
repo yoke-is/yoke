@@ -127,7 +127,7 @@ async function check(name, type, viewport, host, visitor) {
   const chat = page.locator('.thread, .messages, main').first();
   try {
     await page.goto(app);
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
     await page.getByRole('button', { name: 'Log in', exact: true }).click();
     const invite = page.locator('.web-invites');
     await invite.getByText('Hana Host invited you to Garden as a Collaborator.').waitFor({ timeout: 20_000 });
@@ -198,7 +198,7 @@ async function creator(name, type, viewport, host, visitor) {
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   try {
     await page.goto(app);
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
     await page.getByRole('button', { name: 'Log in', exact: true }).click();
     await page.locator('.vc-box [contenteditable]').first().waitFor({ timeout: 20_000 });
     if (viewport.width < 600) await page.getByRole('button', { name: 'Projects', exact: true }).click();

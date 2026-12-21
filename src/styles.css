@@ -303,6 +303,9 @@ input, select { font: inherit; color: inherit; }
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
 /* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
 .window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); padding-left: var(--channel-inset); }
+/* Board's filters wrap onto a second line in a narrow window, and the bar grows to hold them. */
+.window .build-bar:has(.board-filters) { height: auto; min-height: var(--sub-bar-h); }
+.build-bar .board-filters { flex: 1 1 auto; min-width: 0; }
 .sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 /* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
 .sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
@@ -395,6 +398,12 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+/* An autonomy level's slider: ink up to an amber handle. `--at` is the value, from 0 to 1. A browser
+   only takes a handle's colour once it stops drawing the whole control itself. */
+.autonomy-slider { -webkit-appearance: none; appearance: none; height: 18px; background: none; }
+.autonomy-slider:disabled { opacity: .5; }
+.autonomy-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--ink) calc(9px + var(--at, 0) * (100% - 18px)), var(--side-sel) 0); }
+.autonomy-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border: 1px solid var(--ink); border-radius: 50%; background: var(--amber); }
 .dialog .autonomy-form { display: grid; gap: 10px; }
 .dialog .autonomy-form .yolo-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
 .dialog .autonomy-form .yolo-note[hidden] { display: none; }
@@ -758,6 +767,14 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
+/* An open sketch can make the composer taller than a short window. The composer then shrinks by its
+   sketch's canvas (inlineSketch.css) instead of squeezing the thread to nothing, where the thread's own
+   padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
+   the sketch scrolls in its slot; the message box, and the mention list above it, are never clipped. */
+.composer-wrap.sketching, .composer-wrap.sketching > .col { min-height: 0; display: flex; flex-direction: column; }
+.composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
+.composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
+main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
@@ -877,6 +894,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
 .add-form .row { display: flex; gap: 8px; }
+.add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
+.add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }
@@ -917,6 +936,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
+.short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
+.short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.short-clip .status.error { color: var(--danger); }
+.short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
 .help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-card { max-width: 520px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .help-card h3 { margin: 0 0 6px; font-size: 13px; }
@@ -1271,16 +1294,18 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
 .share-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .share-card h3 + .share-roles { margin-top: 10px; }
-.share-roles { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.share-role { position: relative; grid-row: 1; display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; background: var(--white); }
-.share-role[data-at="0"] { grid-column: 1; }
-.share-role[data-at="1"] { grid-column: 2; }
-.share-role[data-at="2"] { grid-column: 3; }
+.share-roles { position: relative; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.share-role { position: relative; display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; background: var(--white); }
+/* Two by two, most access first; an open card spans its row over its neighbour. */
+.share-role[data-at="0"] { grid-area: 1 / 1; }
+.share-role[data-at="1"] { grid-area: 1 / 2; }
+.share-role[data-at="2"] { grid-area: 2 / 1; }
+.share-role[data-at="3"] { grid-area: 2 / 2; }
 .share-role.has-link { border-style: solid; }
 /* The dialog clips the dimming shadow. Controls outside the card still take clicks. */
-.share-role.open { grid-column: 1 / -1; margin-right: 30%; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 0 0 100vmax rgba(21, 20, 15, 0.2); }
-.share-role.open[data-at="1"] { margin: 0 15%; }
-.share-role.open[data-at="2"] { margin: 0 0 0 30%; }
+.share-role.open { grid-column: 1 / -1; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 0 0 100vmax rgba(21, 20, 15, 0.2); }
+.share-role.open[data-at="0"], .share-role.open[data-at="2"] { margin-right: 25%; }
+.share-role.open[data-at="1"], .share-role.open[data-at="3"] { margin-left: 25%; }
 .share-roles.has-open .share-role:not(.open) { align-self: start; }
 .share-role button { white-space: nowrap; }
 .share-role-name { display: inline-flex; align-items: center; justify-self: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: inherit; font-weight: 600; color: inherit; cursor: pointer; }

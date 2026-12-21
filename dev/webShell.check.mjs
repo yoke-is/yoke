@@ -431,7 +431,7 @@ try {
       const sharedLink = (kind, id, roomId = room, query = '') =>
         `${origin}/${query}#${new URLSearchParams({ room: roomId, kind, id })}`;
       await sharedTab.goto(sharedLink('message', 'smoke-message#0'));
-      const signIn = sharedTab.getByRole('dialog', { name: 'Sign in' });
+      const signIn = sharedTab.getByRole('dialog', { name: 'Sign up or log in' });
       await signIn.waitFor();
       assert.equal(new URL(sharedTab.url()).hash, '');
       assert.equal(network.calls.socket, 1, 'the new tab must sign in before opening the saved room');
@@ -470,9 +470,9 @@ try {
         }
       });
       await cancelTab.goto(sharedLink('task', bead.id));
-      const cancelSignIn = cancelTab.getByRole('dialog', { name: 'Sign in' });
+      const cancelSignIn = cancelTab.getByRole('dialog', { name: 'Sign up or log in' });
       await cancelSignIn.getByRole('button', { name: 'Close' }).click();
-      await cancelTab.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await cancelTab.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
       await cancelSignIn.getByRole('button', { name: 'Log in' }).click();
       await cancelTab.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
       assert.equal(await cancelTab.evaluate(() => window.pendingItemAtCallback), null, 'cancel drops the item from the next sign-in');

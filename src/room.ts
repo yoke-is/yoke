@@ -19,16 +19,19 @@ import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: it reads as
- *  its own role but has a Collaborator's powers for now, and isn't offered in the invite pickers
- *  yet. */
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => r === "lead" ? "Team lead" : ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+/** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
+ *  relay names it, never as another role. */
+export const roleLabel = (r: RoomRole | undefined) =>
+  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
 
 export interface Member {
   id: string;
@@ -777,7 +780,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
+    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
   const root = h(
     "div",

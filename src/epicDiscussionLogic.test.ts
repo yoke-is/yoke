@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { discussionMessage, discussionOf, discussionSignature } from "./epicDiscussionLogic";
+import { parseMarkdown } from "./markdown";
 import { HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
 
@@ -73,5 +74,18 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-ep1", "@nobody hi", cooks).message).toBe("re: epic-ep1 @nobody hi");
     // A bare agent's name goes as written, for the chat to ask for words.
     expect(discussionMessage("yoke-ep1", "@otter ", cooks)).toEqual({ message: "@otter", recipient: "@otter" });
+  });
+  it("starts a quote, list or code fence on its own line, so the chat and the discussion draw it", () => {
+    expect(discussionMessage("yoke-ep1", "> quoted\nyes", cooks)).toEqual({ message: "re: epic-ep1\n> quoted\nyes", recipient: "> quoted\nyes" });
+    expect(discussionMessage("yoke-ep1", "@otter > quoted", cooks).message).toBe("@otter re: epic-ep1\n> quoted");
+    expect(discussionMessage("yoke-ep1", "- one", cooks).message).toBe("re: epic-ep1\n- one");
+    expect(discussionMessage("yoke-ep1", "2. two", cooks).message).toBe("re: epic-ep1\n2. two");
+    expect(discussionMessage("yoke-ep1", "```\ncode\n```", cooks).message).toBe("re: epic-ep1\n```\ncode\n```");
+    expect(discussionMessage("yoke-ep1", ">= 5 of them", cooks).message).toBe("re: epic-ep1 >= 5 of them");
+    const quote = { kind: "quote", blocks: [{ kind: "p", inline: [{ kind: "text", text: "quoted" }] }] };
+    const posted = ["> quoted", "@otter > quoted"].map((words, n) => sent(`01${n}`, n, discussionMessage("yoke-ep1", words, cooks).message));
+    expect(posted.map((e) => parseMarkdown((e as { text: string }).text)[1])).toEqual([quote, quote]);
+    // The discussion drops the "re:" and keeps the quote at the start of its line.
+    expect(discussionOf(turns(posted), "yoke-ep1").map((l) => l.text)).toEqual(["> quoted", "@otter\n> quoted"]);
   });
 });
