@@ -165,9 +165,9 @@ fn why_not(r: Refusal) -> BridgeError {
     refused(r.code.as_deref().unwrap_or_default(), r.why)
 }
 
-/// Ask `server` for a change to a channel. With no answer the server may have made it all the same, so
-/// its channels are read again: when they show it, by `made`, it is made, and is logged like any
-/// other. None is its answer then.
+/// Ask `server` for a change to a channel. With no answer the server may have made it all the same,
+/// so its channels are read again: when they show it, by `made`, it is made, and is logged like
+/// any other. None is its answer then.
 fn ask_change(
     dir: &Path,
     project: &str,
@@ -226,9 +226,10 @@ pub fn add(
     let mut channel = channels::draft(dir, project, name, agents, people)?;
     let body = json!({ "name": channel.name, "agents": channel.agents, "people": channel.people });
     let had = channels::view(dir, project)?.channels;
+    let name = channel.name.clone();
     let new = |all: &[Channel]| {
         all.iter()
-            .find(|c| c.name == channel.name && !had.iter().any(|h| h.id == c.id))
+            .find(|c| c.name == name && !had.iter().any(|h| h.id == c.id))
             .cloned()
     };
     let change = ("POST", "/channels", body);
