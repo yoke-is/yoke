@@ -1,0 +1,99 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
+afterEach(async () => {
+  app.state.status.clear(); app.state.projects = [];
+  const { chat } = await import("../chat");
+  chat.threads.delete("p");
+});
+beforeAll(async () => { await import("./chatView"); }, 60_000);
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "busy", active: null };
+const asked = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...(author ? { author } : {}) });
+const progress = (id: string, n: number, text: string) => ({ type: "reply", id, at: 10 + n, file: `${id}.${n}.md`, seq: n, is_final: false, text });
+const answer = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+
+async function setup(events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead] });
+  chat.threads.set("p", events as never);
+  const draw = () => chatView(project);
+  return { chat, draw };
+}
+
+const updates = [progress("a", 1, "Reading the page."), progress("a", 2, "Drafting the copy."), progress("a", 3, "Checking links.")];
+
+it("folds an answered ask's routine updates under one line, the answer below it with who gave it", async () => {
+  const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done: the page is ready.")]);
+  const el = draw();
+  const fold = el.querySelector<HTMLDetailsElement>("details.chat-fold")!;
+  expect(fold.querySelector("summary")!.textContent).toBe("3 agent updates · AD");
+  expect(fold.querySelector('.kind[aria-label="Claude Code"]')).not.toBeNull();
+  expect(fold.open).toBe(false);
+  expect([...fold.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["a#0", "a#1", "a#2"]);
+  const final = el.querySelector('[data-msg="a#3"]')!;
+  expect(final.closest("details")).toBeNull();
+  expect(final.querySelector(".who b")!.textContent).toBe("AD");
+  expect(final.querySelector(".who .answer-role")!.textContent).toBe("Concierge");
+  // The person's message is never folded.
+  expect(el.querySelector('[data-msg="a"]')!.closest("details")).toBeNull();
+});
+
+it("keeps the latest status in view while work runs, and a question among the updates", async () => {
+  const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, progress("a", 4, "Monthly or yearly pricing?"), progress("a", 5, "Still drafting."), progress("a", 6, "Polishing.")]);
+  const el = draw();
+  const folded = [...el.querySelectorAll("details.chat-fold")].map((d) => [...d.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg")));
+  expect(folded).toEqual([["a#0", "a#1", "a#2"]]);
+  for (const key of ["a#3", "a#4", "a#5"]) expect(el.querySelector(`[data-msg="${key}"]`)!.closest("details")).toBeNull();
+});
+
+it("never folds across two people's asks", async () => {
+  const kim = { id: "m2", name: "Kim", role: "guest" };
+  const { draw } = await setup([asked("a", 1, "Write the launch page"), asked("b", 2, "Fix the logo", kim), ...updates, answer("a", 20, "Done."), progress("b", 7, "Opening the logo."), progress("b", 8, "Resizing it."), answer("b", 30, "Fixed.")]);
+  const el = draw();
+  const folds = [...el.querySelectorAll("details.chat-fold")].map((d) => [...d.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg")!.split("#")[0]));
+  expect(folds).toEqual([["a", "a", "a"], ["b", "b"]]);
+});
+
+it("stays open, with the keyboard on it, through a redraw that brings a new update", async () => {
+  const { chat, draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, progress("a", 4, "Still drafting.")]);
+  const host = document.createElement("div");
+  document.body.append(host);
+  host.replaceChildren(draw());
+  const fold = host.querySelector<HTMLDetailsElement>("details.chat-fold")!;
+  fold.open = true;
+  fold.dispatchEvent(new Event("toggle"));
+  fold.querySelector("summary")!.focus();
+  chat.threads.set("p", [...chat.threads.get("p")!, progress("a", 5, "Polishing.")] as never);
+  const { keepingFocus } = await import("../dom");
+  keepingFocus(() => host.replaceChildren(draw()));
+  const again = host.querySelector<HTMLDetailsElement>("details.chat-fold")!;
+  expect(again.querySelector("summary")!.textContent).toBe("4 agent updates · AD");
+  expect(again.open).toBe(true);
+  expect(document.activeElement).toBe(again.querySelector("summary"));
+  host.remove();
+});
+
+it("opens the fold that holds a message asked for from elsewhere", async () => {
+  const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done.")]);
+  const { showInChat } = await import("./chatView");
+  draw();
+  showInChat("p", "a#1");
+  const el = draw();
+  expect(el.querySelector('[data-msg="a#1"]')!.closest<HTMLDetailsElement>("details.chat-fold")!.open).toBe(true);
+});
+
+it("labels an answer by who in the roster gave it, and not at all when the roster doesn't say", async () => {
+  const toCook = { ...asked("c", 1, "Fix the footer"), cook: "cx-g", label: "cx-g" };
+  const toGone = { ...asked("d", 2, "Fix the header"), cook: "old-agent", label: "old-agent" };
+  const { draw } = await setup([toCook, answer("c", 3, "Fixed."), toGone, answer("d", 4, "Fixed too.")]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead, { name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
+  const el = draw();
+  expect(el.querySelector('[data-msg="c#0"] .answer-role')!.textContent).toBe("Agent");
+  expect(el.querySelector('[data-msg="d#0"] .answer-role')).toBeNull();
+});

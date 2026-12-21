@@ -15,7 +15,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.getByText("Board", { exact: true }).first().click();
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   const drawer = page.locator(".drawer");
   const section = drawer.locator(".epic-discussion");
   await section.waitFor();
