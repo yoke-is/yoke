@@ -1171,7 +1171,7 @@ impl Shares {
     #[allow(clippy::too_many_arguments)]
     fn send_full(
         &self,
-        shares: &mut Vec<Saved>,
+        shares: &mut [Saved],
         at: usize,
         target: &Target,
         snapshot: &Snapshot,
