@@ -62,7 +62,7 @@ export function copyLogsModal(): HTMLElement | null {
       h(
         "p",
         { class: "help" },
-        "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. First this Mac takes out keys, email addresses, the names of people in your projects and any run of words that matches your chats, and shows projects as project-1, project-2. Nothing leaves this Mac.",
+        "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. First this Mac takes out keys, email addresses, the names of people in your projects and any five words in a row that match your chats, and shows projects as project-1, project-2. Nothing leaves this Mac.",
       ),
       status ? h("p", { class: `status${s.error ? " error" : ""}`, role: "status" }, status) : null,
       s.text !== null ? h("pre", { class: "copy-logs-text", "aria-label": "What was copied" }, s.text) : null,
