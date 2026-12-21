@@ -81,22 +81,22 @@ export function watchChannels() {
 
 /** The channel each project's chat was in when someone else removed it. What is typed there was
  *  meant for its people, so the chat stays in it, and a send is refused, until another is chosen. */
-const removed = new Map<string, string>();
+const removed = new Map<string, { id: string; name: string }>();
 
 function show(project: string, channel: string) {
   chosen.set(project, channel);
-  if (removed.delete(project)) problems.delete(project);
+  removed.delete(project);
 }
 
-/** Take `view` as the project's channels, as just read. */
+/** Take `view` as the project's channels, as just read or as a change answered it. */
 function readAgain(project: string, view: ChannelsView) {
   const on = chosen.get(project);
   const was = views.get(project)?.channels.find((c) => c.id === on);
   const there = view.channels.some((c) => c.id === on);
   if (was && !there) {
-    removed.set(project, was.id);
-    problems.set(project, `${was.name} was removed. Choose another channel.`);
-  } else if (there && removed.delete(project)) problems.delete(project);
+    removed.set(project, { id: was.id, name: was.name });
+    if (editing?.project === project && editing.channel === was.id) editing = null;
+  } else if (there) removed.delete(project);
   views.set(project, view);
 }
 
@@ -132,7 +132,7 @@ async function loadChannels(project: string) {
 
 /** The channel on screen in the project's chat. */
 export function currentChannel(project: string): string {
-  const gone = removed.get(project);
+  const gone = removed.get(project)?.id;
   if (gone && gone === chosen.get(project)) return gone;
   // What was read already: a send doesn't start a read.
   return shownChannel(known(project) ?? ONLY_GENERAL, chosen.get(project));
@@ -222,7 +222,7 @@ async function add(project: string) {
     const people = chosenOf(form.people);
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}), ...(people ? { people } : {}) });
     const view = readChannels(r.view);
-    if (view) views.set(project, view);
+    if (view) readAgain(project, view);
     added.set(project, r.channel.id);
     show(project, r.channel.id);
     adding = null;
@@ -236,7 +236,7 @@ async function undo(project: string, channel: string) {
   problems.delete(project);
   try {
     const view = readChannels(await call<unknown>("channel_remove", { id: project, channel }));
-    if (view) views.set(project, view);
+    if (view) readAgain(project, view);
     // The host's own: a chat in it goes to General.
     if (chosen.get(project) === channel) show(project, GENERAL);
     added.delete(project);
@@ -261,7 +261,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   try {
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     const view = readChannels(r.view);
-    if (view) views.set(project, view);
+    if (view) readAgain(project, view);
     // Made private on the project's server, it stays so: there is no way back to offer.
     const stays = part === "people" && !r.before && !!list && !!views.get(project)?.on_server?.includes(channel);
     if (undoing || stays) changed.delete(project);
@@ -340,6 +340,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     h("ul", {}, ...rows),
     form,
     editing?.project === p.id ? editForm(p, cooks, people) : null,
+    removed.has(p.id) ? h("p", { class: "channel-error channel-removed", role: "alert" }, `${removed.get(p.id)!.name} was removed. Choose another channel.`) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
 }

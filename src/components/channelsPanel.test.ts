@@ -106,6 +106,36 @@ describe("the Channels panel", () => {
     expect(document.querySelector(".channel-error")).toBeNull();
   });
 
+  it("stays in the removed channel when the answer to a change of another is what first shows it gone", async () => {
+    const was = saved;
+    const [launchOnly, both] = [{ channels: [general, { ...launch, agents: ["ada"] }], placed: {} }, { channels: [general, launch, { id: "c-secret", name: "Secret", at: 5 }], placed: {} }];
+    app.state.status.set("gone", { agents: [] });
+    saved = both;
+    panel.channelsOf("gone");
+    await flush();
+    const click = (selector: string) => {
+      document.body.replaceChildren(panel.channelsPanel({ id: "gone" } as never, [], new Set(), [{ name: "ada", label: "Ada" }]));
+      document.querySelector<HTMLElement>(selector)!.click();
+    };
+    // A change to #launch while #Secret is on screen: its answer is the first news of the removal.
+    panel.choose("gone", launch.id);
+    click(".channel-agents-edit");
+    click(".channel-every");
+    app.call.mockImplementationOnce(async () => {
+      panel.choose("gone", "c-secret");
+      return { view: launchOnly, before: null };
+    });
+    click(".channel-agents-save");
+    await flush();
+    saved = launchOnly as never;
+    told({ payload: "gone" });
+    await flush();
+    document.body.replaceChildren(panel.channelsPanel({ id: "gone" } as never, [], new Set()));
+    expect(panel.currentChannel("gone")).toBe("c-secret");
+    expect(document.querySelector(".channel-removed")!.textContent).toBe("Secret was removed. Choose another channel.");
+    saved = was;
+  });
+
   it("shows the chosen channel's messages and counts what waits on the person in the others", () => {
     draw(["m2"]);
     expect(names()).toEqual([["General", "", true], ["launch", "1", false]]);

@@ -195,19 +195,11 @@ fn ask_change(
     }
 }
 
-/// Whether `now` is what a change from `was` to `asked` makes. The server keeps whoever closes a
-/// channel in it, so it may hold more than was asked.
-fn became(
-    now: &Option<Vec<String>>,
-    was: &Option<Vec<String>>,
-    asked: &Option<Vec<String>>,
-) -> bool {
-    now != was
-        && match (now, asked) {
-            (None, None) => true,
-            (Some(now), Some(asked)) => asked.iter().all(|a| now.contains(a)),
-            _ => false,
-        }
+/// Whether a channel's agents or people are the ones asked for, in any order. More than those isn't
+/// the change made: someone taken out could still read it.
+fn same(now: &Option<Vec<String>>, asked: &Option<Vec<String>>) -> bool {
+    let set = |who: &Option<Vec<String>>| who.as_ref().map(|w| BTreeSet::from_iter(w.clone()));
+    set(now) == set(asked)
 }
 
 /// `channels::add`, on `server` first when the project moved to it.
@@ -226,10 +218,13 @@ pub fn add(
     let mut channel = channels::draft(dir, project, name, agents, people)?;
     let body = json!({ "name": channel.name, "agents": channel.agents, "people": channel.people });
     let had = channels::view(dir, project)?.channels;
-    let name = channel.name.clone();
+    let asked = channel.clone();
+    let is_it = |c: &Channel| {
+        c.name == asked.name && same(&c.agents, &asked.agents) && same(&c.people, &asked.people)
+    };
     let new = |all: &[Channel]| {
         all.iter()
-            .find(|c| c.name == name && !had.iter().any(|h| h.id == c.id))
+            .find(|c| is_it(c) && !had.iter().any(|h| h.id == c.id))
             .cloned()
     };
     let change = ("POST", "/channels", body);
@@ -259,9 +254,8 @@ pub fn set_people(
         was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
         let change = ("PATCH", path.as_str(), json!({ "people": people }));
-        let had = was.as_ref().and_then(|c| c.people.clone());
         ask_change(dir, project, server, change, &|all| {
-            (all.iter().find(|c| c.id == id)).is_some_and(|c| became(&c.people, &had, &people))
+            (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.people, &people))
         })?;
     }
     channels::set_people_from(dir, project, id, people, by, was)
@@ -283,9 +277,8 @@ pub fn set_agents(
         was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
         let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
-        let had = was.as_ref().and_then(|c| c.agents.clone());
         ask_change(dir, project, server, change, &|all| {
-            (all.iter().find(|c| c.id == id)).is_some_and(|c| became(&c.agents, &had, &agents))
+            (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.agents, &agents))
         })?;
     }
     channels::set_agents_from(dir, project, id, agents, by, was)
