@@ -36,7 +36,7 @@ describe("plain references in task text", () => {
   it("renders bead and PR references in descriptions and comments without backticks", async () => {
     const { el, call } = await draw();
     await openBead("demo-1");
-    for (const selector of [".drawer .desc", ".drawer .comment"]) {
+    for (const selector of [".drawer .desc", ".drawer .card-comment"]) {
       const text = el.querySelector(selector)!;
       expect(text.querySelector(".bead-pill")).not.toBeNull();
       const pr = text.querySelector<HTMLButtonElement>(".pr-pill")!;

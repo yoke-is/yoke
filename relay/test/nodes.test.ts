@@ -91,7 +91,7 @@ describe("a node's connection", () => {
     expect(await (await connect(ben.user, node.id, k)).closed).toBe(4001);
     expect(await (await connect(ana.user, node.id, k, ben.user)).closed).toBe(4001);
     const conn = await connect(ana.user, node.id, k);
-    expect(await conn.until("hello")).toEqual({ type: "hello", node: node.id, ping_ms: 15_000, offline_ms: 45_000 });
+    expect(await conn.until("hello")).toEqual({ type: "hello", node: node.id, ping_ms: 15_000, offline_ms: 45_000, lease_ms: 600_000 });
     expect((await listed(ana))[0]).toMatchObject({ online: true });
     conn.send({ type: "ping" });
     await conn.until("pong");

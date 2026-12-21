@@ -1,4 +1,4 @@
-// Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
+// Pure board logic: beads → four status columns, each open epic in the one its tasks put it in. No DOM, no Tauri.
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
@@ -30,7 +30,7 @@ export interface Bead {
   /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`), as an RFC 3339 time.
    *  The Board redraws on each poll, so a date that passes shows within one. */
   defer_until?: string | null;
-  /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
+  /** An epic's rank, 1 first (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
    *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
@@ -209,7 +209,15 @@ export interface UnblockPlan {
   proposal?: string;
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
+  /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
+   *  moving the project to the live server. */
+  appAction?: "move-live";
 }
+
+/** An ask to move the project to the live server, as Share's button names it. */
+const MOVE_LIVE = /\bmove (?:it |the project |this project )?to the live server\b/i;
+/** Words that make an ask conditional or its opposite: the move can't be undone, so no button then. */
+const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
@@ -250,11 +258,14 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
     const asksApproval = /^approve(\s|$)/i.test(action);
+    const asked = action.replace(/\s+/g, " ");
+    const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked.replace(/’/g, "'"));
     return {
       blocked, why, how: action, blockers, approve: asksApproval && !approved,
       // Agents write the three fields on any blocked task, not only one that needs the person.
       ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
       ...(needsExplanation ? { needsExplanation: true } : {}),
+      ...(movesLive ? { appAction: "move-live" as const } : {}),
     };
   }
   const how = blockers.length
@@ -406,8 +417,6 @@ export function epicLine(s: { total: number; done: number; working: number; bloc
 export interface BoardModel {
   epics: EpicSummary[];
   columns: Record<Column, Bead[]>;
-  /** The epic filter, or null for all; cleared when that epic is gone. */
-  filter: string | null;
 }
 
 /** P0 first; within a priority, the longest waiting (oldest) first. */
@@ -464,22 +473,20 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
- * The columns hold the tasks and each open epic, in the column its tasks put it in (epicColumn)
- * and at the top in the left's order. A closed epic is in neither, so it can't crowd Done. With
- * an epic filter, the columns hold only that epic's children; with a label, only beads carrying it.
+ * Open epics in rank order, and the columns: the tasks and each open epic, in the column its
+ * tasks put it in (epicColumn), epics at the top in that order. A closed epic is in neither, so
+ * it can't crowd Done. With a label, the columns hold only beads carrying it.
  */
-export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
+export function buildBoard(all: Bead[], label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
-  if (filter && !byId.has(filter)) filter = null;
   const epics = all
-    .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
+    .filter((b) => isEpic(b) && b.status !== "closed")
     .sort(byRankThenPriority)
     .map((e) => summarizeEpic(e, all, byId));
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
-  // Open epics come first in a lane, in the order the left shows them (an open P0's epic first).
+  // Open epics come first in a lane, in rank order (an open P0's epic first).
   const place = new Map(epics.map((e, i) => [e.epic.id, i]));
   const epicsFirst = (tasks: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) => {
     const pa = place.get(a.id) ?? Infinity;
@@ -488,9 +495,7 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
     return tasks(a, b);
   };
   for (const b of all) {
-    // Exactly the epics on the left go in a lane: open ones, and none while filtering to one.
-    if (isEpic(b) && (filter || !place.has(b.id))) continue;
-    if (filter && b.parent !== filter) continue;
+    if (isEpic(b) && !place.has(b.id)) continue;
     if (label !== null && !b.labels.includes(label)) continue;
     columns[statusColumn(b, all, byId)].push(b);
   }
@@ -498,7 +503,7 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   columns.blocked.sort(epicsFirst(byPriorityThenAge));
   columns.in_progress.sort(epicsFirst(byPriorityThenAge));
   columns.done.sort(epicsFirst(byRecentlyClosed));
-  return { epics, columns, filter };
+  return { epics, columns };
 }
 
 /** The label for a bead only its project's person can move: a login, a token, a decision. */
@@ -509,7 +514,7 @@ export const ONE_READING_WHY = "Two people's asks need one reading";
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
-  const { columns } = buildBoard(all, null);
+  const { columns } = buildBoard(all);
   const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
   return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
 }
@@ -578,11 +583,6 @@ export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
     hidden: tasks.length - shownTasks.length,
     count: epics.length ? `${plural(epics.length, "epic")}, ${plural(tasks.length, "task")}` : String(tasks.length),
   };
-}
-
-/** Clicking an epic filters to it; clicking it again shows everything. */
-export function toggleFilter(current: string | null, epicId: string): string | null {
-  return current === epicId ? null : epicId;
 }
 
 /** What `beads_list` answers when asked with `known`: the list with its version, or only the
@@ -764,15 +764,6 @@ export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
-}
-
-/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
-export function newestComments(comments: readonly Comment[]): Comment[] {
-  const time = (c: Comment) => {
-    const parsed = Date.parse(c.created_at ?? "");
-    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
-  };
-  return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
 /** A comment bd took from this window, with how many like it the task listed when it was
