@@ -11,7 +11,7 @@ import { showAnswerInChat } from "./chatView";
 /** Open `p`'s chat at the oldest question `a` is waiting on an answer to. */
 export function openQuestions(p: Project, a: Pick<AgentState, "name" | "role">) {
   const first = questionsOf(p, a)[0];
-  if (!first || !("text" in first)) return;
+  if (!first) return;
   select(p.id);
   setMode({ kind: "view" });
   showAnswerInChat({ project: p.id, projectName: p.name, key: first.id, at: first.at, who: "", text: first.text });

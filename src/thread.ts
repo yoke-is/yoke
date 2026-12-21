@@ -954,27 +954,20 @@ const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
 
-/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
+/** Stands for the project's Concierge in asksByAsker and waitingAsks. */
 export const CONCIERGE = "";
 
 /**
- * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
- * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts, but not for
- * Yoke's own note that the agents' thread is paused (`agentsPaused`). A bot's
- * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
- * placed, so neither names anyone.
+ * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
+ * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
+ * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
+ * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
-  const by = asksByAsker(events, viewer, reachable);
-  let who = askerSets.get(by);
-  if (!who) askerSets.set(by, (who = new Set(by.keys())));
-  return who;
-}
+/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
+export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
 
-const askerSets = new WeakMap<ReadonlyMap<string, readonly ChatEvent[]>, ReadonlySet<string>>();
-
-/** The questions each of askersWaiting's agents asked, oldest first: what its mark is red for. */
-export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly ChatEvent[]> {
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer and roster are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
@@ -985,12 +978,12 @@ export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: Read
   return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly ChatEvent[]> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, ChatEvent[]> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, AgentAsk[]> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
-  const by = new Map<string, ChatEvent[]>();
-  const add = (who: string, e: ChatEvent) => by.set(who, [e, ...(by.get(who) ?? [])]);
+  const by = new Map<string, AgentAsk[]>();
+  const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
   // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") {
