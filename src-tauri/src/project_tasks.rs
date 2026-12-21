@@ -981,6 +981,11 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
 /// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
 /// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
 pub fn moved(folder: &Path) -> bool {
+    read_moved(folder).unwrap_or(false)
+}
+
+/// [`moved`], or the error when bd's settings can't be read there and so don't say.
+pub(crate) fn read_moved(folder: &Path) -> std::io::Result<bool> {
     let mut beads = folder.join(".beads");
     if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
         let to = Path::new(to.trim());
@@ -990,8 +995,8 @@ pub fn moved(folder: &Path) -> bool {
             folder.join(to)
         };
     }
-    std::fs::read_to_string(beads.join("config.yaml"))
-        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
+    let config = std::fs::read_to_string(beads.join("config.yaml"))?;
+    Ok(config.lines().any(|l| l.trim_end() == LOCK))
 }
 
 #[derive(serde::Deserialize)]

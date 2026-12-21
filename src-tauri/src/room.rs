@@ -5771,8 +5771,18 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
-        self.project()
-            .is_ok_and(|p| crate::bd_mirror::kept_here(&p))
+        // An ejected drive says nothing about the move, and people may have left a private
+        // channel on the server since: a chat once brought up to date there stays there. A folder
+        // that can be read has the last word, since a move that was given up leaves that behind.
+        let synced = || crate::project_chat::synced(self.bridge.store().dir(), &self.project);
+        match self.project() {
+            Ok(p) if p.is_local() => {
+                crate::project_tasks::read_moved(std::path::Path::new(&p.folder))
+                    .unwrap_or_else(|_| synced())
+            }
+            Ok(_) => false,
+            Err(_) => synced(),
+        }
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -9161,6 +9171,59 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
         assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_project_shares_none_of_its_thread_while_its_folder_cant_be_read() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let disk = tempfile::tempdir().unwrap();
+        let folder = disk.path().join("chef");
+        let config = folder.join(".beads/config.yaml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let threads = crate::chat::Threads::new(&dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let shares = || gather(&sous, false, &|_| Vec::new()).events().is_some();
+        let place = dir.join("project-chat").join(format!("{}.json", p.id));
+        let away = disk.path().join("ejected");
+
+        // Never moved: a folder that can't be read changes nothing.
+        std::fs::write(&config, "").unwrap();
+        assert!(shares());
+        std::fs::rename(&folder, &away).unwrap();
+        assert!(shares(), "never moved, its folder away");
+        std::fs::rename(&away, &folder).unwrap();
+
+        // Moved, and its chat brought up to date with the server at least once.
+        std::fs::write(&config, format!("{}\n", crate::project_tasks::LOCK)).unwrap();
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, r#"{"seq":1,"posted":1}"#).unwrap();
+        assert!(!shares(), "moved");
+        std::fs::rename(&folder, &away).unwrap();
+        assert!(!shares(), "moved, its folder away");
+        std::fs::rename(&away, &folder).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(!shares(), "moved, its bd settings can't be read");
+        std::fs::remove_dir(&config).unwrap();
+
+        // The move was given up: the folder can be read and says so, whatever is left behind.
+        std::fs::write(&config, "").unwrap();
+        assert!(shares(), "the move was given up");
+
+        // Yoke's own list of projects can't be read, so it can't say where the folder is.
+        std::fs::write(dir.join("projects.json"), "not json").unwrap();
+        assert!(sous.on_server(), "moved once, and nothing says otherwise");
+        std::fs::remove_file(&place).unwrap();
+        assert!(!sous.on_server(), "never moved");
     }
 
     #[test]
