@@ -230,6 +230,8 @@ pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
@@ -304,6 +306,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
@@ -414,6 +417,13 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
@@ -508,6 +518,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -1440,6 +1451,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_bot_alias",
     "report_preview",
     "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_canvas_cursor",
     "room_invites",
     "room_view",

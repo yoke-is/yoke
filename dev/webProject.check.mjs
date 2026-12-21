@@ -12,8 +12,9 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
-const dist = resolve('dist-web'), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
+const dist = webBuild(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
 const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
