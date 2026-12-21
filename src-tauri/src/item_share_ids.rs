@@ -108,10 +108,12 @@ impl Ids {
         for m in self.pattern.find_iter(text) {
             let before = text[..m.start()].chars().next_back();
             let after = &text[m.end()..];
-            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let word = |c: char| c.is_alphanumeric();
             // A task- or epic- label keeps the page's pill boundaries (withPills in
-            // shared-item-client.js), so a path or `my-task-list` stays; an id in the project's
-            // own form is hidden wherever it stands outside a word, since a missed one leaks.
+            // shared-item-client.js), so a path, `my-task-list` or `my_task-list` stays; an id in
+            // the project's own form is hidden wherever it stands outside letters and digits,
+            // even beside an underscore (`_yoke-zo7py_` in emphasis, `yoke-zo7py_fix`), since a
+            // missed one leaks.
             let head = m
                 .as_str()
                 .split('-')
@@ -119,8 +121,19 @@ impl Ids {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             let label = head == "task" || head == "epic";
+            // For a label, an underscore joins a word only between letters or digits
+            // (`my_task-list`), not as emphasis (`_task-0cajl.1_`).
+            let snake_before = text[..m.start()]
+                .trim_end_matches('_')
+                .chars()
+                .next_back()
+                .is_some_and(word)
+                && before == Some('_');
+            let snake_after =
+                after.starts_with('_') && after.trim_start_matches('_').starts_with(word);
             if before.is_some_and(word)
                 || after.starts_with(word)
+                || (label && (snake_before || snake_after))
                 || (label && before.is_some_and(|c| "./:-".contains(c)))
                 || (label && after.starts_with(['-', '/']))
             {
@@ -163,17 +176,21 @@ fn prefix(id: &str) -> Option<String> {
         .then(|| head.to_string())
 }
 
-/// `text` with each PR or issue number masked: `PR #1979`, `pull request 12`, `issue #4`,
-/// `owner/repo#12` and a bare `#1979`.
+/// `text` with each PR or issue number masked: `PR #1979`, `PR-12`, `PR:12`, `pull request 12`,
+/// `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
 fn numbers(text: &str) -> String {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(PRs?|pull requests?|issues?)(\s*#?\s*)[0-9]+\b").unwrap()
+        Regex::new(r"(?i)\b(PRs?|pull requests?|issues?)([\s:#-]*)[0-9]+\b").unwrap()
     });
+    static PATH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(pulls?|issues)/[0-9]+\b").unwrap());
     static REPO: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\b([\w.-]+/[\w.-]+)#[0-9]+\b").unwrap());
+    // `/` may precede a bare number: REPO has already taken `owner/repo#12`.
     static BARE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(^|[^\w&/#])#[0-9]{2,}\b").unwrap());
+        LazyLock::new(|| Regex::new(r"(^|[^\w&#])#[0-9]{2,}\b").unwrap());
     let text = NAMED.replace_all(text, format!("${{1}}${{2}}{MASK}"));
+    let text = PATH.replace_all(&text, format!("${{1}}/{MASK}"));
     let text = REPO.replace_all(&text, format!("${{1}}#{MASK}"));
     BARE.replace_all(&text, format!("${{1}}#{MASK}"))
         .into_owned()
@@ -277,6 +294,34 @@ mod tests {
         assert_eq!(
             ids.text("src/yoke-config.json and github.com/yoke-is/yoke-site"),
             "src/task-•••.json and github.com/yoke-is/task-•••"
+        );
+    }
+
+    #[test]
+    fn an_underscore_beside_an_id_does_not_keep_it() {
+        let cases = [
+            ("Fixed _yoke-zo7py_ today", "Fixed _task-•••_ today"),
+            ("Fixed __yoke-zo7py__ today", "Fixed __task-•••__ today"),
+            ("branch yoke-zo7py_fix", "branch task-•••_fix"),
+            ("_task-0cajl.1_", "_task-•••_"),
+        ];
+        // The tracker read, with no pill for these; the tracker unread; and a card preview.
+        let read = Ids::new([], ["yoke"]);
+        let unread = Ids::new([], []);
+        for (text, want) in cases {
+            assert_eq!(read.text(text), want, "prefixes known: {text}");
+            assert_eq!(unread.text(text), want, "tracker unread: {text}");
+            assert_eq!(read.masked(text), want, "card preview: {text}");
+        }
+        // A label inside a snake_case word is not one.
+        assert_eq!(read.text("my_task-list"), "my_task-list");
+    }
+
+    #[test]
+    fn pr_numbers_in_other_common_spellings_are_masked() {
+        assert_eq!(
+            ids().text("PR-2264 and PR:2265, #2264/#2266, see pull/2267 and issues/12"),
+            "PR-••• and PR:•••, #•••/#•••, see pull/••• and issues/•••"
         );
     }
 
