@@ -228,14 +228,23 @@ fn holds(s: &mut Srv, a: &mut Asker, task: &str) {
     assert_eq!(a.answer()["ok"], true, "{}", a.answer());
 }
 
-/// Read `ws` until the node closes it: it sent no `kind`.
+/// Answer pings on `ws` until the node closes it, within a few seconds: it sent no `kind`.
 fn closes_without(ws: &mut ServerSide, kind: &str) {
-    while let Ok(m) = ws.read() {
-        if let tungstenite::Message::Text(t) = m {
-            let f: Value = serde_json::from_str(&t).unwrap();
-            assert_ne!(f["type"], kind);
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        match ws.read() {
+            Ok(tungstenite::Message::Text(t)) => {
+                let f: Value = serde_json::from_str(&t).unwrap();
+                assert_ne!(f["type"], kind);
+                let _ = ws.send(tungstenite::Message::text(r#"{"type":"pong","at":0}"#));
+            }
+            Ok(tungstenite::Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return,
         }
     }
+    panic!("the node didn't close the connection");
 }
 
 fn held(f: &Value) -> bool {
@@ -620,4 +629,51 @@ fn work_ends_when_the_server_drops_the_project_or_the_node_but_not_while_it_cant
         reason: "revoked".into(),
     }));
     b.ends();
+}
+
+#[test]
+fn an_agent_told_its_take_got_no_answer_can_take_another_task() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let mut w = work::Work::open(d.path()).unwrap();
+    let first = w.take(&room, "a1", "a1", "t-1").unwrap();
+    assert_eq!(w.to_send(&|_| true).unwrap()[0]["task"], "t-1");
+    let busy = w.take(&room, "a1", "a1", "t-2").unwrap_err();
+    assert!(busy.contains("already asking for t-1"), "{busy}");
+    w.left(&first);
+    w.take(&room, "a1", "a1", "t-2").unwrap();
+    let sent = w.to_send(&|_| true).unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["task"], "t-2");
+    // The server gave it the first after all, and a person stopped that.
+    let stops = json!({"lost": [], "stops": [{"task": "t-1", "fence": 1}]});
+    w.leases(&room, &stops).unwrap();
+    let sent = w.to_send(&|_| true).unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["outcome"], "not_found");
+}
+
+#[test]
+fn unreadable_work_ends_only_the_agents_that_may_hold_some() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join("yoked")).unwrap();
+    fs::write(home.path().join("yoked").join(work::WORK_FILE), "{half").unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    fs::write(home.path().join("bin/claude"), ASKER).unwrap();
+    let mut c = Client::connected(&n);
+    let moved = asker(&mut c, home.path(), &"a".repeat(32), "a1");
+    let local = asker(&mut c, home.path(), "p1", "b1");
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let t = std::thread::spawn(move || work::work_loop(&s, &q));
+    moved.ends();
+    quit.store(true, Ordering::SeqCst);
+    t.join().unwrap();
+    assert!(local.runs(), "an agent of a project only on this Mac");
+    let said = n.shared.lock().events_after(0).unwrap();
+    assert!(said
+        .iter()
+        .any(|e| format!("{e:?}").contains("work.unread")));
 }

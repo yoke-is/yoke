@@ -256,7 +256,7 @@ impl Work {
 
     /// `agent` asks for `task`: the take to [`Work::answer`] about. It is one it already asked for
     /// when it asks again, and an agent works on one task at a time.
-    fn take(
+    pub(super) fn take(
         &mut self,
         project: &str,
         agent: &str,
@@ -266,28 +266,33 @@ impl Work {
         if !valid_task(task) {
             return Err("take_task names the task's id".into());
         }
-        if let Some((id, h)) = self
-            .held
-            .iter_mut()
-            .find(|(_, h)| h.agent == agent && !h.over())
-        {
-            if h.task != task || h.project != project {
+        let current = |h: &Held| h.agent == agent && !h.over();
+        if let Some((id, h)) = self.held.iter_mut().find(|(_, h)| current(h)) {
+            if h.task == task && h.project == project {
+                if h.end || h.asks(Kind::Finish) {
+                    return Err(format!("{task} is already ending."));
+                }
+                if !h.told {
+                    // Heard of long ago, perhaps: a ping sent from now on says whether it still has it.
+                    (h.renewed, h.up, h.named) = (0, None, false);
+                }
+                // What a finish was refused for says nothing of having the task.
+                h.refused = None;
+                h.waiting += 1;
+                return Ok(id.clone());
+            }
+            if h.told {
                 return Err(format!(
                     "Finish {} first: an agent has one task at a time.",
                     h.task
                 ));
             }
-            if h.end || h.asks(Kind::Finish) {
-                return Err(format!("{task} is already ending."));
+            if h.waiting > 0 {
+                return Err(format!("This agent is already asking for {}.", h.task));
             }
-            if !h.told {
-                // Heard of long ago, perhaps: a ping sent from now on says whether it still has it.
-                (h.renewed, h.up, h.named) = (0, None, false);
-            }
-            // What a finish was refused for says nothing of having the task.
-            h.refused = None;
-            h.waiting += 1;
-            return Ok(id.clone());
+            // It was told it doesn't have that one. If the server gave it, no ping names it, so
+            // it goes back to the board.
+            h.refuse(GONE);
         }
         if self.held.values().filter(|h| !h.over()).count() >= HELD_MAX {
             return Err("This Mac's agents have as many tasks as one Mac may.".into());
@@ -384,7 +389,7 @@ impl Work {
         Answer::Yes
     }
 
-    fn left(&mut self, id: &str) {
+    pub(super) fn left(&mut self, id: &str) {
         if let Some(h) = self.held.get_mut(id) {
             h.waiting = h.waiting.saturating_sub(1);
         }
@@ -664,11 +669,19 @@ fn valid_task(task: &str) -> bool {
 /// End each agent whose task was stopped or lost, or whose lease ran out, for as long as the node
 /// runs. Apart from the connection, so it goes on while the server can't be reached.
 pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
-    // Any agent from before may hold a task whose Stop could no longer be matched to it.
+    // Any agent from before in a project that can be on the server may hold a task whose Stop could
+    // no longer be matched to it.
     let unread = std::mem::take(&mut shared.lock().work.unread);
     let mut orphans: Vec<String> = if unread {
-        let running = shared.lock().agents.running();
-        running.into_iter().map(|a| a.id).collect()
+        let mut s = shared.lock();
+        let mut found = s.agents.running();
+        found.retain(|a| super::uplink::valid_project(&a.project));
+        for a in &found {
+            let _ = s.record(
+                json!({"kind": "work.unread", "agent": a.id, "name": a.name, "project": a.project}),
+            );
+        }
+        found.into_iter().map(|a| a.id).collect()
     } else {
         Vec::new()
     };
