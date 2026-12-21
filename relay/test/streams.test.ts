@@ -124,8 +124,15 @@ it("refuses a change that arrives after a newer one, so a late Resume can't undo
   expect((await change(p.host, s.at, { visibility: "members" }, 16)).status).toBe(200);
   expect((await change(p.host, s.at, { visibility: "anyone" }, 15)).body).toEqual({ error: "late_change" });
   expect((await change(p.host, s.at, { state: "live" }, 17)).body).toMatchObject({ state: "live" });
+  // Each kind has its own order: a late narrowing or pause still counts after a newer change of the other.
+  await change(p.host, s.at, { visibility: "anyone" }, 18);
+  await change(p.host, s.at, { state: "live" }, 20);
+  expect((await change(p.host, s.at, { visibility: "members" }, 19)).body).toMatchObject({ visibility: "members" });
+  await change(p.host, s.at, { visibility: "members" }, 22);
+  expect((await change(p.host, s.at, { state: "paused" }, 21)).body).toMatchObject({ state: "paused" });
+  await change(p.host, s.at, { state: "live" }, 23);
   // One with no number, or one that isn't a whole number above 0, isn't taken.
-  for (const bad of [{ state: "paused" }, { state: "paused", change: "18" }, { state: "paused", change: 1.5 }, { state: "paused", change: 0 }, { state: "paused", change: 2 ** 60 }]) {
+  for (const bad of [{ state: "paused" }, { state: "paused", change: "24" }, { state: "paused", change: 1.5 }, { state: "paused", change: 0 }, { state: "paused", change: 2 ** 60 }]) {
     expect((await call(p.host, "PATCH", s.at, bad)).body).toEqual({ error: "bad_stream" });
   }
   expect((await now()).streams[0].state).toBe("live");
@@ -134,7 +141,7 @@ it("refuses a change that arrives after a newer one, so a late Resume can't undo
 it("keeps a stream made before changes had numbers", async () => {
   const p = await project();
   const s = await made(p);
-  await runInDurableObject(p.stub, (_, state) => { state.storage.sql.exec("ALTER TABLE streams DROP COLUMN change"); });
+  await runInDurableObject(p.stub, (_, state) => { for (const c of ["state_change", "visibility_change"]) state.storage.sql.exec(`ALTER TABLE streams DROP COLUMN ${c}`); });
   expect((await change(p.host, s.at, { state: "paused" })).body).toMatchObject({ state: "paused" });
 });
 

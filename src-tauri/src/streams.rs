@@ -93,7 +93,7 @@ pub trait StreamApi {
         token_hash: &str,
     ) -> Result<Created, CreateError>;
     /// Change who can watch it. `change` numbers this Mac's changes to the stream: the server
-    /// refuses one that arrives after a newer one.
+    /// refuses one that arrives after a newer one of the same kind.
     fn set_stream_visibility(
         &self,
         id: &str,
@@ -735,7 +735,7 @@ mod tests {
         /// With `hold`, a pause or resume is kept on its way instead of arriving.
         hold: RefCell<bool>,
         held: RefCell<Vec<(String, bool, u64)>>,
-        /// The newest change to each stream, and each number sent.
+        /// The newest change of each kind to each stream, and each number sent.
         newest: RefCell<HashMap<String, u64>>,
         changes: RefCell<Vec<u64>>,
         /// A file to read while the server is asked, and what it held then.
@@ -807,7 +807,7 @@ mod tests {
             self.changes.borrow_mut().push(change);
             let v = serde_json::to_string(&visibility).unwrap();
             self.answer(format!("PATCH {id} {v}"))?;
-            self.newer(id, change)?;
+            self.newer(&format!("{id} visibility"), change)?;
             self.visibility.borrow_mut().insert(id.into(), visibility);
             self.arrives()
         }
@@ -818,7 +818,7 @@ mod tests {
                 self.held.borrow_mut().push((id.into(), paused, change));
                 return Err("timed out".into());
             }
-            self.newer(id, change)?;
+            self.newer(&format!("{id} state"), change)?;
             self.paused.borrow_mut().insert(id.into(), paused);
             if let Some(path) = &*self.reads.borrow() {
                 *self.read.borrow_mut() = fs::read_to_string(path).unwrap();
