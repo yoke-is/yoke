@@ -26,8 +26,8 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
   let pending: "node_pair" | "node_unpair" | "node_revoke" | null = null;
   /** The Mac Remove is under way for. */
   let removing: string | null = null;
-  /** A Remove failed: the read after it keeps the rows if it fails too, as the server said
-   *  nothing changed. */
+  /** A Remove failed: until the read begun after it ends, a failed read keeps the rows, as the
+   *  server said nothing changed. A read already under way doesn't end it. */
   let keepOnFailure = false;
   // The pending action ended, and the list is being read again.
   let updating = false;
@@ -111,7 +111,6 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       if (!(keepOnFailure && readFor === asked)) readMacs = null;
       readFailure = refusalText(e);
     }
-    keepOnFailure = false;
     readFor = asked;
   };
   /** One read at a time: the one under way, or a new one. */
@@ -154,6 +153,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     updating = true;
     if (!stopped) draw();
     await readAgain();
+    keepOnFailure = false;
     pending = null;
     removing = null;
     updating = false;

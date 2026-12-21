@@ -360,3 +360,37 @@ it("a failed Remove followed by a failed read keeps the rows and says both", asy
   await vi.advanceTimersByTimeAsync(10_000);
   expect(texts(s.element)).toEqual([]);
 });
+
+it("a read already under way when Remove fails doesn't end the rows' protection for the read after it", async () => {
+  vi.useFakeTimers();
+  const reads: { ok: (m: NodeMac[]) => void; no: (e: string) => void }[] = [];
+  const call = vi.fn((cmd: string) => {
+    if (cmd === "node_revoke") return Promise.reject("Yoke couldn't remove that Mac. It is still paired. Try again.");
+    return new Promise<NodeMac[]>((ok, no) => reads.push({ ok, no }));
+  });
+  const s = yourMacsSection(call as never, () => NOW, () => "user_a");
+  stop = s.stop;
+  reads.shift()!.ok([mine, studio, air]);
+  await vi.advanceTimersByTimeAsync(0);
+  // A timed read starts, and Remove is confirmed and fails while it is still out.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads).toHaveLength(1);
+  removeOf(s.element, "Air")!.click();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  // The read that began before Remove fails; then the one begun after it fails too.
+  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reads).toHaveLength(1);
+  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
+  expect(s.element.querySelector(".your-macs-error")!.textContent).toBe("Yoke couldn't remove that Mac. It is still paired. Try again.");
+  expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Yoke couldn't reach its server. Check your connection and try again.");
+  expect(removeOf(s.element, "Air")!.disabled).toBe(false);
+  // Once that read has ended, a failed read drops them again.
+  await vi.advanceTimersByTimeAsync(10_000);
+  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(texts(s.element)).toEqual([]);
+});
