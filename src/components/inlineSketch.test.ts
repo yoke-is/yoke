@@ -108,10 +108,10 @@ it("offers Attach again after a failed delete when the draft finished opening me
  openInlineSketch("p1",r.io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);
  discardX(root).click();dialogButton("Discard sketch").click();await flush();
  release({scene:scene("saved"),note:""});await flush();
- const attach=root.querySelector<HTMLButtonElement>(".primary")!;
- expect(attach.disabled).toBe(true);expect(root.textContent).toContain("Discarding this sketch…");
+ const attach=root.querySelector<HTMLButtonElement>(".primary")!;const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
+ expect(attach.disabled).toBe(true);expect(snapshot.disabled).toBe(true);expect(root.textContent).toContain("Discarding this sketch…");
  fail();await flush();
- expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");expect(attach.disabled).toBe(false);
+ expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");expect(attach.disabled).toBe(false);expect(snapshot.disabled).toBe(false);
 });
 it("offers no snapshot of a sketch while it is being discarded, and offers it again when the delete fails",async()=>{
  let fail:()=>void=()=>{};const r=rig();
