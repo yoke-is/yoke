@@ -4164,6 +4164,50 @@ fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
     assert_eq!(ids(&agents), ["a2"]);
 }
 
+/// A listing that came back empty, which a real one can't be: it would hold the node.
+fn listed_empty() -> Option<Vec<super::tree::Proc>> {
+    Some(Vec::new())
+}
+
+/// A listing that skipped every process but this one, as one does a process it can't read.
+fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
+    let this = std::process::id() as i32;
+    Some(
+        super::tree::listed()?
+            .into_iter()
+            .filter(|p| p.pid == this)
+            .collect(),
+    )
+}
+
+#[test]
+fn an_empty_listing_frees_no_place_in_the_start_budget() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    agents.set_listing(listed_empty);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+}
+
+#[test]
+fn an_agent_a_listing_skipped_keeps_its_place_while_its_pid_runs() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set_listing(listed_only_this);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+    // Once its pid has ended too, the same listing frees its place.
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(agents.live().is_empty());
+}
+
 #[test]
 fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     let home = tempfile::tempdir().unwrap();
