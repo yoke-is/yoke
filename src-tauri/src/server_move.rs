@@ -75,8 +75,8 @@ pub fn keep_room(dir: &Path, project: &str) -> Result<(), String> {
     }
 }
 
-/// `keep_room` for the room with id `room`, whichever project's record names it: this Mac may have
-/// lost the room's own file.
+/// `keep_room` for the room with id `room`, whichever project's record names it. A record that can't
+/// be read could name any.
 pub fn keep_room_id(dir: &Path, room: &str) -> Result<(), String> {
     let files = match std::fs::read_dir(dir.join(DIR)) {
         Ok(files) => files,
@@ -88,11 +88,7 @@ pub fn keep_room_id(dir: &Path, room: &str) -> Result<(), String> {
         let Some(project) = name.strip_suffix(".json") else {
             continue;
         };
-        if read(dir, project)
-            .ok()
-            .flatten()
-            .is_some_and(|b| b.room == room)
-        {
+        if !matches!(read(dir, project), Ok(Some(b)) if b.room != room) {
             keep_room(dir, project)?;
         }
     }
@@ -149,14 +145,15 @@ pub fn look(
             at,
         });
     }
+    let people = room.map_or(0, |r| r.people);
+    // The person who started it is here: they are told it isn't settled whatever became of its
+    // folder, its room or its server since.
+    if OFFERED && kept.is_some() {
+        return Ok(State::Unfinished { people });
+    }
     let beads = Path::new(&project.folder).join(".beads");
     if !OFFERED || !project.is_local() || !in_bd || !beads.is_dir() {
         return Ok(State::Hidden);
-    }
-    let people = room.map_or(0, |r| r.people);
-    // The person who started it is here: they are told it isn't settled, its server reached or not.
-    if kept.is_some() {
-        return Ok(State::Unfinished { people });
     }
     let Some(room) = room else {
         return Ok(State::ShareFirst);
@@ -178,6 +175,12 @@ pub fn look(
 /// since only that one can say how it ended; else that of its `live` room.
 pub fn target(dir: &Path, project: &str, live: Option<Room>) -> Result<Room, String> {
     if let Some(b) = read(dir, project).map_err(|e| e.to_string())? {
+        // It is sent the person's sign-in.
+        if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
+            return Err(
+                "Yoke doesn't know the server this move went to, so it can't sign in there.".into(),
+            );
+        }
         return Ok(Room {
             relay: b.relay,
             room: b.room,
@@ -207,10 +210,14 @@ pub struct Move<'a> {
 
 const STOPPED: &str = "Everything was stopped, so nothing was moved.";
 const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
+const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
+const FOUND: &str = "Moved the project to its project server. This can't be undone";
+/// Projects can share one bd (git worktrees do), which can be a copy of one server only.
+const TAKEN: &str = "This project's bd is already read-only, as Yoke leaves it once a project that uses it has moved to its server. Nothing was moved.";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
-/// The server, asked nothing more once everything is stopped. From the finish on it is asked anyway:
-/// half a move that Yoke then can't look into is worse than one more answer.
+/// The server, asked nothing more once everything is stopped. After the finish, which alone is asked
+/// once, it is asked how that ended anyway: a move Yoke can't look into is worse than one more answer.
 struct WhileRunning<'a> {
     server: &'a dyn Server,
     running: &'a dyn Fn() -> bool,
@@ -221,14 +228,18 @@ impl Server for WhileRunning<'_> {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         if !self.finishing.get() && !(self.running)() {
             return Err(Refusal {
-                code: None,
+                code: Some(project_tasks::NOT_SENT.into()),
                 why: STOPPED.into(),
             });
         }
-        if path == "/import/finish" {
-            self.finishing.set(true);
-        }
         self.server.ask(method, path, body)
+    }
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if !(self.running)() {
+            return self.ask(method, path, body);
+        }
+        self.finishing.set(true);
+        self.server.ask_once(method, path, body)
     }
 }
 
@@ -282,13 +293,31 @@ impl Move<'_> {
             asked: (self.now)(),
             moved: None,
         };
-        write(self.dir, id, &binding)?;
-
         let server = WhileRunning {
             server: self.server,
             running: self.running,
             finishing: Default::default(),
         };
+        // Before the record is written: from then on bd read-only means this move made it so.
+        if before.is_none() {
+            let why = match self.bd.read_only() {
+                Ok(false) => None,
+                Ok(true) => match server.ask("GET", IMPORT, None) {
+                    Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+                        return self.done(binding, FOUND);
+                    }
+                    Ok(_) => Some(TAKEN.to_string()),
+                    Err(r) => Some(r.why),
+                },
+                Err(why) => Some(why),
+            };
+            if let Some(why) = why {
+                self.log_end(NOTHING);
+                return Err(why);
+            }
+        }
+        write(self.dir, id, &binding)?;
+
         match project_tasks::import(self.bd, &server, before.is_some()) {
             Ok(m) => self.done(
                 binding,
@@ -297,13 +326,10 @@ impl Move<'_> {
                     m.tasks, m.comments, m.memories
                 ),
             ),
-            Err(Failed::OnServer) => self.done(
-                binding,
-                "Moved the project to its project server. This can't be undone",
-            ),
-            Err(Failed::Unknown) => {
+            Err(Failed::OnServer) => self.done(binding, FOUND),
+            Err(Failed::Unknown(why)) => {
                 self.log_end("Couldn't confirm whether the move to the project server finished");
-                Err(UNSURE.into())
+                Err(format!("{UNSURE} {why}"))
             }
             Err(Failed::Unmoved { why, left, shut }) => Err(self.nothing_moved(why, left, shut)),
         }
@@ -327,10 +353,9 @@ impl Move<'_> {
 
     /// Nothing moved, and the record goes unless bd is still `shut`. Returns why, for the person, with what may be `left` there.
     fn nothing_moved(&self, why: String, left: bool, shut: bool) -> String {
-        let end = "The move to the project server didn't go through, and nothing was moved";
         let (end, why) = match left {
-            true => (format!("{end}. {LEFT}"), format!("{why} {LEFT}")),
-            false => (end.to_string(), why),
+            true => (format!("{NOTHING}. {LEFT}"), format!("{why} {LEFT}")),
+            false => (NOTHING.to_string(), why),
         };
         self.log_end(&end);
         // The record stays while bd is shut, so that running this again opens it.

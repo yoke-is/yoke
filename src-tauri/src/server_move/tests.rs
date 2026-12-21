@@ -13,6 +13,8 @@ type Meddle<'a> = dyn Fn(&str, &Fake) -> Option<Result<Value, Refusal>> + 'a;
 struct Seen<'a> {
     fake: &'a Fake,
     asked: RefCell<Vec<String>>,
+    /// The paths asked for once only.
+    once: RefCell<Vec<String>>,
     meddle: Box<Meddle<'a>>,
 }
 
@@ -24,6 +26,7 @@ impl<'a> Seen<'a> {
         Seen {
             fake,
             asked: RefCell::default(),
+            once: RefCell::default(),
             meddle: Box::new(meddle),
         }
     }
@@ -42,6 +45,10 @@ impl Server for Seen<'_> {
             Some(answer) => answer,
             None => self.fake.ask(method, path, body),
         }
+    }
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.once.borrow_mut().push(path.to_string());
+        self.ask(method, path, body)
     }
 }
 
@@ -177,6 +184,8 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
         None
     });
     rig.run(&server).unwrap();
+    // Sent again after a Stop, the finish could still move it.
+    assert_eq!(*server.once.borrow(), ["/import/finish"]);
 
     assert!(!rig.bd_takes_writes());
     assert_eq!(fake.task("tt-2")["title"], "Task");
@@ -273,7 +282,7 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
         }
         lost.get().then(|| Err(refusal(None, "offline")))
     });
-    assert_eq!(rig.run(&server).unwrap_err(), UNSURE);
+    assert_eq!(rig.run(&server).unwrap_err(), format!("{UNSURE} offline"));
     assert!(!rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap().unwrap().moved, None);
     assert!(!crate::bd_mirror::kept_here(rig.dir(), &rig.project));
@@ -360,6 +369,98 @@ fn a_project_the_server_already_has_is_moved_even_with_no_record_of_it_here() {
         rig.log().pop().unwrap().2,
         "Moved the project to its project server. This can't be undone"
     );
+}
+
+#[test]
+fn a_bd_shut_before_the_move_is_never_opened_by_it() {
+    let Some(rig) = Rig::new() else { return };
+    // Another project that uses this bd moved, or this one's record was lost.
+    rig.bd.lock().unwrap();
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    assert_eq!(rig.run(&server).unwrap_err(), TAKEN);
+    assert_eq!(*server.asked.borrow(), ["GET /import?after=0"]);
+    let away = Says(Err(refusal(None, "offline")));
+    assert_eq!(rig.run(&away).unwrap_err(), "offline");
+    assert!(!rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert_eq!(rig.log().pop().unwrap().2, NOTHING);
+}
+
+#[test]
+fn a_move_whose_folder_is_gone_can_still_be_settled() {
+    let Some(mut rig) = Rig::new() else { return };
+    let binding = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+    };
+    write(rig.dir(), ID, &binding).unwrap();
+    let gone = rig.dir().join("gone");
+    rig.project.folder = gone.display().to_string();
+    rig.bd.folder = gone;
+    let see = look(rig.dir(), &rig.project, true, None, &|_| unreachable!());
+    assert_eq!(see, Ok(State::Unfinished { people: 0 }));
+    rig.run(&Fake::default()).unwrap_err();
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(keep_room(rig.dir(), ID).is_ok());
+}
+
+#[test]
+fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
+    let Some(rig) = Rig::new() else { return };
+    let binding = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+    };
+    write(rig.dir(), ID, &binding).unwrap();
+    rig.bd.lock().unwrap();
+    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+    let why = rig.run(&not_theirs).unwrap_err();
+    assert_eq!(why, format!("{UNSURE} not yours"));
+    assert!(!rig.bd_takes_writes());
+    assert!(read(rig.dir(), ID).unwrap().is_some());
+}
+
+#[test]
+fn a_stop_just_before_the_finish_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let fake = Fake::default();
+    // Its last page read back, all that is left is the finish.
+    let server = Seen::new(&fake, |what, _| {
+        if what == "GET /import?after=2" {
+            rig.running.set(false);
+        }
+        None
+    });
+    let why = rig.run(&server).unwrap_err();
+    assert_eq!(why, format!("{STOPPED} {LEFT}"));
+    assert!(!server.finished());
+    rig.unmoved(&config);
+}
+
+#[test]
+fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
+    let app = tempfile::tempdir().unwrap();
+    let binding = Binding {
+        relay: "https://elsewhere.example".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+    };
+    write(app.path(), ID, &binding).unwrap();
+    target(app.path(), ID, Some(room())).unwrap_err();
+    // Nor is a room deleted while a record that may name it can't be read.
+    assert!(keep_room_id(app.path(), "r2").is_ok());
+    std::fs::write(path(app.path(), "p2"), "{").unwrap();
+    assert_eq!(keep_room_id(app.path(), "r2").unwrap_err(), MAYBE_KEPT);
 }
 
 #[test]

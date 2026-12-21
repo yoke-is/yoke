@@ -1214,3 +1214,24 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         Some("bd didn't take the project server's version of empty.")
     );
 }
+
+#[test]
+fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = seen.clone();
+    // one-shot: a stand-in server that ends with the test run.
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut connection = connection.unwrap();
+            // Read, so the ask got there, and hung up on.
+            let _ = std::io::Read::read(&mut connection, &mut [0; 1024]);
+        }
+    });
+    let server = Project::new(&at, "r1", std::sync::Arc::new(|| Ok("t".into())));
+    let why = server.ask_once("POST", "/import/finish", Some(json!({})));
+    assert_eq!(why.unwrap_err().code, None);
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

@@ -67,7 +67,14 @@ const MADE: &[&str] = &["created_at", "created_by"];
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+    /// `ask`, sent once and never again when no answer comes.
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.ask(method, path, body)
+    }
 }
+
+/// The code of a refusal made on this Mac, before anything was sent.
+pub const NOT_SENT: &str = "not_sent";
 
 /// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,10 +102,14 @@ impl Project {
             token,
         }
     }
-}
 
-impl Server for Project {
-    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        most: u64,
+    ) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
         // A write carries an id the server runs once, so one whose answer was lost can go again.
@@ -137,13 +148,22 @@ impl Server for Project {
                 Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
                 Err(ureq::Error::Transport(t)) => t.kind().to_string(),
             };
-            if tries == 3 {
+            if tries == most {
                 return Err(unasked(format!(
                     "Yoke can't reach the project server: {failed}."
                 )));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
+    }
+}
+
+impl Server for Project {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.send(method, path, body, 3)
+    }
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.send(method, path, body, 1)
     }
 }
 
@@ -228,6 +248,12 @@ impl Bd {
             .as_str()
             .ok_or("bd doesn't say where it keeps its files")?;
         Ok(Path::new(at).join("config.yaml"))
+    }
+
+    /// Whether bd's own settings make it refuse writes.
+    pub(crate) fn read_only(&self) -> Result<bool, String> {
+        let config = std::fs::read_to_string(self.config()?).unwrap_or_default();
+        Ok(matches!(locked(&config), Ok(None)))
     }
 
     /// Makes bd refuse writes, and checks that it does.
@@ -510,15 +536,16 @@ pub enum Failed {
     /// The server has the tasks: this import's answer was lost, or an earlier one finished. bd is
     /// read-only.
     OnServer,
-    /// Only the server knows, and it can't be asked. bd is read-only, since two places that both
-    /// take writes is what must not happen.
-    Unknown,
+    /// Only the server knows, and it didn't say, for this reason. bd is read-only, since two places
+    /// that both take writes is what must not happen.
+    Unknown(String),
 }
 
 /// Moves the project's tasks and memories from bd to the server, once. bd is made read-only first, so nothing changes
 /// under it, and stays so. The server's copy is compared with bd before it counts; when anything
 /// fails before that, bd is as it was and the import can be run again. `earlier` is whether an import
-/// was started before and how it ended isn't known.
+/// was started before and how it ended isn't known; without one, bd must take writes now, since a
+/// failure makes it take them again.
 pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Failed> {
     let mut sent = false;
     let mut finishing = false;
@@ -539,11 +566,13 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
             Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
                 return Err(keep_shut(bd, Failed::OnServer))
             }
-            Err(_) if unsure => return Err(keep_shut(bd, Failed::Unknown)),
+            Err(r) if unsure => return Err(keep_shut(bd, Failed::Unknown(r.why))),
             Err(_) => left = true,
         }
     }
     let (why, shut) = match bd.unlock() {
+        // With its folder gone there is no bd to open.
+        Err(_) if !bd.folder.exists() => (why, false),
         Ok(()) => (why, false),
         Err(e) => (format!("{why} bd is still read-only: {e}"), true),
     };
@@ -572,8 +601,11 @@ fn try_import(
     let held = bring(bd, server, sent).map_err(here)?;
     let count = |of: &str| held[of].as_u64().unwrap_or_default();
     let (tasks, comments, memories) = (count("tasks"), count("comments"), count("memories"));
-    *finishing = true;
-    let done = server.ask("POST", "/import/finish", Some(held))?;
+    // Once: sent again, it could finish the move long after everything was stopped. Without an
+    // answer, `import` finds out how it ended.
+    let done = server.ask_once("POST", "/import/finish", Some(held));
+    *finishing = !matches!(&done, Err(r) if r.code.as_deref() == Some(NOT_SENT));
+    let done = done?;
     Ok(Moved {
         tasks,
         comments,

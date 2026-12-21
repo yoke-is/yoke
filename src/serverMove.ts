@@ -29,6 +29,8 @@ export function readServerMove(p: Project, opened = false) {
   asking.add(p.id);
   call<ServerMove>("server_move_state", { id: p.id })
     .then((m) => {
+      // A move pressed since then knows better.
+      if (moving.has(p.id) || known.get(p.id)?.state === "moved") return;
       const before = JSON.stringify(known.get(p.id));
       known.set(p.id, m);
       if (JSON.stringify(m) !== before) redraw(p.id);
@@ -36,6 +38,26 @@ export function readServerMove(p: Project, opened = false) {
     // Stopped, or its server is out of reach: who made it isn't known, so nothing new is offered.
     .catch(() => {})
     .finally(() => asking.delete(p.id));
+}
+
+/** Ask the person, naming who is let in now: the row may have been drawn a while ago. */
+async function ask(p: Project, from: HTMLElement) {
+  if (asking.has(p.id) || moving.has(p.id)) return;
+  asking.add(p.id);
+  failed.delete(p.id);
+  try {
+    const m = await call<ServerMove>("server_move_state", { id: p.id });
+    known.set(p.id, m);
+    if (m.state === "ready" || m.state === "unfinished") {
+      const q = moveQuestion(p.name, m.people);
+      confirmDialog({ title: q.title, detail: q.detail, yes: "Move it for good", from, act: () => void move(p) });
+    } else redraw(p.id);
+  } catch (e) {
+    failed.set(p.id, (e as UiError).message);
+    redraw(p.id);
+  } finally {
+    asking.delete(p.id);
+  }
 }
 
 async function move(p: Project) {
@@ -60,11 +82,7 @@ export function serverMoveFact(p: Project): HTMLElement[] {
   const row = isGuestIn(p.id) ? null : moveRow(m);
   if (!row) return [];
   const busy = moving.has(p.id);
-  const ask = (from: HTMLElement) => {
-    const q = moveQuestion(p.name, m?.state === "ready" || m?.state === "unfinished" ? m.people : 0);
-    confirmDialog({ title: q.title, detail: q.detail, yes: "Move it for good", from, act: () => void move(p) });
-  };
-  const press = row.button ? focusKeyed(button(busy ? "Moving…" : row.button, () => ask(press!), "link server-move"), "server-move") : null;
+  const press = row.button ? focusKeyed(button(busy ? "Moving…" : row.button, () => void ask(p, press!), "link server-move"), "server-move") : null;
   if (press) press.disabled = busy;
   const error = failed.get(p.id);
   return [
