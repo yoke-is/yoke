@@ -8,8 +8,9 @@ import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
-const dist = resolve('dist-web');
+const dist = webBuild();
 const out = process.argv[2] ?? 'evidence/web/chunk6';
 const { relay, issuer } = WEB_ORIGINS.production;
 const room = 'a'.repeat(32);

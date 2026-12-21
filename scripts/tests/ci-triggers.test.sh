@@ -55,7 +55,9 @@ git() {
   case "$1" in
     fetch) echo "$*" >> "$fetched" ;;
     diff)
-      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] || { echo "unexpected git $*" >&2; return 2; }
+      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] ||
+        { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$*" = "diff --name-only --no-renames prbase...prhead" ]; } || { echo "unexpected git $*" >&2; return 2; }
+      [ "$CHANGED" != fail ] || { echo "fatal: no merge base" >&2; return 128; }
       [ -n "$CHANGED" ] && tr ' ' '\n' <<<"$CHANGED"
       return 0
       ;;
@@ -63,6 +65,7 @@ git() {
   esac
 }
 export -f git
+export PR_BASE=prbase PR_HEAD=prhead
 # gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
 # runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
 # fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
@@ -198,7 +201,18 @@ web_project_case() { # event, changed paths, want web_project
     fail=1
   fi
 }
-web_project_case pull_request relay/src/projectLog.ts false
+# A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
+# app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
+for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
+  dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  web_project_case pull_request "$changed" true
+  web_project_case merge_group "$changed" true
+done
+for changed in src/logic.ts src/guestLogic.ts relay/src/projectLog.ts dev/webGuest.check.mjs dev/mock.ts docs/ci.md package-lock.json; do
+  web_project_case pull_request "$changed" false
+done
+# A PR whose files can't be read runs it.
+web_project_case pull_request fail true
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
   dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
   scripts/web-bundle-origin.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
@@ -215,6 +229,27 @@ if grep -qE '^    needs: \[(.*[[:space:],])?web-project[],]' <<<"$gate" &&
   echo "ok   ci-gate requires the web project check when it is wanted, and its skip otherwise"
 else
   echo "FAIL ci-gate must need web-project, require success when wanted and skipped otherwise"
+  fail=1
+fi
+
+web_job=$(awk '
+  /^  web-project:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+for name in webMacBanner webStart webPhoneTaps; do
+  if grep -q "dev/$name\.check\.mjs" <<<"$web_job"; then
+    echo "ok   web-project runs $name"
+  else
+    echo "FAIL web-project must run dev/$name.check.mjs"
+    fail=1
+  fi
+done
+# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
+if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
+  echo "ok   web-project leaves the web project check to the merge queue"
+else
+  echo "FAIL web-project must skip the web project check on a pull request"
   fail=1
 fi
 

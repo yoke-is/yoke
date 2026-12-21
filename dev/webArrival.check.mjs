@@ -8,8 +8,9 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
-const dist = resolve('dist-web');
+const dist = webBuild();
 const out = process.argv[2] ?? 'evidence/web/arrival';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';

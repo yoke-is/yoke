@@ -8,7 +8,9 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
+const dist = webBuild();
 if (!process.env.YOKE_MOCK_URL) throw Error('Run through scripts/check-ui.py');
 const out = process.argv[2] ?? 'evidence/web/phone-taps';
 await mkdir(out, { recursive: true });
@@ -67,7 +69,6 @@ try {
   assert.ok(macHeight < 30, `a fine pointer kept the Chat tab's own height, got ${macHeight}`);
   await mac.screenshot({ path: `${out}/chat-fine-pointer.png` });
 
-  const dist = resolve('dist-web');
   const asset = async (request) => {
     const file = resolve(dist, `.${decodeURIComponent(new URL(request.url ?? request).pathname)}`);
     if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });
