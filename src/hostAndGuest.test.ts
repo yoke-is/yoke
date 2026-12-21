@@ -82,7 +82,7 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     // As the backend's report does, it lists only this Mac's own projects.
     case "ensure_project_swarms": return { projects: [...more, own], ready: [...more, own], failed: [], blocked: [], message: null };
     case "kitchen_status": return (asking ? busy : agents)(id === ROOM ? "comet" : "gull");
-    case "agent_prompts": return asking ? [{ id: `ask-${id}`, project: id, agent: "sous", question: "Do you want to proceed?", options: ["Yes", "No"] }] : [];
+    case "agent_prompts": return { prompts: asking ? [{ id: `ask-${id}`, project: id, agent: "sous", question: "Do you want to proceed?", options: ["Yes", "No"] }] : [], unread: [] };
     case "has_beads": return true;
     case "chat_history": return [...threads[id]];
     case "chat_poll":

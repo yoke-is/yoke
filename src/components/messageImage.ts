@@ -2,7 +2,8 @@ import { h } from "../dom";
 import { imageData, imageRef, loadedImage } from "../chatImages";
 import { openViewer } from "./attachmentViewer";
 
-/** Fetch each referenced image once it comes within a screen of view. */
+/** Fetch each referenced image once it comes within a screen of view. As a `scrollMargin` it reaches
+ *  inside the chat's scroll box; Safari before 26 doesn't know that, and loads an image once it shows. */
 const MARGIN = "600px";
 let watcher: IntersectionObserver | null = null;
 const showing = new WeakMap<Element, () => void>();
@@ -17,7 +18,7 @@ export function whenNear(el: Element, show: () => void) {
       showing.get(e.target)?.();
       showing.delete(e.target);
     }
-  }, { rootMargin: MARGIN });
+  }, { scrollMargin: MARGIN } as IntersectionObserverInit);
   showing.set(el, show);
   watcher.observe(el);
 }

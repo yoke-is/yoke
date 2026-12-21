@@ -365,7 +365,7 @@ export function welcome(start: () => void): HTMLElement {
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign in", startSignIn, "link"),
+        : button("Sign up or log in", startSignIn, "link"),
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
@@ -537,7 +537,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
-      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      ? "You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another."
       : v.not_let_in
       ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
