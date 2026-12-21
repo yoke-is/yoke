@@ -797,6 +797,7 @@ impl Rooms {
                 }
             }
         }
+        crate::node_server::follow_later(self.dir.clone());
         if let Some(n) = self.notify.get() {
             for p in project.iter().chain(&held) {
                 n(p);
@@ -3224,7 +3225,9 @@ mod tests {
         assert!(!r.running(&p.id), "its connection stops");
         assert!(r.view(&p.id).is_none());
         assert!(!room::path(d.path(), &p.id).exists());
+        let told = crate::node_server::told(d.path());
         r.forget("saved-room");
+        assert_eq!(crate::node_server::told(d.path()), told + 1);
         assert!(!room::path(d.path(), "Q").exists());
         r.forget("no-such-room");
         assert!(room::path(d.path(), "K").exists(), "another room is kept");

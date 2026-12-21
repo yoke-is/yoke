@@ -858,8 +858,13 @@ fn data_dir(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathB
     match chosen.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None if dev => home.join("Library/Application Support/is.yoke.app.dev"),
-        None => home.join("Library/Application Support/is.yoke.app"),
+        None => installed_dir(home),
     }
+}
+
+/// The installed app's own folder under `home`.
+pub fn installed_dir(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/is.yoke.app")
 }
 
 pub fn home() -> PathBuf {

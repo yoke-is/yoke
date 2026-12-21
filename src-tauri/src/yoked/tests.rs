@@ -3609,7 +3609,7 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     );
     let key = Arc::new(super::key::for_test());
     n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
-    let app = home.path().join("app");
+    let app = crate::store::installed_dir(home.path());
     fs::create_dir_all(app.join("rooms")).unwrap();
     let room = "d".repeat(32);
     fs::write(
@@ -3630,6 +3630,12 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
         vec![&room]
     );
     assert!(n.shared.lock().refollow, "the connection attaches it");
+
+    // A dev build, or a copy with its own YOKE_DATA_DIR, shares this node but not its projects.
+    let dev = app.with_file_name("is.yoke.app.dev");
+    fs::create_dir_all(dev.join("rooms")).unwrap();
+    crate::node_server::follow(&dev, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
 
     // A room closed: the node stops following it.
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
