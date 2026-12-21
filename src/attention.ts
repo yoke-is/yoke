@@ -66,10 +66,14 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   return out;
 }
 
-/** A reply's first line or heading, as plain text short enough for a banner. */
+/** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
+export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
+
+/** A message's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
   const line =
     stripMarkers(text)
+      .replace(REF_LINE, "")
       .split("\n")
       .map((l) => l.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";
@@ -182,6 +186,12 @@ export function tellAboutTask(thread: string, title: string, body: string) {
   if (inFront()) return say(line);
   unsaid.push(line);
   void call("notify", { thread, title, body }).catch(() => {});
+}
+
+/** A host's news of a task's change: a banner that opens `thread` while Yoke is in the background,
+ *  and nothing in the window, where the Inbox lists it until it's read. */
+export function bannerAboutTask(thread: string, title: string, body: string) {
+  if (!inFront()) void call("notify", { thread, title, body }).catch(() => {});
 }
 
 let said: string | null = null;
