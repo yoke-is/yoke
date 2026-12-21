@@ -6629,6 +6629,10 @@ pub(crate) mod tests {
         assert_eq!(told.unwrap_err(), APPROVAL_NOT_LOGGED);
         assert_eq!(h.room.held.len(), 1);
         h.store_dir = real;
+        // Nor when the log can be written again by the time the approval would be.
+        let approved = Approval::ApprovedBy { name: "AD".into() };
+        let (out, told) = h.release(|_| Some(approved.clone()), &sous);
+        assert!(out.is_empty() && told.is_err() && h.room.held.len() == 1);
         assert_eq!(h.release_passing(&sous).len(), 1);
         assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
         let kinds: Vec<_> = gate_entries(d.path()).into_iter().map(|e| e.0).collect();
