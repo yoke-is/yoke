@@ -271,7 +271,7 @@ jobs:
             ${{ runner.temp }}/updater/
           if-no-files-found: error
 
-      - name: Attach the DMG to a draft release (tags only)
+      - name: Attach the DMG to a draft release (runs started from a tag only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
