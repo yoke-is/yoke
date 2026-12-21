@@ -510,7 +510,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async ownerDeleted(): Promise<boolean> {
     const owner = this.meta("owner");
     if (!owner) return false;
-    if (this.meta("shares_closed")) return true;
+    if (this.meta("shares_closed")) {
+      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
+      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      return true;
+    }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
       // Read again: a deletion that landed while the directory answered counts.
       return !!this.meta("shares_closed");
