@@ -559,6 +559,8 @@ pub trait Mover {
 pub enum Applied {
     Moved(Option<String>),
     LeadPending,
+    /// A busy agent waits for its turn to end; the next check tries again.
+    Waits,
 }
 
 /// What [`move_next`] came to.
@@ -750,6 +752,7 @@ fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
             Ok(Outcome::Moved { moved: mv })
         }
         Ok(Applied::LeadPending) => Ok(Outcome::LeadPending),
+        Ok(Applied::Waits) => Ok(Outcome::Nothing),
         Err(e) => {
             if let Err(le) = m.log_failure(&mv, &e) {
                 eprintln!("yoke: couldn't log a failed move of {}: {le}", mv.cook);
@@ -1297,7 +1300,7 @@ pub fn handoff_text(m: &Move) -> String {
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct InterruptedTicket {
     id: String,
     short_id: String,
@@ -1630,6 +1633,8 @@ trait Hands {
     fn hire(&self, name: &str) -> Result<Option<String>>;
     /// Whether the agent `name` just hired is up and ready for tickets, waited for a while.
     fn checked_in(&self, name: &str) -> Result<bool>;
+    /// The old agent's tickets read again: (interrupted before its retirement, still pending).
+    fn recount(&self, cook: &str) -> Result<(Vec<InterruptedTicket>, Vec<String>)>;
     fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()>;
     /// The tickets `name` left unfinished when it was retired ([`interrupted_tickets`]).
     fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>>;
@@ -1656,7 +1661,6 @@ fn rehire(
         }
     }
     let name = free_name(&m.cook, &names);
-    let before: BTreeSet<_> = before.iter().map(|t| t.id.as_str()).collect();
     let stays = |why: String| {
         let why = without_names(&why, &[(&name, "the new agent"), (&m.cook, "the agent")]);
         failed(&format!(
@@ -1678,7 +1682,9 @@ fn rehire(
         }
     }
     // The old agent stops only once its replacement is up and taking tickets.
-    if !h.checked_in(&name)? {
+    // An error while checking (Stop, an unreadable swarm) stops the new agent too.
+    let ready = h.checked_in(&name).unwrap_or(false);
+    if !ready {
         // Stopped again, so a later try starts clean; if that fails, `tried_before` finds it.
         let gone = h.retire(&name).is_ok();
         return Err(failed(&format!(
@@ -1688,6 +1694,14 @@ fn rehire(
             if gone { "" } else { " Check the swarm for the new agent before moving it again" },
         )));
     }
+    // What the old agent still holds is read again now the new one is ready: it may have
+    // finished a ticket during the check-in. If that read fails, the first one stands.
+    let (before, pending) = h.recount(&m.cook).unwrap_or_else(|e| {
+        eprintln!("yoke: couldn't read {}'s tickets again: {e}", m.cook);
+        (before.to_vec(), pending.to_vec())
+    });
+    let before: BTreeSet<String> = before.into_iter().map(|t| t.id).collect();
+    let pending = pending.as_slice();
     // Keep enough context to recover if the app exits during the handoff, without copying
     // ticket bodies to another log. The swarm keeps the originals after retirement.
     h.prepare_handoff(m, &name, pending).map_err(|e| {
@@ -1917,6 +1931,10 @@ pub struct Planned {
     pub account: String,
     pub how: PlanHow,
 }
+
+/// From this many percent used, a busy agent at the switch threshold is replaced at once; below
+/// it, once its turn ends.
+pub const REPLACE_BUSY_AT: u8 = 98;
 
 /// How long a replacement has to report ready before the old agent would be retired.
 const CHECK_IN: std::time::Duration = if cfg!(test) {
@@ -2241,6 +2259,12 @@ impl Mover for Live<'_> {
         // account: resumed there, Claude Code stops at "This session belongs to another account",
         // a prompt Yoke never answers, and the agent takes no more tickets. A move never stays on
         // one login: `pick_at` never picks the source's other name ([`twin`]).
+        // A busy agent finishes its turn first, unless that turn could run its account out:
+        // replaced mid-turn, its half-done work (tickets sent, a push) could be done twice.
+        let busy = source.state == "busy" || source.active.is_some();
+        if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
+            return Ok(Applied::Waits);
+        }
         let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
         let before = interrupted_tickets(&full, &m.cook, &[])?;
         let pending = pending_tickets(&full, &m.cook, &handed_over(store, &m.project)?)?;
@@ -2442,16 +2466,25 @@ impl Hands for LiveHands<'_> {
                 return Err(failed("Stop is on"));
             }
             let up = self.b.status(self.project)?.agents.into_iter().any(|a| {
-                a.name == name
-                    && matches!(a.state.as_str(), "idle" | "busy")
-                    && a.blocked.is_none()
-                    && a.paused.is_none()
+                a.name == name && a.state == "idle" && a.blocked.is_none() && a.paused.is_none()
             });
             if up || std::time::Instant::now() >= until {
                 return Ok(up);
             }
             std::thread::sleep(CHECK_IN / 40);
         }
+    }
+
+    fn recount(&self, cook: &str) -> Result<(Vec<InterruptedTicket>, Vec<String>)> {
+        let (k, store) = (self.kitchen, self.b.store());
+        let full = self
+            .b
+            .kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+        let handed = handed_over(store, &self.project.id)?;
+        Ok((
+            interrupted_tickets(&full, cook, &[])?,
+            pending_tickets(&full, cook, &handed)?,
+        ))
     }
 
     fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
@@ -4533,8 +4566,33 @@ mod tests {
 
     #[test]
     fn a_replacement_that_never_reports_ready_leaves_the_old_agent_and_its_work_alone() {
+        for checks_in in [Some(false), None] {
+            let h = FakeHands {
+                checks_in,
+                in_progress_task_assignee: RefCell::new(Some("eng".into())),
+                ..hands(Ok(None))
+            };
+            let running = Move {
+                active: Some("now".into()),
+                ..eng_to_work()
+            };
+            let error = rehire(&h, &running, &[], &["now-full".into()]).unwrap_err();
+            // The new agent is stopped again; the old one keeps running.
+            assert_eq!(
+                *h.steps.borrow(),
+                ["hire eng-moved", "ready? eng-moved", "retire eng-moved"]
+            );
+            assert!(h.tickets.borrow().is_empty());
+            assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
+            assert!(error.to_string().contains("keeps its work"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_the_old_agent_finishes_during_the_check_in_still_gets_the_replacement_briefed() {
+        // Its only pending ticket finished while the new agent started: nothing is interrupted.
         let h = FakeHands {
-            checks_in: false,
+            pending_now: Some(Vec::new()),
             in_progress_task_assignee: RefCell::new(Some("eng".into())),
             ..hands(Ok(None))
         };
@@ -4542,15 +4600,82 @@ mod tests {
             active: Some("now".into()),
             ..eng_to_work()
         };
-        let error = rehire(&h, &running, &[], &["now-full".into()]).unwrap_err();
-        // The new agent is stopped again; the old one keeps running.
         assert_eq!(
-            *h.steps.borrow(),
-            ["hire eng-moved", "ready? eng-moved", "retire eng-moved"]
+            rehire(&h, &running, &[], &["now-full".into()]).unwrap(),
+            "eng-moved"
         );
-        assert!(h.tickets.borrow().is_empty());
-        assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
-        assert!(error.to_string().contains("keeps its work"), "{error}");
+        let tickets = h.tickets.borrow();
+        assert_eq!(tickets.len(), 1, "{tickets:?}");
+        assert!(tickets[0].contains("You take over from eng"));
+        assert_eq!(
+            h.in_progress_task_assignee.borrow().as_deref(),
+            Some("eng-moved")
+        );
+    }
+
+    /// Replaced mid-turn, a busy agent's half-done work could be done twice: under 98% used it
+    /// finishes its turn first, and the next check tries again.
+    #[test]
+    fn a_busy_agent_under_98_percent_finishes_its_turn_before_it_is_replaced() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        for (percent, waits) in [(90, true), (98, false)] {
+            let rig = Rig::with_status(
+                r#"{"agents":[{"name":"eng","role":"eng","state":"busy","active":"t1","queued":0}],"tickets":[],"reports":[]}"#,
+            );
+            let store = rig.bridge.store();
+            let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+            let owner = crate::owners::current(&rig.bridge).unwrap();
+            crate::owners::hired(store, &chef.id, "eng", Some(owner)).unwrap();
+            crate::hired_on::hired(store, &chef.id, "eng", Some("work")).unwrap();
+            let stop = crate::stop::Stop::load(store.dir());
+            let live = Live {
+                b: &rig.bridge,
+                stop: &stop,
+                threads: None,
+            };
+            let m = Move {
+                project: chef.id.clone(),
+                from: "work".into(),
+                from_label: "Work".into(),
+                to: "claude-default".into(),
+                to_label: "This Mac".into(),
+                at_percent: Some(percent),
+                ..eng_to_work()
+            };
+            let result = live.apply(&m, "auto");
+            let hired = rig.calls().iter().any(|c| c[0] == "hire");
+            assert_eq!(matches!(result, Ok(Applied::Waits)), waits, "{percent}%");
+            assert_eq!(hired, !waits, "{percent}%");
+        }
+    }
+
+    /// A fresh hire that reads busy is still in its start-up turn, where a prompt can stop it: only
+    /// idle counts as ready.
+    #[test]
+    fn a_new_agent_counts_as_ready_only_once_it_is_idle() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        for (state, ready) in [("busy", false), ("idle", true)] {
+            let rig = Rig::with_status(&format!(
+                r#"{{"agents":[{{"name":"eng-moved","role":"eng","state":"{state}"}}],"tickets":[],"reports":[]}}"#
+            ));
+            let p = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+            let k = rig.bridge.kitchen_of(&p).unwrap();
+            let stop = crate::stop::Stop::load(rig.bridge.store().dir());
+            let hands = LiveHands {
+                b: &rig.bridge,
+                cook: "eng",
+                project: &p,
+                kitchen: &k,
+                folder: String::new(),
+                profile: crate::agents::Profile::default(),
+                to: "work",
+                owner: None,
+                stop: &stop,
+            };
+            assert_eq!(hands.checked_in("eng-moved").unwrap(), ready, "{state}");
+        }
     }
 
     /// A conversation resumed on another account stops at Claude Code's "This session belongs to
@@ -4606,8 +4731,10 @@ mod tests {
         prepare_fails: bool,
         retire_fails: bool,
         handoff_fails: bool,
-        /// The replacement reports ready.
-        checks_in: bool,
+        /// The replacement reports ready; `None`: the check itself fails.
+        checks_in: Option<bool>,
+        /// The old agent's pending tickets when read again after the check-in.
+        pending_now: Option<Vec<String>>,
         after: &'static str,
         steps: RefCell<Vec<String>>,
         tickets: RefCell<Vec<String>>,
@@ -4627,7 +4754,13 @@ mod tests {
         }
         fn checked_in(&self, name: &str) -> Result<bool> {
             self.steps.borrow_mut().push(format!("ready? {name}"));
-            Ok(self.checks_in)
+            self.checks_in.ok_or_else(|| failed("Stop is on"))
+        }
+        fn recount(&self, _cook: &str) -> Result<(Vec<InterruptedTicket>, Vec<String>)> {
+            self.pending_now
+                .clone()
+                .map(|p| (Vec::new(), p))
+                .ok_or_else(|| failed("couldn't read the swarm"))
         }
         fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
             assert!(self.steps.borrow().iter().any(|s| s == "retire eng"));
@@ -4682,7 +4815,8 @@ mod tests {
             prepare_fails: false,
             retire_fails: false,
             handoff_fails: false,
-            checks_in: true,
+            checks_in: Some(true),
+            pending_now: None,
             after: r#"{"tickets":[],"reports":[]}"#,
             steps: RefCell::default(),
             tickets: RefCell::default(),
