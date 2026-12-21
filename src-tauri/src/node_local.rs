@@ -755,7 +755,6 @@ mod tests {
             paired(d.path()).unwrap(),
             Some(("https://yoke.is".into(), "n-aaaaaaaaaaaaaaaa".into()))
         );
-        assert_eq!(this_node(d.path()), Some("n-aaaaaaaaaaaaaaaa".into()));
 
         // A node that signed no pairing has none, whatever the file says.
         let d2 = tempfile::tempdir().unwrap();
@@ -766,11 +765,6 @@ mod tests {
         .unwrap();
         stand_in(d2.path(), |id| Message::ok(id, json!({"paired": null})));
         assert_eq!(paired(d2.path()).unwrap(), None);
-        assert_eq!(
-            this_node(d2.path()),
-            None,
-            "a file left behind marks no Mac"
-        );
 
         // A node that can't read its key can't check its pairing, so it isn't "not paired".
         let d4 = tempfile::tempdir().unwrap();
@@ -789,12 +783,33 @@ mod tests {
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
         assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
-        std::fs::copy(
-            crate::yoked::pairing::Paired::path(d.path()),
-            crate::yoked::pairing::Paired::path(d3.path()),
-        )
-        .unwrap();
-        assert_eq!(this_node(d3.path()), Some("n-bbbbbbbbbbbbbbbb".into()));
+    }
+
+    #[test]
+    fn this_macs_row_is_the_nodes_pairing_and_the_files_only_when_the_node_cant_say() {
+        let row = |answer: Option<fn(&str) -> Message>| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(
+                crate::yoked::pairing::Paired::path(d.path()),
+                json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                    .to_string(),
+            )
+            .unwrap();
+            if let Some(answer) = answer {
+                stand_in(d.path(), answer);
+            }
+            this_node(d.path())
+        };
+        let own = row(Some(|id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        }));
+        assert_eq!(own.as_deref(), Some("n-aaaaaaaaaaaaaaaa"));
+        let none = row(Some(|id| Message::ok(id, json!({"paired": null}))));
+        assert_eq!(none, None, "a file left behind marks no Mac");
+        assert_eq!(row(None).as_deref(), Some("n-bbbbbbbbbbbbbbbb"));
     }
 
     #[test]
