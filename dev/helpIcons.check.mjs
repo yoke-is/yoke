@@ -29,10 +29,11 @@ try {
 
   await app(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
   await page.locator('.settings-content > section h2').first().waitFor();
-  const names = await page.locator('.settings-content > section:not([hidden]) > h2').evaluateAll((hs) => hs.map((h) => h.textContent));
-  for (const name of names) {
-    const section = page.locator('.settings-content > section:not([hidden])').filter({ has: page.locator(':scope > h2', { hasText: name }) }).first();
-    assert.equal(await section.locator(':scope > h2 > button.help-ask').getAttribute('aria-label'), `Ask about the ${name} settings`);
+  const headings = page.locator('.settings-content > section:not([hidden]) > h2');
+  const names = await headings.evaluateAll((hs) => hs.map((h) => h.textContent));
+  // By position: one heading's words can be part of another's ("Macs", "Your Macs").
+  for (const [i, name] of names.entries()) {
+    assert.equal(await headings.nth(i).locator(':scope > button.help-ask').getAttribute('aria-label'), `Ask about the ${name} settings`);
   }
   assert.ok(names.length > 10, `every section: ${names.join(', ')}`);
   await shot(page.locator('section.autonomy'), 'settings-autonomy', 'Ask about the Autonomy settings');
