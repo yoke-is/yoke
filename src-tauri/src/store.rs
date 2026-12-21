@@ -144,6 +144,22 @@ pub struct Config {
     /// another of the person's accounts; 0 is off, and unset is the default (90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_at: Option<u8>,
+    /// Whether the watcher moves agents paused on a limit to another of the person's accounts.
+    /// Off by default: a move can start their queued tickets again, which may be stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub move_paused: bool,
+    /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
+    /// the person turns it on in Settings → Integrations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builder_index: bool,
+    /// The Builder Index username reports are filed under; its API key is in the Keychain
+    /// ([`crate::builder_index`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_username: Option<String>,
+    /// When the person consented to reporting: the moment the switch was on with both the
+    /// username and the key set by their own action. Cleared when the switch is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consented_at: Option<i64>,
 }
 
 impl Config {
@@ -591,6 +607,31 @@ impl Store {
         kitchen: KitchenRef,
         plan: crate::storage::Plan,
     ) -> io::Result<Project> {
+        self.add_record(id, name, folder, kitchen, plan, None)
+    }
+
+    /// Record one of the person's other Macs: a swarm there that shows with their Macs in every
+    /// project, never under Projects. Written once, so it is never a project even for a moment.
+    pub fn add_mac(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+        self.add_record(
+            new_id(),
+            name,
+            folder,
+            kitchen,
+            Default::default(),
+            Some(true),
+        )
+    }
+
+    fn add_record(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+        remote_agent: Option<bool>,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
@@ -600,7 +641,7 @@ impl Store {
             kitchen,
             chief: String::new(),
             subtitle: String::new(),
-            remote_agent: None,
+            remote_agent,
             improving: false,
         };
         validate(&p)?;
@@ -1083,6 +1124,24 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn a_mac_is_written_as_a_mac_in_one_save() {
+        let (d, s) = store();
+        let kitchen = KitchenRef {
+            host: "mini.local".into(),
+            name: "k".into(),
+        };
+        let m = s
+            .add_mac("Mac mini", "/Users/me/Projects", kitchen)
+            .unwrap();
+        assert_eq!(m.remote_agent, Some(true));
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(
+            reopened.get_project(&m.id).unwrap().remote_agent,
+            Some(true)
+        );
     }
 
     #[test]

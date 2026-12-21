@@ -1,4 +1,4 @@
-import { it, expect, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
@@ -365,4 +365,111 @@ it('closes a background recovery socket once hello completes its membership, kee
     expect(closed.has(selected)).toBe(false);
     expect(await bridge.invoke('guest_view')).toMatchObject({ room: selected, connected: true });
   } finally { bridge.dispose(); store.db.close(); }
+});
+
+describe('projects on the server', () => {
+  const garden = { project: 'g'.repeat(32), name: 'Garden', role: 'viewer', host: 'Hana' };
+  async function serverBridge() {
+    let person = 'A';
+    const store = await BrowserStore.open(new IDBFactory());
+    await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201 };
+    const bridge = createGuestBridge(store, {
+      token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
+      socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
+      fetch: (async (url: string) => {
+        const path = url.slice('https://yoke.is/api/projects'.length);
+        if (!path) return Response.json(await net.list());
+        if (path.endsWith('/join')) return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: 'not_invited' }, { status: net.join });
+        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
+      }) as typeof fetch,
+    }, () => person, 'https://yoke.is', ['https://yoke.is']);
+    return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
+  }
+
+  it('opens a joined project from the answer itself, whatever an older list still says', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await serverBridge();
+    try {
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [garden], failed: false });
+      // A second read starts before the join and answers after it.
+      vi.setSystemTime(Date.now() + 60_000);
+      let late = (_: object) => {};
+      f.net.list = () => new Promise(r => { late = r; });
+      const before = f.bridge.invoke('web_invites', {});
+      const joining = f.bridge.invoke('web_accept_invite', { project: garden.project });
+      await joining;
+      late({ projects: [], invites: [garden] });
+      await before;
+      expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, name: 'Alice', access: 'viewer', admitted: true });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
+    } finally { f.end(); vi.useRealTimers(); }
+  }, 15_000);
+
+  it("keeps a project's line when the server couldn't ask it", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await serverBridge();
+    try {
+      await f.bridge.invoke('web_invites', {});
+      await f.bridge.invoke('web_accept_invite', { project: garden.project });
+      vi.setSystemTime(Date.now() + 60_000);
+      f.net.list = async () => ({ projects: [], invites: [], incomplete: true });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project }]);
+      vi.setSystemTime(Date.now() + 60_000);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+    } finally { f.end(); vi.useRealTimers(); }
+  });
+
+  it("shows nothing of one account's project to the next", async () => {
+    const f = await serverBridge();
+    try {
+      await f.bridge.invoke('web_accept_invite', { project: garden.project });
+      expect(await f.bridge.invoke('chat_history', { id: garden.project })).toHaveLength(1);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      f.as('B');
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+      expect(await f.bridge.invoke('chat_history', { id: garden.project })).toEqual([]);
+      await expect(f.bridge.invoke('guest_open', { room: garden.project })).rejects.toBeDefined();
+    } finally { f.end(); }
+  });
+
+  it("lists a project still on its creator's Mac, and says why it doesn't open yet", async () => {
+    const f = await serverBridge();
+    const kept = { project: 'k'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Alice', onServer: false };
+    f.net.list = async () => ({ projects: [kept], invites: [] });
+    try {
+      // Arriving opens no project: the only one listed can't open here yet.
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
+      await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
+  });
+
+  it("shows a project still on a Mac from this browser's key to it, only for a relay it goes to", async () => {
+    for (const [relay, kept] of [['https://yoke.is', true], ['https://elsewhere.example', false]] as const) {
+      const f = await serverBridge();
+      const room = 'm'.repeat(32);
+      await f.store.write('A', { room, relay, key: 'key', name: 'Alice', member: 'mem-a', projectName: 'Garden' });
+      f.net.list = async () => ({ projects: [{ project: room, name: null, role: 'collaborator', admitted: true, host: 'Hana', onServer: false }], invites: [] });
+      try {
+        const listed = await f.bridge.invoke<{ name: string; on_mac?: true }[]>('list_projects', {});
+        expect(listed).toMatchObject([kept ? { id: room, name: 'Garden' } : { id: room, name: "Project on Hana's Mac", on_mac: true }]);
+        if (kept) expect(listed[0].on_mac).toBeUndefined();
+        else await expect(f.bridge.invoke('guest_open', { room })).rejects.toMatchObject({ message: "This project is still on Hana's Mac. It opens fully here once it moves to Yoke's server." });
+      } finally { f.end(); }
+    }
+  });
+
+  it('says the invite is gone, and opens nothing, when the server refuses it', async () => {
+    const f = await serverBridge();
+    f.net.join = 403;
+    try {
+      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('withdrawn or has run out');
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
+  });
 });

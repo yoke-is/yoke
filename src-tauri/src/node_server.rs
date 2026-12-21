@@ -182,7 +182,14 @@ pub fn follow_later(app_dir: std::path::PathBuf) {
 
 /// The app folders [`follow_later`] was called for, in tests.
 #[cfg(test)]
-pub static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How often [`follow_later`] was called for `app_dir`, in tests.
+#[cfg(test)]
+pub fn told(app_dir: &std::path::Path) -> usize {
+    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    told.iter().filter(|t| t.as_path() == app_dir).count()
+}
 
 /// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
 /// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
@@ -273,7 +280,7 @@ const SIGN_IN_AGAIN: &str =
 const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
 const KEY_REVOKED: &str = "This Mac's node key was revoked. Unpair this Mac, then pair it again.";
 const TOO_MANY_MACS: &str = "Your account has as many Macs paired as it can hold.";
-const NOT_YET: &str = "Yoke's server doesn't keep a list of Macs yet.";
+const NOT_YET: &str = "Yoke's server doesn't pair Macs yet.";
 
 #[cfg(test)]
 mod tests {
@@ -349,6 +356,11 @@ mod tests {
         assert_eq!(refusal(409, Some("key_revoked"), FAILED), KEY_REVOKED);
         assert_eq!(refusal(409, Some("too_many_nodes"), FAILED), TOO_MANY_MACS);
         assert_eq!(refusal(404, Some("not_found"), UNREADABLE), NOT_YET);
+        assert_eq!(
+            refusal(405, None, FAILED),
+            NOT_YET,
+            "true for a pairing too"
+        );
         assert_eq!(refusal(404, Some("no_node"), NOT_UNPAIRED), NOT_UNPAIRED);
         assert_eq!(
             refusal(500, Some("<script>"), UNREADABLE),

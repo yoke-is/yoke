@@ -3,7 +3,7 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Reply, Result};
+use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
+mod memory;
 mod reaction;
 pub use reaction::EMOJI as REACTIONS;
 mod review_queue;
@@ -572,6 +573,60 @@ pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> S
     out
 }
 
+/// Each image `text` draws, as `save` keeps it: called with the image's place among them, its
+/// file extension and its bytes, it gives back the path an agent can read. The paths are listed
+/// under "Attached:" ahead of the first image, as a host's own message lists its files, so the
+/// ticket that turns the images into "[Image attached]" still names where each one is. An image
+/// that can't be read or kept is an error, and `discard` is given each path kept before it.
+pub fn with_saved_images(
+    text: &str,
+    mut save: impl FnMut(usize, &str, &[u8]) -> std::result::Result<String, String>,
+    mut discard: impl FnMut(&str),
+) -> std::result::Result<String, String> {
+    use base64::Engine;
+    let images = shown_images(text);
+    let Some(first) = images.first().map(|i| i.line.start) else {
+        return Ok(text.to_string());
+    };
+    let mut paths: Vec<String> = Vec::new();
+    for (n, image) in images.iter().enumerate() {
+        let url = &text[image.data.clone()];
+        let read = url
+            .strip_prefix("data:image/")
+            .and_then(|rest| rest.split_once(";base64,"))
+            .and_then(|(kind, body)| {
+                let ext = match kind {
+                    "jpeg" => "jpg",
+                    "png" => "png",
+                    "gif" => "gif",
+                    "webp" => "webp",
+                    _ => return None,
+                };
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .ok()?;
+                Some((ext, bytes))
+            });
+        let kept = match read {
+            Some((ext, bytes)) => save(n, ext, &bytes),
+            None => Err(format!("image {} couldn't be read", n + 1)),
+        };
+        match kept {
+            Ok(path) => paths.push(path),
+            Err(e) => {
+                paths.iter().for_each(|p| discard(p));
+                return Err(e);
+            }
+        }
+    }
+    let list: String = paths.iter().map(|p| format!("- {p}\n")).collect();
+    Ok(format!(
+        "{}Attached:\n{list}\n{}",
+        &text[..first],
+        &text[first..]
+    ))
+}
+
 /// Image bytes, including code examples, stay out of text-only exports and shell arguments.
 pub fn text_only(text: &str) -> String {
     text_with_image_notice(text, "[Image attached]")
@@ -652,6 +707,8 @@ pub struct Threads {
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
+    /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
+    outbox_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
@@ -677,6 +734,7 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
+            outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
@@ -1308,7 +1366,19 @@ impl Threads {
         } else {
             None
         };
-        let label = if desk.is_some() {
+        // While the lead is busy, the host's message that names no agent goes to an idle
+        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
+        // message was admitted by the lead's autonomy, so it stays with the lead.
+        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
+        {
+            front_desk::idle_researcher(bridge, to)
+        } else {
+            None
+        };
+        let desk = desk.or_else(|| researcher.clone());
+        let label = if let Some(researcher) = researcher.as_deref() {
+            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
+        } else if desk.is_some() {
             desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1352,13 +1422,9 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id)?;
-            bridge.send_desk_prompt(
-                to,
-                desk,
-                &id,
-                &front_desk::desk_prompt(bridge, thread, to, &e),
-            )
+            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
+            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
+                .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
                 to,
@@ -1405,6 +1471,9 @@ impl Threads {
                     unwatched,
                     Some(id.clone()),
                 )?;
+                if researcher.is_some() {
+                    return Ok(sent);
+                }
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
                     .unwrap_or_else(|_| desk.to_string());
@@ -2025,6 +2094,29 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
+                if post.text.starts_with(memory::MARKER) {
+                    // It writes to the project server, so it waits for Resume like a request.
+                    if !deliver() {
+                        continue;
+                    }
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
+                    let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
+                        let brief = crate::storage::brief(bridge.store(), project)
+                            .map_err(|e| e.to_string())?;
+                        let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
+                        crate::project_tasks::remember(&server, id, agent, key, text)
+                    };
+                    match self.agent_memory(thread, &project.id, &post, &known, &save) {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(reaction::MARKER) {
                     // Checking its sender can read the roster on another Mac, so it waits for
                     // Resume, unnoted: it only shows on its message once read.
@@ -2230,6 +2322,21 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
+        let answered = fresh
+            .iter()
+            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
+        if let Some(researcher) = answered
+            .then(|| front_desk::researcher_of(bridge, id))
+            .flatten()
+        {
+            let shown = crate::agents::cook_label(bridge, &project, &researcher)
+                .unwrap_or_else(|_| researcher.clone());
+            let note =
+                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
+            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
+                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
+            }
+        }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
         if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
@@ -2282,7 +2389,10 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
 #[derive(Default)]
 struct OpenIndex {
     read: u64,
-    /// Messages that wait for an answer, oldest first.
+    /// Messages that wait for an answer, oldest first. Two readers share it: `open` picks the
+    /// messages polled for a reply, and pickup's `waiting` the ones looked up for a pickup note.
+    /// To quiet a message's pickup note, filter in `waiting`: leaving it out of `asked` would
+    /// also stop its reply from ever being read.
     asked: Vec<Asked>,
     answered: HashSet<String>,
     /// Messages Yoke has said their agent hasn't picked up, until it does.
@@ -2667,6 +2777,63 @@ mod tests {
             let drawn: Vec<&str> = shown.into_iter().map(|s| &case.text[s.alt]).collect();
             assert_eq!(drawn, case.drawn, "{}", case.name);
         }
+    }
+
+    #[test]
+    fn an_image_in_a_message_is_saved_and_its_path_listed_for_the_agent() {
+        let png = "![Inbox mockup](data:image/png;base64,aGVsbG8=)";
+        let jpeg = "![Second](data:image/jpeg;base64,d29ybGQ=)";
+        let text = format!("See these\n\n{png}\n{jpeg}");
+        let mut kept = Vec::new();
+        let out = with_saved_images(
+            &text,
+            |n, ext, bytes| {
+                kept.push((n, ext.to_string(), bytes.to_vec()));
+                Ok(format!("/tmp/shot-{n}.{ext}"))
+            },
+            |_| panic!("nothing to discard"),
+        )
+        .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                (0, "png".to_string(), b"hello".to_vec()),
+                (1, "jpg".to_string(), b"world".to_vec())
+            ]
+        );
+        assert_eq!(
+            text_only(&out),
+            "See these\n\nAttached:\n- /tmp/shot-0.png\n- /tmp/shot-1.jpg\n\n[Image attached]\n[Image attached]"
+        );
+        // Words alone, or an image only quoted in a code block, keep their text as it was.
+        let fenced = format!("```\n{png}\n```");
+        for plain in ["just words", fenced.as_str()] {
+            let out = with_saved_images(plain, |_, _, _| Err("not called".into()), |_| ()).unwrap();
+            assert_eq!(out, plain);
+        }
+        // One that can't be kept, or read, stops the message, so it isn't sent without it, and
+        // the ones kept before it are taken back.
+        let mut discarded = Vec::new();
+        let full = with_saved_images(
+            &text,
+            |n, _, _| match n {
+                0 => Ok("/tmp/shot-0.png".into()),
+                _ => Err("disk full".into()),
+            },
+            |p| discarded.push(p.to_string()),
+        );
+        assert_eq!(full, Err("disk full".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
+        // Base64 of a length no image has: shown as an image line, but there are no bytes to keep.
+        let broken = format!("{png}\n![Torn](data:image/png;base64,abcde)");
+        let mut discarded = Vec::new();
+        let torn = with_saved_images(
+            &broken,
+            |n, _, _| Ok(format!("/tmp/shot-{n}.png")),
+            |p| discarded.push(p.to_string()),
+        );
+        assert_eq!(torn, Err("image 2 couldn't be read".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
     }
 
     #[test]
@@ -3534,7 +3701,14 @@ mod tests {
         let e = t
             .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
             .unwrap();
-        let body = &rig.calls()[0][5];
+        // Each send reads the roster first, to see whether the lead is busy.
+        let tickets = || -> Vec<Vec<String>> {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "ticket")
+                .collect()
+        };
+        let body = &tickets()[0][5];
         assert!(
             body.contains("This message is from the invited person \"Sam\","),
             "{body}"
@@ -3560,7 +3734,7 @@ mod tests {
         assert!(
             matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat")
         );
-        assert!(!rig.calls()[1][5].contains("guest"));
+        assert!(!tickets()[1][5].contains("guest"));
     }
 
     #[test]
