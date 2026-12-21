@@ -34,6 +34,10 @@ pub const FROM_SERVER: &str = "s-";
 
 const DIR: &str = "project-chat";
 
+/// Said to the host when a pass here had to take the thread as it stands for what was said before
+/// the move, since some of it may have been said after.
+const CHOSE_START: &str = "This project's chat is on its project server from here on. What was said here before this line stays on this Mac, so say again anything people there need.";
+
 /// Where a moved project's chat stands against its server.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
@@ -41,8 +45,8 @@ pub struct Place {
     pub seq: u64,
     /// How many of the thread's events have been looked at for posting.
     pub posted: usize,
-    /// How many events the thread held when the project was first seen moved: none of them, nor
-    /// an answer to one, goes to the server.
+    /// How many events the thread held when the project was first seen moved: none of them goes to
+    /// the server, nor an answer to one of the host's.
     #[serde(default)]
     pub start: usize,
     /// Messages set aside, by thread id, with why: the server refused them for a reason that
@@ -120,6 +124,9 @@ pub fn sync(
         // from now on goes to the server.
         None => {
             let held = threads.load(project).map_err(|e| e.to_string())?.len();
+            if held > 0 {
+                tell(threads, project, CHOSE_START)?;
+            }
             Place {
                 posted: held,
                 start: held,
@@ -147,6 +154,9 @@ struct Outgoing<'a> {
     deleted: HashSet<&'a str>,
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
+    /// Who sent each message a room guest sent here, by id. The room carries no answer after the
+    /// move, so one goes to the server, where the guest is.
+    guests: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Outgoing<'a> {
@@ -164,6 +174,7 @@ impl<'a> Outgoing<'a> {
         let mut posts = HashSet::new();
         let mut posts_as = HashMap::new();
         let mut sends = HashMap::new();
+        let mut guests = HashMap::new();
         for (i, e) in events.iter().enumerate() {
             if let Event::Sent {
                 id,
@@ -177,6 +188,9 @@ impl<'a> Outgoing<'a> {
                 let group = group_id.as_deref();
                 let agent = cook.clone().unwrap_or_else(|| label.clone());
                 sends.entry(id.as_str()).or_insert((agent, group));
+                if author.role == Role::Guest && !from_server(id) {
+                    guests.insert(id.as_str(), author.name.as_str());
+                }
                 let goes = i >= start
                     && author.role == Role::Host
                     && !from_server(id)
@@ -201,6 +215,7 @@ impl<'a> Outgoing<'a> {
             posts,
             posts_as,
             sends,
+            guests,
         }
     }
 
@@ -224,6 +239,14 @@ impl<'a> Outgoing<'a> {
                 ..
             } if !file.starts_with(FILE) && !self.deleted.contains(id.as_str()) => {
                 let (asked, group) = self.sends.get(id.as_str())?;
+                // The guest's own message isn't there to answer, so the text says whose answer it is.
+                if let Some(guest) = self.guests.get(id.as_str()) {
+                    let text = format!("Answer to {guest}:\n\n{}", shared(text));
+                    return Some((
+                        reply_id(id, file, *seq),
+                        json!({ "text": text, "agent": asked }),
+                    ));
+                }
                 let re = match group {
                     Some(g) => *self.posts_as.get(g)?,
                     None => id.as_str(),

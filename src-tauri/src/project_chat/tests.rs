@@ -1313,3 +1313,87 @@ fn a_project_whose_server_cant_say_whether_it_moved_waits() {
     assert!(synced(dir.path(), PROJECT));
     assert!(log.posted.borrow().is_empty());
 }
+
+fn guests_message(id: &str, text: &str) -> Event {
+    let mut e = host_message(id, text, Some("ada"));
+    if let Event::Sent { author, .. } = &mut e {
+        *author = Author::guest("user_guest", "Gil");
+    }
+    e
+}
+
+#[test]
+fn an_answer_to_a_guest_that_comes_after_the_move_goes_to_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let answered = "01GUESTMESSAGE000000000001";
+    let waiting = "01GUESTMESSAGE000000000002";
+    let hosts = "01HOSTMESSAGE0000000000009";
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                guests_message(answered, "Is it out?"),
+                reply(answered, "r1.md", "Not yet"),
+                guests_message(waiting, "And now?"),
+                host_message(hosts, "Just for me", Some("ada")),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.posted.borrow().is_empty());
+
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                reply(waiting, "r2.md", "It is out"),
+                reply(hosts, "r3.md", "For the host"),
+            ],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // The guest's words aren't the host's to post, so the answer says whose it is.
+    let posted = log.posted.borrow().clone();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0]["text"], "Answer to Gil:\n\nIt is out");
+    assert_eq!(posted[0]["agent"], "ada");
+    assert_eq!(posted[0].get("re"), None);
+    // Once, and it isn't read back as someone else's.
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.posted.borrow().len(), 1);
+    assert_eq!(
+        texts(&threads)
+            .iter()
+            .filter(|t| t.ends_with("It is out"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_start_the_chat_had_to_choose_itself_is_said_to_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // The server can't be reached, and the host goes on talking.
+    log.down.set(true);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Said in the outage", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert!(notices(&threads).is_empty());
+    log.down.set(false);
+
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.posted.borrow().is_empty());
+    assert_eq!(notices(&threads), [CHOSE_START]);
+
+    // With nothing said, there is nothing to tell.
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(notices(&threads).is_empty());
+}
