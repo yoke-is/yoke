@@ -61,11 +61,14 @@ async function bootWeb() {
     location.replace("/");
   });
 
-  // Taken at every start: a sign-in page left by Back or by the address bar would leave them for
-  // whoever signs in next in this tab.
+  // Taken at every start, so an abandoned sign-in leaves nothing for whoever uses this tab next.
   const invite = takeSignInInvite(env.session);
   const link = takeSignInLink(env.session);
-  if (startsOnArrival(arrival)) {
+  // Only Back from the sign-in page is the same person returning to the link they had.
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  const returned = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward" ? invite ?? link : null;
+  if (returned) client.restoreInvite(returned);
+  else if (startsOnArrival(arrival)) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
@@ -82,7 +85,7 @@ async function bootWeb() {
       notice("Sign-in didn't finish. Try signing in again.");
       client.restoreInvite(invite ?? link);
     }
-  } else if (!initialInvite && !initialSharedItem) client.restoreInvite(invite ?? link);
+  }
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
     switch (cmd) {

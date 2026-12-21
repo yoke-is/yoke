@@ -89,7 +89,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [] }
     assert.deepEqual(seen.unexpected, []);
     await context.close();
   };
-  return { open, seen, done };
+  return { open, seen, done, context };
 }
 
 const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
@@ -233,20 +233,34 @@ async function check(name, browser, viewport) {
     }
     // Leaving the sign-in page, whichever button led there: Back brings the link back to the box,
     // and whoever signs in next in this tab gets nothing of it.
-    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) for (const back of [true, false]) {
-      const when = `invite, ${pick}, ${back ? 'Back' : 'left'}`;
-      const { open, seen, done } = await profile(browser, viewport, 1797500000);
+    // `uat` is the yoke.is sign-in: with none, the app waits for a press instead of signing in itself.
+    // `pasted`: the link was typed into the box at the app's own address.
+    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) for (const [back, uat, pasted] of [[true, 1797500000], [true, null, true], [false, 1797500000], [false, 0], [false, null]]) {
+      const when = `invite${pasted ? ' pasted' : ''}, ${pick}, ${back ? 'Back' : 'left'}, yoke.is sign-in ${uat}`;
+      const { open, seen, done, context } = await profile(browser, viewport, uat);
       const page = await open();
-      await page.goto(invite);
+      if (pasted) {
+        await page.goto(app);
+        await page.getByRole('button', { name: /^Join project/ }).click();
+        await box(page).fill(invite);
+      } else await page.goto(invite);
       await holds(page, when);
       await page.locator(pick).click();
       await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       if (back) {
+        // They signed in on that page before going back.
+        if (pasted) await context.addCookies([{ name: '__client_uat', value: '1797500000', domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
         await page.goBack();
         await holds(page, `${when}, on the page again`);
       } else {
         await page.goto(app);
+        if (!uat) {
+          await signedOut(page);
+          assert.equal(await box(page).count(), 0, `${when}: the next person sees no invite`);
+          await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
+          await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+        }
         await pressContinue(page);
         await signedIn(page);
         assert.equal(await box(page).count(), 0, `${when}: the next sign-in shows no invite`);
