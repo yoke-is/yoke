@@ -354,7 +354,7 @@ pub fn on_down(
             seen[i].boot = Some(now);
             seen[i].phase = Phase::Reopening { since: now_ms() };
             save(&dir, &seen);
-            reopen_later(b, stop, &seen[i], Phase::Running);
+            reopen_later(b, stop, &seen[i], Phase::Running, Some(was));
             Down::Starting
         }
         Phase::Reopening { since } => {
@@ -425,16 +425,23 @@ pub fn retry(
     let before = std::mem::replace(&mut s.phase, Phase::Reopening { since: now_ms() });
     let s = s.clone();
     save(&dir, &seen);
-    reopen_later(b, stop, &s, before);
+    reopen_later(b, stop, &s, before, s.boot);
     Ok(())
 }
 
 /// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
 /// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
-/// back to `before`), and a Stop pressed while it opens waits for it, then suspends what it
+/// back to `before` and `boot_before`, so the restart still counts after Resume), and a Stop
+/// pressed while it opens waits for it, then suspends what it
 /// opened. That pass waits at most the open's call timeout (30 s) and, when the open fails, one
 /// listing's, as it does for Resume's own reopens.
-fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen, before: Phase) {
+fn reopen_later(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    s: &Seen,
+    before: Phase,
+    boot_before: Option<u64>,
+) {
     let (b, stop, s) = (Arc::clone(b), Arc::clone(stop), s.clone());
     crate::stop::spawn("kitchen-revive", move || {
         let k = s.kitchen();
@@ -465,6 +472,7 @@ fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen,
                 // Only the reopen this thread was asked for: a later Try again's stays.
                 if e.phase == s.phase {
                     e.phase = before;
+                    e.boot = boot_before;
                     save(&dir, &seen);
                 }
             }
@@ -1118,6 +1126,14 @@ mod tests {
                 Some(Phase::Failed { .. }) if try_again => {}
                 Some(Phase::Running) if !try_again => {}
                 other => panic!("try again {try_again}: {other:?}"),
+            }
+            if !try_again {
+                // Its boot time from before the restart too, so once resumed the restart
+                // still counts and the swarm is started again.
+                assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
+                f.stop.resume(&[]).unwrap();
+                f.stop.wait_for_reopens();
+                assert!(matches!(read(&f, &k), Err(Down::Starting)));
             }
         }
     }
