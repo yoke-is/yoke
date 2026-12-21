@@ -1196,7 +1196,8 @@ async fn auth_delete_account(
                     |user| memory_store::clear_deleted(dir, user),
                 )
             },
-            || server_move::settle(dir, || for_settling(&b), &still),
+            // Even while everything is stopped, as the person asked for this deletion.
+            || server_move::settle(dir, || for_settling(&b), &still, &|| true),
         )
     })
     .await
@@ -8510,7 +8511,7 @@ pub fn run() {
             let dir = b.store().dir();
             if server_move::to_settle(dir) {
                 if let Ok(still) = server_move::no_moves() {
-                    let now = server_move::settle(dir, || for_settling(&b), &still);
+                    let now = server_move::settle(dir, || for_settling(&b), &still, &running);
                     let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
                     // Said once, not every 30 seconds while it lasts.
                     for why in now.iter().filter(|why| !said.contains(why)) {
@@ -8521,10 +8522,15 @@ pub fn run() {
             }
             // Not said when it can't: it is asked again next time, and the copy says it if its server
             // is out of reach.
+            let server = |id: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+                let s = Arc::clone(&s);
+                let server = project_tasks::server_for(dir, id)?.until(move || !s.is_stopped());
+                Ok(Box::new(server))
+            };
             let _ = server_move::confirm_owners(
                 dir,
                 &signed_in,
-                &bd_mirror::server_of(dir),
+                &server,
                 &running,
                 &mut refused.lock().unwrap_or_else(|e| e.into_inner()),
             );

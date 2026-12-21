@@ -1059,6 +1059,17 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
+#[test]
+fn a_stop_ends_the_asking_again_of_a_server_that_gave_no_answer() {
+    let (server, asked) = answering("503 Service Unavailable", "");
+    let times = asked.clone();
+    // Stop is pressed once the first try is in.
+    let server = server.until(move || times.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    let r = server.ask("GET", "/import?after=0", None).unwrap_err();
+    assert_eq!((r.code, &*r.why), (None, "Everything is stopped."));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,

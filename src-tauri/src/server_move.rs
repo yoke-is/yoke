@@ -358,12 +358,14 @@ pub struct Deleted<'a> {
 impl Deleted<'_> {
     /// Lets each of those projects' bd take writes again, now that it is the only copy, and drops
     /// its record. Returns what couldn't be done, for the person.
-    pub fn open(&self, _still: &NoMoves) -> Vec<String> {
+    /// Once `running` says everything is stopped, the projects still to come are left as they are.
+    pub fn open(&self, _still: &NoMoves, running: &dyn Fn() -> bool) -> Vec<String> {
         let recorded = match recorded(self.dir) {
             Ok(all) => all,
             Err(e) => return vec![e],
         };
-        let left = recorded.iter().filter_map(|id| self.open_one(id).err());
+        let ids = recorded.iter().take_while(|_| running());
+        let left = ids.filter_map(|id| self.open_one(id).err());
         left.collect()
     }
 
@@ -472,8 +474,14 @@ pub fn to_settle(dir: &Path) -> bool {
 }
 
 /// Opens what `Deleted::open` does for every account noted as gone, whichever run of Yoke deleted
-/// it. The note stays while any record can't be settled, so that calling this again finishes it.
-pub fn settle(dir: &Path, here: impl FnOnce() -> Here, still: &NoMoves) -> Vec<String> {
+/// it. The note stays while any record can't be settled, or when `running` ended this early, so that
+/// calling this again finishes it: no Stop leaves a bd shut for good.
+pub fn settle(
+    dir: &Path,
+    here: impl FnOnce() -> Here,
+    still: &NoMoves,
+    running: &dyn Fn() -> bool,
+) -> Vec<String> {
     let all = match deleted(dir) {
         Ok(all) if all.is_empty() => return Vec::new(),
         Ok(all) => all,
@@ -493,9 +501,11 @@ pub fn settle(dir: &Path, here: impl FnOnce() -> Here, still: &NoMoves) -> Vec<S
             by: here.by.clone(),
             now: here.now,
         };
-        said.extend(account.open(still));
+        said.extend(account.open(still, running));
         left |= account.unsettled();
     }
+    // One not reached may be marked `nothing_there` with its bd still shut.
+    left |= !running();
     if !left {
         if let Err(e) = std::fs::remove_file(dir.join(DELETED)) {
             crate::applog::write(&format!("{DELETED}: {e}"));

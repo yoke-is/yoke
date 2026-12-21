@@ -118,6 +118,18 @@ impl Project {
         }
     }
 
+    /// The same, asked nothing more once `running` says everything is stopped: not even again, when
+    /// an answer didn't come.
+    pub fn until(self, running: impl Fn() -> bool + Send + Sync + 'static) -> Project {
+        let token = self.token;
+        // Each try asks for the sign-in first.
+        let token: crate::relay::Token = std::sync::Arc::new(move || match running() {
+            true => token(),
+            false => Err("Everything is stopped.".into()),
+        });
+        Project { token, ..self }
+    }
+
     fn send(
         &self,
         method: &str,

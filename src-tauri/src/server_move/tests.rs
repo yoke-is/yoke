@@ -851,7 +851,7 @@ impl Rig {
             },
             now: 5,
         }
-        .open(&no_moves().unwrap())
+        .open(&no_moves().unwrap(), &|| true)
     }
 }
 
@@ -948,7 +948,7 @@ fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone()
             by: Actor::agent("Ada"),
             now: 5,
         }
-        .open(&no_moves().unwrap())
+        .open(&no_moves().unwrap(), &|| true)
     };
     let said = open(Err("projects.json is torn".into()));
     assert!(said[0].contains("projects.json is torn"), "{said:?}");
@@ -1037,7 +1037,7 @@ fn a_deletion_yoke_couldnt_finish_is_finished_later() {
             by: Actor::agent("Ada"),
             now: 5,
         };
-        settle(rig.dir(), here, &no_moves().unwrap())
+        settle(rig.dir(), here, &no_moves().unwrap(), &|| true)
     };
     // No account was deleted.
     assert!(settled().is_empty());
@@ -1320,4 +1320,52 @@ fn a_stop_leaves_a_finish_unsent_or_wholly_recorded() {
     rig.run(&server).unwrap();
     assert!(!rig.running.get());
     assert_eq!(kept(), (true, Some(1)));
+}
+
+#[test]
+fn a_stop_leaves_the_rest_of_a_deleted_accounts_projects_to_open_later() {
+    let Some(rig) = Rig::new() else { return };
+    let record = |id: &str, nothing_there: bool| {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved: (!nothing_there).then_some(2),
+            owner: Some("user_ada".into()),
+            nothing_there,
+            chat_from: None,
+        };
+        write(rig.dir(), id, &binding).unwrap();
+    };
+    // The one whose bd is here was marked before Yoke quit, and its bd is still shut.
+    record(ID, true);
+    rig.bd.lock().unwrap();
+    write_json(&rig.dir().join(DELETED), &vec![ada()]).unwrap();
+    let settle_while = |running: &dyn Fn() -> bool| {
+        let here = || Here {
+            projects: Ok(vec![rig.project.clone()]),
+            path: rig.bd.path.clone(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        };
+        settle(rig.dir(), here, &no_moves().unwrap(), running)
+    };
+    assert!(settle_while(&|| false).is_empty());
+    assert!(!rig.bd_takes_writes());
+    assert!(to_settle(rig.dir()), "forgotten though its bd is shut");
+
+    // Stop is pressed while the first of three is opened.
+    record("gone-1", false);
+    record("gone-2", false);
+    let first = Cell::new(true);
+    assert!(settle_while(&|| first.replace(false)).is_empty());
+    assert_eq!(recorded(rig.dir()).unwrap().len(), 2);
+    assert!(to_settle(rig.dir()));
+
+    // After Resume, or when Yoke opens again, nobody has to ask for the rest.
+    assert!(settle_while(&|| true).is_empty());
+    assert!(rig.bd_takes_writes());
+    assert!(recorded(rig.dir()).unwrap().is_empty());
+    assert!(!to_settle(rig.dir()));
 }
