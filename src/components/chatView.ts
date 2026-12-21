@@ -1382,7 +1382,8 @@ function startHere(p: Project): HTMLElement | null {
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
-      : "Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects."),
+      // relayUp is also false before the first check has answered, so this can't say sharing is down.
+      : "Type below. You can invite people once Yoke connects to sharing."),
     // Until the room relay answers, an invite could only fail.
     state.relayUp ? h(
       "div",
