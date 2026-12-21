@@ -23,6 +23,12 @@ export function requestLine(request: { state: string; reason?: string } | undefi
   }
 }
 
+/** What to do about an invite sent to an address of theirs that can't use one. It shows whether or not
+ *  anyone sent one, so it never says that one waits. */
+export const uncountedWords = (addresses: string[]): string | null => addresses.length
+  ? `Invites sent to ${addresses.join(" or ")} can't be used with this sign-in. If someone invited you there, ask them for a secret link.`
+  : null;
+
 /** An invite as the person invited reads it. */
 export const invitationWords = (i: Invitation) =>
   `${i.host || "Someone"} invited you to ${i.name ?? "a project"} as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${i.role[0].toUpperCase()}${i.role.slice(1)}.`;

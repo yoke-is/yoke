@@ -18,7 +18,9 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `projects:${token.user}` })).success) return answer({ error: "rate_limited" }, 429);
   const room = (id: string) => env.ROOMS.get(env.ROOMS.idFromName(id));
   // One room that can't answer costs its own line, and the answer says a line may be missing.
-  const missing: { incomplete?: true } = {};
+  // So may one for an invite to an address of theirs that doesn't count: those are named to them,
+  // whether or not anyone invited them, so the answer tells nobody that an invite waits.
+  const missing: { incomplete?: true; uncounted?: string[] } = {};
   const ask = async <T>(asked: () => Promise<T>): Promise<T | "unknown"> => {
     try {
       const found = await asked();
@@ -32,8 +34,10 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
   };
   const place = (id: string) => ask<Awaited<ReturnType<Room["projectFor"]>>>(async () => room(id).projectFor(token.user, token.issuer));
   try {
-    const person = await profile(env, token.user, token.issuer);
+    const uncounted: string[] = [];
+    const person = await profile(env, token.user, token.issuer, uncounted);
     if (!person) return answer({ error: "not_member" }, 403);
+    if (uncounted.length) missing.uncounted = uncounted;
     const mine = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
     const [made, joined] = await Promise.all([mine.rooms(), mine.notedProjects()]);
     const projects = await Promise.all([

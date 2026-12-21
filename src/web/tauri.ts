@@ -217,8 +217,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
       }
       case 'web_invites': {
-        const { invites, failed } = await listMine(person);
-        result = { invites, failed: !!failed }; break;
+        const { invites, failed, uncounted } = await listMine(person);
+        result = { invites, failed: !!failed, ...(uncounted && { uncounted }) }; break;
       }
       case 'web_accept_invite': {
         const { invites, failed } = await listMine(person);

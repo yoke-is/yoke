@@ -293,6 +293,29 @@ describe("guest banner", () => {
   });
 });
 
+describe("invites to an address that can't use one", () => {
+  it("says so above the window, with or without invites that work, until it is closed", async () => {
+    const { invitations, loadInvitations } = await import("./guest");
+    const garden = { project: "g", name: "Garden", role: "viewer", host: "Hana" };
+    const words = "Invites sent to sam@acme.example can't be used with this sign-in. If someone invited you there, ask them for a secret link.";
+    const listed = async (list: object) => {
+      app.call.mockResolvedValue({ invites: [], failed: false, ...list });
+      await loadInvitations();
+      return invitations(() => {});
+    };
+    expect(await listed({})).toBeNull();
+    app.render.mockClear();
+    expect((await listed({ uncounted: ["sam@acme.example"] }))?.textContent).toBe(words);
+    expect(app.render).toHaveBeenCalled();
+    const both = (await listed({ invites: [garden], uncounted: ["sam@acme.example"] }))!;
+    expect(both.textContent).toContain("Hana invited you to Garden as a Viewer.");
+    both.querySelector<HTMLButtonElement>('[aria-label="Close the note about invites"]')!.click();
+    expect(invitations(() => {})!.textContent).not.toContain("sam@acme.example");
+    expect(await listed({ uncounted: ["sam@acme.example"] })).toBeNull();
+    expect((await listed({ uncounted: ["sam@other.example"] }))?.textContent).toContain("sam@other.example");
+  });
+});
+
 describe("the browser's Yoke for Mac banner", () => {
   it("closes until its message changes, across a reload", () => {
     stored.clear(); resetClosedBanners();

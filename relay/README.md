@@ -562,7 +562,10 @@ or someone is in it (a room kept only for a project's shared links is not). Its 
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
-or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
+or take it, primary or not. It counts when it was verified by a code, a link or Google's sign-in, by an issuer named in
+`CLERK_DOMAIN_ISSUERS` (unset, no address counts), and isn't one of Clerk's reserved test addresses. `GET /api/projects`
+gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
+whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and

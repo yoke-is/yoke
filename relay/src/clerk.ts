@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
+import { provesMailbox } from "./mailboxProof";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -22,6 +23,9 @@ export interface ClerkEnv {
   CLERK_ALT_MAC_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
+  /** The issuers, separated by spaces or commas, whose verified addresses count for an email domain
+   *  a project is open to. Unset, or naming neither instance, none do. */
+  CLERK_DOMAIN_ISSUERS?: string;
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
@@ -45,6 +49,13 @@ function instanceFor(env: ClerkEnv, issuer?: string): Instance {
 /** The issuer of the instance a lookup for `issuer` asks, as its answer names it. */
 export function askedOf(env: ClerkEnv, issuer: string | undefined): string | undefined {
   return trimmed(instanceFor(env, issuer).CLERK_ISSUER);
+}
+
+/** Whether the addresses of someone signed in with `issuer` count for email domains: only when the
+ *  server's settings name that issuer, whichever instance it is, and never for an unknown one. */
+export function countsForDomains(env: ClerkEnv, issuer: string | undefined): boolean {
+  if (!issuer || askedOf(env, issuer) !== trimmed(issuer)) return false;
+  return (env.CLERK_DOMAIN_ISSUERS ?? "").split(/[\s,]+/).some((i) => i !== "" && trimmed(i) === trimmed(issuer));
 }
 
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
@@ -223,8 +234,11 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   return person;
 }
 
-/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
+/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. Its
+ *  `verified` addresses are those that prove who the person is to an invite: verified by a mailbox
+ *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
+ *  other verified ones. */
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -243,6 +257,12 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const claimed = data.email_addresses ?? [];
+  data.email_addresses = countsForDomains(settings, issuer) ? claimed.filter(provesMailbox) : [];
+  for (const e of claimed) {
+    const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
+    if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
+  }
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
   const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified };

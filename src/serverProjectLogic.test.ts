@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { invitationWords, requestLine } from "./serverProjectLogic";
+import { invitationWords, requestLine, uncountedWords } from "./serverProjectLogic";
 
 it("never calls a request done that may not have run", () => {
   expect(requestLine(undefined, "Ash", false)).toBe("Waiting for Ash's Mac to take it");
@@ -15,4 +15,10 @@ it("never calls a request done that may not have run", () => {
 it("names who invited the person, to what, and as what", () => {
   expect(invitationWords({ project: "p", name: "Garden", role: "owner", host: "Hana" })).toBe("Hana invited you to Garden as an Owner.");
   expect(invitationWords({ project: "p", name: null, role: "viewer", host: "" })).toBe("Someone invited you to a project as a Viewer.");
+});
+
+it("says what to do about an invite to an address that can't use one, never that one waits", () => {
+  expect(uncountedWords([])).toBeNull();
+  expect(uncountedWords(["sam@acme.example"])).toBe("Invites sent to sam@acme.example can't be used with this sign-in. If someone invited you there, ask them for a secret link.");
+  expect(uncountedWords(["sam@acme.example", "s@home.example"])).toBe("Invites sent to sam@acme.example or s@home.example can't be used with this sign-in. If someone invited you there, ask them for a secret link.");
 });
