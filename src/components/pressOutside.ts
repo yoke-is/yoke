@@ -21,6 +21,11 @@ export function closeOnPressOutside(kept: (t: EventTarget | null) => boolean, cl
   }, listen);
   document.addEventListener("pointerup", () => (pressing = false), listen);
   document.addEventListener("pointercancel", () => (pressing = pressedOutside = false), listen);
+  // A key between presses (Shift-F10 or the Menu key opening a context menu) isn't that press's
+  // end; a key held during a press (Shift-click) leaves it be.
+  document.addEventListener("keydown", () => {
+    if (!pressing) pressedOutside = false;
+  }, listen);
   const ended = (e: MouseEvent) => {
     const pressed = pressedOutside;
     pressedOutside = false;
