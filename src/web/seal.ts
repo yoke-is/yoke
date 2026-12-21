@@ -10,9 +10,9 @@ export type Sender = "host" | "guest" | "remote";
 export const UPDATE_REQUIRED = "Update Yoke on every device in this project to use matching message versions.";
 
 const MESSAGES = {
-  open: "this message can't be opened with the room key (wrong key, or changed on the way)",
+  open: "this message can't be opened with the project's key (wrong key, or changed on the way)",
   version: UPDATE_REQUIRED,
-  malformed: "this message isn't a sealed room message",
+  malformed: "this message isn't a sealed project message",
 } as const;
 
 export class SealError extends Error {
