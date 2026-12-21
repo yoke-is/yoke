@@ -93,6 +93,10 @@ struct Saved {
     plow_home: Option<String>,
     began: u64,
     human_at: u64,
+    /// When it last turned Away (milliseconds since the epoch): the host's message sent in Yoke
+    /// after this brings it back Here.
+    #[serde(default)]
+    away_since: u64,
     cursors: BTreeMap<String, Cursor>,
     jobs: Vec<Job>,
     problem: Option<String>,
@@ -107,6 +111,7 @@ impl Saved {
             plow_home: None,
             began: now,
             human_at: now,
+            away_since: 0,
             cursors: BTreeMap::new(),
             jobs: Vec::new(),
             problem: None,
@@ -263,6 +268,8 @@ impl Presence {
             }
             if mode == Mode::Here {
                 s.acknowledge(now);
+            } else if s.mode != Mode::Away {
+                s.away_since = now;
             }
             s.mode = mode;
             s.automatic = false;
@@ -374,10 +381,16 @@ impl Presence {
                 let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
-                        if let Some(at) =
-                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
-                        {
-                            s.acknowledge(at.min(now));
+                        if let Some(at) = host_response(event) {
+                            if at >= s.began && at > s.human_at {
+                                s.acknowledge(at.min(now));
+                            }
+                            // The host wrote in Yoke after going Away, whoever set it: they're
+                            // here. Setting Away again undoes it.
+                            if s.mode == Mode::Away && at > s.away_since {
+                                s.mode = Mode::Here;
+                                s.automatic = false;
+                            }
                         }
                         if let Some(feedback) = feedback(&p.id, &events, event) {
                             if feedback.at >= s.began
@@ -429,6 +442,7 @@ impl Presence {
                     {
                         s.mode = Mode::Away;
                         s.automatic = true;
+                        s.away_since = now;
                     }
                 }
             }
@@ -1838,11 +1852,12 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
+        // Asked before going Away: a message sent in Yoke after it would bring it back Here.
+        host_says(&s, "m1", 1_500);
         post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         tick(&s, 4_000, true);
         // An ask the agent also marked as room conversation still needs the person, as in Chat.
-        host_says(&s, "m1", 5_000);
         let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
             "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
         add(&s, &reply);
@@ -2035,6 +2050,35 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn a_message_the_host_sends_in_yoke_brings_a_chosen_away_back_here() {
+        let s = setup();
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        // Sent before they went Away, though read after: still Away.
+        host_says(&s, "m0", 4_000);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+
+        host_says(&s, "m1", 7_000);
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        // Recorded as a routing change, so the log shows it; Away again undoes it.
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        let last = log
+            .lines()
+            .rfind(|l| l.contains("routing_change_requested"))
+            .unwrap();
+        assert!(last.contains(r#""mode":"here""#), "{last}");
+        let snap = s.presence.set(Mode::Away, 9_000, false).unwrap();
+        assert_eq!(snap.mode, Mode::Away);
+        assert_eq!(
+            tick(&s, 10_000, true).mode,
+            Mode::Away,
+            "an older message doesn't undo it"
+        );
     }
 
     #[test]
