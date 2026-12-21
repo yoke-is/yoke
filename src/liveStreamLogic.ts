@@ -10,7 +10,7 @@ export type StreamView = {
   /** The server hasn't confirmed the last change of who can watch, so it may not be `visibility`. */
   visibility_unconfirmed: boolean;
   hide: boolean;
-  /** Paused while everything is stopped: its viewers get nothing new until Resume. */
+  /** Paused: its viewers get nothing new until it is set live again. */
   state: "live" | "paused" | "stopping";
   /** Paused by something newer than this Mac's last Stop, so Resume alone doesn't set it live. */
   held?: boolean;

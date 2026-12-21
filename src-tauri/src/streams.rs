@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -101,8 +102,9 @@ pub struct Listed {
     /// `live` or `paused`.
     #[serde(default)]
     pub state: Option<String>,
+    /// `anyone` or `members`.
     #[serde(default)]
-    pub visibility: Option<Visibility>,
+    pub visibility: Option<String>,
 }
 
 /// The server's routes for streams, so tests can stand in for it.
@@ -204,8 +206,7 @@ pub struct StreamView {
 
 impl Saved {
     /// Whether the server is still to be asked to pause it, or to set it live. A stream a newer
-    /// pause holds stays paused until this Mac has paused it itself, so a resume never undoes a
-    /// pause it doesn't know of.
+    /// pause holds stays paused until this Mac has paused it itself.
     fn owes(&self, stopped: bool) -> bool {
         self.confirmed
             && !self.stopping
@@ -219,6 +220,26 @@ impl Saved {
     /// The server has it paused, and not by this Mac's last pause.
     fn held(&self) -> bool {
         self.paused == Some(true) && self.pause_number.is_none()
+    }
+
+    /// Set it live again by undoing this Mac's last pause. One whose answer never came has a number
+    /// this Mac doesn't know, so it pauses once more to get one; that also undoes a pause another
+    /// Mac made meanwhile. A Stop pressed while the server is asked keeps it from going live.
+    fn resume(
+        &mut self,
+        api: &dyn StreamApi,
+        is_stopped: &dyn Fn() -> bool,
+    ) -> Result<Answer, String> {
+        if self.pause_number.is_none() {
+            match api.set_stream_paused(&self.id, true, None)? {
+                Answer::Holds(n) => self.pause_number = Some(n),
+                other => return Ok(other),
+            }
+        }
+        if is_stopped() {
+            return Err(STREAM_STOPPED.into());
+        }
+        api.set_stream_paused(&self.id, false, self.pause_number)
     }
 
     fn view(&self, viewers: Option<u32>) -> StreamView {
@@ -287,6 +308,9 @@ fn width(visibility: Visibility) -> u8 {
 pub struct Streams {
     dir: PathBuf,
     operations: Mutex<()>,
+    /// Counts the times the server was asked to change a stream, so a list read meanwhile isn't
+    /// taken for what it holds now. Read and changed with `operations` held.
+    changes: AtomicU64,
     /// How many watch each stream, and when each project's were last asked, kept in memory only.
     viewers: Mutex<(HashMap<String, u32>, HashMap<String, Instant>)>,
 }
@@ -302,6 +326,7 @@ impl Streams {
         Self {
             dir,
             operations: Mutex::new(()),
+            changes: AtomicU64::new(0),
             viewers: Mutex::default(),
         }
     }
@@ -531,6 +556,7 @@ impl Streams {
         if asking.is_empty() {
             return left;
         }
+        self.changes.fetch_add(1, Ordering::SeqCst);
         if let Err(e) = self.save(&streams) {
             eprintln!("yoke: saving live streams' pause: {e}");
             // A pause ends exposure, so it doesn't wait on this Mac's disk; a resume does.
@@ -544,19 +570,7 @@ impl Streams {
             let answer = if stopped {
                 api.set_stream_paused(&s.id, true, None)
             } else {
-                // A pause whose answer never came has a number this Mac doesn't know. Pausing once
-                // more gives it one to undo.
-                let known = match s.pause_number {
-                    Some(n) => Ok(Answer::Holds(n)),
-                    None => api.set_stream_paused(&s.id, true, None),
-                };
-                known.and_then(|known| match known {
-                    Answer::Holds(n) => {
-                        s.pause_number = Some(n);
-                        api.set_stream_paused(&s.id, false, Some(n))
-                    }
-                    other => Ok(other),
-                })
+                s.resume(&api, is_stopped)
             };
             match answer {
                 Ok(Answer::Holds(n)) => {
@@ -620,7 +634,7 @@ impl Streams {
         id: &str,
         visibility: Visibility,
         api: &dyn StreamApi,
-        stopped: bool,
+        is_stopped: &dyn Fn() -> bool,
     ) -> Result<StreamView, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let mut streams = self.load()?;
@@ -637,7 +651,7 @@ impl Streams {
         let held = pending.map_or(width(before), |_| width(Visibility::Members));
         let widening = width(visibility) > held;
         if widening {
-            if stopped {
+            if is_stopped() {
                 return Err(WIDEN_STOPPED.into());
             }
             if !streams[at].hide {
@@ -653,6 +667,7 @@ impl Streams {
         if widening {
             marked?;
         }
+        self.changes.fetch_add(1, Ordering::SeqCst);
         let answer = if widening {
             // A narrowing this Mac has no number for: made once more, it gets one to undo.
             let known = match streams[at].narrow_number {
@@ -663,6 +678,10 @@ impl Streams {
                 Answer::Holds(n) => {
                     streams[at].narrow_number = Some(n);
                     self.save(&streams)?;
+                    // A Stop may have been pressed while the server was asked.
+                    if is_stopped() {
+                        return Err(WIDEN_STOPPED.into());
+                    }
                     api.set_stream_visibility(id, visibility, Some(n))?
                 }
                 other => other,
@@ -747,26 +766,27 @@ impl Streams {
             .unwrap_or_else(|e| e.into_inner())
             .1
             .insert(project.into(), now);
-        let asked: Vec<Saved> = {
+        let (asked, changes): (Vec<String>, u64) = {
             let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
             let streams = self.load()?;
             let Some(place) = streams.iter().find(|s| s.project == project && s.id == id) else {
                 return Ok(());
             };
             let (relay, room) = (place.relay.clone(), place.room.clone());
-            streams
+            let ids = streams
                 .iter()
                 .filter(|s| s.project == project && s.relay == relay && s.room == room)
                 .filter(|s| s.confirmed && !s.stopping)
-                .cloned()
-                .collect()
+                .map(|s| s.id.clone())
+                .collect();
+            (ids, self.changes.load(Ordering::SeqCst))
         };
         let listed = api.list_streams()?;
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let mut streams = self.load()?;
         let ended: Vec<Saved> = streams
             .iter()
-            .filter(|s| asked.iter().any(|a| a.id == s.id) && s.confirmed && !s.stopping)
+            .filter(|s| asked.contains(&s.id) && s.confirmed && !s.stopping)
             .filter(|s| !listed.iter().any(|l| l.id == s.id))
             .cloned()
             .collect();
@@ -778,39 +798,34 @@ impl Streams {
             }
         }
         // What the server holds is what shows, as when a pause this Mac gave up on arrived after a
-        // newer resume. A stream this Mac changed while the server was asked is left for the next read.
+        // newer resume. After a change made while the list was read, the next read says.
         let mut differs = false;
-        for s in streams.iter_mut() {
-            let (Some(l), Some(was)) = (
-                listed.iter().find(|l| l.id == s.id),
-                asked.iter().find(|a| a.id == s.id),
-            ) else {
+        let current = self.changes.load(Ordering::SeqCst) == changes;
+        for s in streams.iter_mut().filter(|s| current && !s.stopping) {
+            let Some(l) = listed.iter().find(|l| l.id == s.id) else {
                 continue;
             };
-            if s.stopping {
-                continue;
-            }
             let paused = match l.state.as_deref() {
                 Some("paused") => Some(true),
                 Some("live") => Some(false),
                 _ => None,
             };
-            if (s.paused, s.pause_number) == (was.paused, was.pause_number)
-                && s.paused.is_some()
-                && paused.is_some()
-                && s.paused != paused
-            {
+            if paused.is_some() && s.paused.is_some() && s.paused != paused {
                 s.paused = paused;
                 s.pause_number = None;
                 differs = true;
             }
-            let same = (s.visibility, s.narrow_number) == (was.visibility, was.narrow_number)
-                && s.pending_visibility.is_none()
-                && was.pending_visibility.is_none();
-            if let Some(visibility) = l.visibility.filter(|v| same && *v != s.visibility) {
-                s.visibility = visibility;
-                s.narrow_number = None;
-                differs = true;
+            let visibility = match l.visibility.as_deref() {
+                Some("anyone") => Some(Visibility::Anyone),
+                Some("members") => Some(Visibility::Members),
+                _ => None,
+            };
+            if let Some(v) = visibility {
+                if s.pending_visibility.is_none() && s.visibility != v {
+                    s.visibility = v;
+                    s.narrow_number = None;
+                    differs = true;
+                }
             }
         }
         if differs {
@@ -936,7 +951,13 @@ mod tests {
                 id: id.into(),
                 viewers: 0,
                 state: Some(if paused { "paused" } else { "live" }.into()),
-                visibility: self.visibility.borrow().get(id).copied(),
+                visibility: self.visibility.borrow().get(id).map(|v| {
+                    match v {
+                        Visibility::Anyone => "anyone",
+                        Visibility::Members => "members",
+                    }
+                    .into()
+                }),
             }];
         }
 
@@ -1387,17 +1408,17 @@ mod tests {
         let (_dir, s) = streams();
         let api = Fake::default();
         let anyone = start(&s, &api, Visibility::Anyone);
-        s.set_visibility("p", &anyone.id, Visibility::Members, &api, true)
+        s.set_visibility("p", &anyone.id, Visibility::Members, &api, &|| true)
             .unwrap();
         assert_eq!(
-            s.set_visibility("p", &anyone.id, Visibility::Anyone, &api, true),
+            s.set_visibility("p", &anyone.id, Visibility::Anyone, &api, &|| true),
             Err(WIDEN_STOPPED.into())
         );
-        s.set_visibility("p", &anyone.id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &anyone.id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         let members = start(&s, &api, Visibility::Members);
         assert_eq!(
-            s.set_visibility("p", &members.id, Visibility::Anyone, &api, false),
+            s.set_visibility("p", &members.id, Visibility::Anyone, &api, &|| false),
             Err(MEMBERS_ONLY.into())
         );
         let sent = api.sent.borrow();
@@ -1437,12 +1458,11 @@ mod tests {
         );
     }
 
-    /// Answers like `Fake`, but a stream is started while the server is being asked for its list,
-    /// as when the person starts a second stream while the first one's viewers are read.
+    /// Answers like `Fake`, but the person does something once the server has made its list, before
+    /// it arrives.
     struct Racing<'a> {
-        s: &'a Streams,
         api: &'a Fake,
-        made: RefCell<Option<StreamView>>,
+        meanwhile: &'a dyn Fn(),
     }
 
     impl StreamApi for Racing<'_> {
@@ -1476,7 +1496,7 @@ mod tests {
         }
         fn list_streams(&self) -> Result<Vec<Listed>, String> {
             let listed = self.api.list_streams();
-            *self.made.borrow_mut() = Some(start(self.s, self.api, Visibility::Anyone));
+            (self.meanwhile)();
             listed
         }
     }
@@ -1492,14 +1512,14 @@ mod tests {
             state: None,
             visibility: None,
         }];
+        let made = RefCell::new(None);
         let racing = Racing {
-            s: &s,
             api: &api,
-            made: RefCell::new(None),
+            meanwhile: &|| *made.borrow_mut() = Some(start(&s, &api, Visibility::Anyone)),
         };
         s.read_viewers("p", &first.id, &racing, Instant::now())
             .unwrap();
-        let second = racing.made.into_inner().unwrap();
+        let second = made.borrow().clone().unwrap();
         let ids: Vec<String> = s.list("p").unwrap().into_iter().map(|v| v.id).collect();
         assert_eq!(ids, [first.id, second.id.clone()]);
         assert!(file(&dir).contains(&second.id));
@@ -1656,14 +1676,14 @@ mod tests {
             s.sync_paused(&|| true, |_, _| Ok(&api));
             s.sync_paused(&|| false, |_, _| Ok(&api));
         }
-        s.set_visibility("p", &id, Visibility::Members, &api, false)
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| false)
             .unwrap();
         fs::write(dir.path().join(FILE), old).unwrap();
         assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         assert!(!api.paused.borrow()[&id]);
         for v in [Visibility::Members, Visibility::Anyone] {
-            s.set_visibility("p", &id, v, &api, false).unwrap();
+            s.set_visibility("p", &id, v, &api, &|| false).unwrap();
             assert_eq!(api.visibility.borrow()[&id], v);
         }
     }
@@ -1677,11 +1697,11 @@ mod tests {
         *api.hold.borrow_mut() = true;
         assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(s
-            .set_visibility("p", &id, Visibility::Members, &api, false)
+            .set_visibility("p", &id, Visibility::Members, &api, &|| false)
             .is_err());
         *api.hold.borrow_mut() = false;
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
-        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         let shown = || {
             let v = s.list("p").unwrap().remove(0);
@@ -1693,7 +1713,7 @@ mod tests {
         s.read_viewers("p", &id, &api, Instant::now()).unwrap();
         assert_eq!(shown(), (StreamState::Paused, true, Visibility::Members));
         // Each can be undone from here.
-        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         s.sync_paused(&|| true, |_, _| Ok(&api));
         s.sync_paused(&|| false, |_, _| Ok(&api));
@@ -1703,23 +1723,83 @@ mod tests {
     }
 
     #[test]
+    fn a_change_made_and_undone_while_the_list_is_read_shows_as_it_is_not_as_the_list_was() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        s.sync_paused(&|| true, |_, _| Ok(&api));
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| true)
+            .unwrap();
+        // The list says paused and members only. Both are undone before it arrives.
+        api.lists(&id);
+        let racing = Racing {
+            api: &api,
+            meanwhile: &|| {
+                assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+                s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
+                    .unwrap();
+            },
+        };
+        s.read_viewers("p", &id, &racing, Instant::now()).unwrap();
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!(
+            (shown.state, shown.held, shown.visibility),
+            (StreamState::Live, false, Visibility::Anyone)
+        );
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_resume_or_a_widening_asks_the_server_wins() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        // The answers to a pause and a narrowing are lost, so each is asked once more first.
+        *api.lost.borrow_mut() = true;
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(s
+            .set_visibility("p", &id, Visibility::Members, &api, &|| true)
+            .is_err());
+        *api.lost.borrow_mut() = false;
+        let asked = std::cell::Cell::new(0);
+        let stop_pressed_after_the_first_look = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert!(s.sync_paused(&stop_pressed_after_the_first_look, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&id], "live through the Stop");
+        assert!(s.pause_pending(true));
+        asked.set(0);
+        assert_eq!(
+            s.set_visibility(
+                "p",
+                &id,
+                Visibility::Anyone,
+                &api,
+                &stop_pressed_after_the_first_look
+            ),
+            Err(WIDEN_STOPPED.into())
+        );
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
+    }
+
+    #[test]
     fn a_widening_never_undoes_a_newer_narrowing_and_says_so() {
         let (_dir, s) = streams();
         let api = Fake::default();
         let id = start(&s, &api, Visibility::Anyone).id;
-        s.set_visibility("p", &id, Visibility::Members, &api, false)
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| false)
             .unwrap();
         api.set_stream_visibility(&id, Visibility::Members, None)
             .unwrap();
         assert_eq!(
-            s.set_visibility("p", &id, Visibility::Anyone, &api, false),
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false),
             Err(NARROWED_SINCE.into())
         );
         assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
         let shown = s.list("p").unwrap().remove(0);
         assert_eq!(shown.visibility, Visibility::Members);
         assert!(!shown.visibility_unconfirmed);
-        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
     }
@@ -1739,17 +1819,17 @@ mod tests {
         let (dir, s) = streams();
         let api = Fake::default();
         let id = start(&s, &api, Visibility::Anyone).id;
-        s.set_visibility("p", &id, Visibility::Members, &api, false)
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| false)
             .unwrap();
         *api.lost.borrow_mut() = true;
         assert!(s
-            .set_visibility("p", &id, Visibility::Anyone, &api, false)
+            .set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .is_err());
         assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
         assert!(s.list("p").unwrap()[0].visibility_unconfirmed);
         *api.lost.borrow_mut() = false;
         // Back to members, also while everything is stopped: it only ends exposure.
-        s.set_visibility("p", &id, Visibility::Members, &api, true)
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| true)
             .unwrap();
         assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
         assert!(!s.list("p").unwrap()[0].visibility_unconfirmed);
@@ -1758,28 +1838,28 @@ mod tests {
             "set it back to anyone with the link"
         );
         // Narrowed with the answer lost: anyone again may widen it, so not while stopped.
-        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         *api.lost.borrow_mut() = true;
         assert!(s
-            .set_visibility("p", &id, Visibility::Members, &api, true)
+            .set_visibility("p", &id, Visibility::Members, &api, &|| true)
             .is_err());
         *api.lost.borrow_mut() = false;
         assert_eq!(
-            s.set_visibility("p", &id, Visibility::Anyone, &api, true),
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &|| true),
             Err(WIDEN_STOPPED.into())
         );
         // The same when that try's answer was lost too: the narrowing may be what the server holds.
         *api.lost.borrow_mut() = true;
         assert!(s
-            .set_visibility("p", &id, Visibility::Anyone, &api, false)
+            .set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .is_err());
         *api.lost.borrow_mut() = false;
         assert_eq!(
-            s.set_visibility("p", &id, Visibility::Anyone, &api, true),
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &|| true),
             Err(WIDEN_STOPPED.into())
         );
-        s.set_visibility("p", &id, Visibility::Anyone, &api, false)
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .unwrap();
         assert_eq!(
             log(&dir).pop().unwrap()["undo"],
@@ -1858,7 +1938,7 @@ mod tests {
         let (dir, s) = streams();
         let api = Fake::default();
         let view = start(&s, &api, Visibility::Anyone);
-        s.set_visibility("p", &view.id, Visibility::Members, &api, false)
+        s.set_visibility("p", &view.id, Visibility::Members, &api, &|| false)
             .unwrap();
         s.stop("p", &view.id, &api).unwrap();
         let lines = log(&dir);

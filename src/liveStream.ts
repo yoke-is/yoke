@@ -56,8 +56,9 @@ export async function openLiveStream(project: string, title: string): Promise<HT
 }
 
 /** The project's streaming state for its top bar: "Live" with how many watch and Stop, "Live
- *  stream paused" while everything is stopped, or "Stopping…" until the server confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. Whoever
- *  shows it calls `dispose` when it goes. */
+ *  stream paused" while its server holds it paused, or "Stopping…" until the server confirms. Empty
+ *  while the project isn't streaming. Reads only what the Mac keeps. Whoever shows it calls
+ *  `dispose` when it goes. */
 export function liveStreamStatus(project: string): { element: HTMLElement; dispose: () => void } {
   const element = h("div", { class: "live-stream-status", role: "status", "aria-live": "polite" });
   let streams: StreamView[] = [];

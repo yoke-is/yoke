@@ -124,6 +124,8 @@ for (const [ends, opens] of [[{ state: "paused" }, { state: "live" }], [{ visibi
     const listed = (await call(p.host, "GET", `/api/rooms/${p.room}/streams`)).body as { streams: unknown[] };
     expect(listed.streams[0]).toMatchObject(ends);
     expect((await change(p.host, s.at, opens, second)).body).toMatchObject(opens);
+    // Open already, there is nothing to undo, whichever it names.
+    expect((await change(p.host, s.at, opens, first)).body).toMatchObject(opens);
     // Sent again after its answer was lost, it changes nothing. After a newer one, it is refused.
     expect((await change(p.host, s.at, opens, second)).body).toMatchObject(opens);
     await change(p.host, s.at, ends);

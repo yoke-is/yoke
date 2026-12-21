@@ -6646,7 +6646,7 @@ async fn stream_set_visibility(
             return Err("Only the project's host can manage its live streams.".into());
         }
         let api = stream_api(&streams, &id, &stream)?;
-        streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
+        streams.set_visibility(&id, &stream, visibility, &api, &|| stop.is_stopped())
     })
     .await
 }
