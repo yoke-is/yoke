@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, waitingKeys, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, waitingKeys, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -12,6 +12,10 @@ const to = (...a: Parameters<typeof route>) => {
   const t = route(...a);
   return t.kind === "kitchen" ? t.project : t.kind;
 };
+
+
+/** Which agents asksByAsker names as waiting on the person. */
+const askers = (events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered?: ReadonlySet<string>) => new Set(asksByAsker(events, viewer, reachable, answered).keys());
 
 describe("route", () => {
   it("sends to the thread's own chief of staff by default", () => {
@@ -787,14 +791,22 @@ describe("messages that wait on the person's answer", () => {
     const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
     const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
     const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
-    expect([...askersWaiting([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST, new Set())]).toEqual(["app"]);
-    expect([...askersWaiting([sent("m", 1), reply("m", 2, ask)], HOST, new Set())]).toEqual([CONCIERGE]);
-    expect([...askersWaiting([toCook, posted], HOST, new Set())]).toEqual([CONCIERGE]);
+    expect([...askers([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST, new Set())]).toEqual(["app"]);
+    expect([...askers([sent("m", 1), reply("m", 2, ask)], HOST, new Set())]).toEqual([CONCIERGE]);
+    expect([...askers([toCook, posted], HOST, new Set())]).toEqual([CONCIERGE]);
     // Answered by writing again, or never marked: no one waits.
-    expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST, new Set()).size).toBe(0);
-    expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
+    expect(askers([toCook, reply("c", 3, ask), sent("n", 4)], HOST, new Set()).size).toBe(0);
+    expect(askers([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
-    expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+    expect(askers([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+  });
+
+  it("lists each agent's waiting questions oldest first", () => {
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const posted = (id: string, at: number): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text: ask });
+    const by = asksByAsker([toCook, posted("o1", 2), reply("c", 3, ask), posted("o2", 4)], HOST, new Set());
+    expect(by.get(CONCIERGE)!.map((e) => e.id)).toEqual(["o1", "o2"]);
+    expect(by.get("app")!.map((e) => e.id)).toEqual(["c"]);
   });
 
   it("stops counting a question the viewer marked answered, wherever waiting questions are counted", () => {
@@ -806,12 +818,12 @@ describe("messages that wait on the person's answer", () => {
     const agents = new Set(["eng1"]);
     expect([...waitingKeys(events, HOST, agents)]).toEqual(["agent_chat|a1", "posted|o1", "posted|y1"]);
     expect(waitingOnYou(events, HOST, agents)).toBe(3);
-    expect([...askersWaiting(events, HOST, agents)]).toEqual([CONCIERGE]);
+    expect([...askers(events, HOST, agents)]).toEqual([CONCIERGE]);
     // Yoke's pause note and the Concierge's question marked answered: neither waits, nor marks the Concierge.
     const marked = new Set(["posted|o1", "posted|y1"]);
     expect(waitingAsks(events, HOST, agents, marked).map((e) => e.id)).toEqual(["a1"]);
     expect(waitingOnYou(events, HOST, agents, marked)).toBe(1);
-    expect(askersWaiting(events, HOST, agents, marked).size).toBe(0);
+    expect(askers(events, HOST, agents, marked).size).toBe(0);
     expect([...waitingKeys(events, HOST, agents, marked)]).toEqual(["agent_chat|a1"]);
     expect(waitingAsksAt(events, HOST, agents, new Set(["agent_chat|a1"])).map((w) => w.at)).toEqual([2, 1]);
     // A mark on another question, or by its id alone, leaves these waiting.
@@ -842,11 +854,13 @@ describe("messages that wait on the person's answer", () => {
   it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {
     const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
-    expect(askersWaiting([paused], HOST, new Set()).size).toBe(0);
-    expect([...askersWaiting([paused, asked], HOST, new Set())]).toEqual([CONCIERGE]);
+    expect(askers([paused], HOST, new Set()).size).toBe(0);
+    expect([...askers([paused, asked], HOST, new Set())]).toEqual([CONCIERGE]);
+    // Nor is it one of the questions the Concierge's row counts.
+    expect(asksByAsker([paused, asked], HOST, new Set()).get(CONCIERGE)!.map((e) => e.id)).toEqual(["o1"]);
     // A post the Concierge gave a like name is still its question.
     const named: ChatEvent = { ...asked, file: "agent-thread-paused-question.md" };
-    expect([[...askersWaiting([named], HOST, new Set())], agentsPaused([named])]).toEqual([[CONCIERGE], false]);
+    expect([[...askers([named], HOST, new Set())], agentsPaused([named])]).toEqual([[CONCIERGE], false]);
     // The note still waits on the person in the chat, and only their own word clears it.
     const settled: ChatEvent = { type: "posted", id: "o2", at: 3, file: "o2.md", text: "Done.\n<!-- yoke:resolved msg-y1 -->" };
     expect(waitingOnYou([paused, settled], HOST, new Set())).toBe(1);
@@ -868,22 +882,22 @@ describe("messages that wait on the person's answer", () => {
     const track = (events: ChatEvent[]) => new Proxy(events, { get: (t, k, r) => (typeof k === "string" && /^\d+$/.test(k) && reads++, Reflect.get(t, k, r)) });
     const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
     const thread = track([toCook, reply("c", 2, ask)]);
-    expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    expect([...askers(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
     const first = reads;
     expect(first).toBeGreaterThan(0);
-    for (let i = 0; i < 5; i++) expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    for (let i = 0; i < 5; i++) expect([...askers(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
     expect(reads).toBe(first);
     // A changed thread (polls set a new array), viewer or roster is read again.
     const answered = track([toCook, reply("c", 2, ask), sent("n", 3)]);
-    expect(askersWaiting(answered, HOST, new Set(["app"])).size).toBe(0);
+    expect(askers(answered, HOST, new Set(["app"])).size).toBe(0);
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
-    expect([...askersWaiting(answered, guest, new Set(["app"]))]).toEqual(["app"]);
+    expect([...askers(answered, guest, new Set(["app"]))]).toEqual(["app"]);
     const before = reads;
-    expect([...askersWaiting(thread, HOST, new Set())]).toEqual(["app"]);
+    expect([...askers(thread, HOST, new Set())]).toEqual(["app"]);
     expect(reads).toBeGreaterThan(before);
     // Grown in place, it is read again too.
     thread.push(sent("n", 3));
-    expect(askersWaiting(thread, HOST, new Set()).size).toBe(0);
+    expect(askers(thread, HOST, new Set()).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {

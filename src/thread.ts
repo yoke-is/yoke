@@ -1062,43 +1062,48 @@ const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
 
-/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
+/** Stands for the project's Concierge in asksByAsker and waitingAsks. */
 export const CONCIERGE = "";
 
+/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
+export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
+
 /**
- * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
- * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts, but not for
- * Yoke's own note that the agents' thread is paused (`agentsPaused`). A bot's
- * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
- * placed, so neither names anyone.
+ * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
+ * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
+ * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
+ * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlySet<string> {
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer, roster and marks are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.answered === answered && last.length === events.length) return last.who;
-  const who = scanAskers(events, viewer, reachable, answered);
-  askedOf.set(events, { asked, answered, length: events.length, who });
-  return who;
+  if (last?.asked === asked && last.answered === answered && last.length === events.length) return last.by;
+  const by = scanAskers(events, viewer, reachable, answered);
+  askedOf.set(events, { asked, answered, length: events.length, by });
+  return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; length: number; who: ReadonlySet<string> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string>): Set<string> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string>): Map<string, AgentAsk[]> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
-  const who = new Set<string>();
+  const by = new Map<string, AgentAsk[]>();
+  const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
+  // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable, answered)) {
     if (e.type === "posted") {
-      if (!isPauseNote(e)) who.add(CONCIERGE);
+      if (!isPauseNote(e)) add(CONCIERGE, e);
     }
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
       const asked = to.get(e.id);
-      if (asked !== undefined) who.add(asked);
+      if (asked !== undefined) add(asked, e);
     }
   }
-  return who;
+  return by;
 }
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
