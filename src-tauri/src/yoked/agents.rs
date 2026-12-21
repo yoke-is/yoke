@@ -356,11 +356,21 @@ impl Agents {
         self.listed = listed;
     }
 
-    /// Every agent starting or running.
+    /// Every agent starting or running, for what is limited by how many there are: one saved as
+    /// running doesn't count once nothing of it runs, though the node may never be told it ended.
+    /// Without a listing, or with an empty one, which would lack the node itself, every one counts.
     pub fn live(&self) -> Vec<&Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = any
+            .then(self.listed)
+            .flatten()
+            .filter(|procs| !procs.is_empty());
         self.by_id
             .values()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .filter(|a| match &procs {
+                Some(procs) => a.may_run(procs),
+                None => matches!(a.life, Life::Starting | Life::Running),
+            })
             .collect()
     }
 

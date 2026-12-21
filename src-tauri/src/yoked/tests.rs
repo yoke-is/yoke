@@ -1443,10 +1443,21 @@ fn concierge_asks(level: &str) -> (Vec<Value>, Value) {
 /// [`concierge_asks`] on a Mac with room for `per_mac` agents.
 fn concierge_asks_on(level: &str, per_mac: usize) -> (Vec<Value>, Value) {
     let home = tempfile::tempdir().unwrap();
-    let n = agent_node(home.path());
+    concierge_asks_in(home.path(), level, per_mac, || {})
+}
+
+/// [`concierge_asks_on`] a node in `home`, once it has opened and `then` has run.
+fn concierge_asks_in(
+    home: &Path,
+    level: &str,
+    per_mac: usize,
+    then: impl FnOnce(),
+) -> (Vec<Value>, Value) {
+    let n = agent_node(home);
     let _end = EndAgents(n.shared.clone());
+    then();
     *n.shared.budget.lock().unwrap() = super::budget::Budget::new(per_mac);
-    let work = home.path().join("c");
+    let work = home.join("c");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("start.txt"), "").unwrap();
     let mut c = Client::connected(&n);
@@ -1616,6 +1627,19 @@ fn a_concierge_starts_no_agent_past_the_macs_room() {
         "{answers:?}"
     );
     assert_eq!(list["agents"].as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
+fn an_agent_that_ended_after_a_restart_leaves_its_place_to_a_concierges_start() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    // Room for the Concierge and one more, which the agent from before the restart had.
+    let (answers, list) = concierge_asks_in(home.path(), "yolo", 2, || {
+        super::tree::end(pid, None, Duration::ZERO);
+    });
+    assert_eq!(answers[0]["ok"], true, "{answers:?}");
+    assert_eq!(list["agents"].as_array().unwrap().len(), 3, "{list}");
 }
 
 /// A stand-in Concierge whose runtime's sign-in check takes 3 s once `slow-auth` is beside it:
@@ -4124,6 +4148,48 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_counts_as_live_until_a_listing_shows_nothing_of_it_runs() {
+    use super::agents::{Agents, Life, Start};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut after = Agents::open(&home.path().join("yoked")).unwrap();
+    let live = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(live(&after), ["a1"], "it still runs");
+    super::tree::end(pid, None, Duration::ZERO);
+    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
+    let failed: [fn() -> Option<Vec<super::tree::Proc>>; 2] = [unlisted, || Some(Vec::new())];
+    for listing in failed {
+        after.set_listing(listing);
+        assert_eq!(live(&after), ["a1"], "nothing shows that it ended");
+    }
+    after.set_listing(super::tree::listed);
+    assert_eq!(live(&after), Vec::<String>::new());
+    // One starting has no process to find yet, and counts all the same; once spawned it is found.
+    let start: Start = serde_json::from_value(
+        json!({"name": "b1", "project": "p1", "folder": "/", "prompt": "x"}),
+    )
+    .unwrap();
+    after.begin("b1", &start).unwrap();
+    assert_eq!(live(&after), ["b1"]);
+    let mut child = std::process::Command::new("perl")
+        .args(["-MPOSIX", "-e", "POSIX::setsid(); sleep 60"])
+        .spawn()
+        .unwrap();
+    let b1 = child.id() as i32;
+    let _end_b1 = EndSession(b1);
+    let until = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::getsid(b1) } != b1 {
+        assert!(Instant::now() < until, "never led its own session");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    after.set("b1", Life::Running, Some(b1), None).unwrap();
+    assert_eq!(live(&after), ["b1"]);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[test]
