@@ -270,6 +270,14 @@ impl Changes {
             })
             .collect();
         let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        // A task missing from one look and back at the next isn't new to its lists: what they
+        // named is kept while its lists are.
+        let mut listed = listed;
+        for (id, on) in self.listed.iter().flatten() {
+            if !by_id.contains_key(id.as_str()) && look.picks.lists.contains_key(id) {
+                listed.entry(id.clone()).or_insert_with(|| on.clone());
+            }
+        }
         self.added.retain_mut(|a| {
             let (Some(b), Some(on)) = (by_id.get(a.id.as_str()), listed.get(&a.id)) else {
                 return false;
@@ -302,6 +310,7 @@ impl Changes {
                 }
             }
         }
+        // Someone put on more than `KEPT` lists at one look is told of the latest only.
         let old = self.added.len().saturating_sub(KEPT);
         self.added.drain(..old);
         self.listed = Some(listed);
@@ -981,6 +990,22 @@ mod tests {
         // A task no longer listed takes its news with it.
         host.look(&json!([]));
         assert_eq!(json!(host.changes.added), json!([]));
+    }
+
+    #[test]
+    fn a_task_missing_from_one_look_isnt_news_to_those_on_its_lists_when_it_is_back() {
+        let mut host = ana_and_ben();
+        let tasks = json!([{"id": "t", "title": "Ship it"}]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ana"], &[]);
+        host.look(&tasks);
+        host.look(&json!([]));
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added),
+            json!([]),
+            "its news left with it, and isn't new on its return"
+        );
     }
 
     #[test]

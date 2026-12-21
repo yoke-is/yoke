@@ -49,10 +49,7 @@ function draw() {
   const rows = asks.map((ask) => {
     const { added } = ask;
     const pill = h("span", { class: "task-ask-pill" }, beadLabel(added.id, !!added.epic));
-    const chat = button("Chat", () => {
-      dismiss(ask);
-      chatAboutTask(ask.project, added.id);
-    }, "task-ask-chat");
+    const chat = button("Chat", () => chatAboutTask(ask.project, added.id), "task-ask-chat");
     chat.setAttribute("aria-label", `Chat about ${beadLabel(added.id, !!added.epic)} ${added.title}`);
     return h("li", { class: "task-ask" },
       h("span", { class: "task-ask-text" }, `${addedLead(added)} `, pill, ` ${added.title}`),
@@ -69,12 +66,8 @@ function draw() {
   card = next;
 }
 
-function dismiss(ask: Ask) {
-  asks = asks.filter((a) => keyOf(a) !== keyOf(ask));
-  draw();
-}
-
-/** Open `task`'s card on its project's Board and put the cursor in its chat box. */
+/** Open `task`'s card on its project's Board and put the cursor in its chat box. That answers every
+ *  ask about the task, from either list, so they all leave the card. */
 export function chatAboutTask(project: string, task: string) {
   asks = asks.filter((a) => !(a.project === project && a.added.id === task));
   draw();
@@ -90,6 +83,11 @@ export function chatAboutTask(project: string, task: string) {
 
 /** The card draws once the Board has the task: wait for its chat box a few seconds, then focus it. */
 function focusChatBox(project: string, task: string, since: number) {
+  // They went elsewhere meanwhile, or started typing: the box doesn't take the cursor from them.
+  // The card itself takes it as it opens, which is no reason to stop.
+  if (state.selected !== project || state.view !== "board") return;
+  const busy = document.activeElement;
+  if (busy && busy !== document.body && !busy.closest(".task-asks, .drawer")) return;
   const box = boardTask(project) === task ? document.querySelector<HTMLTextAreaElement>(".drawer .card-discussion textarea") : null;
   if (box) {
     box.scrollIntoView({ block: "nearest" });
