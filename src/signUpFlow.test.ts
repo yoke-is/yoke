@@ -255,6 +255,16 @@ describe('which way the page opens', () => {
     document.querySelector<HTMLAnchorElement>('.switch')!.click();
     expect(document.querySelector('button')!.textContent).toBe('Log in');
   });
+  it('heads the page Log in for someone who pressed Log in, and goes back to the plain heading on Sign up', () => {
+    location.hash = '#log-in';
+    document.body.innerHTML = page.replace('<h1></h1>', '<h1>Sign up or log in</h1>');
+    mountEmailPage({ client: {} } as any, config);
+    expect(document.querySelector('h1')!.textContent).toBe('Log in');
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('h1')!.textContent).toBe('Sign up or log in');
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('h1')!.textContent).toBe('Log in');
+  });
 });
 
 describe('error reporting', () => {
