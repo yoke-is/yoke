@@ -4,7 +4,7 @@
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
@@ -14,6 +14,15 @@ import { dmRows } from "../dmLogic";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
+/** Each channel's name as last read, by project, so one that is gone can still be named. */
+const names = new Map<string, Map<string, string>>();
+/** The channels what a project's message box holds was written in: noted as each piece is written,
+ *  said or attached, never worked out later from the channel on screen. */
+const written = new Map<string, string[]>();
+/** Told before the chat shows another channel, or the person says where their words go: a send
+ *  asked for but not started stops, so only a new press sends. */
+let leaving: (project: string) => void = () => {};
+export const onLeaving = (f: (project: string) => void) => void (leaving = f);
 const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
@@ -60,13 +69,29 @@ const steered = new Map<string, Record<string, string>>();
 function guestShared(project: string) {
   const of = state.joined;
   if (!of || of.room !== project) return null;
-  if (guest?.of !== of) guest = { of, shared: guestChannels(of) };
+  if (guest?.of !== of) {
+    guest = { of, shared: guestChannels(of) };
+    noteNames(project, guest.shared?.view);
+  }
   return guest.shared;
 }
 
 /** Whether the panel shows: not for an invited person whose host hasn't shared its channels, who
  *  has the whole thread. */
 export const hasChannels = (project: string) => !isGuestIn(project) || guestShared(project) !== null;
+
+function noteNames(project: string, view: ChannelsView | undefined) {
+  const known = names.get(project) ?? new Map<string, string>();
+  for (const c of view?.channels ?? []) known.set(c.id, c.name);
+  names.set(project, known);
+}
+
+/** Keep the host's channels as just read. */
+function take(project: string, view: ChannelsView | null) {
+  if (!view) return;
+  views.set(project, view);
+  noteNames(project, view);
+}
 
 /** What is known of the project's channels without asking for them. */
 function known(project: string): ChannelsView | undefined {
@@ -88,8 +113,7 @@ async function loadChannels(project: string) {
   loading.add(project);
   asked.set(project, Date.now());
   try {
-    const view = readChannels(await call<unknown>("channels_list", { id: project }));
-    if (view) views.set(project, view);
+    take(project, readChannels(await call<unknown>("channels_list", { id: project })));
   } catch (e) {
     // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
     // drawn now, or the draw would ask at once and be refused again.
@@ -105,10 +129,63 @@ async function loadChannels(project: string) {
   render();
 }
 
-/** The channel on screen in the project's chat. */
-export function currentChannel(project: string): string {
-  // What was read already: a send doesn't start a read.
-  return shownChannel(known(project) ?? ONLY_GENERAL, chosen.get(project));
+/** The channel on screen in the project's chat: the one chosen, even once it is gone. It never turns
+ *  into General by itself, where everyone would read what was written for a few. */
+export const currentChannel = (project: string): string => chosen.get(project) ?? GENERAL;
+
+/** Whether `channel` is one the person can't write in any more, by what was read already. */
+export const channelGone = (project: string, channel: string): boolean =>
+  !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
+
+/** The name of a channel, as last read once it is gone. */
+export const channelName = (project: string, channel: string): string =>
+  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
+
+/** The channel the message box's words are for, when Send has to wait for the person to choose
+ *  where they go: that channel is gone, or the chat moved to another without them choosing it. */
+export function waitingWords(project: string): { channel: string; gone: boolean } | null {
+  const now = currentChannel(project);
+  const all = written.get(project) ?? [];
+  const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
+  const gone = channelGone(project, channel);
+  return gone || channel !== now ? { channel, gone } : null;
+}
+
+/** Something in the message box was written in `channel`. */
+export function wroteIn(project: string, channel = currentChannel(project)) {
+  const all = written.get(project) ?? [];
+  if (!all.includes(channel)) written.set(project, [...all, channel]);
+}
+
+/** Whether what the message box holds is noted as written in some channel. */
+export const isWritten = (project: string) => written.has(project);
+
+/** The channels what the message box holds was written in. */
+export const channelsWritten = (project: string): readonly string[] => written.get(project) ?? [];
+
+/** The message box holds nothing: what is written next is for the channel on screen. */
+export const boxEmptied = (project: string) => void written.delete(project);
+
+/** Show `channel` where the person did something else than choose it for their words. */
+function moveTo(project: string, channel: string) {
+  if (channel !== currentChannel(project)) leaving(project);
+  chosen.set(project, channel);
+}
+
+/** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
+export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
+  const name = channelName(project, was.channel);
+  const said = was.gone
+    ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
+    : `You wrote this message for ${name}. Choose where it goes:`;
+  const channels = (known(project) ?? ONLY_GENERAL).channels;
+  return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
+    h("p", { class: "words-for-said", role: "status" }, said),
+    h("div", { class: "words-for-channels" }, ...channels.map((c) => {
+      const b = button(`#${c.name}`, () => pick(c.id), "btn words-for-channel");
+      b.dataset.to = c.id;
+      return b;
+    })));
 }
 
 /** The channel (by default the one on screen) when it holds only some of the project's agents; null
@@ -120,16 +197,17 @@ export function limitedChannel(project: string, current = currentChannel(project
 
 /** The messages the chat shows for the channel on screen. */
 export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
-  const view = channelsOf(project);
-  return inChannel(turns, view, shownChannel(view, chosen.get(project)));
+  return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
- *  when they weren't yet; null when they can't be read. */
+ *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
   if (!views.has(project)) await loadChannels(project);
   const view = views.get(project);
-  return view ? channelOf({ id: key.split("#")[0] }, view) : null;
+  const id = key.split("#")[0];
+  if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
+  return channelOf({ id }, view);
 }
 
 /** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
@@ -169,13 +247,21 @@ export function revealChannel(project: string, key: string, jump: object): boole
     if (loading.has(project)) return false;
   }
   revealed = jump;
-  chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
+  moveTo(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
   return true;
 }
 
-/** Show `channel` in the project's chat. */
+/** Show `channel` after something else the person did; what they were writing stays for its own. */
+export function showChannel(project: string, channel: string) {
+  moveTo(project, channel);
+  render();
+}
+
+/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
 export function choose(project: string, channel: string) {
+  if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
+  if (written.has(project)) written.set(project, [channel]);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   if (settings?.project === project && settings.channel !== channel) settings = null;
@@ -195,10 +281,9 @@ async function add(project: string) {
     const agents = chosenOf(form.agents);
     const people = chosenOf(form.people);
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}), ...(people ? { people } : {}) });
-    const view = readChannels(r.view);
-    if (view) views.set(project, view);
+    take(project, readChannels(r.view));
     added.set(project, r.channel.id);
-    chosen.set(project, r.channel.id);
+    moveTo(project, r.channel.id);
     adding = null;
   } catch (e) {
     adding = { ...form, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
@@ -209,9 +294,9 @@ async function add(project: string) {
 async function undo(project: string, channel: string) {
   problems.delete(project);
   try {
-    const view = readChannels(await call<unknown>("channel_remove", { id: project, channel }));
-    if (view) views.set(project, view);
+    take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
     added.delete(project);
+    if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
   }
@@ -235,8 +320,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   }
   try {
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
-    const view = readChannels(r.view);
-    if (view) views.set(project, view);
+    take(project, readChannels(r.view));
     if (into) into.parts.push({ part, before: r.before ?? null });
     else if (!undoing) changed.set(project, { channel, parts: [{ part, before: r.before ?? null }] });
     editing = null;
@@ -456,7 +540,7 @@ export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
   settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people) };
-  chosen.set(project, channel);
+  moveTo(project, channel);
   editing = null;
   render();
 }

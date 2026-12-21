@@ -176,6 +176,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
    own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
    their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
+   The one exception is the line `host_key_unconfirmed` hands the person to accept a Mac's new key:
+   it leaves `StrictHostKeyChecking` out, since that option refuses the very key they are asked to
+   accept.
 13. **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
    A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
    `blocked_comments` in `src-tauri/src/beads.rs` answers `None` for a failed read and leaves out only the ids no read would help; it took three review rounds to get there.

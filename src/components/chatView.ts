@@ -12,6 +12,7 @@ import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
+import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -22,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -93,6 +94,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -1293,7 +1295,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   if (!hasChannels(p.id) || !text.includes("#")) return [text];
   return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
     if (!channel) return t;
-    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
     return pill;
   });
@@ -1398,7 +1400,7 @@ function activityProblem(p: Project): HTMLElement | null {
 
 function sendProblem(p: Project): HTMLElement | null {
   const e = chat.sendError.get(p.id);
-  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+  return e ? h("p", { class: "error" }, "Couldn't send: ", ...withSettingsLinks(e)) : null;
 }
 
 /** Keep every "working…" clock and auto-retire countdown current without a full render. */
@@ -1416,6 +1418,16 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
   }
+}
+
+// One field per project, kept across redraws so a number being typed isn't lost. One whose
+// last read failed reads again at each redraw until it can.
+const requestCaps = new Map<string, HTMLElement>();
+function requestCapFor(id: string): HTMLElement {
+  let field = requestCaps.get(id);
+  if (!field) requestCaps.set(id, (field = requestCapField(call, id)));
+  else if (field.dataset.unread) refreshRequestCap(field);
+  return field;
 }
 
 function facts(p: Project): HTMLElement {
@@ -1447,6 +1459,8 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Audit log"),
         h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
+        h("dt", {}, "Requests from others"),
+        h("dd", {}, requestCapFor(p.id)),
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
@@ -1457,5 +1471,11 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
+  // limit is read again, so one changed elsewhere shows as it is now.
+  details.querySelector("summary")?.addEventListener("click", () => {
+    const cap = requestCaps.get(p.id);
+    if (!details.open && cap) refreshRequestCap(cap);
+  });
   return details;
 }

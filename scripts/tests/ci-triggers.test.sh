@@ -378,10 +378,10 @@ chromium_install() (
   fi
 )
 for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
-  if chromium_install "$wf" capture Linux 0 && chromium_install "$wf" capture Linux 42; then
-    echo "ok   $wf capture installs Chromium during a Microsoft APT outage and propagates install failures"
+  if chromium_install "$wf" capture Linux 0 webkit && chromium_install "$wf" capture Linux 42 webkit; then
+    echo "ok   $wf capture installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
   else
-    echo "FAIL $wf capture must install Chromium during a Microsoft APT outage and propagate install failures"
+    echo "FAIL $wf capture must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
     fail=1
   fi
 done
