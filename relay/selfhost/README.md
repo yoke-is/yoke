@@ -21,3 +21,7 @@ Rate limits are counted in the server's memory and reset when it restarts. Behin
 `YOKE_TRUST_PROXY=1` and have the proxy overwrite `CF-Connecting-IP` and `X-Forwarded-Proto` with the
 client's address and protocol: the limits per address count what it sets. Yoke's hosted extras
 (credits, Memory, Google natural voice, preview deploys) are off on a server you run.
+
+Set `NODE_SERVER_ORIGIN` to the address people reach the server at (`https://yoke.example.com`). Paired
+Macs sign their connections to it, and the server then answers a request for any other host with 421,
+a local `curl http://127.0.0.1:8787/api/health` included: send `-H 'Host: yoke.example.com'` with it.

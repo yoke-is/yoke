@@ -102,7 +102,9 @@ anywhere else over plain HTTP. Choose one of these setups:
 
 Also set `NODE_SERVER_ORIGIN` to your public address, such as `https://yoke.example.com`. Paired Macs
 sign their connections to that address, and with it set the server answers a request for any other
-address with 421. Behind a proxy, have it pass the client's `Host` on, as Caddy does by default.
+address with 421. Behind a proxy, have it pass the client's `Host` on, as Caddy does by default. A
+check from the machine itself must name that address too: `curl http://127.0.0.1:8787/api/health`
+gets 421, while `curl -H 'Host: yoke.example.com' http://127.0.0.1:8787/api/health` is answered.
 
 ## Where projects are kept, and backups
 
@@ -160,5 +162,5 @@ address.
 
 ## Updating
 
-Download and check the new release's tarball as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
+Download and check the new release's tarball, or build it, as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
 `npm install` again, and restart the server. Back up `data/` first.
