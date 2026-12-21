@@ -602,7 +602,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   }
   if (env.DEPLOY_ENABLED !== "1" || !env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
   if (request.method === "POST" && (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN)) return json({ error: "access_not_configured" }, 503);
-  if (request.method === "POST" && false) return json({ error: "hosting_not_configured" }, 503);
+  if (request.method === "POST" && !hostingConfigured(env)) return json({ error: "hosting_not_configured" }, 503);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `deploy:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
   const name = await scriptName(person.user, project);
