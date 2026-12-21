@@ -22,9 +22,10 @@ function nonce(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
 }
 
-/** The page for a message link, or a bare 404 when either id isn't one Yoke makes. */
-export function messageLinkPage(project: string, message: string, userAgent: string | null): Response {
-  if (!ULID.test(project) || !ULID.test(message)) return new Response(null, { status: 404 });
+/** The page for a message link's path after `/m/`, or a bare 404 when it isn't two ids Yoke makes. */
+export function messageLinkPage(path: string, userAgent: string | null): Response {
+  const [project = "", message = "", ...rest] = path.replace(/\/$/, "").split("/");
+  if (rest.length || !ULID.test(project) || !ULID.test(message)) return new Response(null, { status: 404 });
   const token = nonce();
   const body = PHONE.test(userAgent ?? "")
     ? `<h1>Open on your Mac</h1><p>This message opens in Yoke on your Mac. Open this link there.</p>`

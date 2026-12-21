@@ -53,9 +53,11 @@ describe("a message link's page", () => {
     `/m/${project}`,
     `/m/${project}/${message}/more`,
     `/m/${project}/%3Cscript%3E`,
-  ])("answers a malformed link %s with a 404", async (path) => {
+    "/m/",
+    `/m//${message}`,
+  ])("answers a malformed link %s with a bare 404", async (path) => {
     const page = await open(path);
     expect(page.status).toBe(404);
-    expect(await page.text()).not.toContain("yoke://");
+    expect(await page.text()).toBe("");
   });
 });
