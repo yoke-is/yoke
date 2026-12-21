@@ -212,6 +212,7 @@ import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
+import roomTaskChanges from "../test-fixtures/room-task-changes.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
@@ -2323,10 +2324,8 @@ mockIPC(async (cmd, args) => {
       return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion, before };
     }
     case "room_task_changes":
-      return [
-        { at: 1, id: "yoke-m1", title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
-        { at: 2, id: "yoke-m2", title: "Hold Space to talk", to: "blocked", tell: { user_sam: "informed" } },
-      ].slice(0, hostChanges);
+      // The host's app checks these against its own Change, so the mock can't drop a field the app reads.
+      return roomTaskChanges.slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
       return guestIn(a.id) ? {
