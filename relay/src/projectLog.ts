@@ -2,7 +2,7 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
-import { Leases, type LeaseEnv, type Lease, type Node, type Outcome } from "./leases";
+import { Leases, type LeaseEnv, type LeaseKind, type Lease, type Node, type Outcome } from "./leases";
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
@@ -528,7 +528,7 @@ export class ProjectLog {
 
   /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
    *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
-  private leased(by: string, kind: string, task: string, data: Fields) {
+  private leased(by: string, kind: LeaseKind, task: string, data: Fields) {
     const agent = data.agent as string;
     const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
     const author: Author = { user: by, ...(mine && { agent }) };
