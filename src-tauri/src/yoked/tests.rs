@@ -3002,6 +3002,12 @@ fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
     assert!(!super::tree::running(pid));
 }
 
+/// An agent id no other run has: Stop ends every process on this Mac started for an id, including
+/// those of another copy of these tests.
+fn own_id(name: &str) -> String {
+    format!("{name}-{}", crate::store::new_id())
+}
+
 #[test]
 fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     use super::agents::{self, Agents};
@@ -3010,7 +3016,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let pid = survivor(home.path(), "sleep 60\n");
     // An id of its own: an untagged agent's processes are matched by its bare id, so a
     // parallel test's `a1` would take this one's process for its own.
-    let id = "t-untagged-escape";
+    let id = &own_id("t-untagged-escape");
     let file = home.path().join("yoked/agents/agents.json");
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let mut a = saved["a1"].take();
@@ -3072,16 +3078,15 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     let pid = survivor(home.path(), "sleep 60\n");
     let file = home.path().join("yoked/agents/agents.json");
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    // An id of its own: Stop ends every process started for an id, whichever test started it.
+    let id = &own_id("t-pid-given-since");
     let mut a = saved["a1"].take();
     a["started"] = json!(a["started"].as_u64().unwrap() - 1);
-    a["id"] = json!("t-pid-given-since");
-    saved = json!({"t-pid-given-since": a});
+    a["id"] = json!(id);
+    saved = json!({ id: a });
     fs::write(&file, saved.to_string()).unwrap();
     // Something the agent started that left its session, as a double-forked process does.
     let mut cmd = std::process::Command::new(own_sleep(home.path()));
-    cmd.arg("60")
-        .env(super::tree::AGENT_VAR, "t-pid-given-since");
+    cmd.arg("60").env(super::tree::AGENT_VAR, id);
     // SAFETY: setsid is async-signal-safe.
     unsafe {
         cmd.pre_exec(|| match libc::setsid() {
@@ -3102,8 +3107,7 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
-    let (_, ended) =
-        agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500)).unwrap();
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
     super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
@@ -3128,10 +3132,12 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let mut a = saved["a1"].take();
     a["boot"] = json!("an-earlier-boot");
-    a["id"] = json!("t-earlier-boot-tagged");
+    let id = &own_id("t-earlier-boot-tagged");
     // A tag of its own spawn, not the bare id.
-    a["tag"] = json!("t-earlier-boot-tagged.t2");
-    saved = json!({"t-earlier-boot-tagged": a});
+    let tag = &format!("{id}.t2");
+    a["id"] = json!(id);
+    a["tag"] = json!(tag);
+    saved = json!({ id: a });
     fs::write(&file, saved.to_string()).unwrap();
     // Something that left its session, started with `tag`. Both run one copy: copying and signing
     // it again over a running one makes the kernel kill that one (SIGKILL, code signature invalid).
@@ -3159,16 +3165,12 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
         (child, p)
     };
     // Another spawn of an agent with the same id, here or on another node.
-    let (mut bare, bare_pid) = spawn_tagged("t-earlier-boot-tagged");
-    let (mut tagged, theirs) = spawn_tagged("t-earlier-boot-tagged.t2");
+    let (mut bare, bare_pid) = spawn_tagged(id);
+    let (mut tagged, theirs) = spawn_tagged(tag);
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let life = after.list()[0].life.clone();
-    let (_, ended) = agents::stop(
-        after.get("t-earlier-boot-tagged"),
-        Duration::from_millis(500),
-    )
-    .unwrap();
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let (other, started_for_it, bare_left) = (
         super::tree::running(pid),
         super::tree::running(theirs),
