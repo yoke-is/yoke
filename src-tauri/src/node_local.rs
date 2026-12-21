@@ -34,8 +34,6 @@ const RETRY_CAP: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the app looks again whether an older node can be replaced.
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
-/// How long a start waits for a node that hasn't heard of the person's Resume yet.
-const RESUMING: Duration = Duration::from_secs(10);
 /// How often a wait on the node looks again.
 const LOOK: Duration = Duration::from_millis(50);
 
@@ -488,7 +486,8 @@ fn start_from(
     let dir = contract::dir(home);
     // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there.
     let _at = AtNode::new(&dir);
-    let until = Instant::now() + RESUMING;
+    // It may not have heard of the person's Resume yet.
+    let until = Instant::now() + wait;
     loop {
         if !go_on() {
             return Err(
@@ -501,11 +500,14 @@ fn start_from(
         let while_stopped = format!("{REFUSED}{}", crate::yoked::server::STOPPED);
         let while_stopped = said.as_ref().is_err_and(|e| *e == while_stopped);
         if go_on() {
-            if while_stopped && Instant::now() < until {
+            if !while_stopped {
+                return said;
+            }
+            if Instant::now() < until {
                 std::thread::sleep(LOOK);
                 continue;
             }
-            return said;
+            return Err("This Mac's Yoke node is still stopped, so this agent wasn't started. Try again in a moment.".into());
         }
         // A node that heard of the Stop refused it. One that didn't, or gave no answer, may run it.
         return match said {
@@ -1598,6 +1600,8 @@ mod tests {
         until(|| seen.lock().unwrap().len() == 3);
         assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop"]);
         stop.resume(&[]).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop"]);
         open.send(()).unwrap();
         assert_eq!(
             started.join().unwrap().unwrap_err(),
@@ -1643,10 +1647,16 @@ mod tests {
         let (s, tries) = (stopped.clone(), seen.clone());
         // one-shot: resumes the stand-in once it has refused a start.
         std::thread::spawn(move || {
-            until(|| tries.lock().unwrap().len() >= 2);
+            until(|| tries.lock().unwrap().len() >= 3);
             s.store(false, std::sync::atomic::Ordering::SeqCst);
         });
-        let body = start_on(home.path(), &|| true).unwrap();
+        let none = home.path().join("none");
+        let start = |wait| start_from(home.path(), &none, &none, wait, json!({}), &|| true);
+        assert_eq!(
+            start(Duration::ZERO).unwrap_err(),
+            "This Mac's Yoke node is still stopped, so this agent wasn't started. Try again in a moment."
+        );
+        let body = start(Duration::from_secs(5)).unwrap();
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert_eq!(last, format!("start {}", body["result"].as_str().unwrap()));
     }
