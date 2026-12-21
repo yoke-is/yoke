@@ -297,6 +297,35 @@ describe("the Channels panel", () => {
     expect(document.querySelector(".channel-people-edit")).toBeNull();
   });
 
+  it("says a channel on the project's server can't be opened again, before and after it is made private", async () => {
+    const people = [{ id: "m1", label: "Bo" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(s, [], new Set(), [], people));
+    const s = { ...(p as object), id: "served" } as never;
+    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, on_server: ["c-0"] });
+    const click = (q: string) => document.querySelector<HTMLElement>(q)!.click();
+    app.call.mockResolvedValueOnce(view());
+    drawWith();
+    await flush();
+    drawWith();
+    click('.channel-row[data-channel="c-0"]');
+    drawWith();
+    click(".channel-people-edit");
+    drawWith();
+    expect(document.querySelector(".channel-people-form .channel-note")?.textContent).toContain("can't be opened to everyone again");
+    click(".channel-everyone");
+    drawWith();
+    app.call.mockResolvedValueOnce({ view: view([]), before: null });
+    click(".channel-people-save");
+    await flush();
+    drawWith();
+    expect(document.querySelector(".channel-people-undo")).toBeNull();
+    click(".channel-people-edit");
+    drawWith();
+    expect(document.querySelector(".channel-everyone")).toBeNull();
+    expect(document.querySelector(".channel-person")).not.toBeNull();
+    click(".channel-people-cancel");
+  });
+
   it("changes the agents a channel holds, marks one no longer in the project, and Undo sets the earlier list back", async () => {
     saved = { ...saved, channels: [...saved.channels, { id: "c-room", name: "room", at: 9, agents: ["app", "dev"] } as never] };
     app.state.status.set("t", { agents: [] });

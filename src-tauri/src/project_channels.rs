@@ -16,6 +16,15 @@ use crate::store::Project;
 /// The server that has `project`'s channels, when it moved to one.
 pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn Server>>> {
     if !crate::bd_mirror::kept_here(project) {
+        // Its folder says it moved. A change made here alone while that can't be read would leave
+        // a channel made private open on the server.
+        if !channels::on_server(dir, &project.id)?.is_empty() {
+            return Err(BridgeError::Refused(
+                "Yoke can't tell whether this project is still on its server, so nothing was \
+                 changed. Check that the project's folder is there, then try again."
+                    .into(),
+            ));
+        }
         return Ok(None);
     }
     crate::bd_mirror::server_of(dir)(&project.id)
@@ -31,10 +40,17 @@ pub(crate) fn refresh(
     server: &dyn Server,
 ) -> std::result::Result<(), String> {
     carry(dir, project, server)?;
-    let said = server.ask("GET", "/channels", None)?;
-    let listed: Vec<Listed> =
-        serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
-    channels::take(dir, project, &listed).map_err(|e| e.to_string())
+    // Asked again when the host changed a channel meanwhile.
+    for _ in 0..3 {
+        let known = channels::known(dir, project).map_err(|e| e.to_string())?;
+        let said = server.ask("GET", "/channels", None)?;
+        let listed: Vec<Listed> =
+            serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
+        if channels::take(dir, project, &known, &listed).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+    }
+    Err("the project's channels kept changing while they were read".into())
 }
 
 /// Add each channel this Mac made before the move to the server. A private one goes with those of
@@ -57,9 +73,16 @@ fn carry(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<
                 )
             }
         };
-        // Its own id is the request's, so one whose answer was lost isn't added twice.
-        let body = json!({ "id": c.id, "name": c.name, "agents": c.agents, "people": people });
-        match server.ask("POST", "/channels", Some(body)) {
+        let add = |again: bool| -> std::result::Result<_, String> {
+            let id = channels::asked_as(dir, project, &c.id, again).map_err(|e| e.to_string())?;
+            let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
+            Ok(server.ask("POST", "/channels", Some(body)))
+        };
+        let mut made = add(false)?;
+        if matches!(&made, Err(r) if r.code.as_deref() == Some("id_used")) {
+            made = add(true)?;
+        }
+        match made {
             Ok(made) => {
                 let id = made_id(&made)?;
                 channels::now_on_server(dir, project, &c.id, id).map_err(|e| e.to_string())?;
@@ -68,7 +91,11 @@ fn carry(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<
             // that the server doesn't get.
             Err(Refusal {
                 code: Some(code), ..
-            }) if code == "too_many_channels" || code.starts_with("bad_") => {}
+            }) if matches!(code.as_str(), "too_many_channels" | "id_used")
+                || code.starts_with("bad_") =>
+            {
+                channels::refused_there(dir, project, &c.id).map_err(|e| e.to_string())?;
+            }
             Err(r) => return Err(r.why),
         }
     }
@@ -110,6 +137,7 @@ fn refused(code: &str, why: String) -> BridgeError {
             .into(),
         "no_member" => "Someone chosen isn't in the project any more.".into(),
         "too_many_channels" => "The project has as many channels as it can hold.".into(),
+        "bad_name" => "The project server doesn't take that name. Try a shorter one.".into(),
         "owner_only" | "viewer" => "Only an Owner can change the project's channels.".into(),
         _ => why,
     })
@@ -185,7 +213,9 @@ pub fn remove(
     id: &str,
     by: &str,
 ) -> Result<View> {
-    if let Some(server) = server {
+    // One the server never took is only here.
+    let there = !channels::is_refused(dir, project, id)?;
+    if let Some(server) = server.filter(|_| there) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
             .placed

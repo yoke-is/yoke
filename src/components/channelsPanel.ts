@@ -235,7 +235,9 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     const view = readChannels(r.view);
     if (view) views.set(project, view);
-    if (undoing) changed.delete(project);
+    // Made private on the project's server, it stays so: there is no way back to offer.
+    const stays = part === "people" && !r.before && !!list && !!views.get(project)?.on_server?.includes(channel);
+    if (undoing || stays) changed.delete(project);
     else changed.set(project, { channel, part, before: r.before ?? null });
     editing = null;
   } catch (e) {
@@ -324,7 +326,7 @@ function channelMentions(n: number): HTMLElement {
 type Item = People[number] & { gone?: boolean };
 
 /** Every one, or only those ticked: a fieldset under `legend`, its boxes classed `each`. */
-function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: readonly Item[], pick: Pick, note?: string): HTMLElement {
+function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: readonly Item[], pick: Pick, note?: string, everyOffered = true): HTMLElement {
   const every = h("input", { type: "checkbox", class: everyClass }) as HTMLInputElement;
   every.checked = pick.every;
   every.addEventListener("change", () => {
@@ -340,13 +342,15 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
     return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null, c.gone ? h("span", { class: "channel-pick-gone" }, "not in the project") : null);
   });
   const old = picks.length > 0 && items.some((c) => c.old);
-  return h("fieldset", { class: cls }, h("legend", {}, legend), h("label", { class: "channel-pick" }, every, everyLabel), ...picks,
+  return h("fieldset", { class: cls }, h("legend", {}, legend), everyOffered ? h("label", { class: "channel-pick" }, every, everyLabel) : null, ...picks,
     note ? h("p", { class: "channel-note" }, note) : null,
     old ? h("p", { class: "channel-note channel-old" }, OLD_YOKE) : null);
 }
 
 /** Said beside every choice of people: the room seals such a channel for its people alone. */
 const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
+
+const STAYS = "Once it's only for the people chosen, it can't be opened to everyone again.";
 
 const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
 
@@ -384,10 +388,11 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const name = channel?.name ?? "this channel";
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
   const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
+  const there = !!channelsOf(p.id).on_server?.includes(now.channel);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
-      : picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, ONLY_THEM),
+      : picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, there && !channel?.people ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM, !(there && channel?.people)),
     button("Save", save, `btn primary channel-${now.part}-save`),
     button("Cancel", () => {
       editing = null;

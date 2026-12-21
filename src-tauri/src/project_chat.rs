@@ -472,6 +472,9 @@ fn read_new(
             crate::project_channels::refresh(dir, project, server)?;
         }
         let there = channels::on_server(dir, project).map_err(|e| e.to_string())?;
+        let mut placed = channels::view(dir, project)
+            .map_err(|e| e.to_string())?
+            .placed;
         let mut new = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] != "message" {
@@ -502,10 +505,24 @@ fn read_new(
             if let Some(member) = ev["data"]["to"]["member"].as_str() {
                 place.asked_of.insert(id.clone(), member.to_string());
             }
-            let e = incoming(project, ev, &id, by, names, &place.asked_of, &events, &new);
+            let e = {
+                let with = |m: &str| placed.get(m).map_or(channels::GENERAL, |c| c) == channel;
+                incoming(
+                    project,
+                    ev,
+                    &id,
+                    by,
+                    names,
+                    &place.asked_of,
+                    &with,
+                    &events,
+                    &new,
+                )
+            };
             if channel != channels::GENERAL {
                 let message = channels::message_of(&e).unwrap_or_default().to_string();
                 channels::place(dir, project, &message, channel).map_err(|e| e.to_string())?;
+                placed.insert(message, channel.to_string());
             }
             new.push(e);
         }
@@ -529,7 +546,8 @@ const FILE: &str = "server:";
 /// A message read from the server as the thread shows it. An agent's answer to the message it was
 /// asked goes under that message, as the web app shows it, when whoever wrote it owns that agent:
 /// the host for a message from this Mac, the member a request went to for one from the server.
-/// Anything else is its writer's own, under their name.
+/// Anything else is its writer's own, under their name, and so is an answer said in another channel
+/// than the message (`in_its_channel` says which aren't): each stays where its own readers are.
 #[allow(clippy::too_many_arguments)]
 fn incoming(
     project: &str,
@@ -538,6 +556,7 @@ fn incoming(
     by: &str,
     names: &Members,
     asked_of: &BTreeMap<String, String>,
+    in_its_channel: &dyn Fn(&str) -> bool,
     thread: &[Event],
     new: &[Event],
 ) -> Event {
@@ -558,7 +577,9 @@ fn incoming(
             true => asked_of.get(re).is_some_and(|m| m == by),
             false => names.host == by,
         };
-        if let Some((message, _)) = asked.filter(|(m, who)| who == agent && owns(m)) {
+        if let Some((message, _)) =
+            asked.filter(|(m, who)| who == agent && owns(m) && in_its_channel(m))
+        {
             return Event::Reply {
                 id: message,
                 at,

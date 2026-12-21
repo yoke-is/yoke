@@ -25,7 +25,7 @@
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -75,6 +75,14 @@ struct Saved {
     /// Channel id → its id on the project's server, for each one that is there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     on_server: BTreeMap<String, String>,
+    /// Channel id → the id its adding to the server is asked under, until it is there. Made up for
+    /// this alone: the people in the project's room know a channel's own id, and an id someone else
+    /// used first is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    asked: BTreeMap<String, String>,
+    /// Channels the server won't take, which aren't asked about again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    refused: BTreeSet<String>,
 }
 
 /// A channel as the project's server lists it.
@@ -92,6 +100,9 @@ pub(crate) struct Listed {
 pub struct View {
     pub channels: Vec<Channel>,
     pub placed: BTreeMap<String, String>,
+    /// The channels on the project's server. A private one there can't be opened to everyone again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub on_server: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -153,6 +164,7 @@ fn view_of(saved: Saved) -> View {
     View {
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
+        on_server: saved.on_server.into_keys().collect(),
     }
 }
 
@@ -359,28 +371,70 @@ pub(crate) fn on_server(dir: &Path, project: &str) -> Result<BTreeMap<String, St
     Ok(load(dir, project)?.on_server)
 }
 
-/// The channels of `project` that aren't on its server.
+/// The channels of `project` that aren't on its server, but for those it won't take.
 pub(crate) fn not_on_server(dir: &Path, project: &str) -> Result<Vec<Channel>> {
     let mut saved = load(dir, project)?;
-    let there = saved.on_server;
-    saved.channels.retain(|c| !there.contains_key(&c.id));
+    let (there, refused) = (saved.on_server, saved.refused);
+    (saved.channels).retain(|c| !there.contains_key(&c.id) && !refused.contains(&c.id));
     Ok(saved.channels)
+}
+
+/// The id channel `id`'s adding to the server is asked under, kept before it is asked so a try
+/// whose answer was lost isn't made twice. `again` makes up another.
+pub(crate) fn asked_as(dir: &Path, project: &str, id: &str, again: bool) -> Result<String> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    if let Some(asked) = saved.asked.get(id).filter(|_| !again) {
+        return Ok(asked.clone());
+    }
+    let asked = crate::store::new_id();
+    saved.asked.insert(id.into(), asked.clone());
+    save(dir, project, &saved)?;
+    Ok(asked)
+}
+
+/// Record that the server won't take channel `id`.
+pub(crate) fn refused_there(dir: &Path, project: &str, id: &str) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    saved.asked.remove(id);
+    saved.refused.insert(id.into());
+    save(dir, project, &saved)
+}
+
+/// Whether the server won't take channel `id`.
+pub(crate) fn is_refused(dir: &Path, project: &str, id: &str) -> Result<bool> {
+    Ok(load(dir, project)?.refused.contains(id))
 }
 
 /// Record that channel `id` is `server_id` on the project's server.
 pub(crate) fn now_on_server(dir: &Path, project: &str, id: &str, server_id: &str) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    saved.asked.remove(id);
     saved.on_server.insert(id.into(), server_id.into());
     save(dir, project, &saved)
 }
 
+/// The project's channels as they were when its server was asked for its own.
+#[derive(PartialEq)]
+pub(crate) struct Known(Vec<Channel>, BTreeMap<String, String>);
+
+pub(crate) fn known(dir: &Path, project: &str) -> Result<Known> {
+    let saved = load(dir, project)?;
+    Ok(Known(saved.channels, saved.on_server))
+}
+
 /// Make the project's channels what its server lists: names, agents and people are the server's,
 /// and one added there is added here. One the server no longer has goes, unless a message here
-/// is in it: that message would then read as said in General, for everyone.
-pub(crate) fn take(dir: &Path, project: &str, listed: &[Listed]) -> Result<()> {
+/// is in it: that message would then read as said in General, for everyone. False, and nothing is
+/// changed, when they aren't as `known` any more: the list may be from before that change.
+pub(crate) fn take(dir: &Path, project: &str, known: &Known, listed: &[Listed]) -> Result<bool> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let before = load(dir, project)?;
+    if (&before.channels, &before.on_server) != (&known.0, &known.1) {
+        return Ok(false);
+    }
     let mut saved = before.clone();
     for l in listed.iter().filter(|l| l.id != GENERAL) {
         let id = (saved.on_server.iter())
@@ -413,10 +467,10 @@ pub(crate) fn take(dir: &Path, project: &str, listed: &[Listed]) -> Result<()> {
         .collect();
     saved.channels.retain(|c| !gone.contains(&c.id));
     saved.on_server.retain(|here, _| !gone.contains(here));
-    if saved == before {
-        return Ok(());
+    if saved != before {
+        save(dir, project, &saved)?;
     }
-    save(dir, project, &saved)
+    Ok(true)
 }
 
 /// Undo of `add`: remove channel `id` from `project`, as `by`, if nothing was sent in it.
@@ -434,6 +488,9 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
     }
     let channel = saved.channels.remove(at);
     saved.on_server.remove(id);
+    saved.asked.remove(id);
+    // There may be room for the others now.
+    saved.refused.clear();
     save(dir, project, &saved)?;
     logged(
         dir,
@@ -477,6 +534,7 @@ pub fn set_people(
     let before = std::mem::replace(&mut channel.people, people);
     let channel = channel.clone();
     save(dir, project, &saved)?;
+    let stays = before.is_none() && channel.people.is_some() && saved.on_server.contains_key(id);
     logged(
         dir,
         &Logged {
@@ -489,7 +547,11 @@ pub fn set_people(
             agents: None,
             people: Some(channel.people.as_deref()),
             before: Some(before.as_deref()),
-            undo: "set who the channel is for back to before",
+            undo: if stays {
+                "none: a private channel on the project server stays private"
+            } else {
+                "set who the channel is for back to before"
+            },
         },
     );
     Ok((view_of(saved), before))
@@ -586,7 +648,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
     view_of(Saved {
         channels: channels.to_vec(),
         placed,
-        on_server: BTreeMap::new(),
+        ..Saved::default()
     })
 }
 
