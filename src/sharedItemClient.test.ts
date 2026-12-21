@@ -515,6 +515,38 @@ it("shows a task as its panel in the app: its pill, its details, and its referen
   expect(article.textContent).toContain("<b>kept as words</b>");
 });
 
+it("draws tasks and epics a link for anyone hides as task-••• and epic-•••, opening the item by its link", async () => {
+  snapshot = {
+    kind: "task", id: "hidden-1", level: "full", title: "Done in task-•••", project: "Yoke",
+    text: "Follows hidden-2 under hidden-3; see task-•••, PR #••• and hidden-4.",
+    status: "blocked", priority: 2, parent: "hidden-3",
+    refs: [
+      { id: "hidden-2", epic: false, status: "done", priority: 2 },
+      { id: "hidden-3", epic: true, status: "blocked", priority: 1 },
+    ],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  const self = document.querySelector<HTMLAnchorElement>("header .item-pill")!;
+  expect(self.querySelector(".pill-id")!.textContent).toBe("task-•••");
+  expect(self.hasAttribute("href")).toBe(false);
+  expect(self.title).not.toContain("hidden-");
+  const article = document.querySelector("article")!;
+  expect(pills(article).map((p) => [p.textContent, p.hasAttribute("href")])).toEqual([["task-•••P2", false], ["epic-•••P1", false]]);
+  // An alias with no mark stays a word; nothing else reads as an id.
+  expect(article.textContent).toContain("see task-•••, PR #••• and hidden-4.");
+  expect(document.querySelector("h1")!.textContent).toBe("Done in task-•••");
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + new URLSearchParams({ room: ROOM, kind: "task", share: SHARE }));
+});
+
+it("reads hidden-1 as an id like any other when nothing was hidden at the full level", async () => {
+  snapshot = { ...task, id: "hidden-1", level: "floor", refs: [], parent: undefined };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  expect(document.querySelector("header .item-pill .pill-id")!.textContent).toBe("task-1");
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + new URLSearchParams({ room: ROOM, kind: "task", id: "hidden-1" }));
+});
+
 it("lays out an epic's tasks by status, as its panel does", async () => {
   snapshot = {
     kind: "epic", id: "yoke-7k2", title: "Voice composer", text: "Talk instead of typing.", project: "Yoke", status: "blocked", needs_you: true, priority: 2,

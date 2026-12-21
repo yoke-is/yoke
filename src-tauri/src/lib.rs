@@ -49,6 +49,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+mod item_share_ids;
 mod item_share_mentions;
 mod item_share_preview;
 mod item_share_snapshots;
@@ -1340,12 +1341,14 @@ async fn take_shared_item_link(
     pending: State<'_, SharedItemLink>,
     guest: GuestState<'_>,
     rooms: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
 ) -> R<Option<shared_item_link::Destination>> {
     let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return Ok(None);
     };
     let guest = Arc::clone(guest.inner());
     let rooms = Arc::clone(rooms.inner());
+    let shares = Arc::clone(shares.inner());
     on_auth(move || {
         let Some(person) = auth::person()? else {
             return Ok(None);
@@ -1354,16 +1357,37 @@ async fn take_shared_item_link(
             guest::Mode::Host => rooms.project_for_shared_item(&link.room),
             guest::Mode::Guest => guest
                 .may_open_shared_item(&link.room, &person.user_id)
-                .then_some(link.room),
+                .then(|| link.room.clone()),
             guest::Mode::Fresh => None,
         };
-        Ok(project.map(|project| shared_item_link::Destination {
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let id = match &link.share {
+            None => link.id,
+            // A task or epic sealed under an alias: only its host's own link record says which.
+            Some(share) => match shares.shared_in(&link.room, share) {
+                Some((owner, target)) if owner == project && same_kind(target.kind, link.kind) => {
+                    target.id
+                }
+                _ => return Ok(None),
+            },
+        };
+        Ok(Some(shared_item_link::Destination {
             project,
             kind: link.kind,
-            id: link.id,
+            id,
         }))
     })
     .await
+}
+
+fn same_kind(saved: item_shares::Kind, asked: shared_item_link::ItemKind) -> bool {
+    matches!(
+        (saved, asked),
+        (item_shares::Kind::Task, shared_item_link::ItemKind::Task)
+            | (item_shares::Kind::Epic, shared_item_link::ItemKind::Epic)
+    )
 }
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
@@ -6683,12 +6707,7 @@ fn item_share_snapshot(
     words: ItemShareWords,
 ) -> Result<item_shares::Snapshot, String> {
     let names = words.people.unwrap_or_default();
-    let preview = match target.kind {
-        item_shares::Kind::Message => {
-            message_preview(bridge, words.author, &words.text, &words.who, names.clone())
-        }
-        _ => None,
-    };
+    let text = words.text.clone();
     let mut snapshot = match target.kind {
         item_shares::Kind::Message => {
             item_share_snapshots::shared_message(bridge, id, target, words.title, words.text)?
@@ -6697,8 +6716,17 @@ fn item_share_snapshot(
             item_share_snapshots::task_snapshot(bridge, id, target)?
         }
     };
+    // The preview masks the tasks and epics the message names, which its snapshot has just read.
+    let refs = &snapshot.more.refs;
+    let ids = item_share_ids::Ids::new(refs.iter().map(|r| r.id.as_str()))
+        .with_epics(refs.iter().filter(|r| r.epic).map(|r| r.id.as_str()));
+    snapshot.preview = match target.kind {
+        item_shares::Kind::Message => {
+            message_preview(bridge, words.author, &text, &words.who, names.clone(), &ids)
+        }
+        _ => None,
+    };
     snapshot.who = item_share_mentions::known(words.who.unwrap_or_default());
-    snapshot.preview = preview;
     snapshot.host = Some(share_host_name(bridge));
     snapshot.names = names;
     Ok(snapshot)
@@ -6764,10 +6792,11 @@ fn message_preview(
     text: &str,
     who: &Option<Vec<item_shares::Mention>>,
     people: Vec<String>,
+    ids: &item_share_ids::Ids,
 ) -> Option<item_share_preview::Preview> {
     let who = who.as_deref().unwrap_or_default();
     let people = item_share_preview::people(share_host_name(bridge), who, people);
-    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
+    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people, ids)
 }
 
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that

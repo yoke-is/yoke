@@ -17,6 +17,10 @@ const asker = { token: null, standing: null, retry: false, reading: null };
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
 let blurred = false;
+/** Whether the item's tasks and epics go by aliases (`hidden-1`), as a link for anyone with Hide
+ *  sensitive data on seals them: their pills say `task-•••` and open nothing in the app. */
+let hiddenIds = false;
+const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -33,6 +37,11 @@ function encodeBase64Url(bytes) {
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
+  // The app finds a task or epic sealed under an alias by its link, which its host keeps.
+  if (kind !== 'message' && isHidden(id)) {
+    const share = main.dataset.item?.split('/').pop();
+    return share && /^[A-Za-z0-9_-]{1,64}$/.test(share) ? new URLSearchParams({ room: main.dataset.room, kind, share }) : null;
+  }
   const valid = kind === 'message' ? /^[A-Za-z0-9_-]+(?:#[0-9]+)?$/ : /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
   return valid.test(id) ? new URLSearchParams({ room: main.dataset.room, kind, id }) : null;
 }
@@ -84,6 +93,7 @@ async function readItem(key, token) {
       typeof item.text !== 'string') throw new Error();
 
   blurred = item.level === 'floor' || item.level === 'full';
+  hiddenIds = item.level === 'full';
   title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
@@ -154,7 +164,7 @@ function pillOf(raw) {
 }
 
 /** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
-const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + (isHidden(id) ? '•••' : id.slice(id.lastIndexOf('-') + 1));
 const wordsOf = ({ status, needsYou, epic }) => {
   const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
   return epic ? 'Epic, ' + words.toLowerCase() : words;
@@ -183,10 +193,11 @@ function beadPill(pill, text) {
   if (pill.priority !== null || pill.size) {
     link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
   }
-  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const hidden = isHidden(pill.id);
+  if (!hidden) link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
   const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
-  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
-  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  link.title = [hidden ? labelOf(pill) : pill.id, ...details.filter(Boolean), hidden ? null : 'open in Yoke for Mac'].filter(Boolean).join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), hidden ? null : 'Open in Yoke for Mac'].filter(Boolean).join(' · '));
   return link;
 }
 
@@ -274,7 +285,8 @@ function initials(name) {
  *  and its @-mentions as the app draws them. */
 function withPills(text, refs, mentions = null) {
   const spelled = new Map();
-  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  // A hidden ref's label is the same for every one of them, so only its alias finds it.
+  for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
   const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
