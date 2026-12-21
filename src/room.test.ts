@@ -70,18 +70,34 @@ it("a task's move to the live server reads the room first, then moves it on the 
   expect(app.call).toHaveBeenCalledWith("room_view", { id: "staging-move" });
   answer({ online: true, members: [], held: [], movable: true });
   await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("movable"));
-  const first = liveServerMove(p) as HTMLButtonElement;
-  expect(first.textContent).toBe("Move to the live server");
+  // Every step says what stays, since a task shows none of Share's note.
+  const stays = " The project's tasks and chat stay on this Mac.";
+  const button = () => liveServerMove(p)!.querySelector("button")!;
+  expect(liveServerMove(p)!.textContent).toBe(`Move sharing to the live server${stays}`);
+  const first = button();
+  expect(first.textContent).toBe("Move sharing to the live server");
   first.click();
   expect(liveServerMoveKey(p)).toBe("confirming");
   const ask = liveServerMove(p)!;
-  expect(ask.textContent).toBe("It can't be moved back. Move it · Cancel");
+  expect(ask.textContent).toBe(`Only sharing moves. It can't be moved back. Move sharing · Cancel${stays}`);
   expect(app.call).not.toHaveBeenCalledWith("room_move", expect.anything());
-  [...ask.querySelectorAll("button")].find((b) => b.textContent === "Move it")!.click();
+  [...ask.querySelectorAll("button")].find((b) => b.textContent === "Move sharing")!.click();
   expect(liveServerMoveKey(p)).toBe("moving");
+  expect(liveServerMove(p)!.textContent).toBe(`Moving sharing to the live server…${stays}`);
+  expect(button().disabled).toBe(true);
   await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("moved"));
   expect(app.call).toHaveBeenCalledWith("room_move", { id: "staging-move" });
-  expect(liveServerMove(p)!.textContent).toBe("Moved to the live server.");
+  expect(liveServerMove(p)!.textContent).toBe(`Sharing moved to Yoke's live server.${stays}`);
+});
+it("Share says that the move is of sharing, and that the project's tasks and chat stay here", () => {
+  app.call.mockReset();
+  app.call.mockResolvedValue({ online: true, members: [], held: [], movable: true });
+  const p = { id: "staging-share", name: "Yoke" } as any;
+  roomFacts(p);
+  return vi.waitFor(() => {
+    const note = [...roomFacts(p).querySelectorAll(".room-note")].find((n) => n.textContent!.includes("test server"))!;
+    expect(note.textContent).toBe("This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. The project's tasks and chat stay on this Mac. Move sharing to the live server");
+  });
 });
 it("a task offers no move for a room that was never on the test server, or no room", async () => {
   app.call.mockReset();

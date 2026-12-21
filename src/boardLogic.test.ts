@@ -499,6 +499,11 @@ describe("unblockPlan", () => {
     const note = "Unblock:\nThe blocker: The project you share is still saved on the old staging server.\nProposed fix: Move the project to the live server.\nWhat you can do: in Yoke, open the project's menu and choose Move to the\nlive server, then share the project again.";
     expect(unblockPlan(t, byId, [c(note)])?.appAction).toBe("move-live");
     expect(unblockPlan(t, byId, [c("Unblock: move it to the live server.")])?.appAction).toBe("move-live");
+    // The button's words since it said what moves, and an agent's own for the same ask.
+    for (const text of ["Unblock: open Share and choose Move sharing to the live server.", "Unblock: move sharing to Yoke's live server.", "Unblock: Move the project’s sharing to Yoke’s live server."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBe("move-live");
+    }
+    expect(unblockPlan(t, byId, [c("Unblock: don't move sharing to Yoke's live server yet.")])?.appAction).toBeUndefined();
     // An ask held off or turned around gets no button: the move can't be undone.
     for (const text of ["Unblock: don't move it to the live server until Alex confirms.", "Unblock: Move the project to the live server only after Alex confirms, not before.", "Unblock: Don’t move it to the live server yet."]) {
       expect(unblockPlan(t, byId, [c(text)])?.appAction).toBeUndefined();

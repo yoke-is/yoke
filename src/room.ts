@@ -687,7 +687,7 @@ function moveRoom(p: Project) {
   });
 }
 
-/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+/** Projects whose Move sharing to the live server waits for a second press, with the timer that ends it. */
 const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Stop waiting for the second press. */
@@ -696,12 +696,15 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
+/** What a move leaves where it is: people took it for the whole project moving. */
+const STAYS = "The project's tasks and chat stay on this Mac.";
+
 /** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
   return h(
     "div",
     { class: "room-note" },
-    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    `This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ${STAYS} `,
     moveControls(p),
   );
 }
@@ -721,24 +724,26 @@ function moveControls(p: Project): HTMLElement {
     ? h(
         "span",
         {},
-        "It can't be moved back. ",
-        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        "Only sharing moves. It can't be moved back. ",
+        withContext(button("Move sharing", go, "link"), controlContext("Move this project's sharing to Yoke's live server, keeping its members; its tasks and chat stay on this Mac", p)),
         " · ",
         button("Cancel", () => (unconfirm(p.id), render()), "link"),
       )
-    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+    : button(busy ? "Moving sharing to the live server…" : "Move sharing to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
   return controls;
 }
 
 /** For a task that asks the host to move `p` to the live server: the Share card's move button,
- *  which says so once the room has moved. Null while the room is unread (reading it), or for a
+ *  with what stays, which says so once the room has moved. Null while the room is unread (reading it), or for a
  *  room that was never on the test server. */
 export function liveServerMove(p: Project): HTMLElement | null {
   const key = liveServerMoveKey(p);
   if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
   if (key === "unread" || key === "none") return null;
-  return key === "moved" ? h("span", { class: "muted" }, "Moved to the live server.") : moveControls(p);
+  return key === "moved"
+    ? h("span", { class: "muted" }, `Sharing moved to Yoke's live server. ${STAYS}`)
+    : h("span", {}, moveControls(p), " ", h("span", { class: "muted" }, STAYS));
 }
 
 /** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell

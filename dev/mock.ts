@@ -187,7 +187,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
-//   testserver          a project shared from here is on Yoke's test server, with Move to the live server
+//   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
