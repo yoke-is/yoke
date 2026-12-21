@@ -295,6 +295,79 @@ describe("room list when the server can't be reached", () => {
     expect(el.textContent).not.toContain("out of date");
   });
 
+  it("keeps another server's rows too, but never one project twice", async () => {
+    const other = { ...ELSEWHERE, relay: "https://other.example" };
+    const h = byHand();
+    const el = await mount(h.call);
+    const partly = { rooms: [TEST], quota: 50, unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] };
+    await h.answer(h.reads[0], { ...partly, rooms: [other, { ...HERE, project: TEST.project }] });
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[1], partly);
+    const names = [...el.querySelectorAll(".room-name")].map((n) => n.textContent?.split(" · ")[0]);
+    expect(names).toEqual(["Arcanist", "Not open on this Mac"]);
+  });
+
+  it("doesn't call an empty list out of date, and says each thing once to a screen reader", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.answer(h.deletes[0], null);
+    await h.fail(h.reads[1], unread(UNREACHABLE));
+    expect(el.textContent).not.toContain("out of date");
+    const said = el.querySelector("[role=status]")!.firstElementChild;
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    expect(el.querySelector("[role=status]")!.firstElementChild).toBe(said);
+    await h.fail(h.reads[2], unread("sign-in failed: Keychain read failed (-25300)"));
+    // Waiting doesn't unlock a Keychain.
+    expect(el.textContent).not.toContain("Trying again…");
+    expect(buttons(el, "Try again")[0].closest("[role=status]")).toBeNull();
+  });
+
+  it("gives the keyboard back to Try again when that try fails too", async () => {
+    observeStop(true);
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.fail(h.reads[0], unread(UNREACHABLE));
+    buttons(el, "Try again")[0].focus();
+    buttons(el, "Try again")[0].click();
+    await flush();
+    await h.fail(h.reads[1], unread(UNREACHABLE));
+    expect(document.activeElement).toBe(buttons(el, "Try again")[0]);
+  });
+
+  it("drops a read's answer that lands during a Stop sharing", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], { ...listed([HERE, TEST]), unlisted: [unread(UNREACHABLE, "another of Yoke's servers")] });
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await stopSharing(el);
+    await h.answer(h.reads[1], listed([ELSEWHERE]));
+    expect(el.textContent).toContain("Website");
+    expect(h.reads).toHaveLength(2);
+    await h.answer(h.deletes[0], null);
+    expect(h.reads).toHaveLength(3);
+  });
+
+  it("ends with Settings itself", async () => {
+    const { closeSettings, settingsView } = await import("./settings");
+    const reads = vi.fn();
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "room_owned") {
+        reads();
+        throw { kind: "failed", message: unread(UNREACHABLE) };
+      }
+      return cmd === "accounts_list" ? [] : null;
+    });
+    closeSettings();
+    document.body.append(settingsView(call as never));
+    await flush();
+    expect(reads).toHaveBeenCalledTimes(1);
+    closeSettings();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
   it("stops when Settings closes, also with a read under way", async () => {
     const h = byHand();
     const { el, stop } = roomListSection(h.call as never);
@@ -416,9 +489,9 @@ describe("Stop sharing that gets no clear answer", () => {
   });
 
   it.each([
-    [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing didn't go through."],
+    [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through."],
     [[ELSEWHERE], [], "Website is no longer shared."],
-    [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still listed as shared, so Stop sharing didn't go through."],
+    [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still listed as shared, so Stop sharing hasn't gone through."],
     [[TEST], [unread("The relay didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
   ])("says what the list then shows (%#)", async (rooms, unlisted, says) => {
     const h = byHand();
@@ -429,6 +502,46 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.answer(h.reads[1], listed(rooms, unlisted));
     expect(el.textContent).toContain(says);
     expect(h.deletes).toHaveLength(1);
+  });
+
+  const LIVE: OwnedRoom = { ...HERE, project: "p2", name: "Arcanist" };
+  const UNSURE = "Yoke couldn't confirm whether Arcanist stopped being shared.";
+  it("doesn't settle a moved project's stop while either of its servers can't be read", async () => {
+    // Its old room was listed since the live server couldn't be read, and Stop sharing ends both.
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([TEST], [unread(UNREACHABLE)]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([], [unread(UNREACHABLE)]));
+    expect(el.textContent).toContain(UNSURE);
+    expect(el.textContent).not.toContain("no longer shared");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[2], listed([LIVE]));
+    expect(el.textContent).toContain("Arcanist is still listed as shared, so Stop sharing hasn't gone through.");
+  });
+
+  it("doesn't take a row from an earlier read as proof that it is still shared", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([LIVE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([], [unread(UNREACHABLE)]));
+    expect(el.textContent).toContain(UNSURE);
+    expect(el.querySelectorAll("li")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[2], listed([]));
+    expect(el.textContent).toContain("Arcanist is no longer shared.");
+  });
+
+  it("counts a server that couldn't check the sign-in as no clear answer", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], "Yoke's sign-in service can't be reached right now. Try again in a minute.");
+    expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
   });
 
   it.each([

@@ -34,11 +34,11 @@ export const RETRY_GAPS_MS = [2_000, 5_000, 15_000];
 
 /** Words of the Mac's errors (src-tauri/src/relay.rs, auth.rs), which reach here inside a sentence
  *  naming the server, so the error's own kind is lost. Failures that may pass within seconds: */
-const PASSING = /can't reach the sharing service|sharing didn't work just now|sign-in service can't be reached|sign-in failed: |timed out/i;
+const PASSING = /can't reach the sharing service|sharing didn't work just now|sign-in service can't be reached|sign-in failed: (?!Keychain)|timed out/i;
 const SIGNED_OUT = /signed out; sign in again/;
 /** Stop sharing was refused, so the project is certainly still shared. Any other failure can come
  *  after the server acted, and doesn't tell. */
-const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|sign-in service can't be reached|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know|no longer shared on that server/;
+const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know/;
 
 /** What a room is called in the list: its project here, if this Mac has it open. */
 export function roomLabel(r: OwnedRoom): string {
@@ -133,14 +133,19 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     quota = typeof r?.quota === "number" ? r.quota : null;
     problems = Array.isArray(r?.unlisted) ? r.unlisted : [];
     // The rows of a server that wasn't read this time stay.
-    const unread = (x: OwnedRoom) => (x.test_server ? problems.some((p) => p.includes("Yoke's test server")) : problems.length > 0 && quota === null);
-    const kept = rooms.filter((x) => unread(x) && !now.some((n) => n.room === x.room));
-    if (unsure && !unread(unsure)) {
-      // A moved project has a room on each server, and either one means it is still shared.
+    const names = (server: string) => problems.some((p) => p.includes(server));
+    const unread = (x: OwnedRoom) =>
+      x.test_server
+        ? names("Yoke's test server")
+        : problems.length > 0 && (quota === null || (names("another of Yoke's servers") && !now.some((n) => n.relay === x.relay)));
+    const kept = rooms.filter((x) => unread(x) && !now.some((n) => n.room === x.room || (n.project !== null && n.project === x.project)));
+    // Only a read of every server tells: a moved project has a room on each of two, and either one
+    // means it is still shared.
+    if (unsure && !problems.length) {
       const u = unsure;
-      const still = [...now, ...kept].some((x) => x.room === u.room || (u.project !== null && x.project === u.project));
+      const still = now.some((x) => x.room === u.room || (u.project !== null && x.project === u.project));
       status = still
-        ? `${nameOf(u)} is still listed as shared, so Stop sharing didn't go through. Press it again to stop.`
+        ? `${nameOf(u)} is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop.`
         : `${nameOf(u)} is no longer shared.`;
       unsure = null;
     }
@@ -231,8 +236,10 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
   ];
   const notes = h("div", { class: "room-notes", role: "status" });
+  const retry = h("div", {});
   const list = h("div", {});
-  const el = h("section", { class: "room-list" }, ...intro, notes, list);
+  const el = h("section", { class: "room-list" }, ...intro, notes, retry, list);
+  let said = "";
   let drawn = "";
 
   function draw() {
@@ -242,14 +249,18 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
       void load();
     }) : null;
     const lines = [...new Set(problems.map((p) => listProblem(p, stale)))];
-    const kids: (HTMLElement | null)[] = [
-      status ? h("p", { class: "notice" }, status) : null,
-      ...lines.map((l) => h("p", { class: "notice" }, l)),
-      problems.length && stale ? h("p", { class: "help" }, "This list may be out of date.") : null,
-      trying ? h("p", { class: "help" }, problems.length ? "Trying again…" : "Loading…") : null,
-      again ? h("div", { class: "row" }, again) : null,
-    ];
-    notes.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+    const kids: [string, string][] = [];
+    if (status) kids.push(["notice", status]);
+    for (const l of lines) kids.push(["notice", l]);
+    if (problems.length && stale && rooms.length) kids.push(["help", "This list may be out of date."]);
+    if (trying) kids.push(["help", problems.length ? "Trying again…" : "Loading…"]);
+    // Read out only when it changes.
+    if (JSON.stringify(kids) !== said) {
+      said = JSON.stringify(kids);
+      notes.replaceChildren(...kids.map(([c, text]) => h("p", { class: c }, text)));
+    }
+    retry.hidden = !again;
+    retry.replaceChildren(...(again ? [h("div", { class: "row" }, again)] : []));
     if (again && refocus) {
       if (document.activeElement === document.body) again.focus();
       refocus = false;

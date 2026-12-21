@@ -53,7 +53,7 @@ try {
   await open('stopsharing=lost');
   await section.locator('li').first().waitFor();
   await stopSharing();
-  await section.getByText("Yoke is still listed as shared, so Stop sharing didn't go through.").waitFor();
+  await section.getByText("Yoke is still listed as shared, so Stop sharing hasn't gone through.").waitFor();
   await shot('5-stop-did-not-go-through');
 
   assert.deepEqual(errors, []);
