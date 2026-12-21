@@ -406,7 +406,7 @@ it("says so when Create link makes the link but can't copy it", async () => {
 it("tells the person in one line that a message's pasted card isn't encrypted, with the whole of it on hover", () => {
   const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
   const line = message.querySelector<HTMLElement>(".secret-share-card-note")!;
-  expect(line.textContent).toBe("Its pasted preview card, with the sender and first 140 characters, isn't encrypted.");
+  expect(line.textContent).toBe("Its pasted preview card, with the sender and first 140 characters, isn't encrypted: anyone who sees the link can read it.");
   expect(line.title).toBe("Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.");
   expect(message.textContent, "the long paragraph is no longer body text").not.toContain("Yoke's server keeps those");
   expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
