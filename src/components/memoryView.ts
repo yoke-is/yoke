@@ -486,7 +486,7 @@ function sparkleNote(p: Project, m: MemoryState | "loading", guest: boolean): HT
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
-      : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
+      : "Sign up or log in to Yoke, then check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 

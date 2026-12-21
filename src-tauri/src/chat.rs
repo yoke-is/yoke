@@ -1467,7 +1467,12 @@ impl Threads {
                     id: crate::store::new_id(),
                     at: now_ms(),
                     file: unconfirmed_file(&id),
-                    text: unconfirmed_note(&label),
+                    // It notifies: only the person can check before sending it again.
+                    text: format!(
+                        "{}{}",
+                        crate::reply_review::URGENT_MARKER,
+                        unconfirmed_note(&label)
+                    ),
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -3642,7 +3647,7 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.contains("couldn't confirm")
+                    && text.starts_with("<!-- yoke:urgent -->\nYoke couldn't confirm")
                     && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"

@@ -96,11 +96,11 @@ describe("the phone shell's frame", () => {
 });
 
 describe("signing in from Settings", () => {
-  it("offers Sign in while signed out", () => {
+  it("offers Sign up or log in while signed out", () => {
     const act = actions();
     const el = shellView(state({ account: { kind: "signed_out" } }), act);
-    expect(el.querySelector(".account")!.textContent).toBe("Sign in with the same Yoke account as your Mac.");
-    tap(el, "Sign in");
+    expect(el.querySelector(".account")!.textContent).toBe("Log in with the same Yoke account as your Mac.");
+    tap(el, "Sign up or log in");
     expect(act.signIn).toHaveBeenCalled();
   });
 

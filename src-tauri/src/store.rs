@@ -165,6 +165,10 @@ pub struct Config {
     /// username and the key set by their own action. Cleared when the switch is turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_index_consented_at: Option<i64>,
+    /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
+    /// days it already reported keep merging; cleared with the username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_client_id: Option<String>,
 }
 
 impl Config {

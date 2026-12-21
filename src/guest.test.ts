@@ -132,7 +132,7 @@ describe("guest banner", () => {
   });
   it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
     app.state.joined = view({ other_account: true, connected: false });
-    expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another.");
     // Removed, or the room gone, is what holds whatever else is set.
     // Shut out, the banner also offers Leave project: compare the message on its own.
     const message = () => guestBanner()?.querySelector("span")?.textContent;
@@ -726,6 +726,10 @@ describe("an invited person's facts", () => {
     const { guestFacts } = await import("./guest");
     app.state.joined = view({ access: "collaborator", admitted: true });
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
+    app.state.joined = view({ access: "lead", admitted: true });
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Team lead");
+    app.state.joined = view({ access: "auditor" as never, admitted: true });
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Auditor");
     app.state.joined = view({});
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
   });

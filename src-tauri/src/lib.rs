@@ -22,6 +22,8 @@ mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod builder_index;
+pub mod builder_index_report;
+pub mod builder_index_usage;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -112,6 +114,7 @@ pub mod setup;
 mod share_image;
 pub mod share_privacy;
 mod shared_item_link;
+mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
@@ -179,6 +182,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "deploy_note_save",
+    "fleet_read",
     "hands_list",
     "hands_refresh",
     "hands_set_done",
@@ -256,6 +260,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "screenshot_take",
+    "short_clip_record",
     "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
@@ -410,7 +415,6 @@ const HOST_ONLY: &[&str] = &[
     "library_add_attachment",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
@@ -1099,10 +1103,14 @@ async fn auth_sign_in(
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
     prepare_organization: Option<bool>,
+    log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(prepare_organization.unwrap_or(false))?;
+        let person = auth::sign_in(
+            prepare_organization.unwrap_or(false),
+            log_in.unwrap_or(false),
+        )?;
         g.signed_in();
         Ok(person)
     })
@@ -1555,10 +1563,11 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_with_storage(
+        Ok(setup::add_project(
             b,
+            &store::home(),
             &host,
-            folder.trim(),
+            &folder,
             &name,
             storage.unwrap_or_default(),
         )?)
@@ -2294,7 +2303,7 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
         preview_project(b.store(), &id)?;
         let fail = || UiError {
             kind: "failed".into(),
-            message: "Couldn't open the preview. Sign in and try again.".into(),
+            message: "Couldn't open the preview. Log in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
         let (base, token) = (relay::base(), relay::clerk_token());
@@ -2366,6 +2375,23 @@ async fn orphan_previews(
             site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
                 .map(|hosted| site_deploy::orphaned(b.store(), &ids, hosted)),
         )
+    })
+    .await
+}
+
+/// Every Mac's agents, room, queue and claimed tasks, read once when the person asks
+/// (`fleet::read`). Read-only, over the connections the app already has to each Mac.
+#[tauri::command]
+async fn fleet_read(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<Vec<fleet::Mac>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "fleet_read") {
+            return Err(err);
+        }
+        fleet::read(&fleet::Live(b)).map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
     })
     .await
 }
@@ -4547,12 +4573,6 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
         Ok(enabled)
     })
     .await
-}
-
-/// Whether the person turned on the Builder Index report in Settings → Integrations.
-#[tauri::command]
-async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
-    blocking(&b, |b| Ok(b.config().builder_index)).await
 }
 
 #[tauri::command]
@@ -6950,12 +6970,9 @@ async fn item_share_revoke(
 pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        // A Team lead isn't offered yet: the relay that grants it comes first.
-        Some(r) => room::RoomRole::parse(r)
-            .filter(|r| r.offered())
-            .ok_or_else(|| {
-                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
-            }),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
+        }),
     }
 }
 
@@ -7906,6 +7923,53 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     }
 }
 
+/// Record a short vertical video of the middle of this window, `seconds` long, as an MP4 in a
+/// private temp folder; its path, or null when Stop ended it. Fails with kind "screen-denied"
+/// when Yoke lacks Screen Recording, which macOS needs before it records anything.
+#[tauri::command]
+async fn short_clip_record(
+    window: tauri::WebviewWindow,
+    s: State<'_, Arc<stop::Stop>>,
+    seconds: u32,
+) -> R<Option<String>> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a short.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let rect = short_clip::vertical(at.x, at.y, size.width, size.height)
+        .ok_or_else(|| BridgeError::Invalid("The window is too small to record.".into()))?;
+    let stop = s.inner().clone();
+    // one-shot: records one clip, which Stop ends early
+    let clip = tauri::async_runtime::spawn_blocking(move || {
+        short_clip::record(rect, seconds, &|| stop.is_stopped())
+    })
+    .await
+    .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())))?;
+    Ok(match clip {
+        short_clip::Clip::Made(p) => Some(p.to_string_lossy().into_owned()),
+        short_clip::Clip::Stopped => None,
+    })
+}
+
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
@@ -8107,9 +8171,14 @@ async fn agent_paste_image(
     .await
 }
 
-/// The numbered choice each named cook's screen is stopped at, if any.
+/// The numbered choice each named cook's screen is stopped at, if any, and the cooks whose
+/// screens couldn't be read.
 #[tauri::command]
-async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
+async fn agent_prompts(
+    b: State<'_, Bridge>,
+    id: String,
+    cooks: Vec<String>,
+) -> R<agents::PromptRead> {
     blocking(&b, move |b| {
         Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
     })
@@ -8228,6 +8297,8 @@ pub fn run() {
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
     }
+    // Reports only while the person has it on in Settings → Integrations; each cycle checks.
+    builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -8647,6 +8718,7 @@ pub fn run() {
             site_take_down,
             orphan_previews,
             orphan_take_down,
+            fleet_read,
             site_roll_back,
             products,
             product_thumbnail,
@@ -8794,7 +8866,6 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
-            builder_index_status,
             forget_builder_index,
             set_builder_index,
             set_builder_index_account,
@@ -8989,6 +9060,7 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            short_clip_record,
             blog_list,
             blog_connect,
             blog_disconnect,
@@ -9127,7 +9199,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+    fn an_invite_role_from_the_window_is_one_of_four_or_refused() {
         use crate::room::RoomRole;
         assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
         assert_eq!(
@@ -9135,7 +9207,8 @@ mod tests {
             RoomRole::Viewer
         );
         assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
-        for bad in ["admin", "Viewer", ""] {
+        assert_eq!(super::invite_role(Some("lead")).unwrap(), RoomRole::Lead);
+        for bad in ["admin", "Viewer", "Team lead", ""] {
             assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
         }
     }
@@ -9479,7 +9552,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, "sharing_throttled");
         assert!(!error.message.contains("429"));
-        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        let other = crate::from_room::<()>(Err("Log in again.".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 
@@ -10008,6 +10081,15 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_fleet_is_not_read() {
+        assert_eq!(
+            super::stopped_refusal(true, "fleet_read").unwrap().message,
+            "Everything is stopped. Resume to read your Macs' agents."
+        );
+        assert!(super::stopped_refusal(false, "fleet_read").is_none());
     }
 
     #[test]
