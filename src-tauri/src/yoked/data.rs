@@ -216,56 +216,73 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
 }
 
 /// The next part of some agent's output the server hasn't acknowledged.
-struct Part {
-    agent: String,
-    project: String,
-    offset: u64,
-    bytes: Vec<u8>,
+#[derive(Debug, PartialEq)]
+pub(super) struct Part {
+    pub agent: String,
+    pub project: String,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
 }
 
-/// The first agent whose output goes to the server ([`super::server::Server::sends`]) with some it
-/// hasn't had: up to `part` bytes of it. The node's lock is held only to list the agents, not to read.
+/// An agent whose output goes to the server, to which room and from where in it, and its file.
+pub(super) type Sending = (Agent, (String, u64), PathBuf);
+
+/// Every agent whose output goes to the server now ([`super::server::Server::sends`]).
+pub(super) fn sending(shared: &Shared, p: &Paired) -> Vec<Sending> {
+    let s = shared.lock();
+    s.agents
+        .list()
+        .into_iter()
+        .filter_map(|a| {
+            let out = s.agents.output(&a.id);
+            s.sends(p, &a).map(|to| (a, to, out))
+        })
+        .collect()
+}
+
+/// The first of those with output the server hasn't had: up to `part` bytes of it. The node's lock
+/// is never held while reading.
 fn next_part(shared: &Shared, p: &Paired, sent: &Sent, part: usize) -> Result<Option<Part>, End> {
-    let candidates: Vec<(Agent, (String, u64), PathBuf)> = {
-        let s = shared.lock();
-        s.agents
-            .list()
-            .into_iter()
-            .filter_map(|a| {
-                let out = s.agents.output(&a.id);
-                s.sends(p, &a).map(|to| (a, to, out))
-            })
-            .collect()
-    };
-    for (agent, to, out) in candidates {
-        let offset = sent.agents.get(&agent.id).copied().unwrap_or(0).max(to.1);
-        let Ok(mut f) = std::fs::File::open(&out) else {
-            continue;
-        };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if len <= offset {
-            continue;
-        }
-        let take = ((len - offset) as usize).min(part);
-        let mut bytes = vec![0; take];
-        f.seek(SeekFrom::Start(offset))
-            .and_then(|_| f.read_exact(&mut bytes))
+    for next in sending(shared, p) {
+        let read = read_part(shared, p, sent, part, next)
             .map_err(|e| End::Dropped(format!("couldn't read an agent's output: {e}")))?;
-        // Unfollowed, moved or followed anew while it was read: the next look decides again.
-        let still = {
-            let s = shared.lock();
-            let now = s.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
-            now.and_then(|a| s.sends(p, a)) == Some(to.clone())
-        };
-        if !still {
-            continue;
+        if read.is_some() {
+            return Ok(read);
         }
-        return Ok(Some(Part {
-            agent: agent.id,
-            project: to.0,
-            offset,
-            bytes,
-        }));
     }
     Ok(None)
+}
+
+/// What the server hasn't had of one agent's output, unless it no longer goes there.
+pub(super) fn read_part(
+    shared: &Shared,
+    p: &Paired,
+    sent: &Sent,
+    part: usize,
+    (agent, to, out): Sending,
+) -> std::io::Result<Option<Part>> {
+    let offset = sent.agents.get(&agent.id).copied().unwrap_or(0).max(to.1);
+    let Ok(mut f) = std::fs::File::open(&out) else {
+        return Ok(None);
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len <= offset {
+        return Ok(None);
+    }
+    let take = ((len - offset) as usize).min(part);
+    let mut bytes = vec![0; take];
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(&mut bytes)?;
+    // Unfollowed, moved or followed anew while it was read: the next look decides again.
+    let still = {
+        let s = shared.lock();
+        let now = s.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+        now.and_then(|a| s.sends(p, a)).as_ref() == Some(&to)
+    };
+    Ok(still.then_some(Part {
+        agent: agent.id,
+        project: to.0,
+        offset,
+        bytes,
+    }))
 }

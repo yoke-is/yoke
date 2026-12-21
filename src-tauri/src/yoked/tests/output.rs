@@ -477,3 +477,53 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
     d.arrives("b", &a, 27, "the second's");
     d.sent("b", &[(&a, 27, "the second's")]);
 }
+
+#[test]
+fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
+    use super::super::data::{read_part, sending, Part, Sent};
+    let mut d = Sender::new();
+    let (a, b) = (room('a'), room('b'));
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "text");
+    // The connections stay out of it: what the server has is set here.
+    d.quit.store(true, Ordering::SeqCst);
+    let shared = d.n.shared.clone();
+    wait_for("the connection to end", &|| shared.lock().live.is_none());
+    let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let live = || shared.lock().live = Some((p.clone(), [a.clone(), b.clone()].into()));
+    let listed = || {
+        let mut all = sending(&shared, &p);
+        all.retain(|(agent, ..)| agent.id == "b");
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    };
+    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+    live();
+    let part = Part {
+        agent: "b".into(),
+        project: a.clone(),
+        offset: 0,
+        bytes: b"text".to_vec(),
+    };
+    assert_eq!(read(listed()), Some(part), "nothing changed");
+
+    // Each of these comes after the agent was listed.
+    let next = listed();
+    shared.lock().live = None;
+    assert_eq!(read(next), None, "the server can't be asked");
+    live();
+    let next = listed();
+    d.follow(&[("01APP", &b)]);
+    assert_eq!(read(next), None, "moved");
+    d.write("b", "more");
+    let next = listed();
+    d.follow(&[]);
+    assert_eq!(read(next), None, "unfollowed");
+    d.follow(&[("01APP", &a)]);
+    d.write("b", "last");
+    let next = listed();
+    d.agent("b", "01APP");
+    d.write("b", "another agent's, and longer");
+    assert_eq!(read(next), None, "another agent has its id");
+}
