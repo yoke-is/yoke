@@ -7471,7 +7471,7 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
         let token = auth::access_token()
             .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
         let dir = yoked::contract::dir(&store::home());
-        let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
+        let this = node_local::this_node(&dir);
         node_server::macs(&relay::base(), &token, this.as_deref())
             .map_err(|e| BridgeError::Failed(e).into())
     })

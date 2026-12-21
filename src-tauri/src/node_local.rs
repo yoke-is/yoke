@@ -140,6 +140,15 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
     }))
 }
 
+/// The server's id for this Mac's node, for marking its row in a list: the pairing the node
+/// vouches for or, when it can't say, the one `server.json` names. Never act on it.
+pub fn this_node(dir: &Path) -> Option<String> {
+    match paired(dir) {
+        Ok(p) => p.map(|(_, node)| node),
+        Err(_) => crate::yoked::pairing::Paired::unverified(dir).map(|p| p.node),
+    }
+}
+
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing.
 pub fn ensure(home: &Path) -> Result<(), String> {
@@ -746,6 +755,7 @@ mod tests {
             paired(d.path()).unwrap(),
             Some(("https://yoke.is".into(), "n-aaaaaaaaaaaaaaaa".into()))
         );
+        assert_eq!(this_node(d.path()), Some("n-aaaaaaaaaaaaaaaa".into()));
 
         // A node that signed no pairing has none, whatever the file says.
         let d2 = tempfile::tempdir().unwrap();
@@ -756,6 +766,11 @@ mod tests {
         .unwrap();
         stand_in(d2.path(), |id| Message::ok(id, json!({"paired": null})));
         assert_eq!(paired(d2.path()).unwrap(), None);
+        assert_eq!(
+            this_node(d2.path()),
+            None,
+            "a file left behind marks no Mac"
+        );
 
         // A node that can't read its key can't check its pairing, so it isn't "not paired".
         let d4 = tempfile::tempdir().unwrap();
@@ -774,6 +789,12 @@ mod tests {
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
         assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
+        std::fs::copy(
+            crate::yoked::pairing::Paired::path(d.path()),
+            crate::yoked::pairing::Paired::path(d3.path()),
+        )
+        .unwrap();
+        assert_eq!(this_node(d3.path()), Some("n-bbbbbbbbbbbbbbbb".into()));
     }
 
     #[test]

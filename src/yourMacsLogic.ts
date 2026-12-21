@@ -45,10 +45,11 @@ export function yourMacRows(macs: NodeMac[], now: number): YourMacRow[] {
     }));
 }
 
-/** Pair is offered once the list was read and this Mac isn't on it with a key the server accepts;
- *  Unpair only on this Mac's row, since the app can unpair only its own node. */
+/** Pair is offered once the list was read and this Mac isn't on it: one whose key was revoked has
+ *  to be unpaired first, as the server never takes that key again. Unpair is only on this Mac's
+ *  row, since the app can unpair only its own node. */
 export function offersPair(macs: NodeMac[] | null): boolean {
-  return macs !== null && !macs.some((m) => m.this_mac && !m.revoked);
+  return macs !== null && !macs.some((m) => m.this_mac);
 }
 
 /** The words of a refused command: the backend's fixed words, or a plain fallback. */

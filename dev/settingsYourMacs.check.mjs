@@ -44,10 +44,10 @@ try {
 
   const revoked = await open('&nodemacs=revoked');
   await rows(revoked).filter({ hasText: "no longer accepts this Mac's key" }).waitFor();
-  assert.equal(await revoked.locator('.your-macs-pair').isVisible(), true);
+  assert.equal(await revoked.locator('.your-macs-pair').isVisible(), false, 'Unpair comes before Pair');
   await page.screenshot({ path: `${out}/your-macs-5-revoked.png` });
   await revoked.locator('.your-macs-unpair').click();
-  await revoked.locator('.your-macs-unpair').waitFor({ state: 'detached' });
+  await revoked.locator('.your-macs-pair').waitFor();
 
   const failed = await open('&nodemacs=fail');
   await failed.locator('.your-macs-note.error').waitFor();

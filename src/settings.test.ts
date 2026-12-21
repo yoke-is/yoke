@@ -67,6 +67,7 @@ describe("Settings section navigation", () => {
       await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
+      expect(new Set(buttons().map((b) => b.textContent)).size, "no two sections share a name").toBe(buttons().length);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();

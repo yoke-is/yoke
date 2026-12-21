@@ -36,8 +36,8 @@ it("offers Pair only once the list is read and this Mac isn't on it", () => {
   expect(offersPair([])).toBe(true);
   expect(offersPair([mac({})])).toBe(true);
   expect(offersPair([mac({ this_mac: true })])).toBe(false);
-  // Its key no longer works, so it isn't paired, though it still has the old pairing to undo.
-  expect(offersPair([mac({ this_mac: true, revoked: { at: 1, reason: "revoked" } })])).toBe(true);
+  // Pairing with a revoked key always fails, after a Touch ID prompt: Unpair comes first.
+  expect(offersPair([mac({ this_mac: true, revoked: { at: 1, reason: "revoked" } })])).toBe(false);
 });
 
 it("shows the backend's fixed words for a refusal, or a plain fallback", () => {

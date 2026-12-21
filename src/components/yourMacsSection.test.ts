@@ -169,10 +169,11 @@ it("a half-finished unpair keeps Unpair on this Mac's row, so it can be pressed 
   expect(s.element.querySelector(".your-macs-error")!.textContent).toBe("This Mac's Yoke node didn't answer.");
   expect(texts(s.element)[0]).toBe(`MacBook ProThis Mac${REVOKED}Unpair`);
   expect(unpair()!.disabled).toBe(false);
-  expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
+  expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(false);
   fails = false;
   unpair()!.click();
   await settle();
   await settle();
   expect(texts(s.element)).toEqual(["StudioOnline"]);
+  expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(true);
 });

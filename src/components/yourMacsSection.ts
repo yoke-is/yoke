@@ -20,7 +20,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
   let readError: string | null = null;
   let actionError: string | null = null;
   let pending: "node_pair" | "node_unpair" | null = null;
-  // The pending action worked, and the list is being read again.
+  // The pending action ended, and the list is being read again.
   let updating = false;
   let stopped = false;
   let reading: Promise<void> | null = null;
@@ -75,11 +75,10 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
       macs = null;
       readError = refusalText(e);
     }
-    reading = null;
     if (!stopped) draw();
   };
   /** One read at a time: the one under way, or a new one. */
-  const read = () => (reading ??= readOnce());
+  const read = () => (reading ??= readOnce().finally(() => { reading = null; }));
   /** A read begun from now on: one already under way may answer with what was true before. */
   const readAgain = async () => {
     while (reading) await reading;
@@ -93,14 +92,14 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
     draw();
     try {
       await call(cmd);
-      // The list still shows how things were, so its buttons wait for a new read.
-      updating = true;
-      draw();
-      await readAgain();
     } catch (e) {
       actionError = refusalText(e);
-      void readAgain();
     }
+    // The list still shows how things were, and even a refused action may have changed them, so
+    // its buttons wait for a new read.
+    updating = true;
+    if (!stopped) draw();
+    await readAgain();
     pending = null;
     updating = false;
     if (!stopped) draw();
