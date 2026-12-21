@@ -9,6 +9,7 @@ const board = vi.hoisted(() => ({ openBead: vi.fn() }));
 vi.mock("../app", () => app);
 vi.mock("../board", () => board);
 vi.mock("./sidebar", () => ({ renameForm: vi.fn() }));
+import { PREVIEW_MS } from "./agentPreview";
 
 const local = { id: "local", name: "Yoke", folder: "/local", kitchen: { host: "local", name: "yoke" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house", kitchen: { host: "imac", name: "pool-house" }, chief: "AP" };
@@ -22,25 +23,25 @@ const cooks = [
 const brief = { tickets: { r1: "yoke-ph1: Build it", r2: "yoke-ph2: Review it", r4: "yoke-ph4: Check permissions" }, last_reports: {} };
 const beads = cooks.slice(1).map((a, i) => ({ id: `yoke-ph${i + 1}`, title: a.name, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: a.name, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }));
 
-// Every preview poll a test starts (agentPreview's 2.5 s interval), so a test can't end with one
+// Every preview poll a test starts (agentPreview's interval), so a test can't end with one
 // running: its tick after the file's DOM is torn down throws, and fails the whole run.
 const polls = new Set<number>();
 const setInterval = window.setInterval.bind(window), clearInterval = window.clearInterval.bind(window);
 window.setInterval = ((run: TimerHandler, ms?: number, ...args: unknown[]) => {
   const id = setInterval(run, ms, ...args);
-  if (ms === 2500) polls.add(id);
+  if (ms === PREVIEW_MS) polls.add(id);
   return id;
 }) as typeof window.setInterval;
 window.clearInterval = ((id?: number) => { if (id !== undefined) polls.delete(id); clearInterval(id); }) as typeof window.clearInterval;
-// After hooks run last-registered first, so this check runs after the stop below.
-afterEach(() => {
+// Each test imports a fresh agentPreview (resetModules), so it stops its own copy's poll; a poll
+// still running after that was started by a copy the test dropped, and fails the test.
+afterEach(async () => {
+  if (polls.size) (await import("./agentPreview")).stopPreviews();
   const left = [...polls];
   for (const id of left) clearInterval(id);
   polls.clear();
   expect(left, "a test left the preview poll running").toEqual([]);
 });
-// Each test imports a fresh agentPreview (resetModules), so it stops its own copy's poll.
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
