@@ -465,6 +465,41 @@ fn a_global_stop_ends_the_agent_and_its_take_isnt_sent_after_resume() {
 }
 
 #[test]
+fn an_agent_a_stop_is_ending_gets_no_task_though_all_is_resumed_at_once() {
+    for (method, params) in [
+        ("stop", json!({"agents_only": true})),
+        ("agent.stop", json!({"agent": "a1"})),
+    ] {
+        let mut r = rig();
+        let mut a = r.agent("a1");
+        let mut s = r.server(LEASE, json!([]));
+        a.ask("take_task", json!({"task": "t-1"}));
+        let take = s.until("take");
+        {
+            // Taken but not carried out, as while the agent is slow to exit.
+            let mut n = r.n.shared.lock();
+            let Value::Object(params) = params else {
+                unreachable!()
+            };
+            for (id, method, params) in [("x1", method, &params), ("x2", "resume", &params)] {
+                let step = n.handle(id, method, params).unwrap();
+                assert!(matches!(step, Step::Run { .. }), "{step:?}");
+            }
+        }
+        s.answer(&take, 200, json!({"task": "t-1", "fence": 1, "expires": 0}));
+        assert_eq!(s.hears(&a)["error"], "This agent is being ended.");
+        a.ask("take_task", json!({"task": "t-2"}));
+        assert_eq!(s.hears(&a)["error"], "This agent is being ended.");
+        assert!(a.runs());
+        // Another agent isn't kept from work.
+        let mut b = r.agent("b1");
+        b.ask("take_task", json!({"task": "t-3"}));
+        s.give(1);
+        assert_eq!(s.hears(&b)["ok"], true);
+    }
+}
+
+#[test]
 fn a_node_started_again_still_answers_for_the_work_it_had() {
     let mut r = rig();
     let mut a = r.agent("a1");

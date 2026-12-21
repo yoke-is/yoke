@@ -528,6 +528,15 @@ impl Server {
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
+                // Under the lock that takes the Stop, so no Resume comes between.
+                if method == "stop" {
+                    let live: Vec<String> =
+                        self.agents.live().iter().map(|a| a.id.clone()).collect();
+                    self.work.stopping(live);
+                } else if method == "agent.stop" {
+                    self.work
+                        .stopping(params["agent"].as_str().map(String::from));
+                }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;
                 }

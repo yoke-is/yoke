@@ -19,7 +19,7 @@ use super::tree;
 use super::Shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -209,6 +209,9 @@ pub struct Work {
     /// `work.json` once didn't read, and an agent from before then may still run: which of them
     /// holds what isn't known.
     unread: bool,
+    /// The agents a person's Stop is ending: they may still run for a moment, and get no task, even
+    /// once everything is resumed.
+    stopping: HashSet<String>,
     pub(super) clock: fn() -> u64,
 }
 
@@ -220,6 +223,7 @@ struct Saved<H> {
 }
 
 const GONE: &str = "The task went back to the board: this Mac no longer has it.";
+const BEING_ENDED: &str = "This agent is being ended.";
 const WAS_STOPPED: &str =
     "The task was stopped. It stays stopped until a person allows it to start again.";
 
@@ -282,11 +286,17 @@ impl Work {
             n: 0,
             lease: LEASE_MS,
             unread: saved.unread,
+            stopping: HashSet::new(),
             clock,
         };
         w.prune();
         w.save()?;
         Ok(w)
+    }
+
+    /// A person's Stop ends `agents` from now on.
+    pub(super) fn stopping(&mut self, agents: impl IntoIterator<Item = String>) {
+        self.stopping.extend(agents);
     }
 
     /// Forget what the server no longer asks about, and the takes it refused.
@@ -333,8 +343,10 @@ impl Work {
         if !valid_task(task) {
             return Err("take_task names the task's id".into());
         }
-        if self.held.values().any(|h| h.agent == agent && h.ending()) {
-            return Err("This agent is being ended.".into());
+        if self.stopping.contains(agent)
+            || self.held.values().any(|h| h.agent == agent && h.ending())
+        {
+            return Err(BEING_ENDED.into());
         }
         let current = |h: &Held| h.agent == agent && !h.over();
         let same = |h: &Held| h.task == task && h.project == project;
@@ -966,6 +978,7 @@ fn wait(
         let said = match agent {
             _ if stopped => Answer::No(super::server::STOPPED.into()),
             None => Answer::No("This agent has ended.".into()),
+            _ if !finishing && s.work.stopping.contains(&by.id) => Answer::No(BEING_ENDED.into()),
             Some(agent) => match s.work.answer(id, &agent, finishing) {
                 Answer::Waiting if Instant::now() >= until => Answer::No(
                     if !finishing && s.work.waits_for_end(id) {

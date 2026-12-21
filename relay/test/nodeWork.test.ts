@@ -366,6 +366,46 @@ it("takes no work from a Viewer's Mac or one of someone not let in, but hears ho
   expect(await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT * FROM work").toArray())).toEqual([]);
 });
 
+it("still tells a Mac of a Stop that comes after its lease ran out in a project it no longer follows", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const conn = await (await mac(p.host, p)).open();
+  await conn.take(task);
+  conn.send({ type: "detach", project: p.room });
+  conn.send({ type: "ping" });
+  await conn.until("pong");
+  await runOut(p, task);
+  await runDurableObjectAlarm(p.stub);
+  expect(await shown(p, task)).toMatchObject({ status: "open", assignee: null });
+  // A change after the lease ran out is when the hub asks what the Mac has left.
+  await newTask(p);
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  expect(await conn.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  expect((await conn.say("stopped", { task, fence: 1, outcome: "already_finished" })).status).toBe(200);
+  expect((await p.api(p.host, "POST", `/tasks/${task}/allow`, {})).status).toBe(200);
+});
+
+it("ends the Stop of work whose lease ran out while its Mac was away, once that Mac is removed", async () => {
+  const p = await project();
+  const task = await newTask(p);
+  const m = await mac(p.host, p);
+  const conn = await m.open();
+  await conn.take(task);
+  conn.ws.close(1000);
+  await runOut(p, task);
+  await runDurableObjectAlarm(p.stub);
+  const left = vi.spyOn(Room.prototype, "nodeLeft");
+  const removed = vi.spyOn(Room.prototype, "nodeRemoved");
+  await m.open();
+  await vi.waitFor(() => expect(left).toHaveBeenCalled(), { timeout: 3000 });
+  await Promise.all(left.mock.results.map((r) => r.value));
+  expect((await call(p.host, "DELETE", `/api/nodes/${m.node}`)).status).toBe(200);
+  await vi.waitFor(() => expect(removed).toHaveBeenCalled(), { timeout: 3000 });
+  await Promise.all(removed.mock.results.map((r) => r.value));
+  await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+  expect((await p.api(p.host, "POST", `/tasks/${task}/allow`, {})).status).toBe(200);
+});
+
 it("puts back a removed Mac's work and ends its Stops as unconfirmed, even when the project was down", async () => {
   const p = await project();
   const [stopped, working] = [await newTask(p), await newTask(p)];
