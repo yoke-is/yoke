@@ -49,7 +49,7 @@ describe("messages with the Yoke team", () => {
     await settle();
     // The panels that would stand in front of it close first.
     expect(cleared).toHaveBeenCalledOnce();
-    expect(app.call).toHaveBeenCalledWith("support_dm_team");
+    expect(app.call).toHaveBeenCalledWith("support_dm_team", { expectedUser: "user_ada" });
     expect(s.supportOpen()).toMatchObject({ conversation: null, to: DRODIO, prefill: "Hey @DROdio, I wanted to share this with you...", error: null });
   });
 
@@ -60,12 +60,12 @@ describe("messages with the Yoke team", () => {
     app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 1 });
     app.call.mockResolvedValueOnce(page([withDrodio({ id: 1, from: "me", body: "Hey there" })], 1));
     expect(await s.sendSupport("Hey there")).toBeNull();
-    expect(app.call).toHaveBeenCalledWith("support_dm_send", { to: DRODIO.handle, conversation: null, message: "Hey there" });
+    expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: DRODIO.handle, conversation: null, message: "Hey there" });
     expect(s.supportOpen()).toMatchObject({ conversation: 7, prefill: "", sending: false });
     // The answer comes with the next read, from where the last one ended; the open conversation is read.
     app.call.mockResolvedValueOnce(page([withDrodio({ id: 2, from: "them", body: "Thanks!" })], 2));
     await s.refreshSupport();
-    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 1 });
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { expectedUser: "user_ada", after: 1 });
     expect(s.openConversation()?.messages.map((m) => m.body)).toEqual(["Hey there", "Thanks!"]);
     // Read only once the panel draws it on screen (supportDmPanel.ts), not by the read that brought it.
     expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 7, text: "Thanks!" }]);
@@ -82,7 +82,7 @@ describe("messages with the Yoke team", () => {
     // A later answer to this conversation in another reply goes there, not to a new one.
     app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 4 }).mockResolvedValueOnce(page([], 3));
     await s.sendSupport("No, thanks");
-    expect(app.call).toHaveBeenCalledWith("support_dm_send", { to: null, conversation: 7, message: "No, thanks" });
+    expect(app.call).toHaveBeenCalledWith("support_dm_send", { expectedUser: "user_ada", to: null, conversation: 7, message: "No, thanks" });
   });
 
   it("says why when the team can't be found, and when it has no one", async () => {
@@ -155,7 +155,7 @@ describe("messages with the Yoke team", () => {
     s.openSupportConversation(5);
     app.call.mockResolvedValueOnce({ ok: true, blocked: true });
     expect(await s.blockSupport(true)).toBeNull();
-    expect(app.call).toHaveBeenLastCalledWith("support_dm_block", { conversation: 5, on: true });
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_block", { expectedUser: "user_ada", conversation: 5, on: true });
     expect(s.openConversation()?.blocked).toBe(true);
     app.call.mockRejectedValueOnce({ kind: "failed", message: "Yoke couldn't send that. Try again." });
     expect(await s.blockSupport(false)).toBe("Yoke couldn't send that. Try again.");
@@ -180,7 +180,7 @@ describe("messages with the Yoke team", () => {
     who.id = "user_bob";
     app.call.mockResolvedValueOnce(page([{ ...withDrodio({ id: 1, from: "them", body: "for Bob" }), id: 8 }], 1));
     await s.refreshSupport();
-    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { expectedUser: "user_bob", after: 0 });
     expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 8, text: "for Bob" }]);
   });
 
@@ -197,7 +197,25 @@ describe("messages with the Yoke team", () => {
     expect(s.unreadSupportMessages()).toEqual([]);
     app.call.mockResolvedValueOnce(page([], 0));
     await s.refreshSupport();
-    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { expectedUser: "user_bob", after: 0 });
+  });
+
+  it("a read is asked as the account that started it, and shows nothing when the core says that account isn't signed in", async () => {
+    const s = await load();
+    const out = held();
+    app.call.mockReturnValueOnce(out.p);
+    const reading = s.refreshSupport();
+    // Ada, then Bob, then Ada again, all while the read is out.
+    who.id = "user_bob";
+    s.supportOpen();
+    who.id = "user_ada";
+    s.supportOpen();
+    expect(app.call).toHaveBeenCalledWith("support_dm_list", { expectedUser: "user_ada", after: 0 });
+    // The core read the token as Bob's and so answered null, not Bob's messages.
+    out.answer(null);
+    expect(await reading).toBeNull();
+    expect(s.unreadSupportMessages()).toEqual([]);
+    expect(s.supportReadError()).toBeNull();
   });
 
   it("shows a failed read until a read works", async () => {
@@ -219,14 +237,18 @@ describe("messages with the Yoke team", () => {
     expect(s.supportOpen()).toMatchObject({ to: null, error: "You're the one on the Yoke team that Send DM writes to." });
   });
 
-  it("a panel opened before the sign-in was known stays once it is", async () => {
+  it("a Send DM pressed before anyone is signed in asks nothing, and finds the team once someone is", async () => {
     who.id = null;
     const s = await load();
-    await s.refreshSupport();
-    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("Hey");
+    expect(app.call).not.toHaveBeenCalled();
+    expect(s.supportOpen()).toMatchObject({ to: null, error: "Sign in to Yoke to write to the Yoke team." });
     who.id = "user_ada";
-    expect(s.supportOpen()).toMatchObject({ to: DRODIO, prefill: "Hey" });
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    s.supportOpen();
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("support_dm_team", { expectedUser: "user_ada" });
+    expect(s.supportOpen()).toMatchObject({ to: DRODIO, prefill: "Hey", error: null });
   });
 
   it("a read that fails after a send shows only until a read works", async () => {
@@ -240,19 +262,6 @@ describe("messages with the Yoke team", () => {
     app.call.mockResolvedValueOnce(page([], 0));
     await s.refreshSupport();
     expect(s.supportReadError()).toBeNull();
-  });
-
-  it("a Send DM pressed while signed out looks for the team again once someone signs in", async () => {
-    who.id = null;
-    const s = await load();
-    app.call.mockRejectedValueOnce({ kind: "failed", message: "Sign in first." });
-    await s.writeToFounder("Hey");
-    expect(s.supportOpen()).toMatchObject({ to: null, error: "Sign in first." });
-    who.id = "user_ada";
-    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
-    s.supportOpen();
-    await settle();
-    expect(s.supportOpen()).toMatchObject({ to: DRODIO, prefill: "Hey", error: null });
   });
 
   it("polling reads at once for an account that becomes known, and runs a read asked for while one is out", async () => {
@@ -279,7 +288,7 @@ describe("messages with the Yoke team", () => {
       out.answer(page([], 0));
       await vi.advanceTimersByTimeAsync(0);
       expect(app.call).toHaveBeenCalledTimes(2);
-      expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+      expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { expectedUser: "user_bob", after: 0 });
     } finally {
       vi.useRealTimers();
     }

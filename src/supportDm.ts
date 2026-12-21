@@ -113,9 +113,11 @@ export async function refreshSupport(): Promise<string | null> {
   if (!me) return null;
   try {
     for (;;) {
-      const page = await call<SupportPage>("support_dm_list", { after: last });
+      // The core reads only with `me`'s own token, and answers null when someone else is signed in
+      // then: a switch away and back while this was out can't hand `me` another account's page.
+      const page = await call<SupportPage | null>("support_dm_list", { expectedUser: me, after: last });
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
-      if (sameAccount() !== me) return null;
+      if (!page || sameAccount() !== me) return null;
       member = page.member;
       conversations = mergePage(conversations, page.conversations);
       last = Math.max(last, page.last);
@@ -184,13 +186,23 @@ export function closeSupport(): void {
   open = null;
 }
 
+const SIGN_IN = "Sign in to Yoke to write to the Yoke team.";
+
 /** Help's Send DM: the founder, found in the group's list. */
 export async function writeToFounder(prefill: string): Promise<void> {
   const finding: SupportOpen = { conversation: null, to: null, prefill, error: null, sending: false };
+  // Whose it is is settled first: a first look at the account must not see this panel as one
+  // left from before the sign-in was known, and look for the team a second time.
+  const me = sameAccount();
   open = finding;
+  if (!me) {
+    finding.error = SIGN_IN;
+    render();
+    return;
+  }
   render();
   try {
-    const team = await call<{ members: SupportMember[] }>("support_dm_team");
+    const team = await call<{ members: SupportMember[] }>("support_dm_team", { expectedUser: me });
     // Closed, or another conversation opened, while the list was on its way: that stays.
     if (open !== finding) return;
     const to = founderOf(team.members);
@@ -206,11 +218,13 @@ export async function writeToFounder(prefill: string): Promise<void> {
 /** Send `text` in the open conversation. Resolves with an error sentence, or null once sent. */
 export async function sendSupport(text: string): Promise<string | null> {
   const o = open;
+  const me = sameAccount();
   if (!o || o.sending || (!o.to && o.conversation === null)) return null;
+  if (!me) return (o.error = SIGN_IN);
   o.sending = true;
   o.error = null;
   try {
-    const sent = await call<{ conversation: number }>("support_dm_send", { to: o.to?.handle ?? null, conversation: o.conversation, message: text });
+    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: o.to?.handle ?? null, conversation: o.conversation, message: text });
     if (open === o) o.conversation = sent.conversation;
   } catch (e) {
     o.sending = false;
@@ -226,9 +240,10 @@ export async function sendSupport(text: string): Promise<string | null> {
 /** As the member in the open conversation, stop or allow again the other person's messages. */
 export async function blockSupport(on: boolean): Promise<string | null> {
   const o = open;
-  if (!o || o.conversation === null) return null;
+  const me = sameAccount();
+  if (!o || !me || o.conversation === null) return null;
   try {
-    await call("support_dm_block", { conversation: o.conversation, on });
+    await call("support_dm_block", { expectedUser: me, conversation: o.conversation, on });
   } catch (e) {
     return (o.error = failed(e, on ? "Yoke couldn't block them." : "Yoke couldn't unblock them."));
   }

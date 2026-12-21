@@ -273,6 +273,11 @@ const mockLinks = new Map<string, { id: string; role: string; url: string; creat
 // (as a Viewer with `&waiting=viewer`, or let in before and asking again with `&waiting=again`).
 // The app reads the room only while the relay is up, so add `&relay=up` to see them.
 // `?photos`: every other person has a photo.
+/** The core reads only with the token of the account the window asks as. */
+function supportAsked(a: Record<string, unknown> | undefined) {
+  if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
+}
+
 /** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
 const mockSupport: {
   ids: number;
@@ -2572,8 +2577,10 @@ mockIPC(async (cmd, args) => {
     }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
     case "support_dm_team":
+      supportAsked(a);
       return { ok: true, members: mockSupport.members };
     case "support_dm_list": {
+      supportAsked(a);
       const after = Number(a?.after ?? 0);
       const conversations = mockSupport.conversations
         .map((c) => ({ ...c, messages: c.messages.filter((m) => m.id > after) }))
@@ -2582,6 +2589,7 @@ mockIPC(async (cmd, args) => {
       return { ok: true, member: null, conversations, last, next: null };
     }
     case "support_dm_send": {
+      supportAsked(a);
       const message = String(a?.message ?? "").trim();
       if (!message) throw { kind: "invalid", message: "Write a message first." };
       let c = a?.conversation != null ? mockSupport.conversations.find((x) => x.id === Number(a.conversation)) : mockSupport.conversations.find((x) => x.with.handle === a?.to);
@@ -2596,6 +2604,7 @@ mockIPC(async (cmd, args) => {
       return { ok: true, conversation: c.id, message: id };
     }
     case "support_dm_block":
+      supportAsked(a);
       return { ok: true, blocked: Boolean(a?.on) };
     case "dm_conversations":
     case "dm_conversation":

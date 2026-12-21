@@ -29,6 +29,21 @@ pub fn list(base: &str, token: &str, after: u64) -> Result<serde_json::Value, St
     read(base, token, &format!("/api/support/messages?after={after}"))
 }
 
+/// [`list`] with `token`, the signed-in person's as it was checked to be `expected`'s
+/// ([`crate::auth::token_of`]): null once someone else is signed in, since a read for them has
+/// nothing to show. Nothing is sent then.
+pub fn list_as(
+    base: &str,
+    token: Result<String, crate::auth::AuthError>,
+    after: u64,
+) -> Result<serde_json::Value, crate::auth::AuthError> {
+    let token = match token {
+        Err(crate::auth::AuthError::Account(_)) => return Ok(serde_json::Value::Null),
+        t => t?,
+    };
+    list(base, &token, after).map_err(crate::auth::AuthError::Account)
+}
+
 /// The members of the group, by handle and name.
 pub fn team(base: &str, token: &str) -> Result<serde_json::Value, String> {
     read(base, token, "/api/support/team")
@@ -184,6 +199,25 @@ mod tests {
     }
 
     const ADA: &str = "cs_0123456789abcdef";
+
+    #[test]
+    fn a_read_for_an_account_no_longer_signed_in_sends_nothing_and_shows_nothing() {
+        use crate::auth::AuthError;
+        let (base, got) = serve("200 OK", r#"{"ok":true}"#);
+        let changed = Err(AuthError::Account(
+            "A different account is signed in now.".into(),
+        ));
+        assert_eq!(list_as(&base, changed, 0).unwrap(), serde_json::Value::Null);
+        assert_eq!(
+            list_as(&base, Err(AuthError::SignedOut), 0).unwrap_err(),
+            AuthError::SignedOut
+        );
+        assert!(got.try_recv().is_err());
+        assert_eq!(
+            list_as(&base, Ok("t".into()), 0).unwrap(),
+            serde_json::json!({"ok": true})
+        );
+    }
 
     #[test]
     fn writes_to_a_member_with_the_sign_in_and_the_trimmed_words() {
