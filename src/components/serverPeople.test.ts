@@ -37,6 +37,21 @@ it("shows the creator who waits, and lets them in, withdraws, and reads the invi
   expect(draw(room, true, [hana]).querySelector(".server-invites")).toBeNull();
 });
 
+it("offers Team lead, invites at it, and names a Team lead's invite", async () => {
+  const room = `r${n++}`;
+  draw(room); await settle();
+  const pick = draw(room).querySelector<HTMLSelectElement>("select.server-invite-role")!;
+  expect([...pick.options].map((o) => o.textContent)).toEqual(["Owner", "Team lead", "Collaborator", "Viewer"]);
+  pick.value = "lead"; pick.dispatchEvent(new Event("change"));
+  const email = draw(room).querySelector<HTMLInputElement>("input")!;
+  email.value = "lee@example.com"; email.dispatchEvent(new Event("input"));
+  invites = [{ id: "i2", email: "lee@example.com", role: "lead" }];
+  email.form!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
+  expect(call).toHaveBeenCalledWith("server_invite", { id: room, email: "lee@example.com", role: "lead" });
+  draw(room); await settle();
+  expect(draw(room).textContent).toContain("lee@example.com · Team lead · invited");
+});
+
 it("keeps the address, and says why, when an invite is refused", async () => {
   const room = `r${n++}`;
   draw(room); await settle();

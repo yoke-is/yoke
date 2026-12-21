@@ -9,7 +9,7 @@ import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
-import { codeRanges, quoteRanges } from "../markdown";
+import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -384,7 +384,7 @@ function showTo(b: Built) {
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
-  return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
+  return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */

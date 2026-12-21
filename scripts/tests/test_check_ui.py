@@ -417,6 +417,41 @@ server.serve_forever()
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
         self.assert_server_gone()
 
+    def test_base_says_when_this_checkout_changes_the_mock_the_before_run_wont_have(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        (self.repo / "dev").mkdir()
+        (self.repo / "dev/mock.ts").write_text("old")
+        (self.repo / "dev/other.check.mjs").write_text("old")
+        git("add", "server.py", "dev")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        code = "raise SystemExit(0)"
+
+        def run():
+            out = io.StringIO()
+            with patch.object(ui.tempfile, "tempdir", scratch.name), contextlib.redirect_stdout(out):
+                result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                    server_command=self.command, startup_timeout=5)
+            self.assertEqual(result, 0)
+            return out.getvalue()
+
+        (self.repo / "dev/other.check.mjs").write_text("new")
+        self.assertNotIn("before run uses", run(), "a change outside the mock says nothing")
+        (self.repo / "dev/mock.ts").write_text("new")
+        (self.repo / "dev/mockFlags.ts").write_text("untracked")
+        said = run()
+        note = ("This checkout's mock differs from HEAD's (dev/mock.ts, dev/mockFlags.ts), and the before run uses "
+                "HEAD's: a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
+                "and make the check fail when its premise didn't hold.\n")
+        self.assertIn(note, said)
+        self.assertLess(said.index(note), said.index("Dev mock ready"), "said before either run starts")
+        self.assert_server_gone()
+
     def test_base_keeps_each_sides_output_in_its_own_file(self):
         git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
         hooks = self.repo.parent / f"{self.repo.name}-hooks"
