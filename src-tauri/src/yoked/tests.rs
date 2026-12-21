@@ -3636,6 +3636,22 @@ fn a_start_asked_for_before_a_stop_never_runs_though_all_is_resumed_before_its_s
 }
 
 #[test]
+fn a_stop_that_cant_be_saved_still_ends_the_starts_before_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Server::open(d.path(), None).unwrap();
+    let p = json!({"name": "a1", "project": "p1", "folder": d.path(), "prompt": "work", "autonomy": "teammate"});
+    let step = s.handle("a1", "agent.start", p.as_object().unwrap());
+    assert!(matches!(step, Ok(Step::Run { .. })), "{step:?}");
+    assert!(!s.start_stopped("a1"));
+    // A folder in its place: no request can be saved.
+    let done = d.path().join("yoked/done.jsonl");
+    fs::remove_file(&done).unwrap();
+    fs::create_dir(&done).unwrap();
+    assert!(s.handle("s1", "stop", &serde_json::Map::new()).is_err());
+    assert!(s.start_stopped("a1"));
+}
+
+#[test]
 fn a_start_being_spawned_when_all_is_stopped_and_resumed_is_ended() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
