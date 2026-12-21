@@ -143,6 +143,37 @@ describe("Settings → Server", () => {
     expect(call).toHaveBeenCalledWith("server_set", { choice: null });
   });
 
+  it("keeps Use yoke.is offered, with no warning, when the setting can't be read", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "server_get") throw new Error("disk");
+      return null;
+    });
+    const el = serverSection(call as never);
+    document.body.append(el);
+    await flush();
+    expect(el.textContent).toContain("Yoke couldn't read which server it uses");
+    expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Use yoke.is")!.hidden).toBe(false);
+    press(el, "Use yoke.is");
+    await flush();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(call).toHaveBeenCalledWith("server_set", { choice: null });
+  });
+
+  it("gives no leaving warning while YOKE_RELAY overrides the choice", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "server_get") return { chosen: mine, overridden_by: "https://relay.example" };
+      if (cmd === "server_check") return mine;
+      return null;
+    });
+    const el = serverSection(call as never);
+    document.body.append(el);
+    await flush();
+    press(el, "Use yoke.is");
+    await flush();
+    expect(document.body.textContent).not.toContain("stops working");
+    expect(call).toHaveBeenCalledWith("server_set", { choice: null });
+  });
+
   it("drops a slow check of a server the person has already left", async () => {
     let chosen: Choice | null = mine;
     let answer: (c: Choice) => void = () => {};
