@@ -762,7 +762,11 @@ impl Threads {
         send: impl FnOnce() -> Result<Event>,
     ) -> Result<Event> {
         let context = context.map(str::trim).unwrap_or_default();
-        let key = format!("{thread}\0{to}\0{}\0{context}", text.trim());
+        let key = format!(
+            "{thread}\0{to}\0{}\0{}\0{context}",
+            cook.unwrap_or_default(),
+            text.trim()
+        );
         if !self
             .sending
             .lock()
@@ -2456,7 +2460,7 @@ fn sent_with_id<'a>(events: &'a [Event], id: &str) -> Option<&'a Event> {
         .find(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id))
 }
 
-/// The host's message to `to` (to `cook` there, when one is named) that says `text` about the
+/// The host's message to `to` (to `cook` there, or to its lead when none is named) that says `text` about the
 /// same `context` and is still waiting for an answer: one of `open`, not cancelled.
 fn same_still_waiting<'a>(
     events: &'a [Event],
@@ -2487,7 +2491,7 @@ fn same_still_waiting<'a>(
             && sent_to == to
             && said.trim() == text.trim()
             && about.as_deref().map(str::trim).unwrap_or_default() == context
-            && cook.is_none_or(|c| sent_cook.as_deref() == Some(c))
+            && sent_cook.as_deref() == cook
             && open.contains(id)
             && !cancelled.contains(id.as_str()) =>
         {
@@ -2864,6 +2868,14 @@ mod tests {
             assert!(r.is_ok(), "{r:?}");
             assert_eq!(sends, 1);
         }
+        // A group's copy to the lead isn't held back by its copy to one of the agents.
+        let mut to_cook = sent("FIRST", now_ms());
+        if let Event::Sent { cook, .. } = &mut to_cook {
+            *cook = Some("codex-1".into());
+        }
+        let (r, sends) = send_once(&[to_cook], "hi", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], "something else", None);
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(sends, 1);

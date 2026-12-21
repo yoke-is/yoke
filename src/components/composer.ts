@@ -224,7 +224,7 @@ let switching = false;
 /** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
 let steerNext = false;
 const drafts = new Map<string, string>();
-/** The last failed send in each project: its words and the id a retry of them sends under. */
+/** The last failed send in each project: what it sent and the id a retry of it sends under. */
 const retries = new Map<string, { text: string; id: string }>();
 /** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
 const refs = new Map<string, string>();
@@ -654,8 +654,10 @@ function build(): Built {
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
+      // What makes this the same send: the words with what's attached, and the quote it answers.
+      const same = JSON.stringify([outgoing.message, reply ? encodeReply(reply) : ""]);
       const retry = retries.get(p.id);
-      const messageId = retry?.text === text ? retry.id : newMessageId();
+      const messageId = retry?.text === same ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
         ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
@@ -665,7 +667,7 @@ function build(): Built {
       // The same words sent again after a failure are a retry of this press: they keep its id, so
       // a send that went out after all isn't sent twice.
       if (ok) retries.delete(p.id);
-      else retries.set(p.id, { text, id: messageId });
+      else retries.set(p.id, { text: same, id: messageId });
       if (ok) {
         sentWith(p.id, outgoing);
         if (reply) clearReply(p.id, reply);
