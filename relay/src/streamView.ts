@@ -110,7 +110,7 @@ export function hidden(text: string): string {
   let out = text.replace(/[\uE000\uE001]/g, "");
   out = out.replace(/<!--\s*yoke:[\s\S]*?(?:-->|$)/g, "");
   out = attachments(out);
-  out = out.replace(/!\[[^\]\r\n]{0,1000}\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "[Image omitted]");
+  out = out.replace(/!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "[Image omitted]");
   out = out.replace(/\b(?:yoke-image:|data:[^,\s]{0,1000};base64,)[^\s)]+/gi, "[Image omitted]");
   return out.trim();
 }
