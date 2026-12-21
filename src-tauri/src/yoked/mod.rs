@@ -268,24 +268,31 @@ pub fn key_loop_with(
         }
     };
     while !quit.load(Ordering::SeqCst) {
-        let wait = match load() {
+        let read = load();
+        let mut s = shared.lock();
+        // An unpair while the Keychain was read put a new key in place: the one read is the old,
+        // revoked key, and nothing here replaces the new one.
+        if matches!(s.node_key, server::KeyState::Ready(_)) {
+            return;
+        }
+        let wait = match read {
             Ok(k) => {
-                let mut s = shared.lock();
                 s.set_key(k.public().to_string());
                 s.node_key = server::KeyState::Ready(Arc::new(k));
                 return;
             }
             Err(key::KeyError::Locked) => {
                 tell(server::LOCKED);
-                shared.lock().node_key = server::KeyState::Locked;
+                s.node_key = server::KeyState::Locked;
                 every
             }
             Err(key::KeyError::Failed(e)) => {
                 tell(&e);
-                shared.lock().node_key = server::KeyState::Failed(e);
+                s.node_key = server::KeyState::Failed(e);
                 every * 4
             }
         };
+        drop(s);
         let until = std::time::Instant::now() + wait;
         while !quit.load(Ordering::SeqCst) {
             let left = until.saturating_duration_since(std::time::Instant::now());

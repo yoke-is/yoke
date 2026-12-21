@@ -3486,6 +3486,40 @@ fn key_loop_logs_each_change_and_takes_the_key_once_it_reads() {
 }
 
 #[test]
+fn key_loop_never_puts_back_a_key_an_unpair_replaced_while_it_read() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let replaced = Arc::new(super::key::for_test());
+    let fresh = replaced.public().to_string();
+    let quit = AtomicBool::new(false);
+    let shared = &n.shared;
+    super::key_loop_with(
+        shared,
+        Duration::from_millis(1),
+        &quit,
+        &mut || {
+            // The unpair lands while the Keychain is read; the read then returns the old key.
+            let mut s = shared.lock();
+            s.set_key(fresh.clone());
+            s.node_key = super::server::KeyState::Ready(replaced.clone());
+            drop(s);
+            Ok(super::key::for_test())
+        },
+        &mut |_| {},
+    );
+    let s = shared.lock();
+    assert_eq!(
+        s.signer().unwrap().public(),
+        fresh,
+        "the new key stays in place"
+    );
+}
+
+#[test]
 fn key_loop_quits_promptly_while_it_waits() {
     let home = tempfile::tempdir().unwrap();
     let n = node(
