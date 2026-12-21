@@ -6,7 +6,7 @@
 // anything shaped like a key: every setting comes from the environment of whoever runs it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -25,20 +25,27 @@ export function manifestFrom(toml) {
 }
 
 /** Shapes of secrets that must never be in the download. */
-export const SECRET_SHAPES = [/\bsk_(?:live|test)_[A-Za-z0-9]{8,}/, /\bpk_live_[A-Za-z0-9]{8,}/, /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{40}/, /\bre_[A-Za-z0-9]{8,}_[A-Za-z0-9]{8,}/];
+export const SECRET_SHAPES = [/\bsk_(?:live|test)_[A-Za-z0-9]{8,}/, /\bpk_live_[A-Za-z0-9]{8,}/, /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{40}/, /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/];
 
 export function packageServer(out = join(relay, "dist-selfhost")) {
   const version = JSON.parse(readFileSync(join(relay, "..", "package.json"), "utf8")).version;
   const workerdVersion = JSON.parse(readFileSync(join(relay, "node_modules", "workerd", "package.json"), "utf8")).version;
   const root = join(out, "yoke-server");
-  rmSync(out, { recursive: true, force: true });
+  // Only what this script writes is replaced: `out` may hold other things.
   const bundle = join(out, "bundle");
+  for (const old of [root, bundle]) rmSync(old, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  for (const f of readdirSync(out).filter((f) => /^yoke-server-[\w.-]+\.tar\.gz$/.test(f))) rmSync(join(out, f));
   const built = spawnSync(process.execPath, [join(relay, "node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", bundle], { cwd: relay, encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(built.status, 0, built.stdout + built.stderr);
 
   const worker = join(root, "worker");
   mkdirSync(worker, { recursive: true });
-  for (const f of readdirSync(bundle).filter((f) => !/\.map$|^README/.test(f))) copyFileSync(join(bundle, f), join(worker, f));
+  // The launcher binds index.js as the module and every other file as text, as wrangler.toml's Text rule does.
+  for (const f of readdirSync(bundle).filter((f) => !/\.map$|^README/.test(f))) {
+    assert(f === "index.js" || (/\.(html|svg|js)$/.test(f) && statSync(join(bundle, f)).isFile()), `the bundle holds ${f}, which the launcher would not bind right`);
+    copyFileSync(join(bundle, f), join(worker, f));
+  }
   rmSync(bundle, { recursive: true, force: true });
   copyFileSync(join(relay, "selfhost", "ratelimit.js"), join(worker, "ratelimit.js"));
   writeFileSync(join(worker, "manifest.json"), JSON.stringify({ version, ...manifestFrom(readFileSync(join(relay, "wrangler.toml"), "utf8")) }, null, 2) + "\n");

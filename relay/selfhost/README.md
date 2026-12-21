@@ -17,5 +17,7 @@ until `YOKE_LISTEN` says otherwise, and won't listen on another address over pla
 `YOKE_TLS_CERT` and `YOKE_TLS_KEY`, or run it behind a reverse proxy that serves HTTPS. Projects are
 kept in `./data` (`YOKE_DATA`), which survives restarts; stop the server before backing it up.
 
-Rate limits are counted in the server's memory and reset when it restarts. Yoke's hosted extras
+Rate limits are counted in the server's memory and reset when it restarts. Limits per client address
+apply only behind a proxy you trust to set `CF-Connecting-IP` (`YOKE_TRUST_PROXY=1`); limits per person
+always apply. Yoke's hosted extras
 (credits, Memory, Google natural voice, preview deploys) are off on a server you run.

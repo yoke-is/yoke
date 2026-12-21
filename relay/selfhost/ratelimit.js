@@ -1,12 +1,17 @@
 // The rate limits on a self-hosted server: Cloudflare's rate-limiting binding's `limit({ key })`, as a
 // fixed window of `period` seconds per key, counted in this process's memory. A restart forgets the counts.
-const MAX_KEYS = 50000;
+// A key the relay builds from a client address it wasn't given (`unknown`, `join:unknown`) isn't counted:
+// without a trusted proxy every client is `unknown`, and one bucket for all of them would let a single
+// anonymous client lock everyone out. Limits keyed by person still hold.
+export const MAX_KEYS = 50000;
+const NO_ADDRESS = /(?:^|:)unknown$/;
 
 export default function ({ limit, period }) {
   const windows = new Map();
   const span = period * 1000;
   return {
     async limit({ key }) {
+      if (NO_ADDRESS.test(key)) return { success: true };
       const now = Date.now();
       let w = windows.get(key);
       if (!w || now - w.start >= span) {

@@ -8,9 +8,9 @@
 // 127.0.0.1:8787 unless YOKE_LISTEN says otherwise, and keeps its data in ./data (YOKE_DATA).
 // Only Node's own modules are used here; workerd comes from `npm install` in this folder or WORKERD.
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,12 +68,7 @@ const proxied = env.YOKE_TRUST_PROXY === "1";
 if (!loopback && !tls && !proxied)
   fail(`not starting: ${listen} is reachable from other machines, and the Yoke app's sign-in tokens must not cross a network unencrypted. HTTPS is needed: set YOKE_TLS_CERT and YOKE_TLS_KEY, or put a reverse proxy that serves HTTPS in front of a loopback YOKE_LISTEN (or set YOKE_TRUST_PROXY=1 when that proxy reaches this server over a private network).`);
 
-const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platform === "win32" ? "workerd.cmd" : "workerd");
-if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
-
 const data = resolve(env.YOKE_DATA || join(here, "data"));
-mkdirSync(data, { recursive: true, mode: 0o700 });
-if (process.platform !== "win32") chmodSync(data, 0o700);
 
 const manifest = JSON.parse(readFileSync(join(here, "worker", "manifest.json"), "utf8"));
 const settings = [...Object.keys(REQUIRED), ...OPTIONAL].filter((k) => env[k]?.trim());
@@ -88,7 +83,10 @@ const printOnly = process.argv.includes("--print-config");
 const socket = tls
   ? `https = (options = ${http}, tlsOptions = (keypair = (privateKey = ${printOnly ? `"<YOKE_TLS_KEY>"` : text(readFileSync(keyFile, "utf8"))}, certificateChain = ${text(readFileSync(certFile, "utf8"))})))`
   : `http = ${http}`;
-const outbound = env.YOKE_ALLOW_LOCAL_FETCH === "1" ? `["public", "private", "local"]` : `["public"]`;
+// Outbound requests reach public addresses only. YOKE_ALLOW_LOCAL_FETCH=1 opens this machine and its network
+// too, for a stand-in Clerk in tests; a server others use never needs it.
+const localFetch = env.YOKE_ALLOW_LOCAL_FETCH === "1";
+const outbound = localFetch ? `["public", "private", "local"]` : `["public"]`;
 
 const config = `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -119,26 +117,36 @@ if (printOnly) {
   process.stdout.write(config);
   process.exit(0);
 }
+
+const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platform === "win32" ? "workerd.cmd" : "workerd");
+if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
+// A folder this makes is private to you; one you made yourself keeps its own permissions.
+if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
 // The config can hold the TLS private key, so it lives only in a private folder for this run.
 const run = mkdtempSync(join(tmpdir(), "yoke-server-"));
 writeFileSync(join(run, "config.capnp"), config, { mode: 0o600 });
 const clean = () => rmSync(run, { recursive: true, force: true });
 
-// workerd sees only what it serves: PATH, and the settings it binds.
-const childEnv = { PATH: env.PATH ?? "", ...Object.fromEntries(settings.map((k) => [k, env[k]])) };
+// workerd sees only what it serves: the system's own variables, and the settings it binds.
+const system = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SystemRoot"].filter((k) => env[k] !== undefined);
+const childEnv = Object.fromEntries([...system, ...settings].map((k) => [k, env[k]]));
 const child = spawn(workerd, ["serve", join(run, "config.capnp"), "-I", join(here, "worker")], { env: childEnv, stdio: "inherit" });
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+const forwarded = new Set();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (forwarded.add(signal), child.kill(signal)));
 child.on("error", (e) => {
   clean();
   fail(`could not run workerd: ${e.message}`);
 });
 child.on("exit", (code, signal) => {
   clean();
-  process.exit(code ?? (signal ? 0 : 1));
+  // Stopped by a signal sent to this launcher is a clean stop; any other (a crash, an out-of-memory kill) is a
+  // failure, so a supervisor restarts it.
+  process.exit(code ?? (forwarded.has(signal) ? 0 : 128 + (constants.signals[signal] ?? 0)));
 });
 
 say(`Yoke server ${manifest.version} on ${tls ? "https" : "http"}://${listen}, data in ${data}`);
 say(`sign-in: ${issuer.origin}; settings set: ${settings.join(", ")}`);
+if (localFetch) say("YOKE_ALLOW_LOCAL_FETCH=1: the server can reach this machine and its local network. Use it only for tests.");
 if (!tls) say(loopback
   ? "only this machine can reach it. To let others in, serve it over HTTPS: a reverse proxy with a certificate, or YOKE_TLS_CERT and YOKE_TLS_KEY. Yoke apps and invite links need an https:// address."
   : "plain HTTP behind the proxy you trust (YOKE_TRUST_PROXY=1): that proxy must serve HTTPS and set CF-Connecting-IP and X-Forwarded-Proto.");
