@@ -22,7 +22,7 @@ const ROW: &[u8] = b"yoke-key-row-v1\0";
 const ANNOUNCE: &[u8] = b"yoke-epoch-announcement-v1\0";
 
 /// What a device shows while it knows of a newer epoch whose key it hasn't opened.
-pub const WAITING: &str = "Waiting for the new room key";
+pub const WAITING: &str = "Waiting for the project's new key";
 
 /// `HKDF(epoch key, "yoke-epoch-id")`: names a key in an announcement without giving it away.
 pub fn fingerprint(key: &RoomKey) -> String {
