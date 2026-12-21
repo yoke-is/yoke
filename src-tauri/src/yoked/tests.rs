@@ -5099,6 +5099,58 @@ fn unlisted() -> Option<Vec<super::tree::Proc>> {
     None
 }
 
+/// A process listing that came back empty, which a real one can't be: it would hold the node.
+fn listed_nothing() -> Option<Vec<super::tree::Proc>> {
+    Some(Vec::new())
+}
+
+#[test]
+fn an_empty_listing_at_start_up_keeps_a_running_agent_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    let after = Agents::open_listing(&dir, listed_nothing).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(
+        after.running_listed().map(|r| r.len()),
+        Err(super::agents::UNLISTED_ALL)
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+}
+
+#[test]
+fn global_stop_fails_and_ends_no_agent_when_the_listing_is_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let id = "t-empty-listing-global-stop";
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(format!("{id}.0123456789abcdef"));
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(listed_nothing);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+    assert_eq!(
+        r["error"].as_str().unwrap_or_default(),
+        "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
+        "{r:?}"
+    );
+    assert!(
+        super::tree::running(pid),
+        "an agent was ended on an empty listing"
+    );
+    assert_eq!(life_of(&mut c, id), "running");
+}
+
 #[test]
 fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     use super::agents::{Agents, Life};
