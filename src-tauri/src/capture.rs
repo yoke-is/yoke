@@ -667,7 +667,7 @@ fn shots_dir() -> Result<PathBuf> {
 }
 
 /// A folder of Yoke's under the temp dir, readable only by the person.
-fn private_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn private_dir(name: &str) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(name);
     fs::DirBuilder::new()
         .recursive(true)

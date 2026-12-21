@@ -31,7 +31,7 @@ function fake(rooms = [HERE, ELSEWHERE]) {
         throw {
           kind: "failed",
           message:
-            "The relay didn't accept your sign-in. Sign out and sign in again.",
+            "The relay didn't accept your sign-in. Sign out and log in again.",
         };
       return { rooms: state.rooms, quota: 50 };
     }
