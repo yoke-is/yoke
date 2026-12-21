@@ -155,6 +155,52 @@ describe("a screenshot from the clipboard or Finder", () => {
       app.state.role = "host";
     }
   });
+
+  it("sends an invited person's picture once when they paste another while it is still sending", async () => {
+    const other = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    app.state.role = "guest";
+    let sent!: () => void;
+    call.mockImplementation(async (cmd) => {
+      if (cmd === "chat_send") await new Promise<void>((done) => (sent = done));
+      return null;
+    });
+    try {
+      const { composer } = await import("./composer");
+      const { resetAttachments } = await import("./attachments");
+      const { observeStop } = await import("../stopSignal");
+      observeStop(false);
+      resetAttachments();
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      const paste = (bytes: string, name: string) => {
+        const file = new File([Uint8Array.from(atob(bytes), (byte) => byte.charCodeAt(0))], name, { type: "image/png" });
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { files: [file], types: ["Files"], getData: () => "" } });
+        document.querySelector<TextBox>(".vc-text")!.dispatchEvent(event);
+      };
+      const names = () => [...document.querySelectorAll("img.attach-thumb")].map((i) => i.getAttribute("alt"));
+
+      paste(png, "First.png");
+      await vi.waitFor(() => expect(names()).toHaveLength(1));
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sent).toBeDefined());
+      // While the first message is on its way, the second paste fits both pictures again.
+      paste(other, "Second.png");
+      await vi.waitFor(() => expect(names()).toHaveLength(2));
+      sent();
+      await vi.waitFor(() => expect(names()).toHaveLength(1));
+      const sends = () => call.mock.calls.filter(([cmd]) => cmd === "chat_send").map(([, a]) => String(a?.text));
+      expect(sends()).toEqual([`![First.png](data:image/png;base64,${png})`]);
+
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(2));
+      sent();
+      expect(sends()[1]).toBe(`![Second.png](data:image/png;base64,${other})`);
+    } finally {
+      app.state.role = "host";
+    }
+  });
 });
 
 it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{

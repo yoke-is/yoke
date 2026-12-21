@@ -411,10 +411,14 @@ function tableCells(line) {
 }
 
 const LIST_ENTRY = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+/** A quote line, as the app reads one: up to three spaces, `>`, then a space or the line's end. */
+const QUOTE = /^ {0,3}>(?: |$)/;
+/** Quotes in quotes past this depth stay as their `>` text, as in the app. */
+const QUOTE_DEPTH = 8;
 
-/** The item's words as the app shows a message: paragraphs, headings, lists, rules, tables and code
- *  blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
-function formatted(text, refs, mentions) {
+/** The item's words as the app shows a message: paragraphs, headings, lists, quotes, rules, tables and
+ *  code blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
+function formatted(text, refs, mentions, depth = 0) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let paragraph = null;
@@ -427,6 +431,16 @@ function formatted(text, refs, mentions) {
       const code = [];
       for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
       blocks.push(el('pre', null, el('code', null, ...shown(code.join('\n')))));
+      paragraph = list = null;
+      continue;
+    }
+    // Consecutive `>` lines are one quote, read again as blocks of their own; the line after them is
+    // the writer's own.
+    if (depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      const inner = [];
+      for (; i < lines.length && QUOTE.test(lines[i]); i++) inner.push(lines[i].replace(QUOTE, ''));
+      i--;
+      blocks.push(el('blockquote', 'md-quote', ...formatted(inner.join('\n'), refs, mentions, depth + 1)));
       paragraph = list = null;
       continue;
     }
@@ -648,11 +662,11 @@ async function requestToJoin() {
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
     for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    const again = linkTo(signInHref(currentKey), 'Log in again');
     again.dataset.signIn = '';
     again.dataset.again = '';
     if (join.open) join.querySelector('.choices')?.prepend(again);
-    return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
+    return 'Your sign-in here expired. Log in again in the new tab, and the request goes then.';
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
@@ -785,11 +799,11 @@ function freshSession(wait = 5000) {
 }
 
 function offerSignIn(key, required) {
-  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in browser');
+  const link = linkTo(signInHref(key), required ? 'Sign up or log in' : 'Open in browser');
   link.dataset.signIn = '';
-  if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
+  if (required) status.textContent = 'Only project members can view this item. Sign up or log in in the new tab, then return here.';
   else link.addEventListener('click', () => {
-    status.textContent = 'Sign in in the new tab, then return here.';
+    status.textContent = 'Sign up or log in in the new tab, then return here.';
   });
 }
 
@@ -874,10 +888,10 @@ async function post(key) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;
       if (!actions.querySelector('a[data-sign-in]')) {
-        const again = linkTo(signInHref(key), 'Sign in to post');
+        const again = linkTo(signInHref(key), 'Sign up or log in to post');
         again.dataset.signIn = '';
       }
-      return replyNote('Sign in again in the new tab to post your reply. It stays here until then.');
+      return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
     const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
