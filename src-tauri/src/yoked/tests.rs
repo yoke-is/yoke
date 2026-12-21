@@ -3377,17 +3377,14 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     // An earlier Stop that failed and answers only now changes nothing.
     super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
     assert_eq!(saved(), Life::Stopped);
-    // One saved as running of which nothing is left had ended by itself: it takes no room, and
-    // the code it ended with is kept.
+    // One saved as running of which nothing is left had ended by itself, and the code it ended
+    // with is kept.
     let code = Some(3);
     n.shared
         .lock()
         .agents
         .set("a1", Life::Running, None, code)
         .unwrap();
-    let live = |procs: &[super::tree::Proc]| n.shared.lock().agents.live(procs).len();
-    assert_eq!(live(&super::tree::snapshot()), 0);
-    assert_eq!(live(&[]), 1, "a failed listing must not make room");
     let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
@@ -3471,11 +3468,18 @@ fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
     let n = node(home.path(), Arc::default(), Timing::default());
     let read = n.shared.lock().agents.get(id).cloned().unwrap();
     assert_eq!(read.life, Life::Unconfirmed);
-    // The other Stop found its leader and ended it, so nothing carries the tag any more.
-    let leader = super::tree::Proc::new(99_999_999, 1, 99_999_999, 7);
-    n.shared.lock().agents.found(id, &leader).unwrap();
-    let now = super::confirmed(&n.shared, read);
-    assert_eq!((now.life, now.pid), (Life::Running, Some(leader.pid)));
+    // The other Stop found its leader and ended it. This one either lists nothing with the tag any
+    // more, or listed something else with it first: what the other recorded stands.
+    let leader = |pid| super::tree::Proc::tagged(pid, 1, pid, 7, Some(&tag));
+    n.shared
+        .lock()
+        .agents
+        .found(id, &leader(99_999_999))
+        .unwrap();
+    for procs in [vec![], vec![leader(99_999_998)]] {
+        let now = super::confirmed_by(&n.shared, read.clone(), &procs);
+        assert_eq!((now.life, now.pid), (Life::Running, Some(99_999_999)));
+    }
 }
 
 #[test]

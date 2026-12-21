@@ -316,8 +316,12 @@ fn confirmed(shared: &Shared, a: Agent) -> Agent {
     if a.life != Life::Unconfirmed {
         return a;
     }
-    let procs = tree::snapshot();
-    let leader = agents::leader_of(&a, &procs);
+    confirmed_by(shared, a, &tree::snapshot())
+}
+
+/// [`confirmed`], by the processes in `procs`.
+fn confirmed_by(shared: &Shared, a: Agent, procs: &[tree::Proc]) -> Agent {
+    let leader = agents::leader_of(&a, procs);
     let mut s = shared.lock();
     // Another Stop may have recorded it, and ended its leader, meanwhile: then what it recorded
     // stands, and says what to look for.
@@ -525,15 +529,13 @@ impl agents::Tools for NodeTools {
     /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
-        // Read before the lock, which every request waits on.
-        let procs = tree::snapshot();
         let taken = {
             let s = self.0.lock();
             if s.agents.get(&id).is_some() {
                 // Sent again: answered as before, below, without spending the budget again.
                 None
             } else {
-                let live = s.agents.live(&procs);
+                let live = s.agents.live();
                 let here = live.iter().filter(|a| a.project == by.project).count();
                 Some(budget::Taken::take(
                     &self.0.budget,

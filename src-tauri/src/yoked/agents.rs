@@ -320,16 +320,11 @@ impl Agents {
             .collect()
     }
 
-    /// Every agent starting or running, by `procs`. When nothing could be listed, `procs` is empty
-    /// and every one saved as running counts: a start budget must not grow because of it.
-    pub fn live(&self, procs: &[tree::Proc]) -> Vec<&Agent> {
+    /// Every agent starting or running.
+    pub fn live(&self) -> Vec<&Agent> {
         self.by_id
             .values()
-            .filter(|a| match a.life {
-                Life::Starting => true,
-                Life::Running => procs.is_empty() || a.runs(procs),
-                _ => false,
-            })
+            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
             .collect()
     }
 
