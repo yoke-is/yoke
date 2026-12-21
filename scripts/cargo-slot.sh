@@ -65,7 +65,7 @@ if [ "${1:-}" = --holding-slot ]; then
   [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"
   sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
   case "$sub" in
-    build|b|check|c|clippy|test|t|run|r|bench) python3 "$here/cargo-prune.py" "$cargo" ;;
+    build|b|check|c|clippy|test|t|run|r|bench) python3 "$here/cargo-prune.py" "$cargo" "$@" ;;
   esac
   exit "$status"
 fi

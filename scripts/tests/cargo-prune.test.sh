@@ -2,7 +2,7 @@
 # Tests for scripts/cargo-prune.py through scripts/cargo-slot.sh: a build folder over its limit
 # loses the object files of replaced builds, and nothing else: no whole output, nothing in use,
 # nothing of a build that didn't finish, nothing outside the folder. A stub stands in for cargo and
-# the folders are made here, except in the last test, which builds a crate with the real cargo.
+# the folders are made here, except in the last tests, which build crates with the real cargo.
 # Needs macOS. Run: bash scripts/tests/cargo-prune.test.sh
 set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
@@ -11,7 +11,7 @@ unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SL
   CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WRAPPER
 export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_LOAD=0 YOKE_CARGO_MIN_FREE_GIB=0 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 # Other builds on this Mac don't count, except in the test that looks for them.
-export YOKE_CARGO_PS="" YOKE_CARGO_PRUNE_WAIT=1 YOKE_CARGO_PRUNE_EVERY=0
+export YOKE_CARGO_PS="" YOKE_CARGO_PRUNE_WAIT=1 YOKE_CARGO_PRUNE_EVERY=0 YOKE_CARGO_PRUNE_WAIT_EVERY=0
 # Room for three of the 3 MiB files made below.
 export YOKE_CARGO_MAX_GIB=0.01
 
@@ -84,12 +84,20 @@ sleep 0.1; echo error > "$d/fingerprint/output-lib-app"; echo dep > "$d/fingerpr
 out=$(prune)
 expect "the objects stay while the newest build didn't finish" "2|yes" "$(objects)|$(echo "$out" | grep -q 'is still over its 0.01 GiB limit' && echo yes)"
 
-# A folder left over its limit isn't tried again for YOKE_CARGO_PRUNE_EVERY, so builds don't each wait.
-out=$(YOKE_CARGO_PRUNE_EVERY=3600 prune)
-expect "a folder still over its limit isn't tried again soon" "" "$out"
+touch "$d/fingerprint/lib-app"
+expect "and go once it did, with no hour's wait" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
+
+# Only a full pass that left nothing out holds off the next, for YOKE_CARGO_PRUNE_EVERY.
+fresh; for i in 1 2 3 4; do unit $i 5; done
+out=$(YOKE_CARGO_PRUNE_EVERY=3600 prune); replaced 1 2
+expect "a full pass that leaves the folder over its limit says so" yes "$(echo "$out" | grep -q 'is still over its 0.01 GiB limit' && echo yes)"
+expect "and holds off the next" "|2" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune)|$(objects)"
 touch -t "$(date -v-2H +%Y%m%d%H%M)" "$debug/.pruned-over"
-out=$(YOKE_CARGO_PRUNE_EVERY=3600 prune)
-expect "and is tried again after it" yes "$(echo "$out" | grep -q 'waiting up to' && echo yes)"
+expect "until its time is up" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
+replaced 1 2; touch -t "$(date -v+2y +%Y%m%d%H%M)" "$debug/.pruned-over"
+expect "a mark from the future doesn't hold it off" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
+over; exec 8< "$(at 1)/out/libapp.rlib"; YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; left_out=$(objects); exec 8<&-
+expect "a pass that left out an output in use is tried again soon" "2|0" "$left_out|$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
 over; YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; unit 3 3; replaced 3 2
 expect "a pass that got under the limit doesn't hold off the next" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
 over; YOKE_CARGO_PRUNE_EVERY=3600 YOKE_CARGO_MAX_GIB=1 prune >/dev/null; touch "$debug/.pruned-over"; YOKE_CARGO_MAX_GIB=1 prune >/dev/null
@@ -156,6 +164,20 @@ kill $holder; wait $holder 2>/dev/null; hold 3
 YOKE_CARGO_PRUNE_WAIT=30 prune >/dev/null
 expect "it waits for that build to finish" 0 "$(objects)"
 
+# A build waits for the slots now and then; between, it clears the folder only if they are free.
+over; hold 60; export YOKE_CARGO_PRUNE_EVERY=3600 YOKE_CARGO_PRUNE_WAIT_EVERY=600
+out=$(prune)
+expect "with a slot busy, a build waits for it" "yes|4" "$(echo "$out" | grep -q 'waiting up to 1s' && echo yes)|$(objects)"
+expect "the next one doesn't wait, and says nothing" "|4" "$(YOKE_CARGO_PRUNE_WAIT=30 prune)|$(objects)"
+touch -t "$(date -v-11M +%Y%m%d%H%M)" "$YOKE_CARGO_SLOT_DIR/.prune-waited"
+expect "a while later one waits again" yes "$(prune | grep -q 'waiting up to 1s' && echo yes)"
+kill $holder; wait $holder 2>/dev/null
+rm "$YOKE_CARGO_SLOT_DIR/.prune-waited"; out=$(prune)
+expect "and a build that finds the slots free clears it at once, without counting as one that waited" "0|no|" "$(objects)|$(echo "$out" | grep -q waiting && echo yes || echo no)|$(ls "$YOKE_CARGO_SLOT_DIR/.prune-waited" 2>/dev/null)"
+replaced 1 2; unit 3 3; touch "$YOKE_CARGO_SLOT_DIR/.prune-waited"
+expect "nor does another build's recent wait hold it off" "0" "$(prune >/dev/null; objects)"
+export YOKE_CARGO_PRUNE_EVERY=0 YOKE_CARGO_PRUNE_WAIT_EVERY=0
+
 over; mkdir -p "$YOKE_CARGO_SLOT_DIR"
 sleep 60 & holder=$!
 mkdir "$YOKE_CARGO_SLOT_DIR/5"; printf '%s\n%s\ntests\n' "$holder" "$(ps -o lstart= -p $holder)" > "$YOKE_CARGO_SLOT_DIR/5/owner"
@@ -180,6 +202,36 @@ printf '#!/bin/sh\nsleep 30\n' > "$tmp/bin/lsof"; chmod +x "$tmp/bin/lsof"
 began=$(date +%s); out=$(YOKE_CARGO_LSOF="$tmp/bin/lsof" YOKE_CARGO_LSOF_SECONDS=1 prune)
 expect "an lsof that doesn't answer stops it, soon" "yes|4|yes" "$(echo "$out" | grep -q "lsof didn't answer in 1s" && echo yes)|$(objects)|$([ $(($(date +%s) - began)) -lt 20 ] && echo yes)"
 
+
+# A pass stops when its time is up, and a later one goes on. The clock here moves a second each time it is read.
+fresh; unit 1 5; unit 2 4; replaced 1 9; replaced 2 9; for i in 3 4 5 6; do unit $i 5; done
+out=$(YOKE_CARGO_PRUNE_SECONDS=8 python3 - "$(dirname "$script")/cargo-prune.py" "$stub" 2>&1 <<'EOS'
+import importlib.util, itertools, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("cargo_prune", sys.argv[1])
+prune = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prune)
+os.environ.update(YOKE_SLOT_DIR=os.environ["YOKE_CARGO_SLOT_DIR"], YOKE_SLOTS="1")
+os.makedirs(os.environ["YOKE_SLOT_DIR"], exist_ok=True)
+ticks = itertools.count()
+prune.time.monotonic = lambda: next(ticks)
+prune.main([sys.argv[2]])
+EOS
+)
+some=$(objects)
+expect "a pass stops when its time is up" yes "$([ "$some" -gt 0 ] && [ "$some" -lt 18 ] && echo "$out" | grep -q 'a later build carries on' && echo yes || echo "no: $some left: $out")"
+expect "and the next goes on from there, with no hour's wait" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
+
+# --dry-run names what a pass would remove, whoever is building, and changes nothing.
+all() { find "$tmp/t$n" "$YOKE_CARGO_SLOT_DIR" -exec stat -f '%N %i %z %m %c' {} + 2>/dev/null | sort; }
+dry() { YOKE_CARGO="$stub" python3 "$(dirname "$script")/cargo-prune.py" --dry-run "$stub" "$@"; }
+over; current 2; hold 60; touch "$debug/.pruned-over"; before=$(all); named=$(dry 2>"$tmp/said" | sort)
+expect "--dry-run changes nothing" same "$([ "$before" = "$(all)" ] && echo same)"
+expect "and says how much would go" yes "$(grep -q 'would remove 4 object files of replaced builds' "$tmp/said" && grep -q 'nothing was changed' "$tmp/said" && echo yes || cat "$tmp/said")"
+kill $holder; wait $holder 2>/dev/null; rm "$debug/.pruned-over"; was=$(find "$debug" -name '*.rcgu.o' | sort); prune >/dev/null
+expect "and names just what a pass then removes" "$(comm -23 <(echo "$was") <(find "$debug" -name '*.rcgu.o' | sort))" "$named"
+fresh; before=$(all); dry >/dev/null 2>&1
+expect "--dry-run leaves a folder with no slots without them" "same|" "$([ "$before" = "$(all)" ] && echo same)|$(ls -d "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 
 # The real cargo. A test binary built days ago that cargo finds fresh, which doesn't move its access
 # time on macOS, is still there when the command that printed its path ends.
@@ -214,6 +266,27 @@ echo '#[test] fn waits() { nope }' > tests/slow.rs; cargo test --no-run >/dev/nu
 YOKE_CARGO="$only_prune" YOKE_CARGO_MAX_GIB=0.00001 bash "$script" build >/dev/null 2>&1
 missing=$(nm -ap "$binary" | awk '$5 == "OSO" {print $6}' | sed 's/(.*//' | grep 'rcgu.o$' | while IFS= read -r o; do [ -e "$o" ] || echo "$o"; done)
 expect "after a failed build, the last good binary's objects are all there" "" "$missing"
+
+# The folder cleared is the one the build used, not the one it was started in.
+unset CARGO_TARGET_DIR; for c in here there; do
+  mkdir -p "$tmp/$c/src"; printf '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > "$tmp/$c/Cargo.toml"
+  for t in "$tmp/$c/target" "$tmp/$c/other"; do
+    for i in 1 2 3; do echo "pub fn one() -> u8 { $i }" > "$tmp/$c/src/lib.rs"; (cd "$tmp/$c" && cargo build --target-dir "$t" >/dev/null 2>&1); done
+  done
+done
+count() { find "$tmp/$1" -name '*.rcgu.o' | wc -l | tr -d ' '; }
+clear() { (cd "$tmp/here" && YOKE_CARGO="$only_prune" YOKE_CARGO_MAX_GIB=0.00001 bash "$script" "$@" >/dev/null 2>&1); }
+fewer() { [ "$1" -gt 1 ] && [ "$2" -lt "$1" ] && echo fewer || echo "$1 to $2"; }
+h=$(count here); t=$(count there/target); clear test filter -- --manifest-path "$tmp/there/Cargo.toml"
+expect "what follows -- is the test binary's, not cargo's" "$t" "$(count there/target)"
+h=$(count here); t=$(count there); clear run x --target-dir "$tmp/there/target"
+expect "cargo run may be passing it to the program, so nothing goes" "$h|$t" "$(count here)|$(count there)"
+t=$(count there/target); clear build --manifest-path "$tmp/there/Cargo.toml"
+expect "--manifest-path: that project's folder is cleared, and not this one" "fewer|$h" "$(fewer "$t" "$(count there/target)")|$(count here)"
+t=$(count there/other); clear build --manifest-path="$tmp/there/Cargo.toml" --target-dir="$tmp/there/other"
+expect "--target-dir: that folder" "fewer|$h" "$(fewer "$t" "$(count there/other)")|$(count here)"
+t=$(count here/other); clear build --target-dir other
+expect "or one named from the folder the build ran in" fewer "$(fewer "$t" "$(count here/other)")"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
