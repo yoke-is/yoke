@@ -2220,7 +2220,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     match saved {
         Some(h) if h.room.relay != relay::base() => Err(UiError {
             kind: "failed".into(),
-            message: "This project's sharing uses another relay.".into(),
+            message: "This project's sharing uses another server.".into(),
         }),
         Some(h) if !h.is_closed() => Ok(Some(h.room.room)),
         _ => Ok(None),

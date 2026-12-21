@@ -1222,7 +1222,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
             match ws.read() {
                 Ok(Message::Close(c)) => {
                     return Err(format!(
-                        "the server closed the connection ({})",
+                        "the relay closed the connection ({})",
                         c.map_or(0, |c| u16::from(c.code))
                     ))
                 }
@@ -1231,7 +1231,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
                     if let Ok(f) = serde_json::from_str::<Frame>(&t) {
                         if f.kind == "error" {
                             return Err(format!(
-                                "the server refused a frame ({})",
+                                "the relay refused a frame ({})",
                                 f.error.unwrap_or_default()
                             ));
                         }
@@ -1246,7 +1246,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Err("no answer from the server".into())
+        Err("no answer from the relay".into())
     };
     let hello = |m: &Message| match m {
         Message::Text(t) => serde_json::from_str::<Frame>(t).is_ok_and(|f| f.kind == "hello"),
