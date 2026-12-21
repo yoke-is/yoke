@@ -329,6 +329,9 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
+    /// The swarm name each iMessage send pinned to a runtime id was resolved from, by Mac and
+    /// pinned name, so both ways of reaching one lead take the same recovery lock.
+    pinned_names: Mutex<HashMap<(String, String), String>>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
@@ -394,6 +397,7 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
+            pinned_names: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
@@ -914,11 +918,19 @@ impl KitchenBridge {
             self.save_config(&next)?;
             *c = next;
         }
+        drop(c);
         let mut pinned = project.clone();
         pinned.kitchen = KitchenRef {
             host: swarm.host,
             name: format!("{}{id}", store::BY_KITCHEN_ID),
         };
+        self.pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (pinned.kitchen.host.clone(), pinned.kitchen.name.clone()),
+                swarm.name,
+            );
         Ok(pinned)
     }
 
@@ -1847,6 +1859,24 @@ impl KitchenBridge {
         .ticket_id())
     }
 
+    /// The lock that serializes screen recovery for `agent` in swarm `k`: one per lead, whether
+    /// the send names its swarm or the runtime id an iMessage was pinned to.
+    fn recovery_lock(&self, k: &KitchenRef, agent: &str) -> Arc<Mutex<()>> {
+        let name = self
+            .pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(k.host.clone(), k.name.clone()))
+            .cloned()
+            .unwrap_or_else(|| k.name.clone());
+        self.recovery_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((k.host.clone(), name, agent.into()))
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -1861,14 +1891,7 @@ impl KitchenBridge {
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
-        let target_lock = (k.host != LOCAL).then(|| {
-            self.recovery_locks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry((k.host.clone(), k.name.clone(), agent.into()))
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        });
+        let target_lock = (k.host != LOCAL).then(|| self.recovery_lock(&k, agent));
         // Serialize screen recovery only; ticket sends retain their existing async order.
         let recovered = {
             let _guard = target_lock
@@ -3664,6 +3687,16 @@ pub(crate) mod tests {
             &["status", "--kitchen-id", "i1"]
         );
         assert_eq!(b.store().load_config().unwrap().imessage_swarms, ["i1"]);
+        // Screen recovery for its lead is one lock, by name or by the pinned id.
+        let by_name = b.kitchen_of(&first).unwrap();
+        assert!(Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&pinned.kitchen, "sous")
+        ));
+        assert!(!Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&b.kitchen_of(&apart).unwrap(), "sous")
+        ));
         assert!(!b.sparkle_transcripts_allowed(&first.id));
         assert!(!b.sparkle_transcripts_allowed(&by_id.id), "named by its id");
         assert!(
