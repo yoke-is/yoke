@@ -796,6 +796,8 @@ describe("Remove this Mac and Delete account", () => {
     await settle();
     await settle();
     expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. This Mac's Yoke node isn't running.");
+    // The server may have unpaired it before the node failed, so it no longer says it's connected.
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("Yoke couldn't tell whether this Mac is paired with Yoke's server. If it is, it stays paired and connected after you sign out, and unpairing it later needs you signed in.");
     expect(calls()).not.toContain("auth_sign_out");
     expect(personChip()).not.toBeNull();
     expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
@@ -819,6 +821,21 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).toBeNull();
     expect(confirmButton("Sign out").disabled).toBe(true);
     expect(confirmButton("Unpair and sign out").disabled).toBe(true);
+  });
+
+  it("never signs out someone who signed in while it unpaired", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    who = BO;
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(calls()).toContain("node_unpair");
+    expect(calls()).not.toContain("auth_sign_out");
+    expect(signedInPerson()?.user_id).toBe("user_2");
+    expect(dialog().textContent).toContain("A different account is signed in now. Close this and try again.");
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("This Mac is unpaired now.");
   });
 
   it("an unpair that went through but a sign-out that didn't says both", async () => {

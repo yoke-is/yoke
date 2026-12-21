@@ -196,7 +196,6 @@ const HOST_ONLY: &[&str] = &[
     "node_agents",
     "node_macs",
     "node_pair",
-    "node_paired",
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
@@ -468,6 +467,8 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // Whether this Mac's own node keeps a pairing, read from its file, for Sign out to say so.
+    "node_paired",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",

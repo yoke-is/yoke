@@ -281,10 +281,13 @@ async function finishAccount(unpair = false) {
       a.unpaired = true;
     } catch (e) {
       a.error = unpairFailure(a, e);
-      // A failed unpair may still have unpaired it on the server, or found it wasn't paired; and
-      // a sign-in Clerk ended is gone here too.
-      a.paired = await thisMacPaired();
-      await rereadPerson();
+      // It may have been unpaired on the server before the node failed, so which is true is unknown.
+      a.paired = null;
+    }
+    // Whoever is signed in now: one who signed in meanwhile isn't signed out for this, and a
+    // sign-in Clerk ended is gone here too.
+    await rereadPerson();
+    if (a.error || person?.user_id !== a.owner) {
       a.busy = false;
       render();
       return;
@@ -340,8 +343,8 @@ export function openAccount(action: "remove" | "delete", owner: string) {
 /** Sign out at once when this Mac's node keeps no pairing; otherwise ask first, offering Unpair. */
 export async function askSignOut(owner: string) {
   const paired = await thisMacPaired();
-  if (paired === false) return signOut();
   if (person?.user_id !== owner) return;
+  if (paired === false) return signOut();
   account = { action: "signout", owner, agreed: false, busy: false, error: null, lost: null, paired };
   render();
 }
