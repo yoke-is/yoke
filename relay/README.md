@@ -598,8 +598,9 @@ four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says other
 over plain HTTP unless given `YOKE_TLS_CERT` and `YOKE_TLS_KEY` or told by `YOKE_TRUST_PROXY=1` that a proxy it runs
 serves HTTPS. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the same
 limits, counted in memory. Without `YOKE_TRUST_PROXY` the launcher drops a client's `CF-Connecting-IP`, and with no
-address to count by the per-address limits are off (one bucket for everyone would let one client lock out the rest);
-the per-person limits still hold. Set `NODE_SERVER_ORIGIN` to the origin nodes dial
+address to count by, each per-address limit becomes one coarse limit for all clients, ten times as high (one client
+needs that many tries to lock the rest out); the per-person limits still hold. A trusted proxy must overwrite
+`CF-Connecting-IP`, never pass a client's own through. Set `NODE_SERVER_ORIGIN` to the origin nodes dial
 (`https://yoke.example`): workerd takes any `Host` a caller sends, and behind a TLS proxy it sees `http`.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 

@@ -18,6 +18,6 @@ until `YOKE_LISTEN` says otherwise, and won't listen on another address over pla
 kept in `./data` (`YOKE_DATA`), which survives restarts; stop the server before backing it up.
 
 Rate limits are counted in the server's memory and reset when it restarts. Limits per client address
-apply only behind a proxy you trust to set `CF-Connecting-IP` (`YOKE_TRUST_PROXY=1`); limits per person
-always apply. Yoke's hosted extras
+need a proxy you trust to overwrite `CF-Connecting-IP` with the client's address (`YOKE_TRUST_PROXY=1`);
+without one, all clients share one limit ten times as high. Limits per person always apply. Yoke's hosted extras
 (credits, Memory, Google natural voice, preview deploys) are off on a server you run.

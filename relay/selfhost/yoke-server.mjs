@@ -122,6 +122,7 @@ const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platfo
 if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
 // A folder this makes is private to you; one you made yourself keeps its own permissions.
 if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
+else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
 // The config can hold the TLS private key, so it lives only in a private folder for this run.
 const run = mkdtempSync(join(tmpdir(), "yoke-server-"));
 writeFileSync(join(run, "config.capnp"), config, { mode: 0o600 });
@@ -149,4 +150,5 @@ say(`sign-in: ${issuer.origin}; settings set: ${settings.join(", ")}`);
 if (localFetch) say("YOKE_ALLOW_LOCAL_FETCH=1: the server can reach this machine and its local network. Use it only for tests.");
 if (!tls) say(loopback
   ? "only this machine can reach it. To let others in, serve it over HTTPS: a reverse proxy with a certificate, or YOKE_TLS_CERT and YOKE_TLS_KEY. Yoke apps and invite links need an https:// address."
-  : "plain HTTP behind the proxy you trust (YOKE_TRUST_PROXY=1): that proxy must serve HTTPS and set CF-Connecting-IP and X-Forwarded-Proto.");
+  : "plain HTTP behind the proxy you trust (YOKE_TRUST_PROXY=1): that proxy must serve HTTPS and overwrite CF-Connecting-IP and X-Forwarded-Proto with its own values, never pass a client's through.");
+else if (!proxied) say("no proxy sets client addresses, so the limits per address are one coarse limit for all clients; limits per person apply as usual.");

@@ -35,7 +35,7 @@ export function packageServer(out = join(relay, "dist-selfhost")) {
   const bundle = join(out, "bundle");
   for (const old of [root, bundle]) rmSync(old, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
-  for (const f of readdirSync(out).filter((f) => /^yoke-server-[\w.-]+\.tar\.gz$/.test(f))) rmSync(join(out, f));
+  for (const f of readdirSync(out).filter((f) => /^yoke-server-.+\.tar\.gz$/.test(f))) rmSync(join(out, f));
   const built = spawnSync(process.execPath, [join(relay, "node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", bundle], { cwd: relay, encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(built.status, 0, built.stdout + built.stderr);
 
@@ -43,7 +43,7 @@ export function packageServer(out = join(relay, "dist-selfhost")) {
   mkdirSync(worker, { recursive: true });
   // The launcher binds index.js as the module and every other file as text, as wrangler.toml's Text rule does.
   for (const f of readdirSync(bundle).filter((f) => !/\.map$|^README/.test(f))) {
-    assert(f === "index.js" || (/\.(html|svg|js)$/.test(f) && statSync(join(bundle, f)).isFile()), `the bundle holds ${f}, which the launcher would not bind right`);
+    assert(statSync(join(bundle, f)).isFile() && (f === "index.js" || /\.(html|svg)$|-(sign-in|preview-open|shared-item)-client\.js$/.test(f)), `the bundle holds ${f}, which the launcher would not bind right`);
     copyFileSync(join(bundle, f), join(worker, f));
   }
   rmSync(bundle, { recursive: true, force: true });
