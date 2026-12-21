@@ -134,6 +134,12 @@ export const DEVICES_MAX = 10;
 /** The close code every socket gets when the host deletes the room. */
 export const CLOSE_DELETED = 4005;
 
+/** Whose frame it counts as when a full backlog gives one up: its `from`, except that one the relay
+ *  writes about a member (a join, a leave, a new name or photo) is that member's. */
+function senderOf(frame: Frame): string {
+  return frame.from === RELAY && frame.member ? frame.member : frame.from ?? "";
+}
+
 export interface Frame {
   v: 1;
   seq?: number;
@@ -375,13 +381,17 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Counts each member's frames in each class, so a full class gives up a frame of whoever holds the
-   *  most of it. `sender` repeats the frame's `from`, readable without parsing the frame. */
+   *  most of it. `sender` is [`senderOf`] the frame, readable without parsing it. */
   private initSenders() {
     if (this.has("SELECT sender FROM frames LIMIT 0") && this.has("SELECT 1 FROM sender_counts LIMIT 0")) return;
     this.ctx.storage.transactionSync(() => {
       if (!this.has("SELECT sender FROM frames LIMIT 0")) {
         this.sql.exec("ALTER TABLE frames ADD COLUMN sender TEXT NOT NULL DEFAULT ''");
-        this.sql.exec("UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN json_extract(frame, '$.from') END, '')");
+        // As `senderOf` reads a frame.
+        this.sql.exec(
+          `UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN CASE WHEN json_extract(frame, '$.from') = '${RELAY}'
+             THEN coalesce(json_extract(frame, '$.member'), '${RELAY}') ELSE json_extract(frame, '$.from') END END, '')`,
+        );
       }
       this.sql.exec(`
         CREATE INDEX IF NOT EXISTS frames_by_sender ON frames (yjs, sender, seq);
@@ -511,6 +521,9 @@ export class Room extends DurableObject<RoomEnv> {
    *  out, and their name leaves the log's member events. What they wrote stays, as the project's
    *  record. Never its creator: their own rooms go by `closeItemShares`. */
   async forgetJoined(user: string): Promise<void> {
+    // A room with an owner always has its other tables: `init` makes them all in the statement that
+    // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
+    // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
@@ -2159,7 +2172,7 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const sender = frame.from ?? "";
+    const sender = senderOf(frame);
     const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
