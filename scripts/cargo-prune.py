@@ -17,28 +17,31 @@ the space. Nothing reads them again. It removes them only once the newest build 
 finished, since until then the binary before it names them for its debug info, and never from an
 output a process has open. Third-party crates are left alone, even one that shares a name with ours.
 
-Nothing else goes, so the folder can stay over its limit. After a full pass that left nothing out,
-it then says so and doesn't try again for an hour. Whole outputs stay because which ones a checkout still uses can't be read from the
-disk: macOS moves a file's access time only on its first read after a write, and a checkout that
-finds another's output fresh leaves that output naming the other checkout's sources.
+Nothing else goes, so the folder can stay over its limit. Once every output has been looked at, it
+then says so and doesn't try again for an hour, unless it removed some objects and left out others,
+in use or of a build that didn't finish. Whole outputs stay because which ones a checkout still uses
+can't be read from the disk: macOS moves a file's access time only on its first read after a write,
+and a checkout that finds another's output fresh leaves that output naming the other checkout's
+sources.
 
 It works only while no build or test run can be using the folder: it takes every cargo slot,
 because `cargo test` gives up cargo's own lock while its tests run; it stops if a cargo is running
 outside the slots; and it holds cargo's lock, so a cargo that starts meanwhile waits. If it can't
 have all that, it leaves the folder alone, and the next build tries again. Only one build in ten
 minutes waits for the slots; the others go ahead only if they are free. A pass stops after 20
-seconds, so it doesn't hold up the builds behind it or its own build's result, and a later one goes on.
+seconds, so it doesn't hold up the builds behind it or its own build's result, and the next goes on
+from the output it stopped at.
 
 Settings:
   YOKE_CARGO_MAX_GIB     the limit for <build folder>/debug (default 60; 0 turns this off)
   YOKE_CARGO_PRUNE_WAIT  seconds to wait for all the other slots, in all (default 60)
   YOKE_CARGO_PRUNE_WAIT_EVERY  seconds before another build waits for them (default 600)
   YOKE_CARGO_PRUNE_SECONDS  the longest a pass may take once it has the slots (default 20)
-  YOKE_CARGO_PRUNE_EVERY seconds before a folder is tried again that a full pass, which left nothing
-                         out, couldn't bring under its limit (default 3600)
+  YOKE_CARGO_PRUNE_EVERY seconds before a folder is tried again that is over its limit with nothing
+                         more to remove (default 3600)
   YOKE_CARGO_PS          `ps -axo pid=,comm=` output to use instead of the real one, for tests
-  YOKE_CARGO_LSOF, YOKE_CARGO_LSOF_SECONDS  the lsof to run and how long it may take (default 30),
-                         for tests
+  YOKE_CARGO_LSOF, YOKE_CARGO_LSOF_SECONDS  the lsof to run and how long it may take (default 30, and
+                         at most half a pass or 1, whichever is more), for tests
 """
 
 import fcntl
@@ -129,8 +132,9 @@ class Output:
 
     def superseded(self):
         """The objects that were there before the latest build of this output began, once that build
-        finished; None when there are such objects but it isn't known to have. Cargo writes the unit's fingerprint (fingerprint/<kind>-<name> and its .json) after
-        a build that succeeded; one that fails or still runs leaves it older than invoked.timestamp
+        finished; None when there are such objects but it isn't known to have. Cargo writes the
+        unit's fingerprint (fingerprint/<kind>-<name> and its .json) after a build that succeeded;
+        one that fails or still runs leaves it older than invoked.timestamp
         (a failed one rewrites it just before), and then the objects of the binary before it, which
         that binary names for its debug info, all stay. dep-* and output-* don't count: cargo writes
         output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as
@@ -163,17 +167,12 @@ class Space:
             self.held -= blocks
 
 
-def outputs(debug, packages, warm):
-    """Our packages' outputs, and None for one that can't be read."""
+def outputs(debug, packages):
+    """The output folders under our packages' names, each as <package>/<hash>, always in one order."""
     build = debug / "build"
-    if not build.is_symlink():
-        for package in packages:
-            for unit in subfolders(build / package, "[0-9a-f]{16}"):
-                try:
-                    if not warm.third_party(unit):
-                        yield Output(unit)
-                except (OSError, IndexError):
-                    yield None  # What it was built from can't be read, so it isn't known to be ours.
+    if build.is_symlink():
+        return []
+    return sorted(f"{package}/{unit.name}" for package in packages for unit in subfolders(build / package, "[0-9a-f]{16}"))
 
 
 def in_use(debug, seconds):
@@ -199,14 +198,17 @@ def busy(output, paths, inodes):
 
 
 def owner(slot):
-    """The process holding a slot, or None."""
+    """The process holding a slot, or None. As in slot.sh, one whose owner can't be read is free."""
     try:
         pid = int((slot / "owner").read_text().split("\n")[0])
+    except (OSError, ValueError):
+        return None
+    try:
         os.kill(pid, 0)
         return pid
     except PermissionError:
         return pid
-    except (OSError, ValueError):
+    except OSError:
         return None
 
 
@@ -280,41 +282,60 @@ def no_other_cargo():
         raise Skip(f"a cargo or rustc is running outside the build slots (pid {', '.join(pids)})")
 
 
-def remove(debug, packages, limit, held, warm, seconds, dry=False):
-    """Removes the replaced objects, or names them for a dry run; says whether the folder may still
-    hold some it could remove later. `held` is the folder's size, measured before the slots came."""
+def remove(debug, packages, limit, held, warm, seconds, start="", dry=False):
+    """Removes the replaced objects from the output named `start` on, or names them for a dry run.
+    Returns the output it stopped at when its time was up, or None; whether it removed any; whether
+    it left any out that it may be able to remove later; and whether the folder is still over its
+    limit. `held` is the folder's size, measured before the slots came."""
     deadline = time.monotonic() + seconds
     space = Space(held)
-    paths, inodes = in_use(debug, min(LSOF_SECONDS, seconds))
+    paths, inodes = in_use(debug, min(LSOF_SECONDS, max(1, seconds / 2)))
     objects = 0
-    left_out = out_of_time = False
-    for output in outputs(debug, packages, warm):
-        replaced = output.superseded() if output else None
+    looked = left_out = False
+    stopped = None
+    for name in outputs(debug, packages):
+        if name < start:
+            continue
+        # Each pass looks at one output at least, and removes one object there if it can, so that
+        # passes always get further.
+        if looked and time.monotonic() >= deadline:
+            stopped = name
+            break
+        looked = True
+        unit = debug / "build" / name
+        try:
+            if warm.third_party(unit):
+                continue
+            output = Output(unit)
+        except (OSError, IndexError):
+            left_out = True  # What it was built from can't be read, so it isn't known to be ours.
+            continue
+        replaced = output.superseded()
         if replaced is None or (replaced and busy(output, paths, inodes)):
             left_out = True
             continue
-        for name, inode in replaced:
-            # Each object goes on its own, so stopping between two is safe.
-            if time.monotonic() >= deadline:
-                out_of_time = True
-                break
+        for path, inode in replaced:
             if dry:
-                print(name)
+                print(path)
             else:
-                os.unlink(name)
+                os.unlink(path)
             space.remove(output, inode)
             objects += 1
-        if out_of_time:
+            # Each object goes on its own, so stopping between two is safe.
+            if time.monotonic() >= deadline:
+                stopped = name
+                break
+        if stopped:
             break
     did = "would remove" if dry else "removed"
     if objects or dry:
         freed = f"{(held - space.held) / GIB:.1f} GiB"
         say(f"{did} {objects} object files of replaced builds from {debug}, {freed}: {held / GIB:.1f} GiB, now {space.held / GIB:.1f}")
-    if out_of_time:
+    if stopped:
         say(f"stopped after {seconds:g}s; a later build carries on")
     elif space.held > limit:
         say(f"{debug} is still over its {limit / GIB:g} GiB limit; whole outputs and incremental/ stay, since a build may still use them, as do objects in use or of a build that didn't finish")
-    return left_out or out_of_time, space.held > limit
+    return stopped, objects > 0, left_out, space.held > limit
 
 
 def build_folder(cargo, args):
@@ -343,6 +364,17 @@ def build_folder(cargo, args):
     if debug.is_symlink() or not (debug / ".cargo-build-lock").is_file():
         return None
     return debug, packages
+
+
+def stopping_place(mark):
+    """Where the passes so far stopped, and whether they removed any objects and left any out."""
+    try:
+        start, removed, left_out = json.loads(mark.read_text())
+        if isinstance(start, str):
+            return start, bool(removed), bool(left_out)
+    except (OSError, ValueError, TypeError):
+        pass
+    return "", False, False
 
 
 def dry_run(args):
@@ -375,9 +407,10 @@ def main(args):
         return
     debug, packages = found
     held = size(debug)
-    done = debug / ".pruned-over"
+    done, place = debug / ".pruned-over", debug / ".prune-next"
     if held <= limit:
         done.unlink(missing_ok=True)
+        place.unlink(missing_ok=True)
         return
     if recent(done, every):
         return
@@ -391,13 +424,19 @@ def main(args):
         with every_slot(wait):
             no_other_cargo()
             with warm.no_cargo_building(debug):
-                more, over = remove(debug, packages, limit, held, warm, seconds)
+                start, had_removed, had_left_out = stopping_place(place)
+                stopped, removed, left_out, over = remove(debug, packages, limit, held, warm, seconds, start)
+                removed, left_out = removed or had_removed, left_out or had_left_out
+                if over and stopped:
+                    place.write_text(json.dumps([stopped, removed, left_out]))
+                else:
+                    place.unlink(missing_ok=True)
+                if over and not stopped and not (removed and left_out):
+                    done.touch()
+                else:
+                    done.unlink(missing_ok=True)
     except BlockingIOError:
         raise Skip("a cargo is building in it") from None
-    if over and not more:
-        done.touch()
-    else:
-        done.unlink(missing_ok=True)
 
 
 if __name__ == "__main__" and sys.platform == "darwin":
