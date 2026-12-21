@@ -186,7 +186,10 @@ const handler = {
     // The app shows room controls only when this names a protocol it speaks. `commit` answers
     // 'does this deploy have PR #N?' in one request; null when it was deployed without the script.
     if (pathname === "/api/health") {
-      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL, commit: env.BUILD_COMMIT || null }) : json({ error: "method_not_allowed" }, 405);
+      // The sign-in a Mac uses with this relay, all public, so a Mac pointed at it can show it to the person to confirm.
+      const client = env.CLERK_MAC_AUDIENCE || env.CLERK_AUDIENCE;
+      const signIn = env.CLERK_ISSUER && client ? { sign_in: { issuer: env.CLERK_ISSUER, client_id: client } } : {};
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL, commit: env.BUILD_COMMIT || null, ...signIn }) : json({ error: "method_not_allowed" }, 405);
     }
 
     if (pathname === "/api/rooms") {
