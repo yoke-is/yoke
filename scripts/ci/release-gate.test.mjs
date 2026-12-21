@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -141,6 +141,47 @@ describe("checkChangelogPage", () => {
     // Whatever the check accepts, evaluate can find: other markup with the same id still works.
     const variant = `<div data-x="1" class="cl-entry is-new" id="${feat.sha.slice(0, 7)}-t">`;
     expect(evaluate({ ...base, commits: [feat], changelogHtml: checkChangelogPage(variant) }).gaps).toEqual([]);
+  });
+});
+
+describe("readChangelog", () => {
+  const [e, f, g] = ["e", "f", "9"].map((c) => c.repeat(40));
+  const site = (pages, rest = () => ({ status: 404, body: "" })) => {
+    const asked = [];
+    const get = async (path) => { asked.push(path); return path in pages ? { status: 200, body: pages[path] } : rest(path); };
+    return { asked, get };
+  };
+  const three = { "/changelog": page(e, f), "/changelog?page=2": page(g), "/changelog?page=3": page(fix.sha) };
+
+  it("reads every page, so an entry past the first is an entry and not a skip", async () => {
+    // Past the last page the site shows the last page again.
+    const { asked, get } = site(three, () => ({ status: 200, body: page(fix.sha) }));
+    const changelogHtml = await readChangelog(get);
+    expect(asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3", "/changelog?page=4"]);
+    const r = evaluate({ ...base, commits: [fix], changelogHtml, changelogHandled: new Set([fix.sha]) });
+    expect(r.gaps).toEqual([]);
+    expect(r.report).not.toContain("Judged not user-facing");
+  });
+
+  it("ends at a page sent back to one already read, and reads on past a page with one entry seen before", async () => {
+    const back = site(three, () => ({ status: 200, body: three["/changelog"] }));
+    await readChangelog(back.get);
+    expect(back.asked.at(-1)).toBe("/changelog?page=4");
+    // An entry that moved down a page while it was read shows on two pages; the new one beside it counts.
+    const mixed = site({ "/changelog": page(e, f), "/changelog?page=2": page(f, fix.sha) }, () => ({ status: 200, body: page(fix.sha) }));
+    const html = await readChangelog(mixed.get);
+    expect(mixed.asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3"]);
+    expect(html).toContain(`id="${fix.sha.slice(0, 7)}`);
+  });
+
+  it("refuses a page that doesn't answer or can't be read, and a list that never ends", async () => {
+    await expect(readChangelog(site({ "/changelog": page(feat.sha) }).get)).rejects.toThrow("https://yoke.is/changelog?page=2: HTTP 404");
+    await expect(readChangelog(site({ "/changelog": "<p>No entries yet.</p>" }).get)).rejects.toThrow(/format this gate reads/);
+    // A later page without entries (an error or challenge page served with 200) is not the end.
+    const challenge = site(three, () => ({ status: 200, body: '<p>Checking your browser</p><div data-id="aaaaaaa-x">' }));
+    await expect(readChangelog(challenge.get)).rejects.toThrow("https://yoke.is/changelog?page=4: no entries in the format this gate reads");
+    const endless = async (path) => ({ status: 200, body: page((Number(path.split("=")[1] ?? 1)).toString(16).padEnd(40, "0")) });
+    await expect(readChangelog(endless, 3)).rejects.toThrow("https://yoke.is/changelog: more than 3 pages");
   });
 });
 

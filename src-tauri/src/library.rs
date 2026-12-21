@@ -80,6 +80,10 @@ pub struct Item {
     /// or over a room before adders were kept: a Team lead may change neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) room_adder: Option<RoomAdder>,
+    /// In the host's answer to a Team lead: they may change or remove this item. The host sets it
+    /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lead_edit: bool,
 }
 
 /// The member who added a Library item over a room.
@@ -107,6 +111,7 @@ impl Item {
             host_added: !from_room,
             titled: false,
             room_adder: None,
+            lead_edit: false,
         }
     }
 
@@ -1482,7 +1487,7 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("png") => "image/png",

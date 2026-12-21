@@ -6,6 +6,9 @@ export const READ_MS = 1000;
 /** How much of the message (or of the chat, for a long one) must show: a line peeking in at the
  *  edge isn't reading it. */
 export const READ_SHARE = 0.6;
+/** How often to look whether Yoke is in front again while a mention on screen waits: coming back
+ *  with focus still inside a page frame in the window sends this window no focus event. */
+export const REFOCUS_MS = 500;
 
 export interface Watched {
   /** The mention's key, which stays the same when the chat draws its message again. */
@@ -17,11 +20,12 @@ export interface Watched {
 
 /** The mentions on screen now, and since when each has been read: by key, since the chat rebuilds
  *  every message on each draw while the person goes on reading. A clock runs only while Yoke is
- *  in front with the chat open, so nothing wakes while they are away. */
+ *  in front with the chat open, so none runs while they are away. */
 const onScreen = new Set<string>();
 const since = new Map<string, number>();
 let observer: IntersectionObserver | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let look: ReturnType<typeof setTimeout> | null = null;
 let current: readonly Watched[] = [];
 let reading: () => boolean = () => false;
 let listening = false;
@@ -36,7 +40,7 @@ function shown(e: IntersectionObserverEntry): boolean {
 
 /** Start the clock of each mention on screen that hasn't one, when the person can read it. */
 function wake() {
-  if (!reading()) return;
+  if (!reading()) return lookForReturn();
   const now = Date.now();
   for (const k of onScreen) if (!since.has(k)) since.set(k, now);
   schedule();
@@ -46,6 +50,18 @@ function stop() {
   since.clear();
   if (timer) clearTimeout(timer);
   timer = null;
+  if (look) clearTimeout(look);
+  look = null;
+  if (onScreen.size && !reading()) lookForReturn();
+}
+
+/** Wake again in a moment, while a mention on screen waits for the person to be back. */
+function lookForReturn() {
+  if (look || !onScreen.size) return;
+  look = setTimeout(() => {
+    look = null;
+    wake();
+  }, REFOCUS_MS);
 }
 
 function check() {

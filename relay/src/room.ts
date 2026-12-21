@@ -4,7 +4,8 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type Page } from "./projectLog";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
+import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
@@ -41,6 +42,9 @@ const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
+/** The project API's answer once the log went with its creator's account: gone for everyone, unlike
+ *  `not_member` (the log is there, without this caller) or `no_room` (the whole room was deleted). */
+export const ERASED = "project_erased";
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "registry", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
@@ -130,6 +134,12 @@ export const DEVICES_MAX = 10;
 /** The close code every socket gets when the host deletes the room. */
 export const CLOSE_DELETED = 4005;
 
+/** Whose frame it counts as when a full backlog gives one up: its `from`, except that one the relay
+ *  writes about a member (a join, a leave, a new name or photo) is that member's. */
+function senderOf(frame: Frame): string {
+  return frame.from === RELAY && frame.member ? frame.member : frame.from ?? "";
+}
+
 export interface Frame {
   v: 1;
   seq?: number;
@@ -201,8 +211,9 @@ const ADDRESS_INVITES_TABLE =
 const ADDRESS_INVITES_MAX = 200;
 type AddressInvite = { address: string; id: string; role: RoomRole; created: number };
 
-/** A project as someone in it, or waiting for Admit, sees it in their list. */
-export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
+/** A project as someone in it, or waiting for Admit, sees it in their list. `onServer: false`: the
+ *  project is still kept on its creator's Mac, so it can't open from the server yet. */
+export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
 
 export function randomToken(bytes = 32): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
@@ -273,6 +284,10 @@ export class Room extends DurableObject<RoomEnv> {
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
+  /** The deletion under way, if any: no project may finish moving here meanwhile. */
+  private deleting?: Promise<void>;
+  /** How many deletions have started, failed ones too. */
+  private deletions = 0;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -322,6 +337,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
+      this.initSenders();
       // Rooms whose counts began before the later classes existed. Counted only then: the count reads
       // every stored frame of those classes.
       if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 4").toArray().length) {
@@ -364,6 +380,41 @@ export class Room extends DurableObject<RoomEnv> {
     });
   }
 
+  /** Counts each member's frames in each class, so a full class gives up a frame of whoever holds the
+   *  most of it. `sender` is [`senderOf`] the frame, readable without parsing it. */
+  private initSenders() {
+    if (this.has("SELECT sender FROM frames LIMIT 0") && this.has("SELECT 1 FROM sender_counts LIMIT 0")) return;
+    this.ctx.storage.transactionSync(() => {
+      if (!this.has("SELECT sender FROM frames LIMIT 0")) {
+        this.sql.exec("ALTER TABLE frames ADD COLUMN sender TEXT NOT NULL DEFAULT ''");
+        // As `senderOf` reads a frame.
+        this.sql.exec(
+          `UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN CASE WHEN json_extract(frame, '$.from') = '${RELAY}'
+             THEN coalesce(json_extract(frame, '$.member'), '${RELAY}') ELSE json_extract(frame, '$.from') END END, '')`,
+        );
+      }
+      this.sql.exec(`
+        CREATE INDEX IF NOT EXISTS frames_by_sender ON frames (yjs, sender, seq);
+        DROP TABLE IF EXISTS sender_counts;
+        CREATE TABLE sender_counts (yjs INTEGER NOT NULL, sender TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (yjs, sender));
+        CREATE INDEX IF NOT EXISTS sender_counts_by_n ON sender_counts (yjs, n);
+        INSERT INTO sender_counts SELECT yjs, sender, count(*) FROM frames GROUP BY yjs, sender;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_insert AFTER INSERT ON frames BEGIN
+          INSERT INTO sender_counts VALUES (new.yjs, new.sender, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_delete AFTER DELETE ON frames BEGIN
+          UPDATE sender_counts SET n = n - 1 WHERE yjs = old.yjs AND sender = old.sender;
+          DELETE FROM sender_counts WHERE yjs = old.yjs AND sender = old.sender AND n = 0;
+        END;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_update AFTER UPDATE OF yjs, sender ON frames BEGIN
+          UPDATE sender_counts SET n = n - 1 WHERE yjs = old.yjs AND sender = old.sender;
+          DELETE FROM sender_counts WHERE yjs = old.yjs AND sender = old.sender AND n = 0;
+          INSERT INTO sender_counts VALUES (new.yjs, new.sender, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+        END;
+      `);
+    });
+  }
+
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
   private exists(): boolean {
     // Asked of the table itself, which reads no row: sqlite_master is scanned whole, and meta() asks
@@ -392,7 +443,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
-      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
@@ -402,6 +453,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${ADDRESS_INVITES_TABLE};
     `);
     this.initBacklog();
+    this.initSenders();
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -411,14 +463,15 @@ export class Room extends DurableObject<RoomEnv> {
     return true;
   }
 
-  /** Keeps what Clerk says of `user`. True when the room knew them by another name or photo. */
-  private remember(user: string, p: Person | null): boolean {
+  /** Keeps what Clerk says of `user`, and which instance said it (`asked`, for a refusal). True when
+   *  the room knew them by another name or photo. */
+  private remember(user: string, p: Person | null, asked?: string): boolean {
     const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), ?9), email = coalesce(nullif(?4, ''), email), checked = ?5,
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
-      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
+      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
       p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
       personName(had?.name ?? ""),
@@ -447,18 +500,47 @@ export class Room extends DurableObject<RoomEnv> {
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
-    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
-    return member?.admitted === 1 && !!await this.person(user, undefined);
+    const member = this.sql
+      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .toArray()[0];
+    // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
+    return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
   }
 
   /** This project as deleting its creator's account would erase it, or null when the server's log
    *  holds nothing but who joined. `people`: how many others are let in. */
   async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
     if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
-    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    // The project's name doesn't count: the creator's app names a project still on a Mac, too.
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' AND NOT (kind = 'project' AND ref = 'name') LIMIT 1").toArray().length) return null;
     const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
     return { project: room, name: this.meta("name") ?? null, people: n };
+  }
+
+  /** Account deletion of `user`, who joined this room: they are taken out as a removal takes someone
+   *  out, and their name leaves the log's member events. What they wrote stays, as the project's
+   *  record. Never its creator: their own rooms go by `closeItemShares`. */
+  async forgetJoined(user: string): Promise<void> {
+    // A room with an owner always has its other tables: `init` makes them all in the statement that
+    // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
+    // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
+    if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
+    // Invites waiting for their addresses go even with no membership left, read before the person
+    // row that holds those addresses.
+    const waiting = this.sql.exec<{ address: string }>(
+      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
+      user,
+    ).toArray().map((r) => r.address);
+    const ended = this.takeOut(user, 4003, "revoked");
+    // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
+    if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
+    this.sql.exec("DELETE FROM people WHERE id = ?", user);
+    this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
+    if (this.has("SELECT 1 FROM events LIMIT 0")) {
+      this.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", user);
+    }
+    await this.unnote([...waiting, ...(ended ?? [])]);
+    if (ended) await this.schedule();
   }
 
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can
@@ -472,6 +554,8 @@ export class Room extends DurableObject<RoomEnv> {
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
+      // Its name, which the creator's app keeps here for a project still on a Mac too.
+      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
@@ -483,7 +567,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async ownerDeleted(): Promise<boolean> {
     const owner = this.meta("owner");
     if (!owner) return false;
-    if (this.meta("shares_closed")) return true;
+    if (this.meta("shares_closed")) {
+      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
+      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      return true;
+    }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
       // Read again: a deletion that landed while the directory answered counts.
       return !!this.meta("shares_closed");
@@ -506,11 +594,13 @@ export class Room extends DurableObject<RoomEnv> {
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    const asked = askedOf(this.env, issuer);
+    if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
-    if (this.remember(user, p)) await this.announce(user);
+    // A refusal keeps its instance too, so the next preview check asks the same one.
+    if (this.remember(user, p, asked)) await this.announce(user);
     return p;
   }
 
@@ -657,17 +747,19 @@ export class Room extends DurableObject<RoomEnv> {
   /** The host or an admitted member posts a reply from a live share's page. The text is sealed with
    *  the link's key, which the relay never holds; the relay checks who sent it and passes it to the
    *  host's app as a stored frame from them, which the app opens and posts in the project's chat. A
+   *  moved project's chat is here instead, so its page sends the words, posted there as theirs. A
    *  Viewer may not post, here as in the room. */
   private async shareReply(request: Request, id: string): Promise<Response> {
     if (request.method !== "POST") return error("method_not_allowed", 405);
     if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
-    const read = await jsonWithin<{ id?: unknown; sealed?: unknown }>(request);
+    const read = await jsonWithin<{ id?: unknown; sealed?: unknown; text?: unknown }>(request);
     if (read instanceof Response) return read;
     const body = read.body;
     const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).length : 0;
-    const reply = body?.id, sealed = body?.sealed;
+    const reply = body?.id, sealed = body?.sealed, words = body?.text;
+    const within = (v: unknown): v is string => typeof v === "string" && v.length <= SHARE_REPLY_MAX;
     if (fields !== 2 || typeof reply !== "string" || !SHARE_REPLY_ID.test(reply) ||
-        typeof sealed !== "string" || sealed.length > SHARE_REPLY_MAX || !sealedItem(sealed)) {
+        !(within(sealed) ? sealedItem(sealed) : within(words) && words.trim())) {
       return error("bad_reply", 400);
     }
     const actor = await this.shareActor(request, false, true);
@@ -679,6 +771,19 @@ export class Room extends DurableObject<RoomEnv> {
       const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
       if (role === "viewer") return error("viewer", 403);
     }
+    if (this.meta("tasks_on_server")) {
+      if (!within(words)) return error("tasks_on_server", 409);
+      const author = { user: actor.user };
+      try {
+        this.log.once(author, reply, () => this.log.post(author, reply, { text: words }, () => false));
+      } catch (e) {
+        if (e instanceof Refused) return error(e.code, e.status);
+        throw e;
+      }
+      await this.schedule();
+      return json({ status: "posted" }, 201);
+    }
+    if (!within(sealed)) return error("tasks_not_here", 409);
     // A room only for a project's links, which the host's app never opens, would keep it unread.
     if (!this.meta("host_app")) return error("no_host_app", 409);
     this.forward({ v: 1, from: actor.user, type: SHARE_REPLY, body: JSON.stringify({ share: id, id: reply, sealed }) });
@@ -809,7 +914,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
-    if (pathname === "/" && method === "DELETE") return this.destroy();
+    if (pathname === "/" && method === "DELETE") {
+      // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
+      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
+      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
+      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      return this.destroy();
+    }
     const control = this.meta("kind") === "control";
     if (pathname === "/devices" || pathname.startsWith("/devices/")) {
       return control ? this.devices(request, pathname) : error("not_control_room", 409);
@@ -970,7 +1081,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** The project's log, made when the project first uses it. */
   private get log(): ProjectLog {
     // Erased with its creator's account, it is never made again, even by a request already under way.
-    if (this.meta("shares_closed")) throw new Refused("not_found", 404);
+    if (this.meta("shares_closed")) throw new Refused(ERASED, 404);
     return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, this.meta("owner")!, (event) => this.tell(event)));
   }
 
@@ -1014,7 +1125,10 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The project API (`/api/projects/<id>/…`): every client reads and writes the log here. */
   private async project(request: Request, path: string): Promise<Response> {
-    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    // Said apart from a room that is gone or a caller who isn't in it, before any sign-in: a Mac whose
+    // account went with this log can't sign in as it, and opens the project's bd again only on this.
+    if (await this.ownerDeleted()) return error(ERASED, 404);
     const method = request.method;
     if (path === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
@@ -1027,20 +1141,22 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     const room = request.headers.get("x-yoke-room");
     // The header could be anyone's; only this room's own name gives its id.
-    if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+    if (room && !this.deleting && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
       // room older than that list isn't in. Nothing is written if it can't be listed; a read still
       // goes ahead, unlisted, and the next call tries the list again.
+      const deletions = this.deletions;
       try {
         await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
-        this.setMeta("listed", "1");
+        // A deletion that started meanwhile may have taken it off the list again.
+        if (deletions === this.deletions) this.setMeta("listed", "1");
       } catch (e) {
         if (method !== "GET") throw e;
         console.error("listing a room failed; its read went ahead unlisted:", e);
       }
     }
     // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
-    if (this.meta("shares_closed")) return error("not_found", 404);
+    if (this.meta("shares_closed")) return error(ERASED, 404);
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
     const people = /^\/(invites)(?:\/([0-9a-f]{16}))?$|^\/(members)\/(user_\w+)(\/admit)?$/.exec(path);
@@ -1104,6 +1220,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
+    if (path === "/leases") return { status: 200, body: { leases: this.log.leases(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1112,13 +1229,14 @@ export class Room extends DurableObject<RoomEnv> {
   private writeProject(method: string, path: string, user: string, role: RoomRole, body: unknown): Answer {
     if (role === "viewer") throw new Refused("viewer", 403);
     const { author, id, fields } = authored(user, body);
+    const canWrite = (member: string) => (this.access(member) ?? "viewer") !== "viewer";
     const route = `${method} ${path}`;
     if (route === "POST /import") {
       this.mayImport(user);
       return this.log.once(author, id, () => this.log.stageImport(fields));
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
-    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
+    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
@@ -1137,12 +1255,14 @@ export class Room extends DurableObject<RoomEnv> {
       const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
-    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    const [, verb, ref, comments] = task ?? [];
+    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(?:\/(comments|stop|allow))?)?$/.exec(route);
+    const [, verb, ref, about] = task ?? [];
     const run = route === "POST /memories" ? () => this.log.remember(author, fields)
       : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
-      : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
-      : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
+      : verb === "POST" && about === "comments" ? () => this.log.comment(author, ref, fields)
+      : verb === "POST" && about === "stop" ? () => this.log.stopTask(author, ref, fields)
+      : verb === "POST" && about === "allow" ? () => this.log.allowTask(author, ref, fields, canWrite)
+      : verb === "PATCH" && ref && !about ? () => this.log.changeTask(author, ref, fields)
       : null;
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
@@ -1155,6 +1275,7 @@ export class Room extends DurableObject<RoomEnv> {
     const head = this.log.head();
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
+      if (this.deleting) throw new Refused("room_deleting", 409);
       const done = this.log.finishImport(author, fields);
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
@@ -1254,7 +1375,11 @@ export class Room extends DurableObject<RoomEnv> {
     const place = () => user === this.meta("owner") ? { role: "owner" as RoomRole, admitted: 1 }
       : this.exists() ? this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", user).toArray()[0] : undefined;
     if (!place() || (await this.ownerDeleted())) return "not_member";
-    if (this.meta("kind") !== "project" || !this.meta("tasks_on_server")) return "not_here";
+    if (this.meta("kind") !== "project") return "not_here";
+    // A room still on a Mac counts once its creator's app has used it or someone is in it: one kept for
+    // a project's shared links alone is never connected to and lets no one in. `host_app` and `registry`
+    // also mark rooms the host's app used before `host_seen` was recorded.
+    if (!this.meta("tasks_on_server") && !this.meta("host_seen") && !this.meta("host_app") && !this.meta("registry") && !this.sql.exec("SELECT 1 FROM members LIMIT 1").toArray().length) return "not_here";
     try {
       if (!(await this.person(user, issuer))) return "not_here";
     } catch (e) {
@@ -1263,7 +1388,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const now = place();
     if (!now) return "not_member";
-    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName() };
+    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName(), ...(!this.meta("tasks_on_server") && { onServer: false as const }) };
   }
 
   /** The invite to `address` waiting here, as whoever owns it sees it. */
@@ -1348,9 +1473,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
-   *  Anyone no longer let in, or gone from Clerk, is refused and unfollowed. */
-  async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
+  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
+  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
@@ -1360,14 +1484,55 @@ export class Room extends DurableObject<RoomEnv> {
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
+    const role = known ? this.access(user) : undefined;
+    return role ? { role } : { error: "not_member" };
+  }
+
+  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
+   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+  async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "no_project") return may;
     this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
-    if (!known || !this.access(user)) {
+    if ("error" in may) {
       this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
-      return { error: "not_member" };
+      return may;
     }
     this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
     this.log.expire(Date.now());
-    return { page: this.log.since(user, since) };
+    return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
+  }
+
+  /** What `user`'s `node` says of a task. The hub has checked the node's key. */
+  async nodeWork(user: string, node: string, type: NodeWork, id: unknown, fields: Record<string, unknown>): Promise<Answer> {
+    const may = await this.nodeRole(user);
+    if ("error" in may) return { status: may.error === "no_project" ? 404 : 403, body: { error: may.error } };
+    try {
+      if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
+      // How a Stop ended is taken from someone since made a Viewer, or it would show as not stopped for good.
+      if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
+      this.log.expire(Date.now());
+      const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      await this.schedule();
+      return answer;
+    } catch (e) {
+      if (e instanceof Refused) return { status: e.status, body: { error: e.code } };
+      throw e;
+    }
+  }
+
+  /** Renews what `user`'s `node` holds here. Someone who may no longer work in the project holds nothing. */
+  async nodeRenew(user: string, node: string, held: Pick<Lease, "task" | "fence">[]): Promise<{ lost: string[]; stops: Pick<Lease, "task" | "fence">[] }> {
+    const may = await this.nodeRole(user);
+    const log = "error" in may ? undefined : this.openLog();
+    const lost = held.map((h) => h.task);
+    if (!log || "error" in may) return { lost, stops: [] };
+    return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** `user`'s `node` was revoked and will never answer for what it took here. */
+  nodeRemoved(user: string, node: string): void {
+    if (!this.meta("shares_closed")) this.openLog()?.nodeRemoved({ user, node });
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
@@ -1482,9 +1647,20 @@ export class Room extends DurableObject<RoomEnv> {
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
+    // A second request shares the first's end: on its own it could outlive a failed first, and erase
+    // a project that finished moving here in between.
+    if (!this.deleting) this.deletions++;
+    this.deleting ??= this.erase().finally(() => { this.deleting = undefined; });
+    await this.deleting;
+    return new Response(null, { status: 204 });
+  }
+
+  private async erase(): Promise<void> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();
+    // If this fails part way, the next call to the project puts the room back on its creator's list.
+    this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
@@ -1496,7 +1672,6 @@ export class Room extends DurableObject<RoomEnv> {
     this.seq = 0;
     // Their nodes read again and are told the project is gone.
     this.pokeNodes(followers, room);
-    return new Response(null, { status: 204 });
   }
 
   private async redeem(request: Request): Promise<Response> {
@@ -1877,6 +2052,8 @@ export class Room extends DurableObject<RoomEnv> {
       // A room the host's app reads, in a version that posts replies from a shared item's page:
       // one stored here reaches the chat. An older app would drop it.
       if (att.role === "host" && msg.shareReplies === true && !this.meta("host_app")) this.setMeta("host_app", "1");
+      // The host's app has used this room, whatever its version: lists put it among their projects.
+      if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();
@@ -1995,16 +2172,24 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
+    const sender = senderOf(frame);
     const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
       if (n < cap) {
-        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, data, yjs);
+        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs, sender) VALUES (?, ?, ?, ?, ?)", seq, now, data, yjs, sender);
       } else {
         if (n > cap) this.sql.exec("DELETE FROM frames WHERE seq IN (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT ?)", yjs, n - cap);
-        // Replace the oldest frame of this class without changing its count.
-        this.sql.exec("UPDATE frames SET seq = ?, ts = ?, frame = ? WHERE seq = (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT 1)", seq, now, data, yjs);
+        // Replace the oldest frame of whoever holds the most of this class, the sender counting this
+        // one too, so a member sending many gives up their own before anyone else's.
+        const own = this.sql.exec<{ n: number }>("SELECT n FROM sender_counts WHERE yjs = ? AND sender = ?", yjs, sender).toArray()[0]?.n ?? 0;
+        const top = this.sql.exec<{ sender: string; n: number }>("SELECT sender, n FROM sender_counts WHERE yjs = ? ORDER BY n DESC LIMIT 1", yjs).toArray()[0];
+        const victim = !top || own + 1 >= top.n ? sender : top.sender;
+        this.sql.exec(
+          "UPDATE frames SET seq = ?1, ts = ?2, frame = ?3, sender = ?4 WHERE seq = coalesce((SELECT seq FROM frames WHERE yjs = ?5 AND sender = ?6 ORDER BY seq LIMIT 1), (SELECT seq FROM frames WHERE yjs = ?5 ORDER BY seq LIMIT 1))",
+          seq, now, data, sender, yjs, victim,
+        );
       }
       this.setMeta("seq", String(seq));
     });

@@ -1,8 +1,10 @@
 //! Tasks that became blocked or done, and which of a room's members to tell: the one Accountable
 //! for it and those on its Informed list. The host's app works this out from its own task list. A
-//! guest's is cut to fit a frame, and a finished task is the first to go.
+//! guest's is cut to fit a frame, and a finished task is the first to go. Also, who of a room's
+//! members the host put on a task's Consulted or Informed list since the last look, so each is told
+//! once that the host is consulting them, or keeping them informed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,50 @@ pub struct Change {
     pub tell: BTreeMap<String, Why>,
 }
 
+/// Which of a task's lists someone was put on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum List {
+    Consulted,
+    Informed,
+}
+
+/// Members the host put on a task's (or epic's) Consulted or Informed list, still on it. Its title
+/// is as of the last look.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Added {
+    /// When, from the same clock as `Change::at`, so a guest's Yoke knows what it has told by the
+    /// last of either.
+    pub at: u64,
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub epic: bool,
+    pub list: List,
+    /// Who put them there: the host, whose window alone changes the lists.
+    pub by: String,
+    /// Member ids.
+    pub to: Vec<String>,
+}
+
+/// The members a task's lists named at a look.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Listed {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    consulted: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    informed: BTreeSet<String>,
+}
+
+impl Listed {
+    fn on(&self, list: List) -> &BTreeSet<String> {
+        match list {
+            List::Consulted => &self.consulted,
+            List::Informed => &self.informed,
+        }
+    }
+}
+
 /// A room's changes. Saved with the room, so what changes while the host's Yoke restarts is told.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Changes {
@@ -62,6 +108,13 @@ pub struct Changes {
     /// How many looks in a row could not read each due task's comments.
     #[serde(default)]
     tries: BTreeMap<String, u32>,
+    /// The latest members put on a list, sent with the tasks like `latest`.
+    #[serde(default)]
+    pub added: Vec<Added>,
+    /// Task id → the members its lists named at the last look, for tasks whose lists name one.
+    /// None until a look has read them: those on a list before then weren't just put there.
+    #[serde(default)]
+    listed: Option<BTreeMap<String, Listed>>,
 }
 
 /// After this many looks that couldn't read its comments, a task is noted without its asks.
@@ -121,7 +174,7 @@ impl Changes {
     pub fn due(&self, beads: &[Bead]) -> Vec<String> {
         let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
         let mut due: Vec<String> = (beads.iter())
-            .filter(|b| b.issue_type != "epic")
+            .filter(|b| b.issue_type != "epic" && !improvement_note(b))
             .filter(|b| {
                 let now = state(b, &by_id);
                 now.is_some() && self.was.get(&b.id).is_some_and(|was| *was != now)
@@ -145,6 +198,9 @@ impl Changes {
                 return false;
             }
             let b = by_id[c.id.as_str()];
+            if improvement_note(b) {
+                return false;
+            }
             c.title.clone_from(&b.title);
             c.tell = look.concerned(b, &by_id, self.asks.get(&c.id));
             !c.tell.is_empty()
@@ -154,7 +210,7 @@ impl Changes {
             let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
                 continue;
             };
-            if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
+            if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) || improvement_note(b) {
                 continue;
             }
             // Its comments weren't read: it stays due, to be read and noted at a later look. One
@@ -197,7 +253,76 @@ impl Changes {
         }
         self.was = was;
         self.tries.retain(|id, _| unread.contains(id.as_str()));
+        self.note_added(look, now);
     }
+
+    /// Adds who was put on a task's Consulted or Informed list since the last look, and keeps
+    /// only those still on it.
+    fn note_added(&mut self, look: &Look, now: u64) {
+        let listed: BTreeMap<String, Listed> = (look.beads.iter())
+            .filter_map(|b| {
+                let lists = look.picks.lists.get(&b.id)?;
+                let on = Listed {
+                    consulted: look.members_on(&lists.consulted),
+                    informed: look.members_on(&lists.informed),
+                };
+                (on != Listed::default()).then(|| (b.id.clone(), on))
+            })
+            .collect();
+        let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        // A task missing from one look and back at the next isn't new to its lists: what they
+        // named is kept while its lists are.
+        let mut listed = listed;
+        for (id, on) in self.listed.iter().flatten() {
+            if !by_id.contains_key(id.as_str()) && look.picks.lists.contains_key(id) {
+                listed.entry(id.clone()).or_insert_with(|| on.clone());
+            }
+        }
+        // News of a task missing from this look waits with its lists, under its last title.
+        self.added.retain_mut(|a| {
+            let Some(on) = listed.get(&a.id) else {
+                return false;
+            };
+            if let Some(b) = by_id.get(a.id.as_str()) {
+                a.title.clone_from(&b.title);
+            }
+            a.to.retain(|m| on.on(a.list).contains(m));
+            !a.to.is_empty()
+        });
+        if let Some(before) = &self.listed {
+            for b in look.beads {
+                let Some(on) = listed.get(&b.id) else {
+                    continue;
+                };
+                let was = before.get(&b.id).cloned().unwrap_or_default();
+                for list in [List::Consulted, List::Informed] {
+                    let to: Vec<String> = on.on(list).difference(was.on(list)).cloned().collect();
+                    if to.is_empty() {
+                        continue;
+                    }
+                    self.at = now.max(self.at + 1);
+                    self.added.push(Added {
+                        at: self.at,
+                        id: b.id.clone(),
+                        title: b.title.clone(),
+                        epic: b.issue_type == "epic",
+                        list,
+                        by: look.picks.host.clone(),
+                        to,
+                    });
+                }
+            }
+        }
+        // Someone put on more than `KEPT` lists at one look is told of the latest only.
+        let old = self.added.len().saturating_sub(KEPT);
+        self.added.drain(..old);
+        self.listed = Some(listed);
+    }
+}
+
+/// An agent's note on how the swarm itself works (label `retro`): its changes are no one's news.
+fn improvement_note(b: &Bead) -> bool {
+    b.labels.iter().any(|l| l == "retro")
 }
 
 /// Each task's (not epic's) state among `beads`: blocked, done or neither.
@@ -256,6 +381,26 @@ pub fn message_author<'a>(events: &'a [Event], id: &str) -> Option<&'a Author> {
 }
 
 impl<'a> Look<'a> {
+    /// The ids of the admitted members `entries` name; the host goes by name and isn't one.
+    fn members_on(&self, entries: &[Entry]) -> BTreeSet<String> {
+        let host = self.picks.host.trim().to_lowercase();
+        (entries.iter())
+            .filter_map(|entry| match entry {
+                Entry::Person { id, .. } => self.members.iter().find(|m| m.admitted && m.id == *id),
+                Entry::Name(name) if name.trim().to_lowercase() != host => {
+                    crate::accountable::member_for_identity(
+                        self.members,
+                        self.member_names,
+                        name,
+                        None,
+                    )
+                }
+                Entry::Name(_) => None,
+            })
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
     fn author(&self, id: &str) -> Option<&'a Author> {
         message_author(self.events, id)
     }
@@ -280,24 +425,7 @@ impl<'a> Look<'a> {
             author,
         );
         let informed = picks.lists.get(&b.id).map_or(&[][..], |l| &l.informed);
-        let informed_ids: std::collections::BTreeSet<_> = informed
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Person { id, .. } => Some(id.as_str()),
-                Entry::Name(name)
-                    if name.trim().to_lowercase() != picks.host.trim().to_lowercase() =>
-                {
-                    crate::accountable::member_for_identity(
-                        self.members,
-                        self.member_names,
-                        name,
-                        None,
-                    )
-                    .map(|m| m.id.as_str())
-                }
-                Entry::Name(_) => None,
-            })
-            .collect();
+        let informed_ids = self.members_on(informed);
         // A person's message carries their room id; the host's carries none.
         let asked_by: std::collections::BTreeSet<&str> = (asks.into_iter().flatten())
             .filter_map(|id| self.author(id))
@@ -308,7 +436,7 @@ impl<'a> Look<'a> {
         for m in self.members.iter().filter(|m| m.admitted) {
             if accountable.is_some_and(|person| person.id == m.id) {
                 tell.insert(m.id.clone(), Why::Accountable);
-            } else if informed_ids.contains(m.id.as_str()) {
+            } else if informed_ids.contains(&m.id) {
                 tell.insert(m.id.clone(), Why::Informed);
             } else if asked_by.contains(m.id.as_str()) {
                 tell.insert(m.id.clone(), Why::Asked);
@@ -401,6 +529,30 @@ mod tests {
     }
 
     #[test]
+    fn the_mock_sends_changes_as_the_host_does() {
+        // dev/mock.ts returns these from room_task_changes: each must be a whole Change, no more.
+        let mock: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/room-task-changes.json"))
+                .unwrap();
+        for sent in mock.as_array().unwrap() {
+            let change: Change = serde_json::from_value(sent.clone())
+                .unwrap_or_else(|e| panic!("the mock's {sent} isn't a Change: {e}"));
+            assert_eq!(&serde_json::to_value(change).unwrap(), sent);
+        }
+    }
+
+    #[test]
+    fn the_mock_sends_who_was_put_on_a_list_as_the_host_does() {
+        let mock: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/room-task-added.json")).unwrap();
+        for sent in mock.as_array().unwrap() {
+            let added: Added = serde_json::from_value(sent.clone())
+                .unwrap_or_else(|e| panic!("the mock's {sent} isn't an Added: {e}"));
+            assert_eq!(&serde_json::to_value(added).unwrap(), sent);
+        }
+    }
+
+    #[test]
     fn what_changed_is_what_the_board_says_changed() {
         let shared: serde_json::Value =
             serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
@@ -441,6 +593,29 @@ mod tests {
             json!(host.changes.latest),
             json!([{"at": 3_000, "id": "t", "title": "Ship it", "to": "done", "tell": {"m1": "accountable", "m2": "informed"}}])
         );
+    }
+
+    #[test]
+    fn an_improvement_note_finishing_tells_no_one() {
+        let mut host = Host::informing_ana(&["t", "r"]);
+        host.picks.chosen.insert("r".into(), "Ana".into());
+        host.look(&json!([{"id": "t", "title": "Ship it"}, {"id": "r", "title": "Retro: x", "labels": ["retro"]}]));
+        let done = host.look(&json!([
+            {"id": "t", "title": "Ship it", "status": "closed"},
+            {"id": "r", "title": "Retro: x", "labels": ["retro"], "status": "closed"},
+        ]));
+        assert_eq!(done, [("t", State::Done)]);
+        let reopened = json!([
+            {"id": "t", "title": "Ship it", "status": "closed", "labels": ["retro"]},
+            {"id": "r", "title": "Retro: x", "labels": ["retro"]},
+        ]);
+        // One relabelled as a note after it was told leaves the list the guests get.
+        assert_eq!(host.look(&reopened), []);
+        let closed =
+            json!([{"id": "r", "title": "Retro: x", "labels": ["retro"], "status": "closed"}]);
+        let closed: Vec<Bead> = Vec::deserialize(&closed).unwrap();
+        // Nor are its comments read for asks.
+        assert_eq!(host.changes.due(&closed), Vec::<String>::new());
     }
 
     #[test]
@@ -730,5 +905,151 @@ mod tests {
         host.now = 0;
         host.look(&t("closed"));
         assert_eq!(host.changes.latest[0].at, told + 1);
+    }
+
+    /// Ana and Ben are members; nothing is on any list yet.
+    fn ana_and_ben() -> Host {
+        let mut host = Host::informing_ana(&[]);
+        host.members
+            .push(member("m2", "Ben", true, RoomRole::Collaborator));
+        host
+    }
+
+    fn put(host: &mut Host, task: &str, consulted: &[&str], informed: &[&str]) {
+        let lists = Lists {
+            consulted: consulted.iter().map(|n| Entry::from(*n)).collect(),
+            informed: informed.iter().map(|n| Entry::from(*n)).collect(),
+        };
+        host.picks.lists.insert(task.into(), lists);
+    }
+
+    #[test]
+    fn someone_put_on_a_tasks_consulted_or_informed_list_is_told_who_put_them_there() {
+        let mut host = ana_and_ben();
+        let tasks = json!([{"id": "t", "title": "Ship it"}, {"id": "e", "title": "Launch", "issue_type": "epic"}]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ana"], &["Ben", "Dan", "fern"]);
+        put(&mut host, "e", &[], &["Ana"]);
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added),
+            json!([
+                {"at": 3_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]},
+                {"at": 3_001, "id": "t", "title": "Ship it", "list": "informed", "by": "Dan", "to": ["m2"]},
+                {"at": 3_002, "id": "e", "title": "Launch", "epic": true, "list": "informed", "by": "Dan", "to": ["m1"]},
+            ])
+        );
+        // Told once: the same lists again add no one.
+        host.look(&tasks);
+        assert_eq!(host.changes.added.len(), 3);
+    }
+
+    #[test]
+    fn only_whoever_is_new_to_a_list_is_told() {
+        let mut host = ana_and_ben();
+        let tasks = json!([{"id": "t", "title": "Ship it"}]);
+        put(&mut host, "t", &["Ana"], &[]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ana", "Ben"], &["Ana"]);
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added),
+            json!([
+                {"at": 3_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m2"]},
+                {"at": 3_001, "id": "t", "title": "Ship it", "list": "informed", "by": "Dan", "to": ["m1"]},
+            ])
+        );
+    }
+
+    #[test]
+    fn those_on_a_list_before_the_first_look_arent_told_as_if_just_put_there() {
+        // A room saved by a Yoke from before these were noted starts with no record of the lists.
+        let mut host = ana_and_ben();
+        put(&mut host, "t", &["Ana"], &["Ben"]);
+        host.changes = serde_json::from_value(json!({"latest": [], "was": {}, "at": 0})).unwrap();
+        host.look(&json!([{"id": "t", "title": "Ship it"}]));
+        assert_eq!(json!(host.changes.added), json!([]));
+    }
+
+    #[test]
+    fn someone_taken_off_the_list_isnt_told_and_is_told_again_when_put_back() {
+        let mut host = ana_and_ben();
+        let tasks = json!([{"id": "t", "title": "Ship it"}]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ana", "Ben"], &[]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ben"], &[]);
+        host.look(&json!([{"id": "t", "title": "Ship it today"}]));
+        assert_eq!(
+            json!(host.changes.added),
+            json!([{"at": 3_000, "id": "t", "title": "Ship it today", "list": "consulted", "by": "Dan", "to": ["m2"]}])
+        );
+        put(&mut host, "t", &["Ben", "Ana"], &[]);
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added[1]),
+            json!({"at": 5_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]})
+        );
+        // A task gone, its lists with it, takes its news with it.
+        host.picks.lists.clear();
+        host.look(&json!([]));
+        assert_eq!(json!(host.changes.added), json!([]));
+    }
+
+    #[test]
+    fn a_task_missing_from_one_look_isnt_news_to_those_on_its_lists_when_it_is_back() {
+        let mut host = ana_and_ben();
+        let tasks = json!([{"id": "t", "title": "Ship it"}]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ana"], &[]);
+        host.look(&tasks);
+        let told = json!([{"at": 3_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]}]);
+        assert_eq!(json!(host.changes.added), told);
+        // Not yet fetched by Ana's Yoke, the news waits out the look that missed its task.
+        host.look(&json!([]));
+        assert_eq!(json!(host.changes.added), told);
+        host.look(&tasks);
+        assert_eq!(json!(host.changes.added), told, "not new on its return");
+        // Ben, put on while it was missing, is told when it's back.
+        host.look(&json!([]));
+        put(&mut host, "t", &["Ana", "Ben"], &[]);
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added[1]),
+            json!({"at": 7_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m2"]})
+        );
+    }
+
+    #[test]
+    fn a_member_not_yet_let_in_isnt_told_until_they_are() {
+        let mut host = ana_and_ben();
+        host.members[1].admitted = false;
+        let tasks = json!([{"id": "t", "title": "Ship it"}]);
+        host.look(&tasks);
+        put(&mut host, "t", &["Ben"], &[]);
+        host.look(&tasks);
+        assert_eq!(json!(host.changes.added), json!([]));
+        host.members[1].admitted = true;
+        host.look(&tasks);
+        assert_eq!(
+            json!(host.changes.added),
+            json!([{"at": 4_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m2"]}])
+        );
+    }
+
+    #[test]
+    fn being_put_on_a_list_is_later_than_any_change_and_the_oldest_go_first() {
+        let mut host = ana_and_ben();
+        let ids: Vec<_> = (0..KEPT + 2).map(|i| format!("t{i}")).collect();
+        let tasks = json!(ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>());
+        host.look(&tasks);
+        for id in &ids {
+            put(&mut host, id, &["Ana"], &[]);
+        }
+        host.look(&tasks);
+        let added = &host.changes.added;
+        assert_eq!(added.len(), KEPT);
+        assert_eq!((added[0].id.as_str(), added[0].at), ("t2", 3_002));
+        assert_eq!(added[KEPT - 1].at, 3_021);
     }
 }

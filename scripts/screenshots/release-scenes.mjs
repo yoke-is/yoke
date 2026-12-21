@@ -153,11 +153,11 @@ export const SCENES = {
     alt: 'The tasks that need you, listed in the Inbox',
     query: 'needs=3',
     steps: [
-      { text: 'This counts the tasks that need you, as the red count beside Chat and Board does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
+      { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
       { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
-      await page.locator('.build-bar .needs-step').click();
+      await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
       const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
       await tasks.locator('.inbox-item').first().waitFor();
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
@@ -197,7 +197,7 @@ export const SCENES = {
       { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
@@ -298,7 +298,7 @@ export const SCENES = {
     alt: 'The chat box’s @ list, offering the project’s people and groups',
     query: 'members=3&photos&calm&relay=up',
     steps: [
-      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text(", person here")' },
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li.mention-row[data-kind="people"]' },
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
@@ -402,8 +402,8 @@ export const SCENES = {
       { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.side button.people-invite').click();
+      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       return { selector: '.share-roles', pad: 60 };
     },
@@ -708,8 +708,8 @@ export const SCENES = {
       { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.side button.people-invite').click();
+      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
@@ -823,23 +823,23 @@ export const SCENES = {
     },
   },
   'task-page': {
-    alt: 'A task’s page with Details and Comments open, and a High risk chip',
+    alt: 'A task’s page with Details and Discussion open, and a High risk chip',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Details and Comments are always open.', at: '.drawer h3:text-matches("^Comments")' },
+      { text: 'Details and Discussion are always open.', at: '.drawer h3:text-matches("^Discussion")' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      await settled(page, '.drawer dl:has(.risk-pill)');
       return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },
   'audit-log': {
-    alt: 'A task’s page with its audit log open under Comments',
+    alt: 'A task’s page with its audit log open under Discussion',
     query: 'people=1',
     steps: [
-      { text: 'Open Audit log, under Comments, to see what was done and when.', at: '.drawer .task-audit summary' },
+      { text: 'Open Audit log, under Discussion, to see what was done and when.', at: '.drawer .task-audit summary' },
       { text: 'It keeps agents’ progress notes and each change of who’s Accountable.', at: '.drawer .task-audit .audit-list li .text' },
     ],
     run: async ({ page }) => {
@@ -931,7 +931,7 @@ export const SCENES = {
     query: 'people=1',
     steps: [
       { text: 'Each person is listed with what they can do in each project.', at: 'main.directory .dir-roles li' },
-      { text: 'Their agents are under them. Click one to open it in its project.', at: 'main.directory .dir-agent-name' },
+      { text: 'Each has an inbox, and their agents are a click away on their page.', at: 'main.directory .dir-inbox' },
     ],
     run: async ({ page }) => {
       await hostNamed(page, 'Ana Lee');
@@ -1110,13 +1110,13 @@ export const SCENES = {
     alt: 'The Board’s In progress lane, each card saying when it last moved',
     steps: [
       { text: 'Each task in progress says when it was last updated.', at: 'main.board .lane-in_progress .card .card-age' },
-      { text: 'Choose how long, and the lane keeps only the tasks quiet that long.', at: 'main.board .board-stale select' },
+      { text: 'Choose how long, and the lane keeps only the tasks quiet that long.', at: 'main.board button[name="filter-stale"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane-in_progress .card .card-age').first().waitFor();
-      await page.locator('main.board .board-stale select').waitFor();
-      return { selector: 'main.board .lane-in_progress', pad: 40 };
+      await page.locator('main.board button[name="filter-stale"]').waitFor();
+      return { selector: 'main.board', pad: 0 };
     },
   },
   'join-requests': {
@@ -1127,7 +1127,7 @@ export const SCENES = {
       { text: 'Admit sends them an invite. Dismiss turns the request down. Each has Undo.', at: '.share-person.request button:text-is("Admit Lena Fischer")' },
     ],
     run: async ({ page }) => {
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
@@ -1204,7 +1204,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();
@@ -1242,15 +1242,15 @@ export const SCENES = {
     },
   },
   'board-kinds': {
-    alt: 'The Board’s Show row, with epics on dark cards among the tasks',
+    alt: 'The Board’s Show filter, with each epic as a stack of cards in its lane among the tasks',
     steps: [
-      { text: 'Show epics, tasks or both.', at: 'main.board .board-kinds' },
-      { text: 'Epics are dark cards, so they stand apart from their tasks.', at: 'main.board .lane .card.epic-card' },
+      { text: 'Show epics, tasks or both.', at: 'main.board button[name="filter-show"]' },
+      { text: 'Each epic sits in its lane as a stack of cards, with a bar for each of its tasks.', at: 'main.board .lane .card.epic-card' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane .card.epic-card').first().waitFor();
-      await page.locator('main.board .board-kinds').waitFor();
+      await page.locator('main.board button[name="filter-show"]').waitFor();
       return { selector: 'main.board', pad: 0 };
     },
   },
@@ -1323,7 +1323,7 @@ export const SCENES = {
         const app = await import('/src/app.ts');
         await app.call('bead_write', { id: app.state.selected, bead: 'yoke-m1', write: { kind: 'comment', text: 'Unblock:\nThe blocker: Merging the voice composer is rated medium risk, at your approval threshold.\nProposed fix: Merge PR #49 once CI is green; a revert undoes it.\nWhat you can do: Approve merging PR #49.' } });
       });
-      await page.locator('.build-bar .needs-step').click();
+      await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
       await page.locator('section[aria-label="Merge approvals"] .merge-ask').first().waitFor();
       return { selector: '.window', pad: 0 };
     },
@@ -1347,7 +1347,7 @@ export const SCENES = {
     alt: 'An agent’s Autonomy, with its level and what happens to other people’s requests',
     steps: [
       { text: 'What happens now to other people’s requests to this agent.', at: '.dialog .autonomy-form .help' },
-      { text: 'Choose its level. YOLO needs your tick.', at: '.dialog .autonomy-form select[name="level"]' },
+      { text: 'Slide to its level. YOLO needs your tick.', at: '.dialog .autonomy-form input[name="level"]' },
       { text: 'You answer for what it runs, and can turn YOLO off at any time.', at: '.dialog .autonomy-form .yolo-note' },
     ],
     run: async ({ page }) => {
@@ -1356,9 +1356,7 @@ export const SCENES = {
       await page.locator('li.agent', { has: more }).first().hover();
       await more.click();
       await page.locator('[role="menu"]').getByText('Autonomy', { exact: true }).click();
-      const level = page.locator('.dialog .autonomy-form select[name="level"]');
-      await level.locator('option').first().waitFor({ state: 'attached' });
-      await level.selectOption('yolo');
+      await page.locator('.dialog .autonomy-form input[name="level"]:enabled').fill('4');
       return { selector: '.dialog:has(.autonomy-form)', pad: 24 };
     },
   },
@@ -1481,15 +1479,16 @@ export const SCENES = {
     },
   },
   'board-facets': {
-    alt: 'The Board filtered to high-risk tasks, with the choice shown as a purple pill',
+    alt: 'The Board filtered to high-risk tasks, with the choice shown as a purple pill on its filter button',
     steps: [
-      { text: 'Filter by size, priority or risk.', at: '.board-facets select[name="facet-size"]' },
-      { text: 'Each choice is a pill. Press × to drop it.', at: '.board-facets .facet-chip[data-facet="risk"]' },
+      { text: 'Filter by size, priority or risk.', at: '.board-filters button[name="filter-size"]' },
+      { text: 'Each choice shows on its button. Press × to drop it.', at: '.filter-menu-wrap[data-filter="risk"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
-      await page.locator('.board-facets select[name="facet-risk"]').selectOption('high');
-      await page.locator('.board-facets .facet-chip[data-facet="risk"]').waitFor();
+      await page.locator('.board-filters button[name="filter-risk"]').click();
+      await page.locator('.board-filter-menu .filter-item[data-value="high"]').click();
+      await page.locator('.filter-menu-wrap[data-filter="risk"] .facet-clear').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1531,6 +1530,12 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(() => localStorage.setItem('yoke-mock-risk-levels', JSON.stringify({ ask_before_merging_at: 'very-high', autonomy: 'yolo', low: 'a', medium: 'b', high: 'c', very_high: 'd' })));
+      // The rows show the level from each project's last read, and the next one can be 15 s away.
+      // Every project, not the selected one: the first `app` row is another Mac's.
+      await page.evaluate(async () => {
+        const { refreshProject, state } = await import('/src/app.ts');
+        await Promise.all(state.projects.map((p) => refreshProject(p.id)));
+      });
       await view(page, 'chat');
       const row = page.locator('aside.panel li.agent', { has: page.locator('button[aria-label="More for app"]') }).first();
       await row.waitFor();
@@ -1538,6 +1543,191 @@ export const SCENES = {
       await row.locator('.agent-autonomy', { hasText: 'YOLO, from Settings' }).waitFor();
       await row.hover();
       return { selector: 'aside.panel li.agent:has(.agent-autonomy)', pad: 60 };
+    },
+  },
+  'person-panel': {
+    alt: 'A person’s side panel beside the chat: what waits on them, their messages and Library items',
+    query: 'signedin=1&silent=1&update=none&relay=up&people&dms&personpanel&library=demo',
+    steps: [
+      { text: 'Press a person’s name in the chat to open their panel.', at: 'aside.person-panel' },
+      { text: 'What waits on their answer comes first.', at: 'aside.person-panel details.person-needs summary' },
+      { text: 'Write to them with Message.', at: 'aside.person-panel .person-message' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.person-pill', { hasText: 'Priya Nair' }).first().click();
+      const panel = page.locator('aside.person-panel');
+      await panel.locator('.person-library .lib-tile').first().waitFor({ timeout: 15_000 });
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'new-messages': {
+    alt: 'The chat scrolled up, with a New messages pill above the message box',
+    steps: [
+      { text: 'Scrolled up, the chat stays where you put it.', at: 'main.chat .thread' },
+      { text: 'New messages wait below. Press the pill to go to the end.', at: '.chat-new-messages' },
+    ],
+    run: async ({ page }) => {
+      // A long thread, read from the mock's storage, with a question still waiting so the chat polls.
+      await page.evaluate(() => {
+        const id = '01SEEDLOCAL';
+        const events = Array.from({ length: 40 }, (_, i) => [
+          { type: 'sent', id: `rq${i}`, at: 1_000 + i * 10, to: id, label: 'Concierge', text: `Can you check step ${i + 1} of the launch list?` },
+          { type: 'reply', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, seq: null, is_final: true, text: `Step ${i + 1} is done.\n\nI checked it against the plan and left a note on the task.` },
+        ]).flat();
+        events.push({ type: 'sent', id: 'rwait', at: Date.now(), to: id, label: 'Concierge', text: 'Is the new build up?' });
+        localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
+      });
+      // The chat loads a thread once: forget it, and it is read again from storage.
+      await page.evaluate(async () => {
+        const [{ state, select }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+        select('01SEEDLOCAL');
+        chat.threads.delete('01SEEDLOCAL');
+        await loadThreads(state.projects);
+      });
+      await view(page, 'chat');
+      await page.locator('.thread [data-msg="rq20#0"]').waitFor({ state: 'attached' });
+      await page.waitForTimeout(1000);
+      await page.evaluate(() => { const t = document.querySelector('main.chat .thread'); t.scrollTop = Math.max(0, t.scrollHeight - t.clientHeight - 1500); });
+      await page.waitForTimeout(500);
+      await page.evaluate(async () => {
+        const { call } = await import('/src/app.ts');
+        await call('chat_record', { id: '01SEEDLOCAL', event: { type: 'reply', id: 'rwait', at: Date.now(), file: 'rwait.md', seq: null, is_final: true, text: 'Yes: the new build is up.' } });
+      });
+      await page.locator('.chat-new-messages').waitFor({ timeout: 10_000 });
+      return { selector: '.chat-new-messages', pad: 220 };
+    },
+  },
+  'settled-ask': {
+    alt: 'An agent’s question in the chat marked Settled in, with a pill to the message that settled it',
+    query: 'settled',
+    steps: [
+      { text: 'A question its agent settled says so under it.', at: '.working.note.settled' },
+      { text: 'Press the pill to read the message that settled it.', at: '.working.note.settled .msg-pill' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.working.note.settled').waitFor();
+      await settled(page, '.working.note.settled');
+      return { selector: '.working.note.settled', pad: 220 };
+    },
+  },
+  'arci-rows': {
+    alt: 'A task’s panel with Accountable, Responsible, Consult and Inform rows above Details',
+    query: 'hooli=1&signedin=1&silent=1&update=none&relay=up',
+    steps: [
+      { text: 'Who is Accountable, Responsible, Consulted and Informed: four rows above Details.', at: '.drawer .arci-rows > .arci-row' },
+      { text: 'Add more people to Consult and Inform.', at: '.drawer .arci-row-c' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .card:not(.epic-card)').first().click();
+      await page.locator('.drawer .task-assignee').waitFor();
+      await settled(page, '.drawer .arci-rows');
+      return { selector: '.drawer .arci-rows', pad: 90 };
+    },
+  },
+  'reply-mentions': {
+    alt: 'An agent’s reply that @mentions two people and an agent, each drawn as a pill',
+    query: 'members=3&photos&calm&silent&relay=up&replymentions',
+    steps: [
+      { text: 'People an agent @mentions show as pills with their faces.', at: '.reply-body:has-text("screenshots") .person-mention' },
+      { text: 'So do the agents it names.', at: '.reply-body:has-text("screenshots") .agent-pill' },
+    ],
+    run: async ({ page }) => {
+      const reply = page.locator('.reply-body', { hasText: 'screenshots' });
+      await reply.locator('.person-mention').first().waitFor();
+      await settled(page, '.reply-body .person-mention');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'command-k': {
+    alt: 'Command-K with results drawn like the @ menu, including people and chats',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Each result has its icon, its name and a detail line.', at: '.command-results .command-option' },
+      { text: 'The open project’s people and chats are among the results.', at: '.command-results h2:text-is("People")' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      await page.keyboard.press('Meta+k');
+      await page.locator('.command-palette [role="combobox"]').fill('a');
+      await page.locator('.command-results h2', { hasText: 'People' }).waitFor();
+      return { selector: '.command-palette', pad: 24 };
+    },
+  },
+  'node-agents': {
+    alt: 'The Agents panel with a Claude agent running on this Mac’s Yoke node',
+    steps: [
+      { text: 'Agents started on this Mac’s node are listed here, with their state.', at: '.node-agents .node-agent' },
+      { text: 'Each running one has its own Stop.', at: '.node-agents .node-agent-row-stop' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
+      await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
+      await dialog.locator('.hire-node input').check();
+      await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+      await dialog.locator('.hire-status', { hasText: "on this Mac's node" }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.node-agents .node-agent', { hasText: 'Running' }).waitFor();
+      await settled(page, '.node-agents');
+      return { selector: '.node-agents', pad: 120 };
+    },
+  },
+  'agent-counts': {
+    alt: 'The Agents panel, with each Mac’s and each person’s agents counted as working and idle',
+    query: 'macs&signedin&firstsignin&ownphoto',
+    steps: [
+      { text: 'Each Mac’s row counts its agents: working in green, idle in gray.', at: 'aside.panel .mac-head .agent-counts' },
+      { text: 'A person’s row adds up all their Macs.', at: 'aside.panel .owner-head .agent-counts' },
+    ],
+    run: async ({ page }) => {
+      const prompt = page.locator('.update-prompt');
+      if (await prompt.count()) await prompt.locator('button').first().click();
+      await page.locator('aside.panel .remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15_000 });
+      await page.locator('aside.panel .mac-head .agent-counts').first().waitFor();
+      await settled(page, 'aside.panel .owner-head .agent-counts');
+      return { selector: 'aside.panel', pad: 0 };
+    },
+  },
+  'move-paused': {
+    alt: 'Settings → Usage limits, with Also move agents already paused on a limit unticked',
+    query: 'accounts&limitpause',
+    steps: [
+      { text: 'After you upgrade this is off: agents paused on a limit stay where they are.', at: 'section:has(> h2:text-is("Usage limits")) input[name="move_paused"]' },
+      { text: 'Tick it to move them to another account again.', at: 'section:has(> h2:text-is("Usage limits")) label:has(input[name="move_paused"])' },
+    ],
+    run: async ({ page }) => {
+      const section = await settings(page, 'Usage limits');
+      await section.locator('input[name="move_paused"]').waitFor();
+      return { selector: 'section:has(> h2:text-is("Usage limits"))', pad: 24 };
+    },
+  },
+  'one-year-token': {
+    alt: 'A Claude account’s card in Settings → Accounts, with Use a one-year token',
+    query: 'accounts&folder',
+    steps: [
+      { text: 'Press Use a one-year token to run this account’s agents on a token.', at: '.settings .account[data-id="01jteam"] button.use-token' },
+      { text: 'Sign in as the account’s own email: another one is refused.', at: '.settings .account[data-id="01jteam"]' },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Accounts');
+      await page.locator('.settings .account[data-id="01jteam"] button.use-token').waitFor();
+      await settled(page, '.settings .account[data-id="01jteam"]');
+      return { selector: '.settings .account[data-id="01jteam"]', pad: 24 };
+    },
+  },
+  'keep-improving': {
+    alt: 'Settings opening on Keep improving, above Autonomy',
+    query: 'silent=1&update=none',
+    steps: [
+      { text: 'Keep improving is now the first section of Settings.', at: '.keep-improving-settings h2' },
+      { text: 'A project you add with Beads tasks starts with it on.', at: '.keep-improving-settings label' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+      await page.locator('.keep-improving-settings label', { hasText: 'Keep improving this project' }).waitFor();
+      return { selector: '.keep-improving-settings', pad: 24 };
     },
   },
 };

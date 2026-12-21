@@ -548,6 +548,44 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+/// The media type of a picture on this Mac for a message in a project joined from another Mac,
+/// which takes only pictures.
+pub fn picture_mime(file: &Path) -> Result<&'static str> {
+    let mime = crate::library::mime_of(&file.to_string_lossy());
+    if !mime.starts_with("image/") {
+        return Err(BridgeError::Invalid(
+            "Only pictures can be attached in a project you joined.".into(),
+        ));
+    }
+    Ok(mime)
+}
+
+/// A picture on this Mac for a message in a project joined from another Mac: it travels inside
+/// the message, as a pasted one does, so `image` holds it and the path stays here.
+pub fn local_picture(file: &Path) -> Result<Attachment> {
+    picture_mime(file)?;
+    let name = file
+        .file_name()
+        .map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
+    if !file.is_file() {
+        return Err(BridgeError::Invalid(format!(
+            "{name} isn't there any more."
+        )));
+    }
+    let (thumb, image) = previews(file);
+    let Some(image) = image else {
+        return Err(BridgeError::Invalid(format!(
+            "Couldn't read {name} as a picture."
+        )));
+    };
+    Ok(Attachment {
+        path: file.to_string_lossy().into_owned(),
+        name,
+        thumb,
+        image: Some(image),
+    })
+}
+
 /// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
 /// project on another Mac, a copy in that Mac's temp folder.
 pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attachment> {
@@ -667,7 +705,7 @@ fn shots_dir() -> Result<PathBuf> {
 }
 
 /// A folder of Yoke's under the temp dir, readable only by the person.
-fn private_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn private_dir(name: &str) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(name);
     fs::DirBuilder::new()
         .recursive(true)
@@ -1069,6 +1107,42 @@ mod tests {
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let n = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         (n(16), n(20))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_for_a_joined_project_comes_with_itself_for_the_message() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("shot.png");
+        let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode(dot)
+                .unwrap(),
+        )
+        .unwrap();
+        let a = local_picture(&png).unwrap();
+        assert_eq!(a.name, "shot.png");
+        assert_eq!(
+            png_size(a.image.as_deref().expect("the picture itself")),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn a_joined_project_takes_only_a_picture_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("Report.pdf");
+        // Any file that isn't a picture; the two-page PDF above is built only on macOS.
+        fs::write(&pdf, "%PDF-1.4\n%%EOF\n").unwrap();
+        let refused = local_picture(&pdf).unwrap_err().to_string();
+        assert!(refused.contains("Only pictures"), "{refused}");
+        let gone = local_picture(&d.path().join("gone.png"))
+            .unwrap_err()
+            .to_string();
+        assert!(gone.contains("isn't there any more"), "{gone}");
     }
 
     #[cfg(target_os = "macos")]
