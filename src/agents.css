@@ -231,3 +231,9 @@
 /* A Front desk an earlier version saved: where the chat goes, and the way back to the Concierge. */
 .front-desk-saved { margin: 2px 0 8px; }
 .front-desk-saved .front-desk-clear { padding: 0; background: none; border: 0; font: inherit; color: var(--mention-text); text-decoration: underline; cursor: pointer; }
+
+/* The agents panel while Yoke starts a project's agents again, or after it couldn't. */
+.restart-failed p { margin: 0 0 8px; }
+.restart-failed .restart-retry { margin-bottom: 8px; }
+.restart-details summary { cursor: pointer; color: var(--muted); }
+.restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }
