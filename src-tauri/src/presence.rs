@@ -886,12 +886,18 @@ fn event_id(e: &Event) -> Option<&String> {
         _ => None,
     }
 }
+/// The host's own iMessage brought into the thread: not Yoke's note about one, which is private to
+/// the host too but is no message to answer.
+fn host_imessage(e: &Event) -> bool {
+    matches!(e, Event::Sent { author, .. } if author.role == Role::Host)
+        && crate::chat::private_to_host(e)
+}
 /// The Yoke link of the host's iMessage that `e` is, or answers (`https://yoke.is/m/…`).
 fn imessage_link(project: &str, events: &[Event], e: &Event) -> Option<String> {
     let id = event_id(e)?;
     events
         .iter()
-        .any(|x| matches!(x, Event::Sent { id: m, .. } if m == id && crate::chat::private_to_host(x)))
+        .any(|x| matches!(x, Event::Sent { id: m, .. } if m == id && host_imessage(x)))
         .then(|| format!("{}/m/{project}/{id}", crate::relay::base()))
 }
 fn host_response(e: &Event) -> Option<u64> {
@@ -1026,7 +1032,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
         Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
-        Event::Sent { id, at, .. } if crate::chat::private_to_host(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, text: "".into() }),
+        Event::Sent { id, at, .. } if host_imessage(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, text: "".into() }),
         Event::AgentChat { id, at, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
@@ -2287,6 +2293,22 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let sent = sends(&s.plow);
         assert_eq!(sent.len(), 1, "only the Responding here: {sent:?}");
         assert!(sent[0].1.starts_with("Responding here: "), "{sent:?}");
+    }
+
+    #[test]
+    fn yokes_note_that_an_imessage_didnt_arrive_gets_no_responding_here() {
+        let s = setup();
+        route(&s);
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": IMSG, "at": 2_000, "to": s.project, "label":"AP",
+            "author": {"role": "notice", "name": "Yoke"},
+            "text": crate::chat::imessage_undelivered_text(None, None)
+        }))
+        .unwrap();
+        add(&s, &e);
+        tick(&s, 3_000, true);
+        tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
     #[test]
