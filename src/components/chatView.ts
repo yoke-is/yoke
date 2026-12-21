@@ -1309,7 +1309,7 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's ways to bring in agents and people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
   if (isGuestIn(p.id) || !events) return null;
@@ -1320,14 +1320,15 @@ function startHere(p: Project): HTMLElement | null {
     "div",
     { class: "chat-start" },
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    h("p", { class: "muted" }, state.relayUp ? "Type below, or bring in agents and people." : "Type below, or bring in agents."),
-    h(
+    h("p", { class: "muted" }, state.relayUp
+      ? "Type below, or invite people."
+      : "Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects."),
+    // Until the room relay answers, an invite could only fail.
+    state.relayUp ? h(
       "div",
       { class: "actions" },
-      withContext(focusKeyed(button("Add agents", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add agents to ${p.name}`, p)),
-      // Until the room relay answers, an invite could only fail.
-      state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-    ),
+      withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn primary"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)),
+    ) : null,
   );
 }
 

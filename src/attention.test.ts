@@ -1,15 +1,17 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat", projects: [] as { id: string; name: string }[], selected: null as string | null, role: "host" }, toast: vi.fn() }));
 vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-const { Attention, QUIET_MS, firstLine, itemsIn, tellAboutTask } = await import("./attention");
+const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
 import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
 const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
+const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 3, file: `${id}.md`, text });
 const away = { looking: false, inFront: false, now: 100_000 };
 
 describe("itemsIn", () => {
@@ -18,10 +20,11 @@ describe("itemsIn", () => {
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
   });
-  it("counts what the Concierge posted unasked, under its name", () => {
-    const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "review.md", text: "## Review done\nAll green." };
-    expect(itemsIn([posted], HOST, "AD")).toEqual([{ key: "posted|p1", who: "AD", text: "## Review done\nAll green." }]);
-  });
+  // presence.rs reads the same cases, so Away texts exactly the posts this Mac announces.
+  it.each(JSON.parse(readFileSync(new URL("../test-fixtures/unasked-posts.json", import.meta.url), "utf8")) as { name: string; text: string; notifies: boolean }[])(
+    "a post nobody asked for: $name", ({ text, notifies }) => {
+      expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text }] : []);
+    });
 });
 
 describe("firstLine", () => {
@@ -69,6 +72,27 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  vi.unstubAllGlobals();
+});
+
+it("a host's task news shows nothing in the window, on the Board or any page, and is a banner only while Yoke is in the background", () => {
+  let front = true;
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
+  const tell = () => {
+    for (const f of [call, showNotice, toast]) f.mockClear();
+    bannerAboutTask("p", "Done: task-ab1 Ship it · Proj", "");
+    return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
+  };
+  state.mode.kind = "view";
+  state.view = "board";
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
+  state.view = "chat";
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
+  front = false;
+  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", title: "Done: task-ab1 Ship it · Proj", body: "" }]] });
+  // Nothing waits to be said once Yoke is back in front: the Inbox keeps the news.
+  front = true;
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
   vi.unstubAllGlobals();
 });
 
@@ -209,7 +233,7 @@ describe("Attention", () => {
 
   it("tells the viewer a Concierge post or a bot's answer to someone else mentioned them", () => {
     const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "p1.md", text: "Review done. @Sam please merge." };
-    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text }]);
+    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([]);
     expect(itemsIn([posted], sam, "AD", ["Sam"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text, mentionsYou: true, message: "p1#0" }]);
     const ask: ChatEvent = { type: "bot", id: "q", at: 1, alias: "jira", role: "me", from: "", text: "status?", author: HOST };
     const said: ChatEvent = { type: "bot", id: "q", at: 2, alias: "jira", role: "bot", from: "Jira", text: "@Sam owns it." };
@@ -223,6 +247,28 @@ describe("Attention", () => {
     // A mention in it names the agent that wrote it.
     const named = { ...reply("a", "@Me look."), from: "Dragon" } as ChatEvent;
     expect(itemsIn([sent("a"), named], HOST, "AD", ["Me"]).at(-1)).toMatchObject({ who: "Dragon", mentionsYou: true });
+  });
+
+  it("sends no notification for the Concierge's routine updates, and one for an ask", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    const routine = [posted("p1", "Merged the login fix."), posted("p2", "Three agents are on the release.")];
+    expect(a.observe("Y", routine, HOST, away)).toBeNull();
+    expect(a.count()).toBe(0);
+    const asked = [...routine, posted("p3", "<!-- yoke:needs-answer -->\nApprove the release?"), posted("p4", "Tests pass.")];
+    expect(a.observe("Y", asked, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge", body: "Approve the release?" });
+    expect(a.count()).toBe(1);
+  });
+
+  it("tells an ask right after another banner, and names it over the news that came with it", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    const first = [sent("a", sam)];
+    expect(a.observe("Y", first, HOST, away)?.title).toBe("Sam");
+    const then = [...first, posted("p1", "<!-- yoke:needs-answer -->\nApprove the release?"), sent("b", sam)];
+    expect(a.observe("Y", then, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge (+1 more)", body: "Approve the release?" });
+    // So does a question whose agent left the marker out.
+    expect(a.observe("Y", [...then, posted("p2", "Should I tag it?")], HOST, { ...away, now: away.now + 2 })?.body).toBe("Should I tag it?");
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {

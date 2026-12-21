@@ -86,7 +86,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       }
       await side.locator('button.account-row').click();
       await page.getByRole('menuitem', { name: 'Sign out' }).click();
-      await side.getByRole('button', { name: 'Sign up / Sign in' }).waitFor();
+      await side.getByRole('button', { name: 'Sign up or log in' }).waitFor();
       if (phone) {
         await side.getByRole('button', { name: /^Search/ }).click();
         await page.getByRole('combobox', { name: 'Search commands' }).fill('Open Board');
