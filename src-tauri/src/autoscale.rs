@@ -16,6 +16,14 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
+/// The kitchen role of the agents a project's lead hands research questions to.
+pub(crate) const RESEARCHER: &str = "researcher";
+const MAX_RESEARCHERS: usize = 6;
+/// The researcher role file Yoke writes on a Mac whose roles folder has none.
+const RESEARCHER_ROLE: &str = "You are a researcher in this project. The project's lead hands you questions that need \
+more than a few seconds of looking into. Research each one, answer it, and report back to the lead with what \
+you found and how sure you are.\nNever claim tasks from the tracker, take reply checks or code reviews, or \
+change files unless a question asks you to. When nothing is asked, stay idle.\n";
 /// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
 const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
@@ -47,6 +55,8 @@ pub struct Change {
     pub work: bool,
     #[serde(default)]
     pub reviewer: bool,
+    #[serde(default)]
+    pub researcher: bool,
     #[serde(default)]
     pub owner_since: Option<u64>,
     pub at: i64,
@@ -112,23 +122,55 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
-/// `crate::capacity::PROBE`'s four numbers: logical cores, memory bytes, free memory % and
-/// idle CPU %.
-fn probe(text: &str) -> std::result::Result<[f64; 4], &'static str> {
+/// Run after `crate::capacity::PROBE`: free GiB on the disk holding the home folder, then the
+/// free disk in GiB that the room check every agent runs before claiming a task
+/// (`crate::preamble::ROOM_OK`) and `scripts/cargo-slot.sh` want, `YOKE_CARGO_MIN_FREE_GIB`
+/// (20; 0 for no limit). It reads that variable where staffing's commands run (the app's own
+/// environment on this Mac, the SSH login's on another), while a claim reads it in the agent's,
+/// so one set only in a shell profile reaches claims and not this. A claim reads the disk of
+/// its project's folder; on a Mac that keeps a project on another volume this reads the home
+/// disk instead. Without an Available figure
+/// from df it prints nothing, so the probe is incomplete. The case pattern opens with `(` as
+/// the claim's does.
+const DISK_PROBE: &str = r#"fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac
+df -Pk "$HOME" | awk -v floor="$fl" '/^Filesystem/ { d = NR + 1 } NR == d { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print int($(i - 1) / 1048576), floor + 0; exit } }'
+"#;
+
+/// What staffing measures a Mac with.
+fn room_probe() -> String {
+    format!("{}{DISK_PROBE}", crate::capacity::PROBE)
+}
+
+/// The staffing probe's six numbers: logical cores, memory bytes, free memory %, idle CPU %,
+/// free disk GiB and the free disk wanted in GiB.
+fn probe(text: &str) -> std::result::Result<[f64; 6], &'static str> {
     let v: Vec<f64> = text
         .split_whitespace()
         .map(str::parse)
         .collect::<std::result::Result<_, _>>()
-        .map_err(|_| "CPU probe invalid")?;
+        .map_err(|_| "Room probe invalid")?;
     match v[..] {
-        [cores, bytes, memory, idle]
+        [cores, bytes, memory, idle, free, floor]
             if v.iter().all(|n| n.is_finite())
                 && (0.0..=100.0).contains(&memory)
-                && (0.0..=100.0).contains(&idle) =>
+                && (0.0..=100.0).contains(&idle)
+                && free >= 0.0
+                && floor >= 0.0 =>
         {
-            Ok([cores, bytes, memory, idle])
+            Ok([cores, bytes, memory, idle, free, floor])
         }
-        _ => Err("CPU probe incomplete"),
+        _ => Err("Room probe incomplete (CPU, memory or disk)"),
+    }
+}
+
+/// The idle CPU staffing goes by on a Mac whose probe read `v`: none on a disk under the floor,
+/// where every agent's claim refuses, as under memory pressure (`room_idle`).
+fn room(v: [f64; 6]) -> f64 {
+    let [_, _, memory, idle, free, floor] = v;
+    if floor > 0.0 && free < floor {
+        0.0
+    } else {
+        room_idle(memory, idle)
     }
 }
 
@@ -141,11 +183,11 @@ pub(crate) const ROOM_UNKNOWN: &str =
     "The host's Mac couldn't check whether it has room for another agent. Try again later.";
 
 /// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
-/// the rule automatic staffing adds by: under its budget, with CPU and memory to spare. None
+/// the rule automatic staffing adds by: under its budget, with CPU, memory and disk to spare. None
 /// when the probe can't be read.
 fn room_for_one(text: &str, running: usize) -> Option<bool> {
-    let [cores, bytes, memory, idle] = probe(text).ok()?;
-    Some(running < budget(cores, bytes)? && room_idle(memory, idle) > HIRE_IDLE_CPU)
+    let v = probe(text).ok()?;
+    Some(running < budget(v[0], v[1])? && room(v) > HIRE_IDLE_CPU)
 }
 
 /// Measured now: whether `host` has room for one more agent, counting every agent in its
@@ -156,7 +198,7 @@ pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Re
             .run(
                 host,
                 None,
-                &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                &["/bin/sh".into(), "-c".into(), room_probe()],
                 Duration::from_secs(10),
             )
             .ok()
@@ -215,9 +257,109 @@ impl Pool {
 fn idle_for(a: &AgentState, reviewer: bool) -> bool {
     if reviewer {
         reply_review::reviewer_ready(a)
+    } else if a.role == RESEARCHER {
+        researcher_ready(a)
     } else {
         free(a)
     }
+}
+
+/// A researcher with nothing to do: the one the lead can hand its next question to.
+fn researcher_ready(a: &AgentState) -> bool {
+    a.role == RESEARCHER
+        && a.state == "idle"
+        && a.active.is_none()
+        && a.queued == Some(0)
+        && a.blocked.is_none()
+        && a.paused.is_none()
+}
+
+/// The researcher number in a name such as `researcher-2`, for retiring the newest first.
+fn researcher_number(name: &str) -> usize {
+    name.strip_prefix(RESEARCHER)
+        .and_then(|n| n.strip_prefix('-'))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(usize::MAX)
+}
+
+/// Keeps one idle researcher warm in a project whose lead is running, whether or not automatic
+/// staffing is on: the next one is hired when none is idle or starting and the Mac has room by the
+/// rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
+/// No hire while `builds_wait`: ready build work on that Mac takes the room first.
+fn researcher_change(
+    state: &State,
+    h: &Host,
+    p: &Pool,
+    now: i64,
+    builds_wait: bool,
+) -> Option<Change> {
+    if !lead_running(&p.agents) {
+        return None;
+    }
+    let live: Vec<_> = p
+        .agents
+        .iter()
+        .filter(|a| a.role == RESEARCHER && a.state != "exited")
+        .collect();
+    let idle = live.iter().filter(|a| researcher_ready(a)).count();
+    if idle > 1 {
+        let leaving = live
+            .iter()
+            .filter(|a| {
+                researcher_ready(a)
+                    && managed(state, p, a)
+                    && !state.kept.contains(&format!("{}:{}", p.project.id, a.name))
+                    && state
+                        .idle_since
+                        .get(&key(&p.project.id, &a.name))
+                        .is_some_and(|at| now.saturating_sub(*at) >= IDLE)
+            })
+            .max_by_key(|a| (researcher_number(&a.name), a.name.clone()))?;
+        return Some(Change {
+            project: p.project.id.clone(),
+            host: h.name.clone(),
+            name: leaving.name.clone(),
+            backend: leaving.backend.clone()?,
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: true,
+            owner_since: p.owned.get(&leaving.name).copied(),
+            at: now,
+        });
+    }
+    if builds_wait
+        || live.iter().any(|a| researcher_slot(a))
+        || live.len() >= MAX_RESEARCHERS
+        || p.available.is_empty()
+        || h.count >= h.capacity
+        || h.idle <= HIRE_IDLE_CPU
+    {
+        return None;
+    }
+    let name = (1..=1000)
+        .map(|n| format!("{RESEARCHER}-{n}"))
+        .find(|n| !p.reserved.contains(n))?;
+    Some(Change {
+        researcher: true,
+        ..hire_change(p, h, name, false, now)
+    })
+}
+
+fn lead_running(agents: &[AgentState]) -> bool {
+    agents
+        .iter()
+        .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
+}
+
+/// A researcher free now or on its way: while there is one, no other is hired.
+fn researcher_slot(a: &AgentState) -> bool {
+    researcher_ready(a) || (a.role == RESEARCHER && a.state == "starting")
+}
+
+/// Whether `agents` is a running lead's swarm with no researcher free or on its way.
+fn needs_researcher(agents: &[AgentState]) -> bool {
+    lead_running(agents) && !agents.iter().any(researcher_slot)
 }
 
 fn keeps_backend_coverage(agents: &[AgentState], leaving: &AgentState) -> bool {
@@ -329,6 +471,7 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         hire: true,
         work: false,
         reviewer,
+        researcher: false,
         owner_since: None,
         at,
     }
@@ -367,11 +510,17 @@ fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
             && m.change.host == pool.project.kitchen.host
             && m.change.name == a.name
             && m.change.reviewer == (a.role == "reviewer")
+            && m.change.researcher == (a.role == RESEARCHER)
             && a.backend.as_deref() == Some(m.change.backend.as_str())
             && pool.owned.get(&a.name) == Some(&m.owner_since)
     })
 }
+#[cfg(test)]
 fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
+    pick_in(state, hosts, now, true)
+}
+/// The next staffing change: only the researchers' unless `all` (automatic staffing is on).
+fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Change> {
     for h in hosts {
         for p in &h.pools {
             state.managed.retain(|m| {
@@ -419,6 +568,17 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
         {
             continue;
         }
+        let builds_wait = all && h.pools.iter().any(Pool::needs_builder);
+        if let Some(c) = h
+            .pools
+            .iter()
+            .find_map(|p| researcher_change(state, h, p, now, builds_wait))
+        {
+            return Some(c);
+        }
+        if !all {
+            continue;
+        }
         for p in &h.pools {
             if p.ready > 0 && h.idle > HIRE_IDLE_CPU && h.count <= h.capacity {
                 if let Some(a) = p.agents.iter().find(|a| {
@@ -434,6 +594,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: true,
                         reviewer: false,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
@@ -454,7 +615,8 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 0
             };
             let reviews = p.review_load();
-            for a in &p.agents {
+            // Researchers come and go by `researcher_change` alone.
+            for a in p.agents.iter().filter(|a| a.role != RESEARCHER) {
                 let reviewer = a.role == "reviewer";
                 let excess = if reviewer {
                     reviews.as_ref().is_some_and(|load| {
@@ -465,7 +627,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 } else {
                     // A Mac too busy to add an agent (idle at or under HIRE_IDLE_CPU) keeps the
                     // one it has: retiring it there only re-adds it at the next quiet reading.
-                    // No room at all (no idle CPU, or memory pressure, which room_idle reads as
+                    // No room at all (no idle CPU, or memory pressure or a full disk, which room reads as
                     // zero) still retires it.
                     p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle <= 0.0)
                 };
@@ -486,6 +648,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: false,
                         reviewer,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
@@ -670,24 +833,23 @@ impl Runner {
         Ok(())
     }
     pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
+        // Researchers are kept warm with staffing off too; Stop and Autonomy still pause them.
         let s = self.state()?;
-        if !s.enabled || world.paused() {
-            return Ok(());
-        }
-        if s.pending.is_some() {
+        if world.paused() || s.pending.is_some() {
             return Ok(());
         }
         let hosts = world.snapshot(&s)?;
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut s = self.state()?;
-        if !s.enabled || s.pending.is_some() || world.paused() {
+        if s.pending.is_some() || world.paused() {
             return Ok(());
         }
         if now < s.observed || now.saturating_sub(s.observed) > 120 {
             s.idle_since.clear();
         }
         s.observed = now;
-        let change = pick(&mut s, &hosts, now);
+        let all = s.enabled;
+        let change = pick_in(&mut s, &hosts, now, all);
         self.save(&s)?;
         drop(_lock);
         if let Some(c) = change {
@@ -714,7 +876,7 @@ impl Runner {
                 return Err("A staffing change is in progress or needs checking.".into());
             }
             if automatic
-                && (!current.enabled
+                && ((!current.enabled && !c.researcher)
                     || current
                         .changed
                         .get(&c.host)
@@ -1038,7 +1200,9 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
     }
 }
 impl Live<'_> {
-    fn hosts(&self, only_host: Option<&str>) -> Result<Vec<Host>> {
+    /// What staffing reads of each Mac. Without `full` (staffing off: only researchers are
+    /// kept), no ready work or reply checks are read and no GitHub sign-in is checked.
+    fn hosts(&self, only_host: Option<&str>, full: bool) -> Result<Vec<Host>> {
         let projects = self
             .b
             .store()
@@ -1066,18 +1230,18 @@ impl Live<'_> {
                     .run(
                         &host,
                         None,
-                        &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                        &["/bin/sh".into(), "-c".into(), room_probe()],
                         Duration::from_secs(10),
                     )
                     .map_err(|e| e.to_string())?;
                 if !metrics.success() {
-                    return Err("CPU probe failed".into());
+                    return Err("Room probe failed".into());
                 }
                 let v = probe(&metrics.stdout)?;
                 let mut h = Host {
                     name: host.clone(),
                     capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
-                    idle: room_idle(v[2], v[3]),
+                    idle: room(v),
                     count: 0,
                     reviewers: 0,
                     idle_reviewers: 0,
@@ -1129,7 +1293,7 @@ impl Live<'_> {
                         continue;
                     }
                     let p = matches[0];
-                    let signed_in = self.work_ready(p, false)?;
+                    let signed_in = full && self.work_ready(p, false)?;
                     let work = if signed_in {
                         match crate::beads::ready_work(self.b, p) {
                             Ok(beads) => Some(ready(&beads)),
@@ -1146,7 +1310,7 @@ impl Live<'_> {
                     };
                     // Code reviews use the pool even when reply review is disabled.
                     let reviewer_staffing_enabled = !self.b.config().no_ai_enabled;
-                    let reviews = if !reviewer_staffing_enabled || only_host.is_some() {
+                    let reviews = if !full || !reviewer_staffing_enabled || only_host.is_some() {
                         None
                     } else {
                         match reply_review::queued(self.b, p) {
@@ -1162,7 +1326,8 @@ impl Live<'_> {
                     };
                     let needs_runtime = work.is_some_and(|n| n > 0)
                         || reviews
-                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer());
+                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer())
+                        || needs_researcher(&roster.agents);
                     let reserved =
                         reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
                     h.pools.push(Pool {
@@ -1210,8 +1375,8 @@ impl World for Live<'_> {
         (self.paused)() || autonomy_pause(self.b.store().dir()).is_some()
     }
 
-    fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
-        self.hosts(None)
+    fn snapshot(&self, state: &State) -> Result<Vec<Host>> {
+        self.hosts(None, state.enabled)
     }
 
     fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
@@ -1240,7 +1405,7 @@ impl World for Live<'_> {
         }
         if c.hire {
             // Work on a GitHub checkout needs that Mac's own GitHub sign-in; plain folders do not.
-            if !c.reviewer && !self.work_ready(&p, true)? {
+            if !c.reviewer && !c.researcher && !self.work_ready(&p, true)? {
                 return Err("This Mac needs its GitHub sign-in before taking work.".into());
             }
             if self.paused() {
@@ -1249,8 +1414,24 @@ impl World for Live<'_> {
             if c.reviewer && self.b.config().no_ai_enabled {
                 return Err("Reviewer staffing is paused while AI is disabled".into());
             }
+            if c.researcher {
+                crate::instructions::keep_role(
+                    self.b,
+                    &p.kitchen.host,
+                    RESEARCHER,
+                    "Answers the research questions a project's lead hands it.",
+                    RESEARCHER_ROLE,
+                )
+                .map_err(action_error)?;
+            }
             let profile = crate::agents::Profile {
-                role: c.reviewer.then(|| "reviewer".into()),
+                role: if c.reviewer {
+                    Some("reviewer".into())
+                } else if c.researcher {
+                    Some(RESEARCHER.into())
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
@@ -1278,7 +1459,7 @@ impl World for Live<'_> {
                     .map(|o| o.since)
             });
             follow_up |= since.is_none();
-            if !c.reviewer {
+            if !c.reviewer && !c.researcher {
                 follow_up |= self.paused() || self.ticket(&p, &c.name).is_err();
             }
             Ok(Applied {
@@ -1320,7 +1501,11 @@ impl Live<'_> {
         // Consult the host outside the dispatch lock. Recheck the donor's queue and
         // ownership under the lock, and discard an outdated capacity observation.
         let sampled_at = Instant::now();
-        if self.hosts(Some(&c.host))?.iter().any(can_make_build_room) {
+        if self
+            .hosts(Some(&c.host), true)?
+            .iter()
+            .any(can_make_build_room)
+        {
             if let Some(applied) = try_retire(Some(sampled_at))? {
                 return Ok(applied);
             }
@@ -1400,8 +1585,9 @@ mod tests {
 
     #[test]
     fn another_agent_fits_only_under_the_budget_staffing_adds_by() {
-        // 18 cores and 128 GiB: a budget of 18 agents. Free memory %, then idle CPU %.
-        let mac = |memory: f64, idle: f64| format!("18 137438953472 {memory} {idle}\n");
+        // 18 cores and 128 GiB: a budget of 18 agents. Free memory %, then idle CPU %, then
+        // 100 GiB free on a disk whose floor is 20 GiB.
+        let mac = |memory: f64, idle: f64| format!("18 137438953472 {memory} {idle}\n100 20\n");
         assert_eq!(room_for_one(&mac(50.0, 40.0), 17), Some(true));
         assert_eq!(
             room_for_one(&mac(50.0, 40.0), 18),
@@ -1424,7 +1610,113 @@ mod tests {
             None,
             "no CPU sample"
         );
+        assert_eq!(
+            room_for_one("18 137438953472 50 40\n", 0),
+            None,
+            "no free-disk reading"
+        );
         assert_eq!(room_for_one("", 0), None);
+    }
+
+    #[test]
+    fn staffing_wants_the_free_disk_a_claim_wants() {
+        let mac = |free: u32, floor: u32| format!("18 137438953472 50 40\n{free} {floor}\n");
+        assert_eq!(
+            room_for_one(&mac(19, 20), 0),
+            Some(false),
+            "under the floor"
+        );
+        assert_eq!(room_for_one(&mac(20, 20), 0), Some(true), "at the floor");
+        assert_eq!(
+            room_for_one(&mac(2, 0), 0),
+            Some(true),
+            "a floor of 0 is no limit"
+        );
+        assert_eq!(
+            room_for_one(&mac(30, 50), 0),
+            Some(false),
+            "the Mac's own floor"
+        );
+        // A full disk reads as no idle CPU, as memory pressure does, so nothing is added.
+        assert_eq!(room(probe(&mac(5, 20)).unwrap()), 0.0);
+        assert_eq!(room(probe(&mac(25, 20)).unwrap()), 40.0);
+    }
+
+    /// The staffing probe run in a shell, with `df` answering `df_out` and the floor set to
+    /// `floor` (unset when None). Its free-disk line, or None when it printed none.
+    fn disk_line(df_out: &str, floor: Option<&str>) -> Option<String> {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let script = format!(
+            "df() {{ [ \"$1\" = -Pk ] && [ \"$2\" = \"$HOME\" ] && printf %s {}; }}\n{DISK_PROBE}",
+            crate::quote::sh_quote(df_out)
+        );
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-eu", "-s"])
+            .env("HOME", "/Users/someone")
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(f) = floor {
+            cmd.env("YOKE_CARGO_MIN_FREE_GIB", f);
+        }
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (!text.trim().is_empty()).then(|| text.trim().to_string())
+    }
+
+    #[test]
+    fn the_whole_staffing_probe_gives_the_six_numbers_staffing_reads() {
+        use std::process::Command;
+        let script = room_probe()
+            .replace(
+                "sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level",
+                "printf '8\\n34359738368\\n75\\n'",
+            )
+            .replace(
+                "/usr/sbin/iostat -n 0 -c 2 -w 1",
+                "printf ' us sy id\\n 5 5 90\\n 5 5 40\\n'",
+            );
+        assert!(!script.contains("sysctl -n") && !script.contains("/usr/sbin/iostat"));
+        let df = "df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 31457280 84%% /\\n'; }\n";
+        let run = |home: Option<&str>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("{df}{script}")])
+                .env_remove("YOKE_CARGO_MIN_FREE_GIB");
+            match home {
+                Some(h) => cmd.env("HOME", h),
+                None => cmd.env_remove("HOME"),
+            };
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            probe(&run(Some("/Users/someone"))),
+            Ok([8.0, 34359738368.0, 75.0, 40.0, 30.0, 20.0])
+        );
+        // No home folder to read the disk of: incomplete, so the Mac is unknown, not roomy.
+        assert!(probe(&run(None)).is_err());
+    }
+
+    #[test]
+    fn the_probe_reads_free_disk_on_the_home_disk_and_the_claims_floor() {
+        // 100 GiB free, on a mount whose name has a space in it.
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+/dev/disk3s5 7811034400 6459051424 104857600 84% /Volumes/Macintosh HD\n";
+        assert_eq!(disk_line(df, None).as_deref(), Some("100 20"));
+        assert_eq!(disk_line(df, Some("0")).as_deref(), Some("100 0"));
+        assert_eq!(disk_line(df, Some("50")).as_deref(), Some("100 50"));
+        // Not a whole number: the claim's default, as preamble.rs reads it.
+        assert_eq!(disk_line(df, Some("lots")).as_deref(), Some("100 20"));
+        assert_eq!(disk_line(df, Some("")).as_deref(), Some("100 20"));
+        // No Available figure: nothing, so the probe is incomplete and the Mac unknown.
+        assert_eq!(disk_line("df: /Users/someone: No such file\n", None), None);
     }
 
     struct Fake {
@@ -1658,6 +1950,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -1710,6 +2003,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -1877,6 +2171,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -1916,6 +2211,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -1952,6 +2248,7 @@ mod tests {
             hire: false,
             work: true,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -2386,6 +2683,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2406,6 +2704,222 @@ mod tests {
             .iter()
             .any(|args| args.iter().any(|arg| arg == "ticket")));
         assert!(r.state().unwrap().managed[0].change.reviewer);
+    }
+
+    fn researcher(name: &str, backend: &str) -> AgentState {
+        AgentState {
+            role: "researcher".into(),
+            ..agent(name, backend)
+        }
+    }
+    fn lead() -> AgentState {
+        AgentState {
+            role: "sous".into(),
+            ..agent("sous", "claude")
+        }
+    }
+    /// Records a hire `pick` chose the way a confirmed apply does, and puts the agent on the roster.
+    fn hired(state: &mut State, h: &mut Host, c: &Change, since: u64, agent: AgentState) {
+        let p = &mut h.pools[0];
+        p.reserved.insert(c.name.clone());
+        p.owned.insert(c.name.clone(), since);
+        p.agents.push(agent);
+        h.count += 1;
+        state.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+    }
+
+    #[test]
+    fn a_running_lead_keeps_one_idle_researcher_warm_with_staffing_off() {
+        let mut state = State::default();
+        let mut h = host();
+        let researchers =
+            |state: &mut State, h: &Host, now| pick_in(state, &[h.clone_for_test()], now, false);
+        // No lead running: no researcher, and staffing off adds no build agent for the ready work.
+        assert!(researchers(&mut state, &h, 0).is_none());
+
+        // 0 -> 1 idle.
+        h.pools[0].agents.push(lead());
+        let first = researchers(&mut state, &h, 0).unwrap();
+        assert!(first.hire && first.researcher && !first.reviewer && !first.work);
+        assert_eq!(
+            (first.name.as_str(), first.backend.as_str()),
+            ("researcher-1", "codex")
+        );
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher-1", "codex"),
+        );
+        assert!(researchers(&mut state, &h, COOLDOWN).is_none());
+
+        // 1 busy -> 2 hired, and no third while the second is starting.
+        h.pools[0].agents[1].state = "busy".into();
+        h.pools[0].agents[1].active = Some("question".into());
+        let second = researchers(&mut state, &h, COOLDOWN).unwrap();
+        assert!(second.hire && second.researcher);
+        assert_eq!(second.name, "researcher-2");
+        let mut starting = researcher("researcher-2", "codex");
+        starting.state = "starting".into();
+        // A runtime that doesn't report the queue of an agent still starting.
+        starting.queued = None;
+        hired(&mut state, &mut h, &second, 42, starting);
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+
+        // Both idle -> back to 1 once the quiet period passes: the newest goes.
+        h.pools[0].agents[1] = researcher("researcher-1", "codex");
+        h.pools[0].agents[2] = researcher("researcher-2", "codex");
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN + IDLE - 1).is_none());
+        // A kept researcher stays, and the other idle one goes instead.
+        state.kept.insert("p:researcher-2".into());
+        let other = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert_eq!((other.name.as_str(), other.hire), ("researcher-1", false));
+        state.kept.clear();
+        let retire = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert!(!retire.hire && !retire.work && retire.researcher && !retire.reviewer);
+        assert_eq!(retire.name, "researcher-2");
+        h.pools[0].agents.pop();
+        h.pools[0].reserved.remove("researcher-2");
+        h.count -= 1;
+        assert!(researchers(&mut state, &h, 3 * COOLDOWN + IDLE).is_none());
+
+        // A full Mac hires none, nor one whose CPU is too busy.
+        h.pools[0].agents[1].state = "busy".into();
+        let room = (h.count, h.idle);
+        h.count = h.capacity;
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        (h.count, h.idle) = (room.0, HIRE_IDLE_CPU);
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        h.idle = room.1;
+        assert_eq!(
+            researchers(&mut state, &h, 4 * COOLDOWN).unwrap().name,
+            "researcher-2"
+        );
+    }
+
+    #[test]
+    fn staffing_off_still_ticks_in_a_researcher_and_stop_holds_it() {
+        struct Leading(Fake);
+        impl World for Leading {
+            fn paused(&self) -> bool {
+                self.0.paused()
+            }
+            fn snapshot(&self, s: &State) -> Result<Vec<Host>> {
+                assert!(!s.enabled);
+                let mut h = host();
+                h.pools[0].agents.push(lead());
+                Ok(vec![h])
+            }
+            fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.0.apply(c)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let w = Leading(Fake {
+            paused: std::cell::Cell::new(true),
+            fail: false,
+            calls: Default::default(),
+        });
+        r.tick(&w, 100).unwrap();
+        assert!(w.0.calls.borrow().is_empty());
+        w.0.paused.set(false);
+        r.tick(&w, 100).unwrap();
+        let calls = w.0.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].hire && calls[0].researcher);
+        assert_eq!(calls[0].name, "researcher-1");
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.note, "Added researcher-1 (codex)");
+    }
+
+    #[test]
+    fn researchers_never_take_build_work_or_retire_as_build_agents() {
+        let mut state = State {
+            enabled: true,
+            ..State::default()
+        };
+        let mut h = host();
+        h.pools[0].agents.push(lead());
+        // Three ready tasks with staffing on: the room goes to a build agent before a researcher.
+        let build = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(build.hire && !build.work && !build.researcher && !build.reviewer);
+        assert_eq!(build.name, "Atlas");
+        h.pools[0].ready = 0;
+        let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(first.hire && first.researcher);
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher-1", "codex"),
+        );
+        // Ready work and an idle researcher Yoke added: the researcher gets no ticket for it.
+        h.pools[0].ready = 3;
+        let build = pick(&mut state, &[h.clone_for_test()], COOLDOWN).unwrap();
+        assert!(build.hire && !build.work && !build.researcher);
+        assert_eq!(build.name, "Atlas");
+        // No ready work and a long idle spell: the lone researcher stays.
+        h.pools[0].ready = 0;
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN).is_none());
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN + IDLE).is_none());
+    }
+
+    #[test]
+    fn a_warm_researcher_starts_in_the_researcher_role_without_a_task_ticket() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let mut h = host();
+        h.name = "box".into();
+        h.pools[0].project = p.clone();
+        let c = Change {
+            researcher: true,
+            ..hire_change(&h.pools[0], &h, "researcher-1".into(), false, 1000)
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        // Staffing is off: the researcher pool runs anyway.
+        assert!(r.apply(&live, &mut State::default(), c.clone()).unwrap());
+        let calls = rig.calls();
+        assert!(calls.iter().any(|args| args.iter().any(|arg| arg == "hire")
+            && args.windows(2).any(|args| args == ["--role", "researcher"])));
+        assert!(!calls
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+        let saved = r.state().unwrap();
+        assert!(saved.managed[0].change.researcher && !saved.enabled);
+        let role = rig.dir.path().join(".kitchen/roles/researcher.md");
+        let text = std::fs::read_to_string(&role).unwrap();
+        assert!(text.starts_with(
+            "+++\ndescription = \"Answers the research questions a project's lead hands it.\"\n+++\nYou are a researcher in this project."
+        ), "{text}");
+        assert!(
+            text.contains("Never claim tasks from the tracker, take reply checks or code reviews"),
+            "{text}"
+        );
+        // A researcher role someone wrote on that Mac stays as they wrote it.
+        std::fs::write(&role, "Mine.\n").unwrap();
+        let again = Change {
+            name: "researcher-2".into(),
+            at: 2000,
+            ..c
+        };
+        assert!(r.apply(&live, &mut State::default(), again).unwrap());
+        assert_eq!(std::fs::read_to_string(&role).unwrap(), "Mine.\n");
     }
 
     #[test]
@@ -2454,6 +2968,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: Some(since),
             at: IDLE,
         };
@@ -2658,6 +3173,7 @@ mod tests {
                 hire: true,
                 work: false,
                 reviewer: false,
+                researcher: false,
                 owner_since: None,
                 at: 0,
             },

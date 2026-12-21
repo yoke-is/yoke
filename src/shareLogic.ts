@@ -11,9 +11,10 @@ export interface LinkView {
   joined: number | null;
 }
 
-/** The three role cards, most access first. */
+/** The role cards, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
   { role: "owner", label: "Owner", can: "Full access" },
+  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
   { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
   { role: "viewer", label: "Viewer", can: "Can only view" },
 ];
@@ -68,7 +69,7 @@ export type Maker = "host" | { owner: string };
 export type NameOf = (member: string) => string | undefined;
 const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
 
-const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 
 /** "Owner secret link" or "Viewer single-use invite". */
