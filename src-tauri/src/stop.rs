@@ -1165,6 +1165,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),

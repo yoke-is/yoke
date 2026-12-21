@@ -9,6 +9,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));

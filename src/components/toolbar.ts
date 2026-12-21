@@ -14,6 +14,7 @@ import { needsYouTasks } from "./needsYouTasks";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
+import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
@@ -22,7 +23,9 @@ import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
 /** A project's Chat, Board, Deploy and Shipped: the Concierge's mark (then "Project › Section" on
- *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+ *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Add agent. Every other
+ *  page has a breadcrumb bar; People's also has Invite people, which the sidebar offers too,
+ *  beside People.
  *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -79,8 +82,6 @@ export function toolbar(): HTMLElement {
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },
-      state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
-        browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
       action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
     ) : null,
     browserGuest ? null : withStop(),
@@ -125,9 +126,11 @@ function pageCrumbs(): Crumb[] | null {
       const at = p ? of(p, "People", everyone) : top("People", everyone);
       const person = shownPerson();
       const mode = state.mode;
-      if (person === null) return at;
-      // On a person's page, People goes back to everyone.
-      return [...at, { label: person, go: () => setMode(mode), says: `Show ${person}` }];
+      if (person === null || mode.kind !== "people" || mode.person === undefined) return at;
+      // On a person's page, People goes back to everyone; in their inbox, their name goes back to their page.
+      const page = { kind: "people" as const, person: mode.person };
+      const crumbs = [...at, { label: person, go: () => setMode(page), says: `Show ${person}` }];
+      return mode.inbox ? [...crumbs, { label: "Inbox", go: () => setMode(mode), says: `Show ${person}'s inbox` }] : crumbs;
     }
   }
   if (!p) return null;
@@ -156,7 +159,22 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
 
 /** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
 function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability, browserGuest ? null : withStop());
+}
+
+/** On the People page, Invite people at the top right, beside Here/Away and Stop. */
+function peopleInvite(): HTMLElement | null {
+  const p = selectedProject();
+  const offer = state.mode.kind === "people" && p ? inviteOffer(p) : null;
+  if (!p || !offer) return null;
+  const b = focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "page-invite"), "page-invite");
+  b.title = offer.unavailable ?? "Invite people";
+  b.setAttribute("aria-label", "Invite people");
+  if (offer.unavailable) {
+    b.disabled = true;
+    b.setAttribute("aria-description", offer.unavailable);
+  } else withShortcut(b, "invite");
+  return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
 /** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */

@@ -19,8 +19,8 @@ describe("the phone shell", () => {
     const link = { kind: "signed_out", mac: "Dan’s MacBook" } as const;
     expect(linkLine(link)).toBe("Signed out, paired with Dan’s MacBook");
     const e = emptyState("projects", link)!;
-    expect(e.title).toBe("Sign in to reach Dan’s MacBook");
-    expect(e.body).toContain("sign in as the person who paired");
+    expect(e.title).toBe("Log in to reach Dan’s MacBook");
+    expect(e.body).toContain("log in as the person who paired");
     expect(emptyState("waiting", link)).toEqual(e);
   });
 
