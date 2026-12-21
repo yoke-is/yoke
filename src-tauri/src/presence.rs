@@ -197,6 +197,10 @@ impl Presence {
         let loaded = store::read_json::<Saved>(&self.dir.join("presence.json"))?;
         let fresh = loaded.is_none();
         let mut state = loaded.unwrap_or_else(|| Saved::new(now));
+        // Saved Away before it said since when: Away from now on, so old messages don't end it.
+        if state.mode == Mode::Away && state.away_since == 0 {
+            state.away_since = now;
+        }
         let old = state.clone();
         let value = change(&mut state)?;
         if fresh || state != old {
@@ -268,7 +272,9 @@ impl Presence {
             }
             if mode == Mode::Here {
                 s.acknowledge(now);
-            } else if s.mode != Mode::Away {
+            } else {
+                // Each press of Away counts, even when already Away: a message read after it but
+                // sent before it doesn't undo the press.
                 s.away_since = now;
             }
             s.mode = mode;
@@ -2079,6 +2085,34 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             Mode::Away,
             "an older message doesn't undo it"
         );
+    }
+
+    #[test]
+    fn pressing_away_again_after_an_unread_message_stays_away() {
+        let s = setup();
+        s.presence.set(Mode::Away, 2_000, false).unwrap();
+        host_says(&s, "m1", 3_000);
+        // Pressed again before a tick read that message.
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+    }
+
+    #[test]
+    fn an_away_saved_before_it_said_since_when_isnt_ended_by_old_messages() {
+        let s = setup();
+        host_says(&s, "m1", 3_000);
+        // As an earlier version saved it: Away, with no record of since when.
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.mode, Mode::Away, "an old message doesn't end it");
+        host_says(&s, "m2", 6_000);
+        assert_eq!(tick(&s, 7_000, true).mode, Mode::Here, "a new one does");
     }
 
     #[test]
