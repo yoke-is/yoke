@@ -153,9 +153,9 @@ fn server_name(s: &str) -> String {
 }
 
 impl Servers {
-    /// What `cfg`'s sign-in covers, with the server this app is pointed at (`relay::base`).
-    pub(crate) fn for_config(cfg: &Config) -> Servers {
-        Servers::of(yokes_own(cfg), Some(&crate::relay::base()))
+    /// What `cfg`'s sign-in covers when this app is pointed at `relay` (`relay::base`).
+    pub(crate) fn for_config(cfg: &Config, relay: &str) -> Servers {
+        Servers::of(yokes_own(cfg), Some(relay))
     }
 
     pub(crate) fn of(own: bool, relay: Option<&str>) -> Servers {
@@ -285,7 +285,15 @@ impl Auth {
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
-            servers: Servers::for_config(&cfg),
+            // Tests decide servers from Yoke's own relay, whatever YOKE_RELAY the shell sets.
+            servers: Servers::for_config(
+                &cfg,
+                &if cfg!(test) {
+                    crate::relay::DEFAULT_RELAY.to_string()
+                } else {
+                    crate::relay::base()
+                },
+            ),
             cfg,
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
@@ -360,7 +368,8 @@ impl Auth {
         self.access_token()
     }
 
-    /// Refuses `server` when this sign-in isn't for it, before anything asks Clerk.
+    /// Refuses `server` when this sign-in isn't for it. Account actions call it first, on
+    /// purpose: a server the sign-in isn't for is refused before any sign-in or Clerk work.
     fn check(&self, server: &str) -> Result<(), AuthError> {
         if self.servers.covers(server) {
             Ok(())
@@ -1029,10 +1038,10 @@ fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> Strin
     page + if log_in { "#log-in" } else { "" }
 }
 
-/// The relay whose sign-in pages a browser sign-in with `cfg` may go through: `base`, when the
-/// sign-in is for it; on another server the browser goes straight to Clerk.
-fn relay_pages(cfg: &Config, base: &str) -> Option<String> {
-    Servers::for_config(cfg)
+/// The relay whose sign-in pages a browser sign-in covering `servers` may go through: `base`,
+/// when the sign-in is for it; on another server the browser goes straight to Clerk.
+fn relay_pages(servers: &Servers, base: &str) -> Option<String> {
+    servers
         .covers(base)
         .then(|| base.trim_end_matches('/').to_string())
 }
@@ -1047,7 +1056,8 @@ fn browser_grant(
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
     let grant = cfg().and_then(|cfg| {
-        let relay = relay_pages(&cfg, &crate::relay::base());
+        let base = crate::relay::base();
+        let relay = relay_pages(&Servers::for_config(&cfg, &base), &base);
         let done = relay.as_deref().map(signed_in_page);
         let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
@@ -1573,13 +1583,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_browser_sign_in_uses_only_the_pages_of_a_relay_the_sign_in_is_for() {
-        // A sign-in set up apart from Yoke's, with no other server named: Yoke's servers.
+        // A sign-in set up apart from Yoke's: on Yoke's server, or on the one it was set up for.
         let (cfg, _) = clerk_ok();
+        let pages = |base: &str| relay_pages(&Servers::for_config(&cfg, base), base);
         assert_eq!(
-            relay_pages(&cfg, "https://yoke.is/").as_deref(),
+            pages("https://yoke.is/").as_deref(),
             Some(crate::relay::PRODUCTION_RELAY)
         );
-        assert_eq!(relay_pages(&cfg, "https://my.server"), None);
+        assert_eq!(
+            pages("https://my.server").as_deref(),
+            Some("https://my.server")
+        );
+        // Yoke's own sign-in on another server: straight to Clerk.
+        let own = Servers::of(true, Some("https://my.server"));
+        assert_eq!(relay_pages(&own, "https://my.server"), None);
+        assert_eq!(
+            relay_pages(&own, crate::relay::STAGING_RELAY).as_deref(),
+            Some(crate::relay::STAGING_RELAY)
+        );
     }
 
     #[test]
