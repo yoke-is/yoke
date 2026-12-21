@@ -2368,7 +2368,13 @@ impl HostRoom {
         }
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
-            Err(error) => vec![self.finish(&m.id, &id, undelivered(error))],
+            Err(error) => {
+                // The move finished as it was delivered: nothing went, so the day keeps its place.
+                if error == CHAT_MOVED {
+                    self.refund(spent);
+                }
+                vec![self.finish(&m.id, &id, undelivered(error))]
+            }
         }
     }
 
@@ -4982,6 +4988,9 @@ impl HostRoom {
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
+                    if e == CHAT_MOVED {
+                        self.refund(spent);
+                    }
                     frames.push(self.finish(&m.id, &h.id, undelivered(e.clone())));
                     if result.is_ok() {
                         // The move can finish between the check above and this.
@@ -7495,6 +7504,49 @@ pub(crate) mod tests {
         assert!(h.room.held[0].approved.is_none() && h.room.held[0].capped.is_none());
         let full = |day: &str| crate::request_cap::full(d.path(), "P", "app", day);
         assert!(!full("2026-12-21"), "nothing went that day");
+    }
+
+    #[test]
+    fn a_message_the_move_stops_as_it_is_delivered_gives_back_its_place_in_the_day() {
+        let full = |d: &Path| crate::request_cap::full(d, "P", "app", "2026-12-20");
+        // Sent at once, and approved from Hold, with the move finishing at each check in turn.
+        for hold in [false, true] {
+            let mut stopped = 0;
+            for n in 0..10 {
+                let d = tempfile::tempdir().unwrap();
+                let sous = FakeSous::default();
+                let mut h = admitted(d.path(), &sous);
+                limit_of(d.path(), 1, 0);
+                h.room.auto_approve = !hold;
+                if hold {
+                    assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
+                }
+                sous.moves_after.set(Some(n));
+                let told = match hold {
+                    true => {
+                        let (out, _) = h.approve("m1", "c1", &sous);
+                        acks(&h, &out)
+                    }
+                    false => ask_app(&mut h, 1, "c1", &sous),
+                };
+                if !sous.to_cook.borrow().is_empty() {
+                    continue;
+                }
+                stopped += 1;
+                assert!(
+                    matches!(&told[..], [Ack::Refused { error }] if error == CHAT_MOVED),
+                    "{hold} {n}: {told:?}"
+                );
+                assert!(
+                    !full(d.path()),
+                    "{hold} {n}: nothing went, so the day's one request is left"
+                );
+            }
+            assert!(
+                stopped >= 2,
+                "{hold}: the move never stopped it at delivery"
+            );
+        }
     }
 
     #[test]
