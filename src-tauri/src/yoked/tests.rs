@@ -1024,6 +1024,193 @@ done
 echo ended > ended.txt
 "#;
 
+/// A stand-in Claude Code that, in its turn, calls the node's whoami and report tools over its
+/// own stdout, as Claude Code asks an in-process tool server, and records each answer.
+const TOOL_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"request_id":"c1"'*) printf '%s\n' "$line" >> tools.txt; call c2 2 report '{"text":"hello over stdio"}' ;;
+    *'"request_id":"c2"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"reported"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      call c1 1 whoami '{}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn a_claude_code_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), TOOL_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "t1",
+        "agent.start",
+        json!({"name": "Atlas", "project": "p1", "folder": work, "prompt": "work", "runtime": "claude",
+               "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(file_when_written(&work.join("ended.txt")), "ended\n");
+    let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+    let opened: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        opened["request"]["sdkMcpServers"],
+        json!(["yoke"]),
+        "{sent}"
+    );
+    // Each call is answered on its stdin, as the agent the node started, whatever it asks.
+    let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let result = |a: &Value| a["response"]["response"]["mcp_response"]["result"].clone();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    let who: Value =
+        serde_json::from_str(result(&answers[0])["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        who,
+        json!({"agent": "t1", "name": "Atlas", "project": "p1"})
+    );
+    assert_eq!(result(&answers[0])["isError"], false);
+    assert_eq!(answers[1]["response"]["response"]["mcp_response"]["id"], 2);
+    assert_eq!(result(&answers[1])["isError"], false);
+    // Its report is in the node's log, as its own.
+    let until = Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        let events = n.shared.lock().events_after(0).unwrap();
+        if let Some(e) = events
+            .iter()
+            .map(body)
+            .find(|e| e["kind"] == "agent.report")
+        {
+            break e;
+        }
+        assert!(Instant::now() < until, "no report: {events:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(report["agent"], "t1");
+    assert_eq!(report["name"], "Atlas");
+    assert_eq!(report["text"], "hello over stdio");
+}
+
+/// A stand-in Claude Code Concierge that, in its turn, asks the node over its own stdout to start
+/// a helper, then to report for another project, and records each answer. The helper it starts
+/// (prompt "help") just ends its turn.
+const CONCIERGE_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+while read -r line; do
+  case "$line" in
+    *'"request_id":"k1"'*) printf '%s\n' "$line" >> tools.txt; call k2 2 report '{"text":"x","project":"other"}' ;;
+    *'"request_id":"k2"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"content":"help"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s2"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"helped"}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      call k1 1 start_agent '{"name":"helper","prompt":"help"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_concierge_starts_an_agent_and_is_refused_another_projects_report_over_stdio() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), CONCIERGE_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let written = file_when_written(&work.join("tools.txt"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while written.lines().count() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        if fs::read_to_string(work.join("tools.txt"))
+            .unwrap()
+            .lines()
+            .count()
+            >= 2
+        {
+            break;
+        }
+    }
+    let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    let rpc = |a: &Value| a["response"]["response"]["mcp_response"].clone();
+    // The start is answered later, from its own thread, to the call it answers.
+    assert_eq!(answers[0]["response"]["request_id"], "k1");
+    assert_eq!(rpc(&answers[0])["id"], 1);
+    assert_eq!(rpc(&answers[0])["result"]["isError"], false, "{answers:?}");
+    let started: Value = serde_json::from_str(
+        rpc(&answers[0])["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let helper = started["agent"].as_str().unwrap().to_string();
+    assert!(helper.starts_with("con-"), "{started}");
+    // A call that names another project is refused, as on its connection.
+    assert_eq!(
+        rpc(&answers[1])["result"],
+        json!({"content": [{"type": "text", "text": "An agent's connection speaks only for itself."}], "isError": true})
+    );
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list.to_string().contains(&helper), "{list}");
+    let events = n.shared.lock().events_after(0).unwrap();
+    assert!(
+        !events.iter().map(body).any(|e| e["kind"] == "agent.report"),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {
     use std::os::unix::fs::PermissionsExt;
@@ -4290,7 +4477,7 @@ fn an_agent_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
     let t = tools.clone();
     let served =
         // one-shot: serves one test connection until it closes.
-        std::thread::spawn(move || super::agents::serve_agent(node_end, an_agent("a1"), t));
+        std::thread::spawn(move || super::agents::serve_agent(node_end, super::agents::Served::new(an_agent("a1"), t)));
     assert!(
         !wrote_all(agent_end, 64 * super::contract::MAX_LINE),
         "the node read 64 MiB of one line"
@@ -4316,7 +4503,9 @@ fn an_agents_reports_are_capped_each_and_in_all() {
     let tools = Arc::new(CountReports::default());
     let t = tools.clone();
     // one-shot: serves one test connection until it closes.
-    std::thread::spawn(move || super::agents::serve_agent(node_end, an_agent("a1"), t));
+    std::thread::spawn(move || {
+        super::agents::serve_agent(node_end, super::agents::Served::new(an_agent("a1"), t))
+    });
     let mut out = agent_end.try_clone().unwrap();
     let mut answers = BufReader::new(agent_end);
     let mut ask = |text: &str| -> Value {
@@ -4381,6 +4570,174 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+/// Tools whose start waits until `go` is sent, or panics when told to.
+struct SlowStarts {
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+    panics: bool,
+}
+
+impl super::agents::Tools for SlowStarts {
+    fn report(&self, _: Value) {}
+
+    // One that may start agents, or no start would get as far as waiting.
+    fn autonomy(&self, _: &str) -> Option<crate::risk::Autonomy> {
+        Some(crate::risk::Autonomy::Teammate)
+    }
+
+    fn start(&self, _: &Agent, id: &str, _: &str, _: &str) -> Result<String, String> {
+        if self.panics {
+            panic!("a start broke");
+        }
+        let _ = self.go.lock().unwrap().recv();
+        Ok(format!("started-{id}"))
+    }
+}
+
+fn a_concierge(id: &str) -> Agent {
+    Agent {
+        role: super::agents::Role::Concierge,
+        autonomy: Some(crate::risk::Autonomy::Teammate),
+        ..an_agent(id)
+    }
+}
+
+#[test]
+fn starts_under_way_are_counted_for_the_agent_whichever_way_it_asks() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        a_concierge("c1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: false,
+        }),
+    );
+    let (tx, answers) = std::sync::mpsc::channel();
+    let ask = |id: &str| {
+        let tx = tx.clone();
+        let params = json!({"name": "h", "prompt": "p"})
+            .as_object()
+            .unwrap()
+            .clone();
+        served.handle(id.into(), "start_agent".into(), params, move |m| {
+            tx.send(m).unwrap()
+        })
+    };
+    assert!(ask("s1").is_none());
+    assert!(ask("s2").is_none());
+    // A third, from its connection or its own stdout alike, waits for neither.
+    assert_eq!(
+        ask("s3"),
+        Some(Message::error(
+            "s3",
+            "The Concierge is already starting agents; ask again once one has started."
+        ))
+    );
+    go.send(()).unwrap();
+    go.send(()).unwrap();
+    let mut got: Vec<Message> = (0..2)
+        .map(|_| answers.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    got.sort_by_key(|m| m.to_line());
+    assert_eq!(
+        got,
+        [
+            Message::ok("s1", json!({"agent": "started-s1"})),
+            Message::ok("s2", json!({"agent": "started-s2"}))
+        ]
+    );
+    // Both ended: there is room again.
+    assert!(ask("s4").is_none());
+    go.send(()).unwrap();
+    assert_eq!(
+        answers.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Message::ok("s4", json!({"agent": "started-s4"}))
+    );
+}
+
+#[test]
+fn a_start_that_breaks_is_still_answered() {
+    let (_go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        a_concierge("c1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: true,
+        }),
+    );
+    let (tx, answers) = std::sync::mpsc::channel();
+    let params = json!({"name": "h", "prompt": "p"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(served
+        .handle("s1".into(), "start_agent".into(), params, move |m| tx
+            .send(m)
+            .unwrap())
+        .is_none());
+    assert_eq!(
+        answers.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Message::error(
+            "s1",
+            "Starting the agent failed partway. Check the agent list before trying again."
+        )
+    );
+}
+
+#[test]
+fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        a_concierge("c1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: true,
+        }),
+    );
+    let params = json!({"name": "h", "prompt": "p"})
+        .as_object()
+        .unwrap()
+        .clone();
+    // A stdio call's id becomes part of the new agent's id, and so of its folder's path.
+    for id in ["../../../../ESCAPED", "", &"a".repeat(65)] {
+        assert_eq!(
+            served.handle(id.into(), "start_agent".into(), params.clone(), |_| {
+                panic!("answered later")
+            }),
+            Some(Message::error(
+                id,
+                "an id is 1 to 64 of A-Z, a-z, 0-9, _ and -"
+            )),
+            "{id}"
+        );
+    }
+    drop(go);
+}
+
+#[test]
+fn only_a_concierge_that_may_start_agents_is_offered_the_tool() {
+    use super::agents::{tools_for, Role};
+    use crate::risk::Autonomy;
+    let names = |role, level| {
+        tools_for(role, level)
+            .iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(Role::Agent, Some(Autonomy::Yolo)),
+        ["whoami", "report"]
+    );
+    assert_eq!(
+        names(Role::Concierge, Some(Autonomy::Apprentice)),
+        ["whoami", "report"]
+    );
+    assert_eq!(names(Role::Concierge, None), ["whoami", "report"]);
+    assert_eq!(
+        names(Role::Concierge, Some(Autonomy::Teammate)),
+        ["whoami", "report", "start_agent"]
+    );
 }
 
 /// Ends the session `pid` leads when the test ends, whatever it asserted.
