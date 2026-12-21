@@ -94,7 +94,9 @@ pub struct Agent {
     #[serde(default)]
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
-    /// whether it may start agents. It never changes after.
+    /// whether it may start agents, and at what level they start. The person may change a
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
+    /// that changes what it may start, not the [`access`] it is already running with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -396,6 +398,15 @@ impl Agents {
         Ok(tag)
     }
 
+    /// Set agent `id`'s autonomy.
+    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.autonomy = Some(autonomy);
+            a.at = now_secs();
+        }
+        self.save()
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -597,6 +608,8 @@ pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
+    /// Agent `id`'s autonomy now, which the person may have changed since it started.
+    fn autonomy(&self, id: &str) -> Option<Autonomy>;
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
@@ -636,8 +649,9 @@ pub fn answer(
             json!({"agent": agent.id, "name": agent.name, "project": agent.project}),
         ),
         "start_agent" => {
-            if !may_start(agent.autonomy) {
-                let level = agent.autonomy.map_or("no level", |a| a.name());
+            let autonomy = tools.autonomy(&agent.id);
+            if !may_start(autonomy) {
+                let level = autonomy.map_or("no level", |a| a.name());
                 return Message::error(
                     id,
                     &format!("At {level}, the Concierge asks its person before starting an agent."),
@@ -776,8 +790,10 @@ pub(super) fn stop_listing(
     let Some(a) = a else {
         return Ok((Outcome::NotFound, true));
     };
-    if matches!(a.life, Life::Unconfirmed | Life::Starting) {
-        return Ok((Outcome::Unconfirmed, true));
+    match a.life {
+        Life::Starting => return Ok((Outcome::Unconfirmed, true)),
+        Life::Unconfirmed => return stop_unconfirmed(a, grace, listed),
+        _ => {}
     }
     let Some(pid) = a.pid else {
         return Ok((Outcome::AlreadyFinished, true));
@@ -804,4 +820,55 @@ pub(super) fn stop_listing(
         true
     };
     Ok((Outcome::AlreadyFinished, ended))
+}
+
+/// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
+/// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
+/// did; an agent saved before each spawn had a tag of its own is left alone, since its bare id
+/// could be another agent's.
+fn stop_unconfirmed(
+    a: &Agent,
+    grace: Duration,
+    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
+    let Some(tag) = a.tag.as_deref() else {
+        return Ok((Outcome::Unconfirmed, true));
+    };
+    // With no listing nothing would seem to carry the tag, and the agent would be recorded as
+    // stopped while it runs.
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // One end takes every process carrying the tag; another pass catches one that started
+    // between the snapshot and the freeze. One that outlives its end isn't tried again.
+    let mut tried = std::collections::BTreeSet::new();
+    // What an end left running, untagged ones in the session included, which no later listing
+    // by tag would see.
+    let mut all_ended = true;
+    loop {
+        let Some(p) = procs
+            .iter()
+            .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
+        else {
+            let outcome = if tried.is_empty() {
+                Outcome::Unconfirmed
+            } else {
+                Outcome::Cancelled
+            };
+            return Ok((outcome, all_ended));
+        };
+        // Ended from the leader of its session when that carries the tag too, as the agent's own
+        // process does, so what is still in that session goes with it, as for a running agent.
+        let root = procs
+            .iter()
+            .find(|l| l.pid == p.sid && l.tag() == Some(tag) && !tree::zombie(l.pid))
+            .map_or(p.pid, |l| l.pid);
+        if !tried.insert(root) || tried.len() > 50 {
+            return Ok((Outcome::Cancelled, false));
+        }
+        all_ended &= tree::end(root, Some(tag), grace);
+        // Something was ended, so a listing that fails now can't say nothing of it is left.
+        match tree::listed().filter(|p| !p.is_empty()) {
+            Some(next) => procs = next,
+            None => return Ok((Outcome::Cancelled, false)),
+        }
+    }
 }

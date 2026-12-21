@@ -71,6 +71,7 @@ mod local_web;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
+mod mention;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -87,6 +88,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_chat;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -7586,9 +7588,10 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
-/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
-/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
-/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+/// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
+/// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
+/// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
+/// last pass left it.
 #[tauri::command]
 async fn bd_mirror_now(
     b: State<'_, Bridge>,
@@ -7608,13 +7611,13 @@ async fn bd_mirror_now(
         let dir = b.store().dir();
         let path = b.local_search_path()?;
         let running = || !s.is_stopped();
-        Ok(Some(bd_mirror::mirror_project(
+        Ok(Some(bd_mirror::for_board(
             dir,
             &project,
             path,
             &bd_mirror::server_of(dir),
             &running,
-            false,
+            &chat::now_ms,
         )?))
     })
     .await
@@ -8454,6 +8457,20 @@ pub fn run() {
             }
         })
     };
+    // Posts and reads the chat of each moved project on its project server.
+    let project_chat_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(project_chat::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("chats on project servers: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -8626,6 +8643,8 @@ pub fn run() {
             brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
+            project_chat_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
