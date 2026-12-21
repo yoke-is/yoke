@@ -2,7 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
-import { capacitySection } from "./capacity";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -267,7 +267,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
-  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -603,7 +602,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     builderBox.addEventListener("change", () => {
       const on = builderBox.checked;
       builderBox.disabled = true;
-      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke will report this Mac's token use once reporting arrives in an update." : "Saved. Yoke won't report this Mac's token use.");
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke reports this Mac's token use about every two hours while this is on." : "Saved. Yoke won't report this Mac's token use.");
     });
 
     const builderReload = () => { builderLoaded = false; };
@@ -620,7 +619,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const builderForget = builderKnown
       ? btn("Turn off and forget", () => {
           builderKey.value = "";
-          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac.", builderReload);
+          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
         }, "builder-index-forget")
       : null;
     const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
@@ -686,7 +685,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,
@@ -726,8 +725,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
         h("div", { class: "row" }, builderSave, builderForget),
         settingsHelp(
-          "This version only saves your choice: it sends nothing to the Builder Index yet. Reporting comes in a later update, and only with this on.",
-          "The report will send the token counts of every Claude Code and Codex account Yoke finds on this Mac: input, output and cached tokens, totalled per day and model, starting with the last 180 days. It will never send a prompt, a reply, a folder, a file name or a sign-in, and nothing while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
+          "It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.",
         ),
       ),
       knightwatch,

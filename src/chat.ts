@@ -8,7 +8,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
-import { isUnreachable, type Project, type UiError } from "./logic";
+import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -352,7 +352,7 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
-function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): Target[] {
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): Routes {
   const reply = decodeReply(context);
   let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const only = limitedChannel(p.id, saidIn(p, inChannel));
@@ -360,8 +360,10 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   const toThem = !!reply && !reply.source.startsWith("message|");
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
-  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
-  return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
+  if (!isBotRoute(targets)) return targets;
+  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
+  // that message decides between the bot and the swarm.
+  return routeOf(routeIn(p, text));
 }
 
 /** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
@@ -409,7 +411,11 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const recipients = hostRecipients(text, hostTargets(p, text, recipientText, context, groups, true));
+  const targets = hostTargets(p, text, recipientText, context, groups, true);
+  if (isBotRoute(targets)) return [];
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) return [];
+  const recipients = sent.to;
   const [only] = recipients;
   if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   return recipients.map((t) => t.label);
@@ -417,14 +423,12 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
 
 /** Exactly who of the swarm the host's message to `targets` is delivered to, in mention order:
  *  every Concierge and agent it names, less a front-desk agent whose Concierge is also asked.
- *  Empty when it goes to no one there: a Plow bot, an alias not set up, or a bare @agent, which
- *  is refused. `sendMessage` sends to this list and the composer's line names it, so a send-side
- *  rule added here holds for both. */
-function hostRecipients(text: string, targets: Target[]): SwarmRecipient[] {
-  const recipients = withoutFrontDesks(targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook"));
-  const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
-  return recipients;
+ *  A bare @agent (`bare`, that agent) is refused, so it reaches no one. `sendMessage` sends to
+ *  this list and the composer's line names it, so a send-side rule added here holds for both. */
+function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
+  const to = withoutFrontDesks(targets);
+  const [only] = to;
+  return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? { bare: only.cook } : { to };
 }
 
 /**
@@ -453,28 +457,31 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);
   let targets = select();
-  if (targets[0].kind === "setup") {
+  if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
     targets = select();
   }
-  const recipients = hostRecipients(text, targets);
-  if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches, inChannel);
-  if (recipients.length === 1) {
-    const [r] = recipients;
-    return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
-  }
-  const [t] = targets;
-  chat.sendError.delete(p.id);
-  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
-  else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
-  else if (t.kind === "bot") {
-    if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+  if (isBotRoute(targets)) {
+    const [t] = targets;
+    chat.sendError.delete(p.id);
+    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
+    else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
     else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
     else return sendBot(p, t.alias, t.body, text);
+    render();
+    return false;
   }
-  render();
-  return false;
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) {
+    chat.sendError.set(p.id, `Say something after @${sent.bare}.`);
+    render();
+    return false;
+  }
+  if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
+  // Never empty: routes() names someone, and withoutFrontDesks drops a desk agent only beside its Concierge.
+  const [r] = sent.to;
+  return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
 }
 
 /**
@@ -593,7 +600,7 @@ export async function react(p: Project, target: string, emoji: string, on: boole
     render();
     return null;
   } catch (err) {
-    return `Couldn't save your reaction: ${(err as UiError).message}`;
+    return `Couldn't save your reaction: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}`;
   }
 }
 
@@ -761,8 +768,6 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
   }
 }
 
-type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
-
 /** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
  *  desk once, through the Concierge. */
 function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
@@ -770,7 +775,7 @@ function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
   return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
 }
 
-async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
+async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
