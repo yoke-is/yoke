@@ -288,6 +288,23 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// When it was recorded, epoch ms.
+    pub fn at(&self) -> u64 {
+        match self {
+            Event::AgentChat { at, .. }
+            | Event::Sent { at, .. }
+            | Event::Reply { at, .. }
+            | Event::Posted { at, .. }
+            | Event::Bot { at, .. }
+            | Event::Steered { at, .. }
+            | Event::Interrupted { at, .. }
+            | Event::Cancelled { at, .. }
+            | Event::Reaction { at, .. } => *at,
+        }
+    }
+}
+
 /// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),
 /// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
