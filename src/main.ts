@@ -54,6 +54,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { copyLogsModal } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
@@ -281,7 +282,7 @@ function draw(top: HTMLElement[]) {
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.

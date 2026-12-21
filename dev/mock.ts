@@ -2518,6 +2518,18 @@ mockIPC(async (cmd, args) => {
           "yoke: closing the removed project's room: connection reset",
         ].join("\n"),
       };
+    case "log_copy_text":
+      // What src-tauri/src/log_copy.rs builds: already cleaned on the Mac.
+      await new Promise((r) => setTimeout(r, 300));
+      return [
+        `Yoke ${version}`, "macos 15.1 aarch64", "",
+        "Yoke's recent log (4 lines), cleaned on this Mac before copying: keys and tokens, email addresses, phone numbers, street and IP addresses, home folder names, people's names, member ids and words that match this Mac's chat are hidden; projects are shown as project-1, project-2 and so on.",
+        "",
+        "2026-12-21 10:02:11 -0800 yoke: kitchen status for project-1: ok",
+        "2026-12-21 10:02:14 -0800 yoke: relay connect failed: Authorization: «redacted»",
+        "2026-12-21 10:03:40 -0800 yoke: message to AP was unconfirmed: ticket \"[chat]\" not acknowledged",
+        "2026-12-21 10:05:02 -0800 yoke: [name] left project-2",
+      ].join("\n");
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";

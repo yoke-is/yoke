@@ -69,6 +69,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod log_copy;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
@@ -572,6 +573,7 @@ const GUEST_SAFE: &[&str] = &[
     // This Mac's own window, settings, logs, updates and dictation.
     "app_version",
     "get_settings",
+    "log_copy_text",
     "log_ui",
     "notify",
     "open_in_app",
@@ -3764,6 +3766,46 @@ async fn bead_activity(
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// Copy logs: Yoke's recent log, cleaned on this Mac (`log_copy`), for the clipboard. Reads
+/// this Mac's chat to find what to hide, so a chat it can't read stops the copy.
+#[tauri::command]
+async fn log_copy_text<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let (b, r) = (b.inner().clone(), r.inner().clone());
+    // one-shot: cleans the log for the copy the person pressed
+    tauri::async_runtime::spawn_blocking(move || log_copy_for(&version, &b, &r))
+        .await
+        .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
+}
+
+fn log_copy_for(version: &str, b: &KitchenBridge, r: &rooms::Rooms) -> Result<String, String> {
+    let refused =
+        |_| "Couldn't read this Mac's chat to clean the logs, so nothing was copied.".to_string();
+    let projects = b
+        .store()
+        .load_projects()
+        .map_err(refused)?
+        .unwrap_or_default();
+    let dir = b.store().dir();
+    let members = |id: &str| r.members(id).into_iter().map(|m| m.name).collect();
+    let known =
+        log_copy::gather(dir, &projects, &members, audit::host_name(dir)).map_err(refused)?;
+    let home = std::env::var("HOME").ok();
+    log_copy::copy_text(
+        version,
+        &report::os_line(),
+        &report::recent(),
+        &known,
+        home.as_deref(),
+        dir,
+    )
+    .map_err(refused)
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -9204,6 +9246,7 @@ pub fn run() {
             set_agent_sessions,
             updater::app_version,
             report::report_preview,
+            log_copy_text,
             report::report_send,
             log_ui,
             updater::update_schedule,

@@ -993,6 +993,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .setup-mark { text-align: center; }
 .report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.copy-logs .copy-logs-text { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }

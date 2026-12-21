@@ -1432,6 +1432,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_updates",
     "knightwatch_settings",
     "list_plow_chats",
+    "log_copy_text",
     "log_ui",
     "memories_list",
     "memory_feedback",
