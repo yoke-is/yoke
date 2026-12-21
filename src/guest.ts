@@ -401,7 +401,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
       ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
-        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
+        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
     return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];

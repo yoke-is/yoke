@@ -410,6 +410,7 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
     expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);

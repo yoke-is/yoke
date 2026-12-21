@@ -211,7 +211,7 @@ export function workerSetup(): HTMLElement {
         t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
-      c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
+      c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn danger") : null,
       unreadableHistory(c.detail) || unreadableHistory(error.textContent) ? button("Repair setup history", () => void run("worker_repair_history"), "btn") : null,
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,

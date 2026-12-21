@@ -29,6 +29,10 @@ it('checks, installs, signs in and starts through the worker commands, without t
  } finally {poll.stop();}
  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check','install','login','status','start']);
 });
+it('draws Clean old setup downloads, which deletes on its press, red',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'blocked',free_gb:2,tools:[{id:'Codex',ready:false}],detail:'Low disk'});click(view,'Check this Mac');await flush();
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Clean old setup downloads')!.classList.contains('danger')).toBe(true);
+});
 it("shows the worker's own refusal instead of blaming the connection",async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
  app.call.mockRejectedValueOnce({kind:'refused',message:'This folder has a stopped swarm. Resume it before connecting a worker.'});
