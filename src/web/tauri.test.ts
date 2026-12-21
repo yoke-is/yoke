@@ -373,11 +373,21 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[] };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
       fetch: (async (url: string, init?: RequestInit) => {
+        net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
+        if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
+        if (url === 'https://yoke.is/api/rooms') return Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
+        if (url.endsWith('/import/finish')) {
+          const status = net.finish;
+          net.finish = 200;
+          return Response.json(status === 200 ? { tasks: 0, comments: 0, memories: 0, seq: 1 } : { error: 'room_unavailable' }, { status });
+        }
+        if (url.endsWith('/import')) return Response.json({ tasks: 0, comments: 0, memories: 0, import: 'run-1' });
+        if (url.endsWith('/name')) return Response.json({ seq: 2 });
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
         if (path.endsWith('/join')) {
@@ -422,6 +432,48 @@ describe('projects on the server', () => {
       await f.bridge.invoke('web_accept_invite', { project: garden.project });
       expect(f.net.asked).toEqual([{ id: expect.any(String), domain: 'ibm.com' }, { id: expect.any(String), domain: 'ibm.com' }]);
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
+    } finally { f.end(); }
+  });
+
+  it('makes a named project on the server and opens it; trying again after a failure finishes the same room', async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [] });
+    f.net.finish = 503;
+    const made = 'n'.repeat(32);
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: '  Garden plans ' })).rejects.toThrow("Yoke couldn't do that just now. Try again.");
+      expect(await f.bridge.invoke('web_create_project', { name: 'Garden plans' })).toMatchObject({ room: made });
+      const sent = f.net.calls.map(c => c.replace(/"id":"[^"]+",?/, ''));
+      expect(sent.slice(0, 7)).toEqual([
+        'POST /api/orgs/own {}',
+        'POST /api/rooms {"org":"org_a","kind":"project"}',
+        `POST /api/projects/${made}/import {"first":true}`,
+        `POST /api/projects/${made}/import/finish {"import":"run-1","tasks":0,"comments":0,"memories":0}`,
+        // The second try makes no second room: it finishes the first.
+        `POST /api/projects/${made}/import {"first":true}`,
+        `POST /api/projects/${made}/import/finish {"import":"run-1","tasks":0,"comments":0,"memories":0}`,
+        `PATCH /api/projects/${made}/name {"name":"Garden plans"}`,
+      ]);
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: made, name: 'Garden plans' }]);
+    } finally { f.end(); }
+  });
+
+  it('makes no project for someone signed out, or without a name', async () => {
+    const f = await serverBridge();
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: ' ' })).rejects.toMatchObject({ message: 'Give the project a name.' });
+      f.as('');
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
+      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);
+    } finally { f.end(); }
+  });
+
+  it("says a refused account can't make projects, without asking to try again", async () => {
+    const f = await serverBridge();
+    f.net.org = 403;
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toThrow("Yoke can't make projects for this account. Ask for help at yoke.is/support.");
+      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /api/orgs/own {}']);
     } finally { f.end(); }
   });
 
