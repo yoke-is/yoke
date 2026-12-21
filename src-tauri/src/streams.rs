@@ -1015,8 +1015,10 @@ mod tests {
         offline: RefCell<bool>,
         /// The server makes each change, and its answer never arrives.
         lost: RefCell<bool>,
-        /// The same for setting a stream live only.
+        /// The server sets a stream live, and that answer never arrives.
         lost_live: RefCell<bool>,
+        /// Everything is stopped as soon as the server is asked to pause a stream.
+        stop_at_pause: RefCell<bool>,
         /// What the server holds of each stream it was asked to change.
         paused: RefCell<HashMap<String, bool>>,
         visibility: RefCell<HashMap<String, Visibility>>,
@@ -1155,6 +1157,9 @@ mod tests {
             undoes: Option<u64>,
         ) -> Result<Answer, String> {
             self.answer(format!("PATCH {id} paused={paused}"))?;
+            if paused && *self.stop_at_pause.borrow() {
+                *self.stopped.borrow_mut() = true;
+            }
             if *self.hold.borrow() {
                 let held = Held::Paused(id.into(), paused, undoes);
                 self.held.borrow_mut().push(held);
@@ -2356,7 +2361,9 @@ mod tests {
         api.set_stream_paused(&view.id, true, None).unwrap();
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         *api.lost_live.borrow_mut() = true;
-        assert!(s.set_live("p", &view.id, &api, &|| false).is_err());
+        let lost = s.set_live("p", &view.id, &api, &|| false).unwrap_err();
+        assert_eq!(lost, "no answer");
+        assert!(!api.paused.borrow()[&view.id], "the server set it live");
         // Its viewers may be getting it again, so it doesn't read as paused.
         assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
         assert!(s.pause_pending(false), "the retry finishes what was asked");
@@ -2376,12 +2383,10 @@ mod tests {
         api.set_stream_paused(&view.id, true, None).unwrap();
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         // Stop lands after Set live's own check, while its pause is asked.
-        let asked = std::cell::Cell::new(0);
-        let stopped = || {
-            asked.set(asked.get() + 1);
-            asked.get() > 2
-        };
-        let refused = s.set_live("p", &view.id, &api, &stopped).unwrap_err();
+        *api.stop_at_pause.borrow_mut() = true;
+        let refused = s
+            .set_live("p", &view.id, &api, &|| *api.stopped.borrow())
+            .unwrap_err();
         assert_eq!(refused, STREAM_STOPPED);
         assert!(api.paused.borrow()[&view.id]);
         // Paused by this Mac now, so the next Resume sets it live.
