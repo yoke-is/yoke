@@ -245,6 +245,8 @@ jobs:
       # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.
       - name: Chat keeps a reader's place through redraws
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
+      - name: Chat writes no scroll position while the reader scrolls
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4

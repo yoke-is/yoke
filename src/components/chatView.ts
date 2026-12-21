@@ -108,7 +108,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; held?: ReturnType<typeof setTimeout>; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -339,7 +339,13 @@ export function chatView(p: Project): HTMLElement {
   chatShown(p.id, s.el.isConnected);
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
   const col = (s.col ??= h("div", { class: "col" }));
-  mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+  const nodes = sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
+  // While the reader scrolls, what changed waits: growth above them would push what they read
+  // down the screen, and holding it in place means writing the scroll position, which stops a
+  // glide. It is drawn once they stop, and their place kept then.
+  if (kept && !jump && readerScrolling(s)) {
+    if (!s.held) s.held = setTimeout(() => { s.held = undefined; render(); }, Math.max(0, s.inputAt! + READER_MS - performance.now()) + 16);
+  } else mount(col, nodes);
   if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
