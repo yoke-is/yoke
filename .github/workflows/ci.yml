@@ -27,8 +27,9 @@ jobs:
   # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
   # app-bar-fit. One that changes only scripts, workflows other than this one or package files runs
   # one build-and-test leg with the script tests and no Rust. On a PR, Rust is checked on Linux
-  # only: formatting (rust-fmt) and clippy outside macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
-  # first shows when the queue drops the PR, so run clippy and test before queueing.
+  # only: formatting (rust-fmt) and clippy outside macOS-only code (rust-clippy-linux). A test
+  # failure, or a clippy error in macOS-only code, first shows when the queue drops the PR, so run
+  # clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
   # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
@@ -134,18 +135,19 @@ jobs:
             if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts|screenshots/install-chromium\.sh)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               web_project=true
             fi
-            need=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
+            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
-            need=full
+            macos=full
             app_bar_fit=true
             capture=true
             web_project=true
           fi
-          # The legs build-and-test runs. dev-tools also builds the command-line checks, which the app
-          # bundle leaves out; update-e2e (test builds only) is compiled here so it can't rot. The
-          # voice leg compiles and tests the on-device voice code; the tests that need model files
-          # are ignored. "scripts" is the default leg's script tests with no Rust.
-          case "$need" in
+          # The legs build-and-test runs, from what needs-macos.sh printed. dev-tools also builds the
+          # command-line checks, which the app bundle leaves out; update-e2e (test builds only) is
+          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code;
+          # the tests that need model files are ignored. "scripts" is the default leg's script tests
+          # with no Rust.
+          case "$macos" in
             full)
               macos=true
               legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
@@ -158,7 +160,7 @@ jobs:
               macos=false
               legs='[]'
               ;;
-            *) echo "needs-macos.sh printed '$need'"; exit 1 ;;
+            *) echo "needs-macos.sh printed '$macos'"; exit 1 ;;
           esac
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "macos_legs=$legs" | tee -a "$GITHUB_OUTPUT"
