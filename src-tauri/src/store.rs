@@ -142,12 +142,13 @@ pub struct Config {
     /// list until the host allows it in Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_transcript_projects: Vec<String>,
-    /// Swarms whose lead was handed the host's iMessage: its terminal session holds it, so no
-    /// session of theirs goes to Sparkle for any project in them, one that joins later included,
-    /// whatever the lists above say. Never cleared, since nothing here tells when that session
-    /// is gone.
+    /// The swarm runtime's ids of the swarms whose lead was handed the host's iMessage: its
+    /// terminal session holds it, so no session of theirs goes to Sparkle for any project in them,
+    /// one that joins later included, whatever the lists above say. An id, not how a project
+    /// spells its swarm, which can name its Mac and the swarm several ways and change with a
+    /// rename. Never cleared, since nothing here tells when that session is gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub imessage_swarms: Vec<KitchenRef>,
+    pub imessage_swarms: Vec<String>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
@@ -202,38 +203,47 @@ impl Config {
         }
     }
 
-    /// Whether a ticked project, in `swarm`, still waits for the host to allow its agents'
-    /// terminal-session transcripts: never one whose sessions can't go.
-    pub fn sparkle_transcripts_pending(&self, project: &str, swarm: &KitchenRef) -> bool {
+    /// Whether a ticked project, in the swarm the runtime knows by `swarm` (its ids), still waits
+    /// for the host to allow its agents' terminal-session transcripts: never one whose sessions
+    /// can't go.
+    pub fn sparkle_transcripts_pending(&self, project: &str, swarm: &[String]) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
-            && !self.imessage_swarms.contains(swarm)
+            && self.swarm_unheld(swarm)
             && !self
                 .sparkle_transcript_projects
                 .iter()
                 .any(|p| p == project)
     }
 
-    /// Whether the terminal-session transcripts of a project's agents, in `swarm`, may go to
-    /// Sparkle: ticked, allowed by ticking or by the host's yes in Memory, and no lead of that
-    /// swarm was handed the host's iMessage. `KitchenBridge::sparkle_transcripts_allowed` finds
-    /// the swarm.
-    pub fn sparkle_transcripts_allowed(&self, project: &str, swarm: &KitchenRef) -> bool {
+    /// Whether the terminal-session transcripts of a project's agents, in the swarm the runtime
+    /// knows by `swarm` (its ids), may go to Sparkle: ticked, allowed by ticking or by the host's
+    /// yes in Memory, and no lead of that swarm was handed the host's iMessage. No ids, a swarm
+    /// that couldn't be found, never goes. `KitchenBridge::sparkle_transcripts_allowed` finds
+    /// them.
+    pub fn sparkle_transcripts_allowed(&self, project: &str, swarm: &[String]) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
             && self
                 .sparkle_transcript_projects
                 .iter()
                 .any(|p| p == project)
-            && !self.imessage_swarms.contains(swarm)
+            && self.swarm_unheld(swarm)
     }
 
-    /// Note that the lead of `swarm` is about to be handed the host's iMessage. False when one
-    /// already was.
-    pub fn hold_imessage_swarm(&mut self, swarm: &KitchenRef) -> bool {
-        if self.imessage_swarms.contains(swarm) {
-            return false;
+    /// Whether `swarm` (its ids) was found and none of them was handed the host's iMessage.
+    fn swarm_unheld(&self, swarm: &[String]) -> bool {
+        !swarm.is_empty() && !swarm.iter().any(|id| self.imessage_swarms.contains(id))
+    }
+
+    /// Note that the lead of the swarm the runtime knows by `swarm` (its ids) is about to be
+    /// handed the host's iMessage. False when it already was.
+    pub fn hold_imessage_swarm(&mut self, swarm: &[String]) -> bool {
+        let before = self.imessage_swarms.len();
+        for id in swarm {
+            if !self.imessage_swarms.contains(id) {
+                self.imessage_swarms.push(id.clone());
+            }
         }
-        self.imessage_swarms.push(swarm.clone());
-        true
+        self.imessage_swarms.len() > before
     }
 
     /// Whether a ticked project still waits for the host to allow its agents' conversations.
@@ -1413,19 +1423,14 @@ mod tests {
         assert!(c.sparkle_transcript_projects.iter().all(|p| p != "old"));
     }
 
-    fn chef() -> KitchenRef {
-        KitchenRef {
-            host: LOCAL.into(),
-            name: "chef".into(),
-        }
+    /// The ids the swarm runtime knows a swarm by.
+    fn chef() -> Vec<String> {
+        vec!["i1".into()]
     }
 
     #[test]
     fn a_swarm_whose_lead_was_handed_an_imessage_sends_no_session_to_memory() {
-        let other = KitchenRef {
-            host: LOCAL.into(),
-            name: "other".into(),
-        };
+        let other = vec!["i2".to_string()];
         let mut c = Config::default();
         c.set_sparkle("p1", true);
         c.set_sparkle("p2", true);
@@ -1440,14 +1445,8 @@ mod tests {
             "another swarm's still go"
         );
         assert!(
-            c.sparkle_transcripts_allowed(
-                "p1",
-                &KitchenRef {
-                    host: "studio".into(),
-                    name: "other".into(),
-                }
-            ),
-            "a swarm is its Mac and its name"
+            !c.sparkle_transcripts_allowed("p2", &[]),
+            "a swarm that couldn't be found never sends"
         );
         // Memory doesn't ask for them, and neither ticking again nor its yes lets them go.
         let mut old: Config =
@@ -1461,7 +1460,7 @@ mod tests {
         c.allow_sparkle_agents("p1");
         assert!(!c.sparkle_transcripts_allowed("p1", &chef()));
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.imessage_swarms, [chef()]);
+        assert_eq!(back.imessage_swarms, chef());
         assert!(!back.sparkle_transcripts_allowed("p1", &chef()));
     }
 

@@ -892,36 +892,63 @@ impl KitchenBridge {
 
     /// Keep the terminal sessions of `project`'s swarm out of Memory for good, for every project
     /// in it, before its lead is handed the host's iMessage: saved first, so a mark that couldn't
-    /// be kept, or a swarm that can't be found, stops the send.
-    pub fn hold_imessage_session(&self, project: &Project) -> Result<()> {
+    /// be kept, or a swarm the runtime can't name, stops the send. Returns `project` with the
+    /// swarm it found, so the send goes to that same swarm without finding it again.
+    pub fn hold_imessage_session(&self, project: &Project) -> Result<Project> {
         let swarm = self.kitchen_of(project)?;
+        let ids = self.swarm_ids(&swarm)?;
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
-        if next.hold_imessage_swarm(&swarm) {
+        if next.hold_imessage_swarm(&ids) {
             self.save_config(&next)?;
             *c = next;
         }
-        Ok(())
+        let mut pinned = project.clone();
+        pinned.kitchen = swarm;
+        Ok(pinned)
     }
 
-    /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm it is in
-    /// now. False when the project or its swarm can't be found.
-    pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+    /// The swarm runtime's ids for swarm `k` on its Mac: each swarm there whose id or name `k`
+    /// gives. An id stays the same whichever name of the Mac reaches it, and through a rename.
+    fn swarm_ids(&self, k: &KitchenRef) -> Result<Vec<String>> {
+        let ids: Vec<String> = self
+            .list_kitchens(&k.host)?
+            .into_iter()
+            .filter(|s| !k.name.is_empty() && (s.id == k.name || s.name == k.name))
+            .map(|s| s.id)
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(BridgeError::Invalid(format!(
+                "{} has no swarm {}.",
+                k.host, k.name
+            )));
+        }
+        Ok(ids)
+    }
+
+    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found.
+    fn swarm_ids_of(&self, id: &str) -> Vec<String> {
         self.store
             .get_project(id)
             .ok()
             .and_then(|p| self.kitchen_of(&p).ok())
-            .is_some_and(|swarm| self.config().sparkle_transcripts_allowed(id, &swarm))
+            .and_then(|k| self.swarm_ids(&k).ok())
+            .unwrap_or_default()
+    }
+
+    /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm the
+    /// runtime says it is in now. False when that can't be found.
+    pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+        let swarm = self.swarm_ids_of(id);
+        self.config().sparkle_transcripts_allowed(id, &swarm)
     }
 
     /// Whether Memory still asks the host to allow project `id`'s agents' terminal sessions:
-    /// never when they couldn't go. False when the project or its swarm can't be found.
+    /// never when they couldn't go. False when its swarm can't be found.
     pub fn sparkle_transcripts_pending(&self, id: &str) -> bool {
-        self.store
-            .get_project(id)
-            .ok()
-            .and_then(|p| self.kitchen_of(&p).ok())
-            .is_some_and(|swarm| self.config().sparkle_transcripts_pending(id, &swarm))
+        let swarm = self.swarm_ids_of(id);
+        self.config().sparkle_transcripts_pending(id, &swarm)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -3569,86 +3596,74 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 pub(crate) mod tests {
     use super::*;
 
-    fn in_swarm(id: &str, swarm: &str) -> Project {
-        Project {
-            id: id.into(),
-            name: id.into(),
-            folder: format!("/work/{id}"),
-            kitchen: KitchenRef {
-                host: LOCAL.into(),
-                name: swarm.into(),
-            },
-            chief: "Lead".into(),
-            subtitle: String::new(),
-            remote_agent: None,
-            improving: false,
-        }
-    }
-
     #[test]
-    fn an_imessage_keeps_every_session_of_its_swarm_out_of_memory_even_a_later_projects() {
-        let dir = tempfile::tempdir().unwrap();
-        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
-        let store = Store::new(dir.path().to_owned());
-        // Two projects share the swarm "chef" (as after undoing automatic separation).
-        let (first, second, apart) = (
-            in_swarm("first", "chef"),
-            in_swarm("second", "chef"),
-            in_swarm("apart", "own"),
-        );
-        store
-            .save_projects(&[first.clone(), second.clone(), apart.clone()])
-            .unwrap();
-        for id in ["first", "second", "apart", "later", "gone"] {
-            bridge.set_sparkle(id, true).unwrap();
+    fn an_imessage_keeps_its_swarm_out_of_memory_by_the_runtimes_id_however_it_is_named() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let tools = b.config().remote_tools["box"].clone();
+        b.config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("box.local".into(), tools);
+        // The runtime on "box" lists swarm i1 named chef, and i0 named old.
+        let first = rig.project("box", "chef", "/work/first");
+        let by_id = rig.project("box", "i1", "/work/by-id");
+        let by_alias = rig.project("box.local", "chef", "/work/alias");
+        let apart = rig.project("box", "old", "/work/apart");
+        let lost = rig.project("down", "chef", "/work/lost");
+        for p in [&first, &by_id, &by_alias, &apart, &lost] {
+            b.set_sparkle(&p.id, true).unwrap();
         }
-        assert!(bridge.sparkle_transcripts_allowed("second"));
-        assert!(!bridge.sparkle_transcripts_pending("second"));
-
-        bridge.hold_imessage_session(&first).unwrap();
-        assert!(!bridge.sparkle_transcripts_allowed("first"));
+        assert!(b.sparkle_transcripts_allowed(&by_alias.id));
+        assert!(!b.sparkle_transcripts_pending(&by_alias.id));
         assert!(
-            !bridge.sparkle_transcripts_allowed("second"),
-            "the other project reads the same lead's screen"
-        );
-        assert!(bridge.sparkle_transcripts_allowed("apart"));
-        assert_eq!(
-            store.load_config().unwrap().imessage_swarms,
-            [first.kitchen.clone()]
+            !b.sparkle_transcripts_allowed(&lost.id),
+            "a swarm the runtime can't name never sends"
         );
 
-        // A project that joins that swarm later is kept out too, and one that leaves it isn't.
-        let mut moved = apart.clone();
-        moved.kitchen = first.kitchen.clone();
-        store
-            .save_projects(&[first, second, moved, in_swarm("later", "chef")])
-            .unwrap();
-        assert!(!bridge.sparkle_transcripts_allowed("later"));
-        assert!(!bridge.sparkle_transcripts_allowed("apart"));
-        // A project that can't be found never sends.
-        assert!(!bridge.sparkle_transcripts_allowed("gone"));
+        let pinned = b.hold_imessage_session(&first).unwrap();
+        assert_eq!(
+            pinned.kitchen, first.kitchen,
+            "the send goes where it was found"
+        );
+        assert_eq!(b.store().load_config().unwrap().imessage_swarms, ["i1"]);
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(!b.sparkle_transcripts_allowed(&by_id.id), "named by its id");
+        assert!(
+            !b.sparkle_transcripts_allowed(&by_alias.id),
+            "its Mac by another name"
+        );
+        assert!(b.sparkle_transcripts_allowed(&apart.id), "another swarm");
+
+        // Renamed: a project that names it by its new name is kept out, and one by its old name,
+        // which the runtime no longer knows, never sends.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i0","name":"old","running":true},{"id":"i1","name":"renamed","running":true}]}' ;;"#,
+        );
+        let renamed = rig.project("box", "renamed", "/work/renamed");
+        b.set_sparkle(&renamed.id, true).unwrap();
+        assert!(!b.sparkle_transcripts_allowed(&renamed.id));
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(b.sparkle_transcripts_allowed(&apart.id));
     }
 
     #[test]
     fn an_imessage_session_is_saved_before_it_counts_and_a_mark_not_kept_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
-        let store = Store::new(dir.path().to_owned());
-        let (p1, p2) = (in_swarm("p1", "chef"), in_swarm("p2", "own"));
-        store.save_projects(&[p1.clone(), p2.clone()]).unwrap();
-        bridge.set_sparkle("p1", true).unwrap();
-        bridge.hold_imessage_session(&p1).unwrap();
-        assert_eq!(
-            store.load_config().unwrap().imessage_swarms,
-            [p1.kitchen.clone()]
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let lost = rig.project("down", "chef", "/work/lost");
+        assert!(
+            b.hold_imessage_session(&lost).is_err(),
+            "a swarm the runtime can't name stops the send"
         );
-
+        let p = rig.project("box", "chef", "/work/p");
         // The config can't be written: the send must not go, so the mark is an error.
-        bridge.set_sparkle("p2", true).unwrap();
-        let file = dir.path().join("config.json");
-        std::fs::remove_file(&file).unwrap();
+        let file = rig.dir.path().join("support/config.json");
+        let _ = std::fs::remove_file(&file);
         std::fs::create_dir_all(file.join("in-the-way")).unwrap();
-        assert!(bridge.hold_imessage_session(&p2).is_err());
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(b.config().imessage_swarms.is_empty());
     }
 
     #[test]
