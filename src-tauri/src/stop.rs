@@ -1183,6 +1183,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
+    ("room_domain_add", "share a project with a domain"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
@@ -1215,6 +1216,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
     ("worker_contact", "connect a worker Mac"),
     ("worker_contact_undo", "connect a worker Mac"),
     (
@@ -1526,6 +1528,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "item_shares_made_before",
     "room_delete",
+    // Removing a domain only ends access; listing them reads only.
+    "room_domain_remove",
+    "room_domains",
     "room_link_revoke",
     "room_links_revoke_all",
     "room_old_link_revoke",
@@ -1891,6 +1896,36 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Where a file's app code ends: at its inline test module, whose tests start threads for
+    /// stand-in servers and run nothing in the app. A test module declared in a file of its own
+    /// (`mod tests;`) ends nothing: that file is read apart, and app code goes on after it.
+    fn app_code_end(lines: &[&str]) -> usize {
+        (1..lines.len())
+            .find(|&i| {
+                let module = lines[i].trim();
+                lines[i - 1].trim() == "#[cfg(test)]"
+                    && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
+                    && !module.ends_with(';')
+            })
+            .map_or(lines.len(), |i| i - 1)
+    }
+
+    #[test]
+    fn a_test_module_declared_in_its_own_file_doesnt_end_the_app_code() {
+        let file = [
+            "fn a() {}",
+            "#[cfg(test)]",
+            "mod remote_recovery_tests;",
+            "fn b() { std::thread::spawn(|| {}); }",
+            "#[cfg(test)]",
+            "pub(crate) mod tests {",
+            "    fn t() { std::thread::spawn(|| {}); }",
+            "}",
+        ];
+        assert_eq!(app_code_end(&file), 4);
+        assert_eq!(app_code_end(&file[..3]), 3);
+    }
+
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
@@ -1923,15 +1958,7 @@ mod tests {
         for f in all {
             let text = std::fs::read_to_string(&f).unwrap();
             let lines: Vec<&str> = text.lines().collect();
-            // Tests start threads for stand-in servers; they run nothing in the app.
-            let end = (1..lines.len())
-                .find(|&i| {
-                    let module = lines[i].trim_start();
-                    lines[i - 1].trim() == "#[cfg(test)]"
-                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
-                })
-                .map_or(lines.len(), |i| i - 1);
-            for (i, l) in lines[..end].iter().enumerate() {
+            for (i, l) in lines[..app_code_end(&lines)].iter().enumerate() {
                 let code = l.split("//").next().unwrap();
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;
