@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+/// The handle that reaches a project's Concierge from another project: its name as a slug.
+pub(crate) use agent::slug as project_handle;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -811,6 +813,9 @@ impl Threads {
         if full {
             *index = OpenIndex::default();
         }
+        // Only a moved project's thread holds messages read from its server.
+        index.on_server =
+            (self.dir.parent()).is_some_and(|app| crate::project_chat::synced(app, thread));
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
         Ok(get(index))
@@ -1008,6 +1013,13 @@ impl Threads {
         f.write_all(buf.as_bytes())?;
         self.audit(thread, events);
         Ok(())
+    }
+
+    /// Record messages read from a moved project's server (`project_chat`), which no agent here
+    /// was given.
+    pub(crate) fn add_from_server(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, events)
     }
 
     /// Enter `events` in their project's audit log. The thread already has them, so a log that
@@ -1610,7 +1622,9 @@ impl Threads {
 
     /// Delete the host's message `message`, and every other send of it when it went to several
     /// agents, while no agent has replied to any of them: each is cancelled as `cancel` does, and
-    /// recorded as deleted, so no one in the project sees it any more. Returns the whole thread.
+    /// recorded as deleted, so no one sees it through this Mac any more. A moved project's server
+    /// has no delete, so there the host is told it may still be on the server. Returns the whole
+    /// thread.
     pub fn delete(
         &self,
         bridge: &KitchenBridge,
@@ -1662,6 +1676,30 @@ impl Threads {
         // message only once every send of it is deleted, so the rest still shows, open.
         for send in left {
             self.cancel_one(bridge, thread, send, Some(&sends), None)?;
+        }
+        let app = self.dir.parent().unwrap_or(&self.dir);
+        if crate::project_chat::may_be_on_server(app, thread, &events, message) {
+            let line = Event::Sent {
+                id: crate::store::new_id(),
+                at: now_ms(),
+                text: "Deleted on this Mac only. The message may already be on the project \
+                       server, where the project's members can see it."
+                    .into(),
+                to: thread.to_string(),
+                label: String::new(),
+                cook: None,
+                context: None,
+                author: Author {
+                    role: Role::Notice,
+                    name: "Yoke".into(),
+                    ..Author::default()
+                },
+                ticket: None,
+                group_id: None,
+                unwatched: true,
+            };
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            self.append(thread, &[line])?;
         }
         Ok(self.history(thread)?)
     }
@@ -2151,10 +2189,13 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
+            // Once a memory request waits, the ones after it wait too: sent later, an older write
+            // would land over a newer one for the same key.
+            let mut memory_waits = false;
             for post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
-                    if !deliver() {
+                    if !deliver() || memory_waits {
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2163,13 +2204,15 @@ impl Threads {
                     };
                     let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
                         let brief = crate::storage::brief(bridge.store(), project)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
                         crate::project_tasks::remember(&server, id, agent, key, text)
+                            .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
+                            memory_waits = true;
                             failed.get_or_insert(error);
                         }
                     }
@@ -2460,6 +2503,9 @@ struct OpenIndex {
     /// Answers to connected sessions (event id, when, session), until one is known to be in its
     /// inbox.
     answers: Vec<(String, u64, String)>,
+    /// The thread is a moved project's, whose messages read from its server no agent here was
+    /// given (`project_chat`).
+    on_server: bool,
 }
 
 struct Asked {
@@ -2511,14 +2557,18 @@ impl OpenIndex {
                 unwatched,
                 author,
                 ..
-            } if author.role != Role::Notice => self.asked.push(Asked {
-                id: id.clone(),
-                at: *at,
-                to: to.clone(),
-                ticket: ticket.clone(),
-                session: None,
-                unwatched: *unwatched,
-            }),
+            } if author.role != Role::Notice
+                && !(self.on_server && crate::project_chat::from_server(id)) =>
+            {
+                self.asked.push(Asked {
+                    id: id.clone(),
+                    at: *at,
+                    to: to.clone(),
+                    ticket: ticket.clone(),
+                    session: None,
+                    unwatched: *unwatched,
+                })
+            }
             Event::AgentChat {
                 id,
                 at,
@@ -4742,6 +4792,68 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn deleting_a_message_in_a_moved_project_says_it_may_still_be_on_the_server() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let t = Threads::new(rig.bridge.store().dir());
+        let notices = |project: &str| -> Vec<String> {
+            (t.load(project).unwrap().into_iter())
+                .filter_map(|e| match e {
+                    Event::Sent { text, author, .. } if author.role == Role::Notice => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        // A project not moved, one moved before the message, and one moved after it (the thread
+        // held 1,000 lines then).
+        for (name, moved) in [("chef", Some(0)), ("cook", None), ("baker", Some(1000))] {
+            let p = rig.project(crate::store::LOCAL, name, &format!("/work/{name}"));
+            if let Some(start) = moved {
+                crate::store::write_json(
+                    &rig.bridge
+                        .store()
+                        .dir()
+                        .join("project-chat")
+                        .join(format!("{}.json", p.id)),
+                    &crate::project_chat::Place {
+                        start,
+                        posted: start,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let sent = t
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    "my password is hunter-two",
+                    None,
+                    None,
+                    &[],
+                    true,
+                    None,
+                )
+                .unwrap();
+            let Event::Sent { id, .. } = sent else {
+                panic!("not a sent event")
+            };
+            t.delete(&rig.bridge, &p.id, &id).unwrap();
+            let expected: &[&str] =
+                if moved == Some(0) {
+                    &["Deleted on this Mac only. The message may already be on the project server, \
+                   where the project's members can see it."]
+                } else {
+                    &[]
+                };
+            assert_eq!(notices(&p.id), expected, "{name}");
+        }
     }
 
     #[test]
