@@ -1200,7 +1200,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",

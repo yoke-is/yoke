@@ -52,10 +52,8 @@ describe("the board's layout", () => {
     const main = el.querySelector(".board-main")!;
     expect([...main.children].map((c) => c.className)).toEqual(["lanes"]);
     expect(el.querySelector(".epics")).toBeNull();
-    // Only the Show: Epics, Tasks row comes before them.
-    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-facets");
-    expect(el.querySelector(".board-facets")!.previousElementSibling!.className).toBe("board-kinds");
-    expect(el.querySelector(".board-kinds")!.previousElementSibling).toBeNull();
+    // No filter row over them: the filters are buttons beside the Board tab.
+    expect(el.querySelector(".board-main")!.previousElementSibling).toBeNull();
     expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
     // One of its tasks is under way, so the epic is In progress.
     const card = el.querySelector<HTMLElement>('.epic-card[data-epic="e-1"]')!;

@@ -27,12 +27,14 @@ try {
     if (c.epic) assert(c.shadow.includes('3px 3px 0px 0px'), 'An epic card shows a second card edge peeking out');
     if (c.epic) assert(c.board, 'An epic card draws its mini board');
   }
-  await page.locator('.board-kinds [name="show-tasks"]').click();
+  const item = (kind) => page.locator(`.board-filter-menu .filter-item[data-value="${kind}"]`);
+  await page.locator('button[name="filter-show"]').click();
+  await item('tasks').click();
   assert.deepEqual([...new Set(await kinds())], ['epic'], 'Unticking Tasks leaves the epics');
-  assert(await page.locator('.board-kinds [name="show-epics"]').isDisabled(), "The one left can't be unticked");
+  assert(await item('epics').isDisabled(), "The one left can't be unticked");
   await page.screenshot({ path: `${out}/board-kinds-epics-${tag}.png` });
-  await page.locator('.board-kinds [name="show-tasks"]').click();
-  await page.locator('.board-kinds [name="show-epics"]').click();
+  await item('tasks').click();
+  await item('epics').click();
   assert.deepEqual([...new Set(await kinds())], ['task'], 'Unticking Epics leaves the tasks');
   await page.screenshot({ path: `${out}/board-kinds-tasks-${tag}.png` });
   console.log({ screenshots: out, both: both.length });
