@@ -1077,7 +1077,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Asking again is the sender's, so only for their own messages.
+        // Only on the viewer's own message, and only for the host (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
@@ -1170,7 +1170,7 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
+  // Past 10 minutes, the host can still ask again about their own message, as for any left unanswered.
   const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }

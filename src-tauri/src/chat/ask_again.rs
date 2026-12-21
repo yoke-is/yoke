@@ -80,7 +80,9 @@ impl Threads {
             .or(cook.map(str::to_owned))
             .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
-        // A reply of any kind, a progress note included, shows its agent took it up.
+        // A reply of any kind, a progress note included, shows its agent took it up. A swarm that
+        // can't be read counts as not having it: the words go again rather than lean on a copy
+        // nobody can show is there, since delivery that isn't known is treated as failed.
         let has = replied_to(&events, message)
             || ticket
                 .as_deref()
