@@ -107,15 +107,25 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   app.state.role = "guest";
   expect(msg("a#0")).not.toBe(kept);
   app.state.role = "host";
+  // A new message in the thread draws the turn again; it comes out the same, so it keeps its nodes.
   const before = msg("a#0")!;
   chat.threads.set("p", [...chat.threads.get("p")!, asked("b", 3, "next")] as never);
-  expect(chatView(project).querySelector('[data-msg="a#0"]')).not.toBe(before);
+  expect(chatView(project).querySelector('[data-msg="a#0"]')).toBe(before);
 });
 
 it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
   const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
   const first = msg("w")!;
-  expect(msg("w")).not.toBe(first);
+  const wait = (m: HTMLElement) => m.parentElement?.textContent ?? "";
+  const was = wait(first);
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  try {
+    const now = msg("w")!;
+    expect(wait(now)).not.toBe(was);
+    expect(now).not.toBe(first);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
