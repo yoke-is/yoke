@@ -254,10 +254,12 @@ it("keeps offering Set live for a held stream while who can watch is unconfirmed
   const dialog = (await openLiveStream("p", "Launch plan"))!;
   const setLive = buttonIn(dialog, "Set live");
   expect(setLive.hidden).toBe(false);
+  const reads = () => calls.filter((c) => c.cmd === "stream_state").length;
+  const before = reads();
   setLive.click();
   await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("Couldn't reach the server. Try again."));
   // Read again from the Mac: still held, so the button is still the way to set it live.
-  expect(calls.filter((c) => c.cmd === "stream_state").length).toBe(2);
+  expect(reads()).toBe(before + 1);
   expect(dialog.textContent).toContain("Press Set live to set it live again");
   expect(setLive.hidden).toBe(false);
 });

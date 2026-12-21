@@ -1015,6 +1015,8 @@ mod tests {
         offline: RefCell<bool>,
         /// The server makes each change, and its answer never arrives.
         lost: RefCell<bool>,
+        /// The same for setting a stream live only.
+        lost_live: RefCell<bool>,
         /// What the server holds of each stream it was asked to change.
         paused: RefCell<HashMap<String, bool>>,
         visibility: RefCell<HashMap<String, Visibility>>,
@@ -1165,6 +1167,9 @@ mod tests {
             }
             if let Some(path) = &*self.reads.borrow() {
                 *self.read.borrow_mut() = fs::read_to_string(path).unwrap();
+            }
+            if !paused && *self.lost_live.borrow() {
+                return Err("no answer".into());
             }
             self.arrives()?;
             if self.gone.borrow().contains(&id.to_string()) {
@@ -2340,5 +2345,49 @@ mod tests {
         *api.offline.borrow_mut() = false;
         let shown = s.set_live("p", &view.id, &api, &|| false).unwrap();
         assert_eq!((shown.state, shown.held), (StreamState::Live, false));
+    }
+
+    #[test]
+    fn a_set_live_whose_answer_is_lost_after_its_pause_is_set_live_by_the_retry() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&view.id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        *api.lost_live.borrow_mut() = true;
+        assert!(s.set_live("p", &view.id, &api, &|| false).is_err());
+        // Its viewers may be getting it again, so it doesn't read as paused.
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
+        assert!(s.pause_pending(false), "the retry finishes what was asked");
+        *api.lost_live.borrow_mut() = false;
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(!api.paused.borrow()[&view.id]);
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!((shown.state, shown.held), (StreamState::Live, false));
+    }
+
+    #[test]
+    fn a_stop_pressed_while_set_live_is_asked_keeps_the_stream_paused_until_resume() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&view.id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        // Stop lands after Set live's own check, while its pause is asked.
+        let asked = std::cell::Cell::new(0);
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        let refused = s.set_live("p", &view.id, &api, &stopped).unwrap_err();
+        assert_eq!(refused, STREAM_STOPPED);
+        assert!(api.paused.borrow()[&view.id]);
+        // Paused by this Mac now, so the next Resume sets it live.
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!((shown.state, shown.held), (StreamState::Paused, false));
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(!api.paused.borrow()[&view.id]);
     }
 }
