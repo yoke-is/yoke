@@ -117,7 +117,7 @@ it("tells a following node when the project is deleted", async () => {
   const p = await project();
   const conn = await (await mac(p.host)).open();
   await conn.attach(p.room);
-  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
   expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
 });
 
@@ -168,13 +168,13 @@ it("still reads for a node while Clerk can't be reached, but not for someone it 
   await task(p, p.host, "written");
   gone.add(ada.user);
   await askAgain(p, ada.user);
-  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+  expect(await p.stub.nodeSince(ada.user, 0, "n-0")).toEqual({ error: "not_member" });
 
   await askAgain(p, p.host.user);
   const down = vi.spyOn(globalThis, "fetch").mockClear().mockRejectedValue(new Error("down"));
-  const read = (await p.stub.nodeSince(p.host.user, 0)) as unknown as { page: { events: Msg[] } };
+  const read = (await p.stub.nodeSince(p.host.user, 0, "n-0")) as unknown as { page: { events: Msg[] } };
   expect(titles(read.page.events)).toEqual(["written"]);
-  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+  expect(await p.stub.nodeSince(ada.user, 0, "n-0")).toEqual({ error: "not_member" });
   expect(down).toHaveBeenCalledTimes(2);
 });
 

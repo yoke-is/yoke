@@ -76,7 +76,7 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
   let control: HTMLButtonElement | null = null;
   if (pairing.action) {
     const kind = pairing.action.kind;
-    control = button(pairing.action.label, () => act(kind, m.host), `btn ${CONTROL[kind]}`);
+    control = button(pairing.action.label, () => act(kind, m.host), `btn ${kind === "unpair" ? "danger " : ""}${CONTROL[kind]}`);
     control.disabled = row.pending;
   }
   return h(
