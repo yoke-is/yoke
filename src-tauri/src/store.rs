@@ -186,6 +186,14 @@ pub struct Config {
     /// the person turns it on in Settings → Integrations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub builder_index: bool,
+    /// The Builder Index username reports are filed under; its API key is in the Keychain
+    /// ([`crate::builder_index`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_username: Option<String>,
+    /// When the person consented to reporting: the moment the switch was on with both the
+    /// username and the key set by their own action. Cleared when the switch is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consented_at: Option<i64>,
 }
 
 impl Config {

@@ -1091,6 +1091,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
+    ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
@@ -1185,11 +1186,14 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_contact", "connect a worker Mac"),
+    ("worker_contact_undo", "connect a worker Mac"),
     (
         "worker_default_folder",
         "make a project folder on a worker Mac",
     ),
     ("worker_folders", "browse a worker Mac's folders"),
+    ("worker_trust", "connect a worker Mac"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1198,9 +1202,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
-    // The Builder Index switch only reads or saves the person's choice; it sends nothing.
+    // The Builder Index switch and account only read or save the person's choice, the key in the
+    // Keychain; they send nothing.
     "builder_index_status",
+    "forget_builder_index",
     "set_builder_index",
+    "set_builder_index_account",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
     "channel_agents",

@@ -30,6 +30,18 @@ describe("firstLine", () => {
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
+  it("shows the words that start on the line after the task a message is about", () => {
+    expect(firstLine("re: epic-ep1\n- check this")).toBe("check this");
+    expect(firstLine("@otter re: epic-ep1\n> quoted\nyes")).toBe("quoted");
+    expect(firstLine("re: yoke-a1 re: yoke-b2.1\n```\ncode\n```")).toBe("code");
+    expect(firstLine("re: my-long-proj-ab12.4.1\n- check this")).toBe("check this");
+    // With no words on the next line, or words beside it, the task stays.
+    expect(firstLine("re: epic-ep1")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1\n")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1\n\nAttached:\n- /tmp/a.png")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1 what next?\nmore")).toBe("re: epic-ep1 what next?");
+    expect(firstLine("re: pricing\nmore")).toBe("re: pricing");
+  });
 });
 
 it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
