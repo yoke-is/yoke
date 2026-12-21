@@ -8,11 +8,11 @@ vi.mock("../role", () => ({ roleIn: () => role.is }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => platform);
 type Item = { id: string; title: string; card?: string; added_at: number };
-const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[] }));
+const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[], fresh: 0 }));
 vi.mock("./libraryView", async () => {
   const { h } = await import("../dom");
   return {
-    libraryItemsIn: () => library.items,
+    libraryItemsIn: (_p: unknown, fresh?: boolean) => (fresh && library.fresh++, library.items),
     libraryTile: (_p: unknown, i: Item) => h("button", { class: "lib-tile", "data-item": i.id }, i.title),
     keptInLibrary: (_p: string, i: Item) => {
       library.kept.push(i);
@@ -39,6 +39,7 @@ beforeEach(() => {
   platform.browserGuest = false;
   library.items = [];
   library.kept = [];
+  library.fresh = 0;
 });
 
 describe("a card's Files", () => {
@@ -120,4 +121,33 @@ describe("a card's Files", () => {
     await vi.waitFor(() => expect(library.kept.map((i) => i.title)).toEqual(["d.png"]));
     expect(app.call.mock.calls[0][1]).toMatchObject({ item: { card: "yoke-t1", title: "d.png" } });
   });
+
+  it("after an add, a Library whose read failed is read again, so the file shows", async () => {
+    library.items = "The disk said no.";
+    const { addToCard } = await import("./cardFiles");
+    app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
+    await addToCard(p, "yoke-t1", [file("a.png")]);
+    expect(library.fresh).toBe(1);
+  });
+
+  it("a failure from one add is kept while another add to the same card is still going", async () => {
+    const { addToCard, cardFiles } = await import("./cardFiles");
+    const first = held<Item>();
+    app.call.mockReturnValueOnce(first.promise).mockRejectedValueOnce({ kind: "invalid", message: "No." });
+    const a = addToCard(p, "yoke-t1", [file("a.png")]);
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledOnce());
+    await addToCard(p, "yoke-t1", [file("b.png")]);
+    // A third add that starts while the first is still out leaves b.png's reason.
+    app.call.mockResolvedValueOnce({ id: "i3", title: "c.png", card: "yoke-t1", added_at: 3 });
+    await addToCard(p, "yoke-t1", [file("c.png")]);
+    first.fail({ kind: "invalid", message: "Also no." });
+    await a;
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".card-files-error")!.textContent).toBe("Couldn't add b.png: No. Couldn't add a.png: Also no.");
+  });
+
+  it("the Add files button keeps its place on a redraw", async () => {
+    const { cardFiles } = await import("./cardFiles");
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector<HTMLElement>("button.card-files-add")!.dataset.focusKey).toBe("card-files-add:p:yoke-t1");
+  });
 });
+

@@ -194,6 +194,10 @@ pub const OTHER_REPLY: &str = "The host's Yoke answered with something else; try
 pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     use crate::library::Kind;
     let kind = new.kind.ok_or("Say what kind of item this is.")?;
+    // The room's add carries no card: refused rather than added without its label.
+    if new.card.is_some() {
+        return Err("Files go on a card from the project owner's Mac only.".into());
+    }
     let payload = match kind {
         Kind::Url => Vec::new(),
         Kind::Text => new.text.unwrap_or_default().into_bytes(),
@@ -560,6 +564,20 @@ fn decode(data: &str) -> Result<Message, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guests_add_on_a_card_is_refused_not_added_without_it() {
+        let new = crate::library::NewItem {
+            kind: Some(crate::library::Kind::Text),
+            text: Some("words".into()),
+            card: Some("yoke-t1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            add_ask(new).unwrap_err(),
+            "Files go on a card from the project owner's Mac only."
+        );
+    }
 
     #[test]
     fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {

@@ -227,5 +227,8 @@ describe("items on a card", () => {
     expect(cardItems(items, "yoke-e1").map((i) => i.id)).toEqual(["b", "a"]);
     expect(cardItems(items, "yoke-e9")).toEqual([]);
     expect(matching(items, "yoke-t2").map((i) => i.id)).toEqual(["c"]);
+    // As its pill names it, too.
+    expect(matching(items, "task-t2").map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "epic-e1").map((i) => i.id)).toEqual(["a", "b"]);
   });
 });

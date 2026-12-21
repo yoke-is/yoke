@@ -1,5 +1,7 @@
 // What the Library view decides, apart from the DOM.
 
+import { beadLabel } from "./boardLogic";
+
 export type LibraryKind = "file" | "text" | "url" | "audio";
 
 /** One item as the core lists it. */
@@ -76,7 +78,9 @@ export function matching(items: LibraryItem[], query: string): LibraryItem[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items.filter((i) => {
-    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${i.card ?? ""}`.toLowerCase();
+    // A card is found by its id and by the name its pill shows (task-… or epic-…).
+    const card = i.card ? `${i.card}\n${beadLabel(i.card, false)}\n${beadLabel(i.card, true)}` : "";
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${card}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }

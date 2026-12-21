@@ -124,6 +124,8 @@ async function load(p: Project, quiet = false) {
   const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // Anything but a list is no list: other views (a card's Files) draw from what is kept here.
+    if (!Array.isArray(items)) throw { kind: "failed", message: "Yoke couldn't read the Library." };
     // A read that began earlier but came back later has an older list.
     if (turn > r.applied) {
       r.applied = turn;

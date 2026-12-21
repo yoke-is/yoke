@@ -3,7 +3,7 @@
 import { Upload } from "lucide";
 import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
-import { h } from "../dom";
+import { focusKeyed, h } from "../dom";
 import { cardItems, MAX_BYTES, type LibraryItem } from "../libraryLogic";
 import { plainWords, type Project } from "../logic";
 import { browserGuest } from "../platform";
@@ -26,7 +26,8 @@ function mayAdd(p: Project): boolean {
 export async function addToCard(p: Project, card: string, files: readonly File[]): Promise<void> {
   const key = slot(p.id, card);
   const problems: string[] = [];
-  failed.delete(key);
+  // An earlier reason stays while another add is still going: it is that add's.
+  if (!adding.has(key)) failed.delete(key);
   for (const f of files) {
     if (f.size > MAX_BYTES) {
       problems.push(`${f.name} is too big for the Library (25 MB at most).`);
@@ -37,6 +38,8 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
     try {
       const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f), card } });
       keptInLibrary(p.id, item);
+      // A Library whose read failed holds no list to put it in: read it again, so it shows.
+      if (!Array.isArray(libraryItemsIn(p))) libraryItemsIn(p, true);
     } catch (e) {
       problems.push(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
     } finally {
@@ -46,7 +49,7 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
       else adding.delete(key);
     }
   }
-  if (problems.length) failed.set(key, problems.join(" "));
+  if (problems.length) failed.set(key, [failed.get(key), ...problems].filter(Boolean).join(" "));
   render();
 }
 
@@ -74,7 +77,8 @@ export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement 
     input.value = "";
     if (files.length) void addToCard(p, card, files);
   });
-  const add = may ? h("button", { type: "button", class: "card-files-add" }, icon(Upload, 14), "Add files") : null;
+  // Keyed, so a redraw while it adds gives focus back to the new button.
+  const add = may ? focusKeyed(h("button", { type: "button", class: "card-files-add" }, icon(Upload, 14), "Add files"), `card-files-add:${p.id}:${card}`) : null;
   add?.addEventListener("click", () => input.click());
   const status = busy.length ? h("p", { class: "muted card-files-adding", role: "status" }, `Adding ${busy.join(", ")}…`)
     : typeof items === "string" && items !== "loading" && items !== "unread" ? h("p", { class: "error" }, `Couldn't read the Library: ${items}`)
