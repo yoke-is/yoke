@@ -4108,18 +4108,19 @@ mod tests {
                 "hello",
                 0,
             );
-            let doc = if documentation == "agents" {
-                include_str!("../../AGENTS.md")
+            // AGENTS.md's own command: scripts/agents-md.test.ts keeps this copy equal to it.
+            let command = if documentation == "agents" {
+                include_str!("../../test-fixtures/agents-md-command.sh")
             } else {
-                &rendered
+                rendered
+                    .split_once("```sh\n")
+                    .expect("documented shell command")
+                    .1
+                    .split_once("```")
+                    .unwrap()
+                    .0
             };
-            let command = doc
-                .split_once("```sh\n")
-                .expect("documented shell command")
-                .1
-                .split_once("```")
-                .unwrap()
-                .0
+            let command = command
                 .replace("PROJECT_ID", &source.id)
                 .replace("YOUR_ROSTER_NAME", "AD");
             let result = std::process::Command::new("/bin/sh")

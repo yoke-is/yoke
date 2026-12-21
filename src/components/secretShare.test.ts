@@ -292,6 +292,8 @@ it("opened to create, makes the link at once and hands its address on to be copi
   const dialog = open(item, actions, { create: true, made, copied: new Promise<boolean>((resolve) => { copy = resolve; }) });
   expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal));
   expect(button(dialog, "Create link").disabled).toBe(true);
+  // It says it is making the link while it does, as pressing Create link does.
+  expect(dialog.querySelector("span.secret-share-muted")!.textContent).toBe("Making the link…");
   await vi.waitFor(() => expect(made).toHaveBeenCalledWith(url));
   expect(made).toHaveBeenCalledOnce();
   expect((dialog.querySelector('input[type="url"]') as HTMLInputElement).value).toBe(url);
@@ -403,14 +405,83 @@ it("says so when Create link makes the link but can't copy it", async () => {
   expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
 });
 
-it("tells the person a message's link card shows its sender and first words, unencrypted", () => {
-  const note = "Yoke's server keeps those unencrypted, and anyone who sees the link can read them";
+it("tells the person in one line that a message's pasted card isn't encrypted, with the whole of it on hover", () => {
   const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
-  expect(message.textContent).toContain(note);
+  const line = message.querySelector<HTMLElement>(".secret-share-card-note")!;
+  expect(line.textContent).toBe("Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.");
+  expect(line.title).toBe("Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.");
+  expect(message.textContent, "the long paragraph is no longer body text").not.toContain("Yoke's server keeps those");
   expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
   message.close();
   const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
-  expect(task.textContent).not.toContain(note);
+  expect(task.querySelector(".secret-share-card-note")).toBeNull();
+  expect(task.textContent).not.toContain("isn't encrypted");
+});
+
+function linkRow(dialog: HTMLDialogElement) {
+  const address = dialog.querySelector<HTMLInputElement>('input[aria-label="Secret link"]')!;
+  const note = address.nextElementSibling as HTMLElement;
+  return { address, note, says: () => (note.hidden ? "" : note.textContent) };
+}
+
+it.each(["made", "refused"] as const)("says the link is being made while Create link works, until it is %s", async (outcome) => {
+  const actions = service();
+  let settle!: (link: Link) => void;
+  let refuse!: (error: unknown) => void;
+  actions.createLink.mockImplementationOnce(() => new Promise<Link>((resolve, reject) => { settle = resolve; refuse = reject; }));
+  const dialog = open(item, actions);
+  const row = linkRow(dialog);
+  expect(row.says()).toBe("No link yet");
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledTimes(1));
+  expect(row.says()).toBe("Making the link…");
+  expect(row.address.hidden).toBe(true);
+  if (outcome === "made") {
+    settle({ url, visibility: "anyone", hide: true });
+    await vi.waitFor(() => expect(row.says()).toBe(""));
+    expect(row.address.value).toBe(url);
+    expect(row.address.hidden).toBe(false);
+  } else {
+    refuse(new Error("Relay unavailable"));
+    await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't create the link."));
+    expect(row.says()).toBe("No link yet");
+  }
+});
+
+it("shows the new link as soon as it exists, while copying it still waits", async () => {
+  clipboard.mockImplementationOnce(() => new Promise<void>(() => {}));
+  const dialog = open(item, service());
+  const row = linkRow(dialog);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(clipboard).toHaveBeenCalledExactlyOnceWith(url));
+  await vi.waitFor(() => expect(row.address.value).toBe(url));
+  expect(row.says()).toBe("");
+  expect(row.address.hidden).toBe(false);
+});
+
+it.each(["sealed again", "refused"] as const)("says the link is being updated while a visibility change seals it again, until it is %s", async (outcome) => {
+  const actions = service();
+  let settle!: (link: Link) => void;
+  let refuse!: (error: unknown) => void;
+  actions.setVisibility.mockImplementationOnce(() => new Promise<Link>((resolve, reject) => { settle = resolve; refuse = reject; }));
+  const dialog = open({ ...item, link: { url, visibility: "members" } }, actions);
+  const row = linkRow(dialog);
+  expect(row.says()).toBe("");
+  choose(dialog, "anyone");
+  await vi.waitFor(() => expect(actions.setVisibility).toHaveBeenCalledTimes(1));
+  expect(row.says()).toBe("Updating the link…");
+  expect(row.address.hidden).toBe(true);
+  if (outcome === "sealed again") {
+    settle({ url, visibility: "anyone", hide: true });
+    await vi.waitFor(() => expect(row.says()).toBe(""));
+    expect(row.address.hidden).toBe(false);
+  } else {
+    refuse(new Error("Relay unavailable"));
+    await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't change link visibility."));
+    expect(row.says(), "neither the in-flight words nor No link yet: the link exists, unconfirmed").toBe("");
+    expect(row.address.hidden).toBe(true);
+    expect(dialog.textContent).toContain("Link visibility is unconfirmed.");
+  }
 });
 
 function hideBox(dialog: HTMLDialogElement): HTMLInputElement | null {
