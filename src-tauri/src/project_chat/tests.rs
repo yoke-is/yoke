@@ -77,7 +77,8 @@ impl Log {
             return Ok(prior);
         }
         body.as_object_mut().unwrap().remove("id");
-        if let Some(people) = body["people"].as_array_mut() {
+        // Not `body["people"]`, which would add one to a change that names none.
+        if let Some(people) = body.get_mut("people").and_then(Value::as_array_mut) {
             people.retain(|p| p != "user_host");
             if (people.iter()).any(|p| !["user_web", "user_eve"].contains(&p.as_str().unwrap())) {
                 return no("no_member");
