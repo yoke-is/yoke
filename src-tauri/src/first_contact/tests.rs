@@ -24,6 +24,9 @@ struct Fake {
     stops_midway: Cell<bool>,
     proxied: Cell<bool>,
     port: Cell<u16>,
+    /// The alias Yoke reached the Mac by, and the one the ssh config sets.
+    reach_alias: RefCell<Option<String>>,
+    config_alias: RefCell<Option<String>>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -57,6 +60,8 @@ impl Fake {
             stops_midway: Cell::new(false),
             proxied: Cell::new(false),
             port: Cell::new(22),
+            reach_alias: RefCell::default(),
+            config_alias: RefCell::default(),
             silent: Cell::new(false),
         }
     }
@@ -81,7 +86,7 @@ impl Link for Fake {
         Ok(WorkerReach {
             step: self.step.get(),
             address: "Mini.local".into(),
-            alias: None,
+            alias: self.reach_alias.borrow().clone(),
         })
     }
     fn target(&self, address: &str) -> Result<Target> {
@@ -89,7 +94,7 @@ impl Link for Fake {
             user: None,
             host: address.to_lowercase(),
             port: self.port.get(),
-            alias: None,
+            alias: self.config_alias.borrow().clone(),
             proxied: self.proxied.get(),
             user_files: self.user_files.borrow().clone(),
             global_files: vec![self.dir.path().join("etc/ssh_known_hosts")],
@@ -860,4 +865,22 @@ fn a_key_saved_under_the_bare_name_lets_the_password_reach_another_port_as_ssh_d
     );
     let c = authorize(&f, "Mini.local", "hunter2").unwrap();
     assert_eq!(c.step, "ready");
+}
+
+#[test]
+fn a_key_saved_under_the_bare_name_does_not_count_when_an_alias_applies() {
+    let by_yoke = Fake::new(ReachStep::Login);
+    *by_yoke.reach_alias.borrow_mut() = Some("studio".into());
+    let by_config = Fake::new(ReachStep::Login);
+    *by_config.config_alias.borrow_mut() = Some("studio".into());
+    for f in [&by_yoke, &by_config] {
+        f.port.set(2222);
+        let e = authorize(f, "Mini.local", "hunter2").unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m.contains("isn't there")),
+            "{e:?}"
+        );
+        assert!(f.authorized.borrow().is_empty(), "no login was tried");
+        assert_eq!(f.log_text(), "");
+    }
 }
