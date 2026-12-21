@@ -311,7 +311,7 @@ describe("join page", () => {
   });
 
   it("names collaboration or viewing from the link's role hint", () => {
-    for (const [role, wording] of [["owner", "collaborate on"], ["collaborator", "collaborate on"], ["viewer", "view"], ["", "join"], ["unknown", "join"]]) {
+    for (const [role, wording] of [["owner", "collaborate on"], ["lead", "collaborate on"], ["collaborator", "collaborate on"], ["viewer", "view"], ["", "join"], ["unknown", "join"]]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=Arcanist&r=${role}`);
       joinPage(w, "https://yoke.is", "https://app.yoke.is");
       expect(els.invitation.textContent).toBe(`You're invited to ${wording}`);

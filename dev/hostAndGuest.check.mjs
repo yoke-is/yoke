@@ -61,7 +61,13 @@ try {
   const sharing = page.getByRole('dialog', { name: 'Share the Launch project' });
   await sharing.getByRole('button', { name: 'Copy invite link' }).waitFor();
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();
-  assert.equal(await page.getByRole('button', { name: 'Add agents', exact: true }).isDisabled(), true);
+  // An admitted Owner adds agents through the host's app; the command scan below covers what it asks for.
+  await page.getByRole('button', { name: 'Add agents', exact: true }).click();
+  const hire = page.getByRole('form', { name: 'New agent' });
+  await hire.getByRole('button', { name: 'Add', exact: true }).click();
+  await hire.getByText(/^Added .* on the host.s Mac/).waitFor();
+  await page.keyboard.press('Escape');
+  await hire.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name: 'Terminal', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Deploy', exact: true }).click();
   await page.locator('main').getByText('Deploy settings for this project are on the host’s Mac.').waitFor();

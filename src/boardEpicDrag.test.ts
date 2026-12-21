@@ -2,15 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
-import type { Project } from "./logic";
-import { beads, room } from "./boardTestFixtures";
+import { beads, room, hostProject as host } from "./boardTestFixtures";
 
 afterEach(() => {
   stopBoard();
   document.body.replaceChildren();
 });
 
-const host: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
 const epic: Bead = { ...beads[0], id: "yoke-e1", title: "Search", issue_type: "epic" };
 const kid = (id: string, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Task ${id}`, parent: "yoke-e1", ...over });
 

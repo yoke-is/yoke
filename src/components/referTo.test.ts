@@ -74,6 +74,19 @@ describe("writing about a task from its card", () => {
     expect(m.pill()).toBeNull();
   });
 
+  it("sends a quote on the line after the task, so it draws as a quote", async () => {
+    const m = await load();
+    const { markdown } = await import("./markdownView");
+    m.referTo(p as never, "yoke-1v8");
+    m.box().value = "> quoted";
+    m.box().dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    const { text } = app.call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)![1] as { text: string };
+    expect(text).toBe("re: yoke-1v8\n> quoted");
+    expect(markdown(text).map((el) => [el.tagName, el.textContent])).toEqual([["P", "re: yoke-1v8"], ["BLOCKQUOTE", "quoted"]]);
+  });
+
   it("a task picked while the message is on its way stays for the next one; a failed send keeps the pill", async () => {
     const m = await load();
     let arrive: (v: unknown) => void = () => {};
