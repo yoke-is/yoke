@@ -309,13 +309,15 @@ impl Server for WhileRunning<'_> {
         self.server.ask(method, path, body)
     }
     fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
-        if !(self.running)() {
-            return self.ask(method, path, body);
-        }
-        (self.before_finish)().map_err(|why| Refusal {
+        let not_sent = |why| Refusal {
             code: Some(project_tasks::NOT_SENT.into()),
             why,
-        })?;
+        };
+        (self.before_finish)().map_err(not_sent)?;
+        // Asked last: a long thread takes a while to read, and the finish can't be taken back.
+        if !(self.running)() {
+            return Err(not_sent(STOPPED.into()));
+        }
         self.finishing.set(true);
         self.server.ask_once(method, path, body)
     }

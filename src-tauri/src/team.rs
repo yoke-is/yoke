@@ -824,6 +824,40 @@ mod tests {
     }
 
     #[test]
+    fn an_added_project_stays_logged_and_remove_forgets_it_keeping_its_folder() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.md"), "mine").unwrap();
+        let path = folder.path().to_str().unwrap();
+        // The swarm already running in that folder, so the add uses it.
+        rig.kitchen_cases(&format!(
+            "  ls) echo '{{\"kitchens\":[{{\"id\":\"g1\",\"name\":\"gator\",\"cwd\":\"{path}\",\"running\":true}}]}}' ;;"
+        ));
+        let p = crate::setup::open_named(&rig.bridge, path, "Gator").unwrap();
+        // What the project menu's Remove (`remove_project`) forgets it with.
+        rig.bridge
+            .store()
+            .remove_project_with_preview_cleanup(&p.id, "https://relay.example")
+            .unwrap();
+        let left = rig.bridge.store().load_projects().unwrap().unwrap();
+        assert_eq!(
+            left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["yoke"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("notes.md")).unwrap(),
+            "mine"
+        );
+        let logged = rig.bridge.store().actions().unwrap();
+        assert!(
+            logged.iter().any(|a| a.project == p.id
+                && a.kind == ActionKind::Added
+                && a.summary.starts_with("Added Gator with its own swarm in ")),
+            "{logged:?}"
+        );
+    }
+
+    #[test]
     fn undoing_an_add_forgets_the_project_only() {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();

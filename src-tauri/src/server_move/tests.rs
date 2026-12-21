@@ -69,6 +69,8 @@ struct Rig {
     running: Cell<bool>,
     /// The account signed in: none known when empty.
     owner: Cell<&'static str>,
+    /// Everything is stopped while the thread is read, just before the finish.
+    stop_at_chat: Cell<bool>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -99,6 +101,7 @@ impl Rig {
             project,
             running: Cell::new(true),
             owner: Cell::new("user_ada"),
+            stop_at_chat: Cell::new(false),
             _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
@@ -124,10 +127,11 @@ impl Rig {
             running: &|| self.running.get(),
             now: &|| 1_800_000_000_000,
             said: &|| {
-                self.threads
-                    .load(ID)
-                    .map(|e| e.len())
-                    .map_err(|e| e.to_string())
+                if self.stop_at_chat.get() {
+                    self.running.set(false);
+                }
+                let said = self.threads.load(ID).map_err(|e| e.to_string())?;
+                Ok(said.len())
             },
             start_chat: &|from| crate::project_chat::start(self.dir(), &self.threads, ID, from),
         }
@@ -538,10 +542,26 @@ fn bd_settings_that_cant_be_read_are_never_replaced() {
     let mut theirs = std::fs::read(&config).unwrap();
     theirs.extend(b"# caf\xe9\n");
     std::fs::write(&config, &theirs).unwrap();
+    // Refused before anything is sent.
     let why = rig.run(&Fake::default()).unwrap_err();
-    assert!(why.contains("config.yaml"), "{why}");
+    assert!(why.contains("Save it as UTF-8"), "{why}");
     assert_eq!(std::fs::read(&config).unwrap(), theirs);
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
+
+    // A move cut short before goes on to shut bd.
+    let left = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        owner: None,
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &left).unwrap();
+    rig.run(&Fake::default()).unwrap_err();
+    assert_eq!(std::fs::read(&config).unwrap(), theirs);
 }
 
 #[test]
@@ -627,6 +647,19 @@ fn a_stop_just_before_the_finish_moves_nothing() {
         }
         None
     });
+    let why = rig.run(&server).unwrap_err();
+    assert_eq!(why, format!("{STOPPED} {LEFT}"));
+    assert!(!server.finished());
+    rig.unmoved(&config);
+}
+
+#[test]
+fn a_stop_while_the_chat_is_read_before_the_finish_moves_nothing() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    rig.stop_at_chat.set(true);
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
     let why = rig.run(&server).unwrap_err();
     assert_eq!(why, format!("{STOPPED} {LEFT}"));
     assert!(!server.finished());
@@ -1242,4 +1275,49 @@ fn a_stop_ends_the_asking_whose_a_move_is_and_a_server_out_of_reach_doesnt() {
     let offline = confirm(&|| refusal(None, "offline"));
     assert_eq!(offline, Err("offline".into()));
     assert_eq!((asked.get(), owned()), (3, 2));
+}
+
+#[test]
+fn a_stop_leaves_a_finish_unsent_or_wholly_recorded() {
+    let Some(rig) = Rig::new() else { return };
+    rig.say("before");
+    let unsettled = Binding {
+        relay: "https://yoke.is".into(),
+        room: "r1".into(),
+        by: "Ada".into(),
+        asked: 1,
+        moved: None,
+        owner: Some("user_ada".into()),
+        nothing_there: false,
+        chat_from: None,
+    };
+    write(rig.dir(), ID, &unsettled).unwrap();
+    rig.bd.lock().unwrap();
+    let kept = || {
+        let b = read(rig.dir(), ID).unwrap().unwrap();
+        assert_eq!(b.owner.as_deref(), Some("user_ada"));
+        assert!(!rig.bd_takes_writes());
+        (b.moved.is_some(), b.chat_from)
+    };
+
+    // Just before the finish of an earlier move: it isn't sent, and the move stays unsettled.
+    rig.stop_at_chat.set(true);
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |_, _| None);
+    assert!(rig.run(&server).unwrap_err().starts_with(UNSURE));
+    assert!(!server.finished());
+    assert_eq!(kept(), (false, Some(1)));
+
+    // Once it is on its way, what the server says is kept whole, though everything is stopped.
+    rig.stop_at_chat.set(false);
+    rig.running.set(true);
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import/finish" {
+            rig.running.set(false);
+        }
+        None
+    });
+    rig.run(&server).unwrap();
+    assert!(!rig.running.get());
+    assert_eq!(kept(), (true, Some(1)));
 }

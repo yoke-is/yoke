@@ -3,7 +3,7 @@
 # so many agents on one Mac can't all build at once. Agents spend most of their time waiting on
 # the network; it is their builds and test runs that pile up and swamp the machine.
 #
-#   scripts/slot.sh [--label TEXT] -- COMMAND [ARGS...]   run COMMAND holding one slot
+#   scripts/slot.sh [--label TEXT] [--] COMMAND [ARGS...] run COMMAND holding one slot
 #   scripts/slot.sh --hold [--label TEXT]                 take a slot, print "held", keep it until
 #                                                         stdin closes (for a caller that can't
 #                                                         wrap its work in one command)
@@ -116,7 +116,8 @@ while [ $# -gt 0 ]; do
     --hold) mode=hold; shift ;;
     --status) mode=status; shift ;;
     --) shift; break ;;
-    *) echo "slot.sh: unknown option $1" >&2; exit 2 ;;
+    -*) echo "slot.sh: unknown option $1" >&2; exit 2 ;;
+    *) [ "$mode" = run ] && break; echo "slot.sh: --$mode takes no command" >&2; exit 2 ;;
   esac
 done
 
@@ -155,7 +156,7 @@ if [ "$mode" = hold ]; then
   exit 0
 fi
 
-[ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] [--] COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
 [ -n "$skip" ] || acquire || true
 # Nested work defers to this run, whether it got a slot or waited out the timeout.
