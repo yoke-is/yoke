@@ -232,13 +232,17 @@ impl Saved {
     ) -> Result<Answer, String> {
         if self.pause_number.is_none() {
             match api.set_stream_paused(&self.id, true, None)? {
-                Answer::Holds(n) => self.pause_number = Some(n),
+                Answer::Holds(n) => {
+                    self.pause_number = Some(n);
+                    self.paused = Some(true);
+                }
                 other => return Ok(other),
             }
         }
         if is_stopped() {
             return Err(STREAM_STOPPED.into());
         }
+        self.paused = None;
         api.set_stream_paused(&self.id, false, self.pause_number)
     }
 
@@ -670,16 +674,22 @@ impl Streams {
         self.changes.fetch_add(1, Ordering::SeqCst);
         let answer = if widening {
             // A narrowing this Mac has no number for: made once more, it gets one to undo.
-            let known = match streams[at].narrow_number {
+            let number = streams[at].narrow_number;
+            let known = match number {
                 Some(n) => Answer::Holds(n),
                 None => api.set_stream_visibility(id, Visibility::Members, None)?,
             };
             match known {
                 Answer::Holds(n) => {
                     streams[at].narrow_number = Some(n);
-                    self.save(&streams)?;
                     // A Stop may have been pressed while the server was asked.
-                    if is_stopped() {
+                    let stopped = is_stopped();
+                    if stopped && number.is_none() {
+                        streams[at].visibility = Visibility::Members;
+                        streams[at].pending_visibility = None;
+                    }
+                    self.save(&streams)?;
+                    if stopped {
                         return Err(WIDEN_STOPPED.into());
                     }
                     api.set_stream_visibility(id, visibility, Some(n))?
@@ -1767,7 +1777,8 @@ mod tests {
         };
         assert!(s.sync_paused(&stop_pressed_after_the_first_look, |_, _| Ok(&api)));
         assert!(api.paused.borrow()[&id], "live through the Stop");
-        assert!(s.pause_pending(true));
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
+        assert!(!s.pause_pending(true));
         asked.set(0);
         assert_eq!(
             s.set_visibility(
@@ -1780,6 +1791,15 @@ mod tests {
             Err(WIDEN_STOPPED.into())
         );
         assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!(shown.visibility, Visibility::Members);
+        assert!(!shown.visibility_unconfirmed);
+        // Resumed, both go through.
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
+            .unwrap();
+        assert!(!api.paused.borrow()[&id]);
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
     }
 
     #[test]
