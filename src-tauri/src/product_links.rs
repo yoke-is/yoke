@@ -25,6 +25,19 @@ pub struct Link {
 
 /// Asks the relay about preview `id`'s links, or the one at `link`: its answer, or the status and
 /// error it refused with. Status 0: it couldn't be asked.
+/// The status `ask` gives when no token could be had here: no server answered, so its text is
+/// Yoke's own and never a server's.
+const NO_TOKEN: u16 = 1;
+
+/// Why an `ask` failed, in the words `or` gives for a server's answer: a refused sign-in says so,
+/// and any other failure to get a token reads as a 401.
+fn failed(code: u16, e: String, or: impl Fn(u16, &str) -> String) -> String {
+    match code {
+        NO_TOKEN => crate::relay::token_refusal(e, &or(401, "")),
+        _ => or(code, &e),
+    }
+}
+
 fn ask(
     method: &str,
     base: &str,
@@ -34,7 +47,7 @@ fn ask(
 ) -> Result<Value, (u16, String)> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/links{link}"))
         .map_err(|_| (0, String::new()))?;
-    let token = token(base).map_err(|e| (401, e))?;
+    let token = token(base).map_err(|e| (NO_TOKEN, e))?;
     let read = |r: ureq::Response| -> Value {
         serde_json::from_reader(std::io::Read::take(r.into_reader(), 64 * 1024)).unwrap_or_default()
     };
@@ -81,8 +94,7 @@ pub fn make(
     if name.chars().count() > MAX_NAME {
         return Err(format!("Use a name of {MAX_NAME} characters or fewer."));
     }
-    let made = ask("POST", base, token, id, "")
-        .map_err(|(code, e)| crate::relay::token_refusal(e.clone(), &not_made(code, &e)))?;
+    let made = ask("POST", base, token, id, "").map_err(|(code, e)| failed(code, e, not_made))?;
     let (Some(link), Some(url)) = (
         made["id"].as_str().filter(|l| is_link_id(l)),
         made["url"].as_str().filter(|u| u.starts_with("https://")),
@@ -113,7 +125,7 @@ pub fn remove(
         // Gone already, such as one removed on another Mac.
         Err((404, e)) if e == "no_link" => {}
         Ok(_) => return Err(not_removed(200)),
-        Err((code, e)) => return Err(crate::relay::token_refusal(e, &not_removed(code))),
+        Err((code, e)) => return Err(failed(code, e, |c, _| not_removed(c))),
     }
     let name = names(store, id).remove(link);
     log(store, id, "remove_link", link, name.as_deref(), by)
@@ -304,6 +316,16 @@ mod tests {
         let other: Token = std::sync::Arc::new(|_| Err("signed out; sign in again".into()));
         let made = make(&store, NOWHERE, &other, "p", "Ana", None).unwrap_err();
         assert_eq!(made, "Log in to Yoke to add people.");
+        // A server's answer that reads like that refusal is never shown as Yoke's own words.
+        let mimic = r#"{"error":"This Mac's sign-in isn't for x, call 555"}"#;
+        let (base, _) = relay(vec![
+            ("401 Unauthorized", mimic),
+            ("401 Unauthorized", mimic),
+        ]);
+        let made = make(&store, &base, &token(), "p", "Ana", None).unwrap_err();
+        assert_eq!(made, "Log in to Yoke to add people.");
+        let removed = remove(&store, &base, &token(), "p", &"a".repeat(32), None).unwrap_err();
+        assert_eq!(removed, "Log in to Yoke to remove the link.");
     }
 
     #[test]

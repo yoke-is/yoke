@@ -443,7 +443,7 @@ impl Auth {
     }
 
     /// The saved refresh token, only when it is this sign-in's: its label, or for one saved
-    /// before labels the token itself, names this issuer and client. Any other is left saved
+    /// before labels the token itself, names both this issuer and this client. Any other is left saved
     /// and unused, so nothing of it goes to a sign-in it isn't for.
     fn saved(&self) -> Result<Option<String>, AuthError> {
         let Some(rt) = self.vault.get().map_err(AuthError::Failed)? else {
@@ -456,10 +456,7 @@ impl Auth {
             .map(|b| (b.issuer, b.client_id))
             .or_else(|| {
                 let c = claims(&rt)?;
-                let client = c.get("client_id").or_else(|| c.get("azp"));
-                let client = client
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&self.cfg.client_id);
+                let client = c.get("client_id").or_else(|| c.get("azp"))?.as_str()?;
                 Some((c.get("iss")?.as_str()?.to_string(), client.to_string()))
             });
         Ok(bound
@@ -2154,13 +2151,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sign_in_saved_before_labels_is_kept_only_when_it_names_its_issuer() {
+    fn a_sign_in_saved_before_labels_is_kept_only_when_it_names_its_issuer_and_client() {
         let (cfg, seen) = clerk_ok();
         let fixtures = [
             // v0.1.29's only Keychain item: the bare refresh token.
             ("rt-opaque".to_string(), false),
-            (old_token(&format!(r#"{{"iss":"{}"}}"#, cfg.issuer)), true),
-            (old_token(&format!(r#"{{"iss":"{}/"}}"#, cfg.issuer)), true),
+            // One that names no client can't be told for this sign-in's.
+            (old_token(&format!(r#"{{"iss":"{}"}}"#, cfg.issuer)), false),
+            (
+                old_token(&format!(r#"{{"client_id":"{}"}}"#, cfg.client_id)),
+                false,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}/","client_id":"{}"}}"#,
+                    cfg.issuer, cfg.client_id
+                )),
+                true,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}","azp":"{}"}}"#,
+                    cfg.issuer, cfg.client_id
+                )),
+                true,
+            ),
             (
                 old_token(&format!(
                     r#"{{"iss":"{}","client_id":"{}"}}"#,
