@@ -179,7 +179,7 @@ describe("Your phone", () => {
     const el = mount(call);
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(unpairAll(el)).toBeDefined();
+    expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
     state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
