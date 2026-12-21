@@ -27,9 +27,19 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
         }
         return Ok(None);
     }
-    crate::bd_mirror::server_of(dir)(&project.id)
-        .map(Some)
-        .map_err(BridgeError::Refused)
+    let server = crate::bd_mirror::server_of(dir)(&project.id).map_err(BridgeError::Refused)?;
+    let is = holds_channels(dir, &project.id, server.as_ref())?;
+    Ok(is.then_some(server))
+}
+
+/// Whether `server` has `project`'s channels yet. Its folder says it moved from the start of a
+/// move, which can still fail: until the server says it finished, a channel is changed on this Mac,
+/// and goes there with the first pass after.
+fn holds_channels(dir: &Path, project: &str, server: &dyn Server) -> Result<bool> {
+    if crate::project_chat::synced(dir, project) {
+        return Ok(true);
+    }
+    crate::project_tasks::finished(server).map_err(BridgeError::Refused)
 }
 
 /// Bring `project`'s channels up to date with its server: those from before the move are added
