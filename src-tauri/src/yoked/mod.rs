@@ -26,6 +26,7 @@ pub mod watch;
 pub mod wip;
 
 use crate::adapters::{self, Event, Live, Session};
+use crate::risk::Autonomy;
 use agents::{Agent, Life, Outcome, Start};
 use contract::Message;
 use done::State;
@@ -152,9 +153,17 @@ pub fn run(
             let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
             stop_agent(shared, agent)
         }
+        "agent.autonomy" => match agent_autonomy(shared, params) {
+            Ok(text) => (State::Done, text),
+            Err(e) => (State::Failed, e),
+        },
         "stop" => {
             // The node's own agents first, all at once, so one slow to exit holds up no other.
-            let running = shared.lock().agents.running();
+            // Without a listing no agent can be told running or ended, so none is stopped.
+            let (running, unlisted) = match shared.lock().agents.running_listed() {
+                Ok(running) => (running, None),
+                Err(why) => (Vec::new(), Some(why)),
+            };
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let left: Vec<String> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
@@ -174,7 +183,12 @@ pub fn run(
             } else {
                 server::run("stop", shared.kitchen.as_ref())
             };
-            if left.is_empty() {
+            if let Some(why) = unlisted {
+                (
+                    State::Failed,
+                    format!("{text} {why}").trim_start().to_string(),
+                )
+            } else if left.is_empty() {
                 let text = format!("{text} Stopped {} agents.", running.len())
                     .trim_start()
                     .to_string();
@@ -269,6 +283,58 @@ pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
             }
         }
     }
+}
+
+/// `agent.autonomy {agent, autonomy}`: set a running Concierge's autonomy level. Raising it asks
+/// the person's Touch ID or password every time, with the node unlocked while they answer, so an
+/// agent can never raise itself (and no agent can reach the node's app socket); lowering it,
+/// its undo, doesn't ask. Each change is in the node's log.
+fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<String, String> {
+    let id = params.get("agent").and_then(Value::as_str).unwrap_or("");
+    let to: Autonomy = params
+        .get("autonomy")
+        .and_then(|a| serde_json::from_value(a.clone()).ok())
+        .ok_or("agent.autonomy names the agent and its autonomy level")?;
+    let a = shared
+        .lock()
+        .agents
+        .get(id)
+        .cloned()
+        .ok_or("No agent by that id runs on this Mac.")?;
+    if a.role != agents::Role::Concierge {
+        return Err("Only a Concierge has an autonomy level.".into());
+    }
+    if a.life != Life::Running {
+        return Err(format!("{} isn't running.", a.name));
+    }
+    if Some(to) > a.autonomy {
+        shared.confirm.confirm(&format!(
+            "let {} act at {} in its project, with less asking you first",
+            a.name,
+            to.name()
+        ))?;
+    }
+    // The prompt can stay open a long time: read again what it asked about before changing it.
+    let mut s = shared.lock();
+    if s.stopped() {
+        return Err(server::STOPPED.into());
+    }
+    let now = match s.agents.get(id) {
+        Some(n) if n.life == Life::Running => n.autonomy,
+        _ => return Err(format!("{} isn't running.", a.name)),
+    };
+    if Some(to) > now && Some(to) <= a.autonomy {
+        return Err("Its level changed meanwhile. Send it again.".into());
+    }
+    s.agents
+        .set_autonomy(id, to)
+        .map_err(|e| format!("couldn't save the agent: {e}"))?;
+    let from = now.map(Autonomy::name);
+    let _ = s.record(
+        json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
+        "project": a.project, "from": from, "to": to.name()}),
+    );
+    Ok(to.name().to_string())
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
@@ -459,6 +525,10 @@ impl agents::Tools for NodeTools {
         let _ = self.0.lock().record(event);
     }
 
+    fn autonomy(&self, id: &str) -> Option<Autonomy> {
+        self.0.lock().agents.get(id).and_then(|a| a.autonomy)
+    }
+
     /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
     /// is stopped, in the Concierge's own project and folder as a plain agent; only within the
     /// start budget.
@@ -487,8 +557,9 @@ impl agents::Tools for NodeTools {
             "folder": by.folder,
             "runtime": by.runtime,
             "prompt": prompt,
-            // At the Concierge's own level, so its agent can do no more than it.
-            "autonomy": by.autonomy,
+            // At the Concierge's own level, so its agent can do no more than it: a raise since it
+            // started doesn't change what the Concierge itself runs with, and a lowering holds.
+            "autonomy": by.autonomy.min(self.autonomy(&by.id)),
         });
         let Value::Object(params) = params else {
             unreachable!()

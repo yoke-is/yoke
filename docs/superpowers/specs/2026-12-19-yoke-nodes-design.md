@@ -91,11 +91,15 @@ What this unlocks:
 - **Nothing acts as the user:** the node has no endpoint that acts as the person, such as approving, inviting or changing licenses.
 - **Autonomy:** the Concierge starts agents and assigns work only within the autonomy level the person chose, enforced in code.
 - **Codex:** use a permission profile wherever an agent should see one folder only, because Codex's read-only mode can read the whole home folder.
+- **Sandboxing a whole agent:** don't wrap it in its own `sandbox-exec` (Seatbelt) profile, because macOS refuses a second, different profile inside the first.
+  - Checked on macOS 27.3: an inner `sandbox-exec` whose profile differs from the outer one, running `/usr/bin/true`, exits 71 with `sandbox-exec: sandbox_apply: Operation not permitted`. Two identical profiles do nest, so test with different ones.
+  - Codex's own sandbox (`codex sandbox -- /usr/bin/true`, codex-cli 0.179.0) fails the same way inside an outer profile, even one that allows everything. Claude Code's program also names `/usr/bin/sandbox-exec`, so expect its sandboxed Bash to fail too; that wasn't run.
+  - Reported when Stop was built (#1721), not checked again here: without root, another process's audit session can't be created or read (`setaudit_addr` and `auditon(A_GETPINFO_ADDR)` return EPERM), and processes started outside launchd don't inherit the responsible pid. Its conclusion was that a real boundary needs a separate user per agent, which needs root to set up.
 
 ## 10. Stop and the mailbox
 
 - **Stop on the server first:** it is recorded on the server, so it works even when the Mac is offline. A Mac sees the stop before it runs anything after reconnecting.
-- **Stop ends everything:** every command the agent started, its whole process tree, not only the agent. Known limit until agents are sandboxed: a process that deliberately detaches (double fork plus setsid) can outlive Stop.
+- **Stop ends everything:** every command the agent started, its whole process tree, not only the agent. Known limit until each agent runs as its own user (§9 says why a sandbox around it doesn't work): Stop finds a process that detaches (double fork plus setsid) by the `YOKE_AGENT` tag in its environment, so one that clears the tag, or one of Apple's own programs, whose environment macOS hides, can outlive Stop.
 - **Four outcomes:** cancelled, already finished, not found, or unconfirmed. Unconfirmed means the node stopped between taking the work and saving that it had. Yoke shows "unconfirmed" and doesn't resend.
 - An unreachable Mac shows as "not stopped" until it reconnects.
 - Only the requester or the agent's owner can cancel a request.
