@@ -2333,10 +2333,10 @@ mod tests {
                 older_links(dir.path(), &room, &[(target.clone(), Visibility::Anyone)]);
                 let mut saved: serde_json::Value =
                     serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
-                let plain = serde_json::json!({
-                    "kind": kind, "id": target.id, "title": snapshot.title, "text": TEXT,
-                });
-                saved[0]["digest"] = fingerprint(plain.to_string().as_bytes()).into();
+                // What it sealed: the item as it was, nothing hidden and no level said.
+                let unhidden = redaction(Visibility::Members, false, &None, &[], &[]);
+                let (plain, _) = snapshot_bytes(&target, &snapshot, &[], &unhidden).unwrap();
+                saved[0]["digest"] = fingerprint(&plain).into();
                 saved[0]["publication"] =
                     serde_json::json!({ "status": "pending", "sealed": "b2xkZXI" });
                 fs::write(dir.path().join(FILE), saved.to_string()).unwrap();
@@ -2366,6 +2366,13 @@ mod tests {
                 let page = decrypt(&link, body(&made)["sealed"].as_str().unwrap());
                 assert!(!strings(&page).contains("ghp_"), "{page}");
                 assert!(link.pending.is_none() && !link.made_before);
+                let kept = store.get(PROJECT, &target, &room).unwrap().unwrap();
+                assert_eq!(kept.url, link.url);
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+                assert_eq!(saved.as_array().unwrap().len(), 1);
+                assert_eq!(saved[0]["publication"]["status"], "live");
+                assert_ne!(saved[0]["id"], old);
             }
         }
     }

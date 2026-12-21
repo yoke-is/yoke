@@ -79,7 +79,7 @@ try {
   // The click that opened the dialog makes the link, so it is there to copy without another press.
   await dialog.getByRole('textbox', { name: 'Secret link', exact: true }).waitFor();
   await dialog.getByRole('button', { name: /^(Copy link|Copied)$/ }).waitFor();
-  assert.equal(await dialog.getByText('No link yet', { exact: true }).isVisible(), false, 'Opening an epic makes its link');
+  await dialog.getByText('No link yet', { exact: true }).waitFor({ state: 'hidden' });
   await page.mouse.move(0, 0);
   await dialog.screenshot({ path: join(output, 'epic-dialog-link-only.png') });
   await close();
