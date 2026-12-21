@@ -134,4 +134,5 @@ it("removes a channel nothing was said in, for an Owner, and tells those who cou
   expect((await p.api(p.host, "GET", "/channels")).body.channels.map((c: Msg) => c.name)).toEqual(["General", "Used"]);
   const left = async (who: Someone) => (await p.api(who, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "channel_left").map((e: Msg) => e.ref);
   expect([await left(p.host), await left(ada), await left(bo)]).toEqual([[open, secret], [open, secret], [open]]);
+  expect(JSON.stringify((await p.api(bo, "GET", "/events")).body)).not.toContain("Secret");
 });
