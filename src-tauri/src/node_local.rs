@@ -395,11 +395,13 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
         Ok(Found::Current) => true,
         // Installed, but launchd hasn't loaded it, as when an install took it down and launchd
         // refused to start it again: it is loaded again.
-        Ok(Found::Missing) if contract::binary(home).is_file() && !loaded(launchctl) => report(
-            &dir,
-            bundled,
-            install(home, bundled, launchctl, wait, false),
-        ),
+        Ok(Found::Missing) if contract::binary(home).is_file() && !loaded(launchctl, &label()) => {
+            report(
+                &dir,
+                bundled,
+                install(home, bundled, launchctl, wait, false),
+            )
+        }
         // One launchd has loaded may still be starting, as at login; one uninstalled is left so.
         Ok(Found::Missing) => !contract::binary(home).is_file(),
         Ok(Found::OlderBusy) => {
@@ -442,13 +444,17 @@ fn report(dir: &Path, bundled: &Path, done: Result<(), String>) -> bool {
     ok
 }
 
-/// Whether launchd has the node's agent loaded in the person's session. When `launchctl` can't be
-/// asked, it counts as loaded, so a node that may be starting is never taken down for it.
-fn loaded(launchctl: &Path) -> bool {
+/// What `launchctl print` exits with for a job launchd doesn't have.
+const NO_SUCH_JOB: i32 = 113;
+
+/// Whether launchd has the job `target` (`domain/label`) loaded. Only launchd's own word that it
+/// has no such job counts as not loaded: any other failure counts as loaded, so a node that may be
+/// starting is never taken down for it.
+fn loaded(launchctl: &Path, target: &str) -> bool {
     std::process::Command::new(launchctl)
-        .args(["print", &label()])
+        .args(["print", target])
         .output()
-        .map_or(true, |o| o.status.success())
+        .map_or(true, |o| o.status.code() != Some(NO_SUCH_JOB))
 }
 
 /// Install `bundled` in `~/.yoke/yoked/bin` and load its launchd agent, in place of any node
@@ -1416,9 +1422,10 @@ mod tests {
         std::fs::write(
             &mac.launchctl,
             format!(
-                "#!/bin/sh\n[ \"$1\" = print ] && {{ [ -e '{h}/loaded' ]; exit; }}\necho \"$1\" >> '{h}/log'\ncase \"$1\" in\nbootout) rm -f '{h}/loaded'; mv '{s}' '{s}.away' 2>/dev/null; exit 0;;\nbootstrap) [ -e '{h}/fail' ] && exit 1; touch '{h}/loaded'; mv '{s}.away' '{s}' 2>/dev/null; printf {VERSION} > '{h}/version'; exit 0;;\nesac\n",
+                "#!/bin/sh\n[ \"$1\" = print ] && {{ [ \"$2\" = '{l}' ] || exit 64; [ -e '{h}/loaded' ] || exit 113; exit 0; }}\necho \"$1\" >> '{h}/log'\ncase \"$1\" in\nbootout) rm -f '{h}/loaded'; mv '{s}' '{s}.away' 2>/dev/null; exit 0;;\nbootstrap) [ -e '{h}/fail' ] && exit 1; touch '{h}/loaded'; mv '{s}.away' '{s}' 2>/dev/null; printf {VERSION} > '{h}/version'; exit 0;;\nesac\n",
                 h = h.display(),
                 s = sock.display(),
+                l = label(),
             ),
         )
         .unwrap();
@@ -1444,6 +1451,21 @@ mod tests {
         std::fs::rename(&sock, sock.with_extension("away")).unwrap();
         assert!(!mac.update());
         assert_eq!(mac.did(), (reloaded.into(), true));
+        // launchctl failing for another reason isn't launchd saying it has no job for the node.
+        std::fs::remove_file(h.join("loaded")).unwrap();
+        let script = std::fs::read_to_string(&mac.launchctl).unwrap();
+        std::fs::write(&mac.launchctl, script.replace("exit 113", "exit 112")).unwrap();
+        assert!(!mac.update());
+        assert_eq!(mac.did(), (reloaded.into(), true));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn launchd_is_asked_for_the_job_by_its_domain_and_label() {
+        let launchctl = Path::new("/bin/launchctl");
+        // Read-only, in the system domain every Mac has, with or without a login session.
+        assert!(loaded(launchctl, "system/com.apple.notifyd"));
+        assert!(!loaded(launchctl, "system/is.yoke.no-such-job"));
     }
 
     #[test]
