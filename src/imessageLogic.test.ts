@@ -27,4 +27,11 @@ describe("withoutImessageMark", () => {
     expect(withoutImessageMark('<!-- yoke:imessage {"chat":"cht_1","message":"m"} -->\nOn my way')).toBe("On my way");
     expect(withoutImessageMark("plain words")).toBe("plain words");
   });
+
+  it("shows Yoke's note that an iMessage didn't reach the lead as its words, not as one from iMessage", () => {
+    // As imessage_undelivered_text in src-tauri/src/chat.rs writes it.
+    const note = "<!-- yoke:imessage undelivered -->\nYour iMessage sent at 2026-12-21T02:00:00Z didn't reach the lead, and Yoke won't try it again. Send it again here in Yoke.";
+    expect(imessageOrigin(note)).toBeNull();
+    expect(withoutImessageMark(note)).toBe("Your iMessage sent at 2026-12-21T02:00:00Z didn't reach the lead, and Yoke won't try it again. Send it again here in Yoke.");
+  });
 });

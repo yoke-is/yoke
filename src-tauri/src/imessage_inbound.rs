@@ -11,7 +11,7 @@
 //! handed to the Concierge twice: its uid is recorded as taken before it goes, and a send that
 //! fails before anything was queued is untaken to go next pass, holding the rest of its chat so
 //! the lead gets them in order, for at most three passes, after which Yoke gives up on it (in the
-//! app log). History, a message sent before reading began, isn't brought in from any chat.
+//! app log, and in a note in the thread for the host alone that never quotes it). History, a message sent before reading began, isn't brought in from any chat.
 //!
 //! Every such message stays with the host: never shared with a room's guests or the paired phone,
 //! never sent to Memory or to chat-log storage (`chat::private_to_host`). A group chat's message
@@ -142,18 +142,21 @@ fn now_iso() -> String {
 /// they are recorded as taken). A delivery that fails (nothing was queued: an unconfirmed one is
 /// noted in the thread and counts as sent) is untaken, to go next pass, and the pass goes on.
 /// Returns how many went.
+/// A message given up on goes to `gave_up`, with the last failure, so the host is told.
 pub fn tick(
     dir: &Path,
     source: &dyn Source,
     deliver: &mut dyn FnMut(&FromImessage, &str) -> Result<()>,
+    gave_up: &mut dyn FnMut(&FromImessage, &BridgeError),
 ) -> Result<usize> {
-    tick_at(dir, source, deliver, &now_iso())
+    tick_at(dir, source, deliver, gave_up, &now_iso())
 }
 
 fn tick_at(
     dir: &Path,
     source: &dyn Source,
     deliver: &mut dyn FnMut(&FromImessage, &str) -> Result<()>,
+    gave_up: &mut dyn FnMut(&FromImessage, &BridgeError),
     now: &str,
 ) -> Result<usize> {
     let path = dir.join(STATE);
@@ -222,6 +225,7 @@ fn tick_at(
                         ));
                         state.failed.remove(&m.uid);
                         crate::store::write_json(&path, &state)?;
+                        gave_up(&from, &e);
                         continue;
                     }
                     crate::applog::write(&format!(
@@ -395,6 +399,7 @@ mod tests {
                 got.push((from.clone(), body.to_string()));
                 Ok(())
             },
+            &mut |_, _| panic!("nothing is given up"),
             "2026-12-21T01:30:00Z",
         )
         .unwrap();
@@ -563,6 +568,7 @@ mod tests {
                 got.push(body.to_string());
                 Ok(())
             },
+            &mut |_, _| panic!("nothing is given up after one try"),
             "2026-12-21T02:10:00Z",
         )
         .unwrap();
@@ -597,6 +603,7 @@ mod tests {
         );
         let mut tried = 0;
         let mut got = Vec::new();
+        let mut told = Vec::new();
         for _ in 0..4 {
             tick_at(
                 d.path(),
@@ -604,17 +611,29 @@ mod tests {
                 &mut |from, body| {
                     if from.message == "a1" {
                         tried += 1;
-                        return Err(BridgeError::Failed("rejected".into()));
+                        return Err(BridgeError::Refused(
+                            "The Mac box has no swarm chef.".into(),
+                        ));
                     }
                     got.push(body.to_string());
                     Ok(())
                 },
+                &mut |from, e| told.push((from.message.clone(), from.sent.clone(), e.to_string())),
                 "2026-12-21T02:10:00Z",
             )
             .unwrap();
         }
         assert_eq!(tried, 3, "three tries, then given up");
         assert_eq!(got, ["after it"], "the chat moves on, once");
+        assert_eq!(
+            told,
+            [(
+                "a1".to_string(),
+                Some("2026-12-21T02:00:00Z".to_string()),
+                "The Mac box has no swarm chef.".to_string()
+            )],
+            "the host is told once, when it is given up"
+        );
     }
 
     #[test]

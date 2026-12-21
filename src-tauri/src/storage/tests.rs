@@ -373,9 +373,15 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         serde_json::json!({"type":"reply","id":"i","at":3,"file":"i.md","seq":null,
         "is_final":true,"text":"private answer"}),
     );
+    // Yoke's note that one didn't reach the lead stays here too.
+    let note = line(
+        serde_json::json!({"type":"sent","id":"n","at":3,"to":"I","label":"",
+        "author":{"name":"Yoke","role":"notice"},
+        "text": crate::chat::imessage_undelivered_text(Some("2026-12-21T02:00:00Z"), None)}),
+    );
     let later =
         line(serde_json::json!({"type":"posted","id":"q","at":4,"file":"q.md","text":"Later"}));
-    let all = format!("{public}{private}{answer}{later}");
+    let all = format!("{public}{private}{answer}{note}{later}");
     std::fs::write(tmp.path().join("threads/I.jsonl"), &all).unwrap();
     archive(&store, id, &|| false).unwrap();
     let path = tmp.path().join("chat-archive/I.json");
@@ -388,6 +394,7 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
     assert_eq!(put.len(), 1, "{put:?}");
     assert!(put[0].ends_with(&format!("{public}{later}")), "{}", put[0]);
     assert!(!put[0].contains("private"), "{}", put[0]);
+    assert!(!put[0].contains("reach the lead"), "{}", put[0]);
     // Only host-only lines new since: nothing goes, and the checkpoint still moves on.
     let more = line(
         serde_json::json!({"type":"reply","id":"i","at":5,"file":"i.md","seq":1,

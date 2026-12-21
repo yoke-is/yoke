@@ -8324,7 +8324,22 @@ pub fn run() {
                 )
                 .map(drop)
             };
-            if let Err(e) = imessage_inbound::tick(&dir, &source, &mut deliver) {
+            // The host is told in the thread, without the message's words, which only Yoke's own
+            // refusals explain.
+            let mut gave_up = |from: &chat::FromImessage, e: &BridgeError| {
+                let why = match e {
+                    BridgeError::Refused(why) => Some(why.as_str()),
+                    _ => None,
+                };
+                let note = chat::imessage_undelivered_text(from.sent.as_deref(), why);
+                if let Err(e) = t.record_notice(&project, None, None, &note) {
+                    applog::write(&format!(
+                        "The host's iMessage {} couldn't be noted as undelivered: {e}",
+                        from.message
+                    ));
+                }
+            };
+            if let Err(e) = imessage_inbound::tick(&dir, &source, &mut deliver, &mut gave_up) {
                 applog::write(&format!("The host's iMessages: {e}"));
             }
         })

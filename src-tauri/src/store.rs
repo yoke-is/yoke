@@ -12,6 +12,10 @@ use std::sync::{Mutex, MutexGuard};
 
 pub const LOCAL: &str = "local";
 
+/// Before a swarm's id in `KitchenRef::name`, it selects that swarm by the runtime's id alone
+/// (`--kitchen-id`), never by a name that another swarm could take.
+pub const BY_KITCHEN_ID: &str = "kitchen-id:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
     /// `"local"` or an ssh host (e.g. a Tailscale name).
@@ -207,8 +211,24 @@ impl Config {
     /// for the host to allow its agents' terminal-session transcripts: never one whose sessions
     /// can't go.
     pub fn sparkle_transcripts_pending(&self, project: &str, swarm: &[String]) -> bool {
+        self.sparkle_transcripts_unasked(project) && self.swarm_unheld(swarm)
+    }
+
+    /// Whether the host allowed a project's agents' terminal-session transcripts: ticked, and
+    /// allowed by ticking or by the host's yes in Memory. What its swarm's lead was handed is
+    /// `sparkle_transcripts_allowed`'s to check, after this.
+    pub fn sparkle_transcripts_chosen(&self, project: &str) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
-            && self.swarm_unheld(swarm)
+            && self
+                .sparkle_transcript_projects
+                .iter()
+                .any(|p| p == project)
+    }
+
+    /// Whether a ticked project waits for the host's yes to its agents' terminal-session
+    /// transcripts, before asking whether its sessions could go at all.
+    pub fn sparkle_transcripts_unasked(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
             && !self
                 .sparkle_transcript_projects
                 .iter()
@@ -221,12 +241,7 @@ impl Config {
     /// that couldn't be found, never goes. `KitchenBridge::sparkle_transcripts_allowed` finds
     /// them.
     pub fn sparkle_transcripts_allowed(&self, project: &str, swarm: &[String]) -> bool {
-        self.sparkle_projects.iter().any(|p| p == project)
-            && self
-                .sparkle_transcript_projects
-                .iter()
-                .any(|p| p == project)
-            && self.swarm_unheld(swarm)
+        self.sparkle_transcripts_chosen(project) && self.swarm_unheld(swarm)
     }
 
     /// Whether `swarm` (its ids) was found and none of them was handed the host's iMessage.

@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long Memory's check waits for a swarm's Mac to name the swarm (`swarm_ids_of`); a Mac that
+/// takes longer counts as one whose agents' sessions can't go.
+pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -892,11 +896,18 @@ impl KitchenBridge {
 
     /// Keep the terminal sessions of `project`'s swarm out of Memory for good, for every project
     /// in it, before its lead is handed the host's iMessage: saved first, so a mark that couldn't
-    /// be kept, or a swarm the runtime can't name, stops the send. Returns `project` with the
-    /// swarm it found, so the send goes to that same swarm without finding it again.
+    /// be kept, or a swarm the runtime can't name as exactly one, stops the send. Returns
+    /// `project` pointed at that swarm by its id alone (`store::BY_KITCHEN_ID`), so the send
+    /// reaches the swarm that was marked even if a name changes hands in between.
     pub fn hold_imessage_session(&self, project: &Project) -> Result<Project> {
         let swarm = self.kitchen_of(project)?;
-        let ids = self.swarm_ids(&swarm)?;
+        let ids = self.swarm_ids(&swarm, CALL_TIMEOUT)?;
+        let [id] = ids.as_slice() else {
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has more than one swarm {}: rename one, so the message reaches the right lead.",
+                swarm.host, swarm.name
+            )));
+        };
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
         if next.hold_imessage_swarm(&ids) {
@@ -904,49 +915,65 @@ impl KitchenBridge {
             *c = next;
         }
         let mut pinned = project.clone();
-        pinned.kitchen = swarm;
+        pinned.kitchen = KitchenRef {
+            host: swarm.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
         Ok(pinned)
     }
 
     /// The swarm runtime's ids for swarm `k` on its Mac: each swarm there whose id or name `k`
-    /// gives. An id stays the same whichever name of the Mac reaches it, and through a rename.
-    fn swarm_ids(&self, k: &KitchenRef) -> Result<Vec<String>> {
+    /// gives, asked within `budget`. An id stays the same whichever name of the Mac reaches it,
+    /// and through a rename.
+    fn swarm_ids(&self, k: &KitchenRef, budget: Duration) -> Result<Vec<String>> {
         let ids: Vec<String> = self
-            .list_kitchens(&k.host)?
+            .list_kitchens_by(&k.host, budget)?
             .into_iter()
             .filter(|s| !k.name.is_empty() && (s.id == k.name || s.name == k.name))
             .map(|s| s.id)
             .filter(|id| !id.is_empty())
             .collect();
         if ids.is_empty() {
-            return Err(BridgeError::Invalid(format!(
-                "{} has no swarm {}.",
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has no swarm {}.",
                 k.host, k.name
             )));
         }
         Ok(ids)
     }
 
-    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found.
-    fn swarm_ids_of(&self, id: &str) -> Vec<String> {
+    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found within
+    /// `SWARM_LOOKUP`. Asks the swarm's Mac (`kitchen ls`) once, so a caller holding a lock finds
+    /// them first; a project whose swarm isn't named yet has none, rather than waiting on the
+    /// longer search that names it.
+    pub fn swarm_ids_of(&self, id: &str) -> Vec<String> {
         self.store
             .get_project(id)
             .ok()
+            .filter(|p| !p.kitchen.name.is_empty())
             .and_then(|p| self.kitchen_of(&p).ok())
-            .and_then(|k| self.swarm_ids(&k).ok())
+            .and_then(|k| self.swarm_ids(&k, SWARM_LOOKUP).ok())
             .unwrap_or_default()
     }
 
     /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm the
-    /// runtime says it is in now. False when that can't be found.
+    /// runtime says it is in now. False when that can't be found; the swarm is asked only when
+    /// the host allowed them.
     pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_chosen(id) {
+            return false;
+        }
         let swarm = self.swarm_ids_of(id);
         self.config().sparkle_transcripts_allowed(id, &swarm)
     }
 
     /// Whether Memory still asks the host to allow project `id`'s agents' terminal sessions:
-    /// never when they couldn't go. False when its swarm can't be found.
+    /// never when they couldn't go. False when its swarm can't be found; the swarm is asked
+    /// only when there is something to ask.
     pub fn sparkle_transcripts_pending(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_unasked(id) {
+            return false;
+        }
         let swarm = self.swarm_ids_of(id);
         self.config().sparkle_transcripts_pending(id, &swarm)
     }
@@ -1306,9 +1333,7 @@ impl KitchenBridge {
         if cancelled() {
             return Err(stopped());
         }
-        if !kitchen.is_empty() {
-            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let ssh = self
             .config
@@ -1363,10 +1388,7 @@ impl KitchenBridge {
     ) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
-        if !kitchen.is_empty() {
-            argv.push("--kitchen".into());
-            argv.push(kitchen.into());
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
@@ -3477,6 +3499,16 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
+/// The arguments that pick swarm `kitchen` for a kitchen call: by the runtime's id alone for one
+/// named `store::BY_KITCHEN_ID` and an id, else by name or id; none for an empty one.
+fn kitchen_selector(kitchen: &str) -> Vec<String> {
+    match kitchen.strip_prefix(store::BY_KITCHEN_ID) {
+        Some(id) => vec!["--kitchen-id".into(), id.into()],
+        None if kitchen.is_empty() => Vec::new(),
+        None => vec!["--kitchen".into(), kitchen.into()],
+    }
+}
+
 pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
@@ -3623,9 +3655,13 @@ pub(crate) mod tests {
         );
 
         let pinned = b.hold_imessage_session(&first).unwrap();
+        // The send selects the marked swarm by its id alone, never by its name again.
+        assert_eq!(pinned.kitchen.host, "box");
+        assert_eq!(pinned.kitchen.name, "kitchen-id:i1");
+        let _ = b.kitchen_call(&pinned.kitchen.host, &pinned.kitchen.name, &["status"]);
         assert_eq!(
-            pinned.kitchen, first.kitchen,
-            "the send goes where it was found"
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i1"]
         );
         assert_eq!(b.store().load_config().unwrap().imessage_swarms, ["i1"]);
         assert!(!b.sparkle_transcripts_allowed(&first.id));
@@ -3664,6 +3700,60 @@ pub(crate) mod tests {
         std::fs::create_dir_all(file.join("in-the-way")).unwrap();
         assert!(b.hold_imessage_session(&p).is_err());
         assert!(b.config().imessage_swarms.is_empty());
+    }
+
+    #[test]
+    fn an_imessage_isnt_sent_to_a_swarm_name_two_swarms_answer_to() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // One swarm is named chef, and another's id is chef.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"chef","running":true},{"id":"chef","name":"other","running":true}]}' ;;"#,
+        );
+        let p = rig.project("box", "chef", "/work/p");
+        b.set_sparkle(&p.id, true).unwrap();
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(
+            b.config().imessage_swarms.is_empty(),
+            "nothing went, so nothing is marked"
+        );
+    }
+
+    #[test]
+    fn memorys_check_waits_only_briefly_for_a_swarms_mac_and_never_searches_for_one() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // Lists only after 30 s, like a Mac on a bad link.
+        rig.kitchen_cases("  ls) sleep 30 ;;");
+        let p = rig.project("box", "chef", "/work/p");
+        let unnamed = rig.project("box", "", "/work/chef");
+        b.set_sparkle(&p.id, true).unwrap();
+        b.set_sparkle(&unnamed.id, true).unwrap();
+        let start = Instant::now();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_allowed(&unnamed.id));
+        assert!(
+            start.elapsed() < SWARM_LOOKUP + Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_project_whose_host_didnt_allow_its_sessions_never_asks_its_swarm() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let p = rig.project("box", "chef", "/work/p");
+        rig.start_scripts();
+        let before = rig.calls().len();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_pending(&p.id));
+        assert_eq!(
+            rig.calls().len(),
+            before,
+            "no kitchen ls: {:?}",
+            rig.calls()
+        );
     }
 
     #[test]
