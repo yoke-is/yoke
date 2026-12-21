@@ -57,6 +57,25 @@ describe("camera bubble", () => {
     expect(cameraBubblePrefs().on).toBe(false);
   });
 
+  it("Off turns the camera off even when the choice can't be saved", async () => {
+    const c = camera();
+    const b = showCameraBubble(host, AREA, c.media)!;
+    c.grant();
+    await flush();
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+    try {
+      expect(() => setCameraBubbleOn(false)).toThrow("quota");
+      expect(full).toHaveBeenCalledTimes(1);
+    } finally {
+      full.mockRestore();
+    }
+    expect(c.track.stop).toHaveBeenCalled();
+    expect(host.querySelector(".camera-bubble")).toBeNull();
+    expect(b.el.querySelector("video")!.srcObject).toBeNull();
+  });
+
   it("Stop turns the camera off", async () => {
     const c = camera();
     showCameraBubble(host, AREA, c.media);

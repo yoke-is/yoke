@@ -26,10 +26,11 @@ function save(p: BubblePrefs) {
   localStorage.setItem(KEY, JSON.stringify(p));
 }
 
-/** The person's choice to show the bubble in their recordings. Off closes any bubble showing. */
+/** The person's choice to show the bubble in their recordings. Off closes any bubble showing,
+ *  before saving, so the camera goes off even when the choice can't be saved. */
 export function setCameraBubbleOn(on: boolean) {
-  save({ ...cameraBubblePrefs(), on });
   if (!on) for (const b of [...open]) b.close();
+  save({ ...cameraBubblePrefs(), on });
 }
 
 /** Show the bubble over `area` of `host` (a positioned element), unless the person turned it off or
