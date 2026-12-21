@@ -25,11 +25,20 @@ describe("messages with the Yoke team", () => {
     app.render.mockReset();
     const kept = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    who.id = "user_ada";
   });
+
+  /** The signed-in account, as the window knows it. */
+  const who = { id: "user_ada" as string | null };
+  const load = async () => {
+    const s = await import("./supportDm");
+    s.setSupportAccount(() => who.id);
+    return s;
+  };
 
   it("Help's Send DM opens the founder's conversation with the words it starts with", async () => {
     const help = await import("./help");
-    const s = await import("./supportDm");
+    const s = await load();
     help.provideHelpOffer("dm", null);
     expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("dm");
     s.offerSupportDm();
@@ -42,7 +51,7 @@ describe("messages with the Yoke team", () => {
   });
 
   it("writes, then follows the conversation the site made, and reads the answer back", async () => {
-    const s = await import("./supportDm");
+    const s = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("Hey");
     app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 1 });
@@ -55,6 +64,9 @@ describe("messages with the Yoke team", () => {
     await s.refreshSupport();
     expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 1 });
     expect(s.openConversation()?.messages.map((m) => m.body)).toEqual(["Hey there", "Thanks!"]);
+    // Read only once the panel draws it on screen (supportDmPanel.ts), not by the read that brought it.
+    expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 7, text: "Thanks!" }]);
+    s.markSupportRead(7);
     expect(s.unreadSupportMessages()).toEqual([]);
     // Once closed, the next answer is unread in the Inbox until opened.
     s.closeSupport();
@@ -62,6 +74,7 @@ describe("messages with the Yoke team", () => {
     await s.refreshSupport();
     expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 7, who: "DROdio", text: "Anything else?", unread: 1 }]);
     s.openSupportConversation(7);
+    s.markSupportRead(7);
     expect(s.unreadSupportMessages()).toEqual([]);
     // A later answer to this conversation in another reply goes there, not to a new one.
     app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 4 }).mockResolvedValueOnce(page([], 3));
@@ -70,7 +83,7 @@ describe("messages with the Yoke team", () => {
   });
 
   it("says why when the team can't be found, and when it has no one", async () => {
-    const s = await import("./supportDm");
+    const s = await load();
     app.call.mockRejectedValueOnce({ kind: "failed", message: "Yoke couldn't reach yoke.is. Check your connection and try again." });
     await s.writeToFounder("Hey");
     expect(s.supportOpen()).toMatchObject({ to: null, error: "Yoke couldn't reach yoke.is. Check your connection and try again." });
@@ -83,7 +96,7 @@ describe("messages with the Yoke team", () => {
   });
 
   it("leaves the panel as the person left it when the team list comes back late", async () => {
-    const s = await import("./supportDm");
+    const s = await load();
     const team = held();
     app.call.mockReturnValueOnce(team.p);
     const finding = s.writeToFounder("Hey");
@@ -110,7 +123,7 @@ describe("messages with the Yoke team", () => {
   });
 
   it("sends once while a send is out, keeps the panel's error on failure, and survives a close meanwhile", async () => {
-    const s = await import("./supportDm");
+    const s = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("");
     const out = held();
@@ -132,7 +145,7 @@ describe("messages with the Yoke team", () => {
   });
 
   it("a member blocks the writer of the open conversation, and a refusal is shown", async () => {
-    const s = await import("./supportDm");
+    const s = await load();
     app.call.mockResolvedValueOnce({ ...page([{ id: 5, as: "member", with: { name: "Bob" }, blocked: false, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }], 1), member: "cs_00000000000000d1" });
     await s.refreshSupport();
     expect(s.supportMember()).toBe("cs_00000000000000d1");
@@ -144,5 +157,62 @@ describe("messages with the Yoke team", () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "Yoke couldn't send that. Try again." });
     expect(await s.blockSupport(false)).toBe("Yoke couldn't send that. Try again.");
     expect(s.openConversation()?.blocked).toBe(true);
+  });
+
+  it("keeps one account's messages from the next: signed out reads nothing, and another account reads its own from the start", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce(page([withDrodio({ id: 1, from: "me", body: "Ada's" }, { id: 2, from: "them", body: "for Ada" })], 2));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    expect(s.unreadSupportMessages()).toHaveLength(1);
+    // Signed out: nothing of Ada's shows, and nothing is asked.
+    who.id = null;
+    expect(s.unreadSupportMessages()).toEqual([]);
+    expect(s.supportOpen()).toBeNull();
+    app.call.mockClear();
+    await s.refreshSupport();
+    expect(app.call).not.toHaveBeenCalled();
+    // Bob signs in: his read starts from the beginning, and Ada's read marks aren't his.
+    s.markSupportRead(7);
+    who.id = "user_bob";
+    app.call.mockResolvedValueOnce(page([{ ...withDrodio({ id: 1, from: "them", body: "for Bob" }), id: 8 }], 1));
+    await s.refreshSupport();
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+    expect(s.unreadSupportMessages()).toMatchObject([{ conversation: 8, text: "for Bob" }]);
+  });
+
+  it("drops a read that comes back after the account changed", async () => {
+    const s = await load();
+    const out = held();
+    app.call.mockReturnValueOnce(out.p);
+    const reading = s.refreshSupport();
+    who.id = "user_bob";
+    // The window draws for Bob meanwhile.
+    expect(s.unreadSupportMessages()).toEqual([]);
+    out.answer(page([withDrodio({ id: 2, from: "them", body: "for Ada" })], 2));
+    expect(await reading).toBeNull();
+    expect(s.unreadSupportMessages()).toEqual([]);
+    app.call.mockResolvedValueOnce(page([], 0));
+    await s.refreshSupport();
+    expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { after: 0 });
+  });
+
+  it("shows a failed read until a read works", async () => {
+    const s = await load();
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "Yoke couldn't reach yoke.is. Check your connection and try again." });
+    await s.refreshSupport();
+    expect(s.supportReadError()).toBe("Yoke couldn't reach yoke.is. Check your connection and try again.");
+    app.call.mockResolvedValueOnce(page([], 0));
+    await s.refreshSupport();
+    expect(s.supportReadError()).toBeNull();
+  });
+
+  it("Send DM doesn't write to the founder from the founder's own account", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce({ ...page([], 0), member: DRODIO.handle });
+    await s.refreshSupport();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("Hey");
+    expect(s.supportOpen()).toMatchObject({ to: null, error: "You're the one on the Yoke team that Send DM writes to." });
   });
 });

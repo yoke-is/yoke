@@ -22,6 +22,7 @@ const TOO_MANY: &str = "You've sent a lot of messages in a short time. Try again
 const TOO_LONG: &str = "That message is too long: 4,000 characters at most.";
 const BLOCKED: &str = "This person isn't taking your messages.";
 const NO_ONE: &str = "That person can't be reached here any more.";
+const SELF: &str = "That's you: Yoke can't send you a message from yourself.";
 
 /// The caller's conversations with their messages after `after`, as the site lists them.
 pub fn list(base: &str, token: &str, after: u64) -> Result<serde_json::Value, String> {
@@ -116,6 +117,7 @@ fn sent(answer: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value
         Ok(_) => Err(NOT_SENT.into()),
         Err(ureq::Error::Status(status, r)) => Err(match (status, code(r).as_deref()) {
             (401, _) => SIGN_IN_AGAIN,
+            (400, Some("self")) => SELF,
             (403, Some("blocked")) => BLOCKED,
             (404, Some("no_member" | "not_found")) => NO_ONE,
             (413, _) => TOO_LONG,
@@ -252,6 +254,7 @@ mod tests {
                 r#"{"error":"sign_in_required"}"#,
                 SIGN_IN_AGAIN,
             ),
+            ("400 Bad Request", r#"{"error":"self"}"#, SELF),
             ("403 Forbidden", r#"{"error":"blocked"}"#, BLOCKED),
             ("404 Not Found", r#"{"error":"no_member"}"#, NO_ONE),
             ("404 Not Found", "<html>an old site</html>", NOT_NOW),

@@ -321,7 +321,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length;
 }
 
 /** Messages from people the host invited, waiting for Approve in the host's projects on this Mac. */
@@ -402,6 +402,8 @@ const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.p
 
 function openSupport(i: SupportInboxItem) {
   setMode({ kind: "view" });
+  // It belongs to no project, but shows beside one.
+  if (!state.selected && state.projects[0]) select(state.projects[0].id);
   closeDm();
   openSupportConversation(i.conversation);
   render();

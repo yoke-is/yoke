@@ -1,0 +1,68 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [] as unknown[] } }));
+vi.mock("../app", () => app);
+
+const DRODIO = { handle: "cs_00000000000000d1", name: "DROdio" };
+const at = "2026-12-21T10:00:00.000Z";
+const page = (conversations: unknown[], member: string | null = null) => ({ ok: true, member, conversations, last: 9, next: null });
+
+describe("the Yoke team panel", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.call.mockReset();
+    localStorage.clear();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  async function load() {
+    const s = await import("../supportDm");
+    s.setSupportAccount(() => "user_ada");
+    const { supportDmPanel } = await import("./supportDmPanel");
+    return { s, panel: () => supportDmPanel()! };
+  }
+
+  it("never carries a draft to the founder into another person's conversation", async () => {
+    const { s, panel } = await load();
+    // A member of the team, with a writer's message waiting.
+    app.call.mockResolvedValueOnce(page([{ id: 4, as: "member", with: { name: "Bob" }, blocked: false, messages: [{ id: 1, from: "them", body: "help?", created_at: at }] }], "cs_00000000000000aa"));
+    await s.refreshSupport();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("Hey @DROdio, I wanted to share this with you...");
+    expect(panel().querySelector("textarea")!.value).toBe("Hey @DROdio, I wanted to share this with you...");
+    s.openSupportConversation(4);
+    const box = panel().querySelector("textarea")!;
+    expect(box.value).toBe("");
+    expect(panel().querySelector("h3")!.textContent).toBe("Bob");
+  });
+
+  it("keeps the panel and what is typed when the first send makes the conversation", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("");
+    const first = panel();
+    first.querySelector("textarea")!.value = "first";
+    app.call.mockResolvedValueOnce({ ok: true, conversation: 7, message: 1 }).mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "me", body: "first", created_at: at }] }]));
+    await s.sendSupport("first");
+    expect(panel()).toBe(first);
+  });
+
+  it("marks a conversation read only once it is drawn", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    expect(s.unreadSupportMessages()).toHaveLength(1);
+    panel();
+    expect(s.unreadSupportMessages()).toEqual([]);
+  });
+
+  it("says plainly that yoke.is can read the conversation", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
+    await s.writeToFounder("");
+    expect(panel().querySelector(".support-dm-notice")!.textContent).toBe(
+      "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.");
+  });
+});

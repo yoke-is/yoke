@@ -35,9 +35,9 @@ describe("unreadSupport", () => {
 });
 
 describe("founderOf", () => {
-  it("is the member named DROdio, else the first listed, else no one", () => {
+  it("is the member named DROdio, else no one: the offer's words name DROdio", () => {
     expect(founderOf([{ handle: "cs_a", name: "Mark Ku" }, { handle: "cs_b", name: " drodio " }])).toEqual({ handle: "cs_b", name: " drodio " });
-    expect(founderOf([{ handle: "cs_a", name: "Mark Ku" }, { handle: "cs_b", name: "Daniel" }])).toEqual({ handle: "cs_a", name: "Mark Ku" });
+    expect(founderOf([{ handle: "cs_a", name: "Mark Ku" }, { handle: "cs_b", name: "Daniel" }])).toBeNull();
     expect(founderOf([])).toBeNull();
   });
 });

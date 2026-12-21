@@ -70,7 +70,7 @@ export function unreadSupport(convs: SupportConversation[], read: Record<string,
   });
 }
 
-/** The member Help's "Send a DM to @DROdio" writes to: the one named DROdio, else the first the
- *  site lists (it lists them in the order they were added, and the founder was first). */
+/** The member Help's "Send a DM to @DROdio" writes to: the one named DROdio, else no one, since the
+ *  offer's words name DROdio. */
 export const founderOf = (members: SupportMember[]): SupportMember | null =>
-  members.find((m) => m.name.trim().toLowerCase() === "drodio") ?? members[0] ?? null;
+  members.find((m) => m.name.trim().toLowerCase() === "drodio") ?? null;

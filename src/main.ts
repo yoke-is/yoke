@@ -335,8 +335,11 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
-  offerSupportDm();
-  startSupportPolling();
+  // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
+  if (!browserGuest) {
+    offerSupportDm();
+    startSupportPolling(() => signedInPerson()?.user_id ?? null);
+  }
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);

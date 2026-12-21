@@ -3,7 +3,7 @@
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
-import { blockSupport, closeSupport, openConversation, sendSupport, supportOpen } from "../supportDm";
+import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportOpen, supportReadError } from "../supportDm";
 import type { SupportConversation, SupportMessage } from "../supportDmLogic";
 import { sidePanel } from "./sidePanel";
 
@@ -38,7 +38,7 @@ function card(c: SupportConversation | null, name: string): HTMLElement[] {
   const block = button(c.blocked ? "Unblock" : "Block", () => void blockSupport(!c.blocked).then(() => render()), "link support-dm-block");
   block.title = c.blocked ? `Let ${name} message you again` : `Stop ${name}'s messages to you`;
   return [
-    h("p", { class: "support-dm-who" }, h("strong", {}, name), " wrote to the Yoke team. They aren't in a project with you."),
+    h("p", { class: "support-dm-who" }, h("strong", {}, name), " wrote to you on the Yoke team."),
     h("p", { class: "support-dm-who muted" }, c.blocked ? `You blocked ${name}: their new messages don't reach you. ` : "", block),
   ];
 }
@@ -54,7 +54,8 @@ function make(key: string, prefill: string): Drawn {
     if (!text || d.send.disabled) return;
     d.send.disabled = true;
     void sendSupport(text).then((e) => {
-      if (!e && drawn === d) box.value = "";
+      // Words typed while it was on its way stay.
+      if (!e && drawn === d && box.value.trim() === text) box.value = "";
       render();
     });
   };
@@ -81,9 +82,12 @@ export function supportDmPanel(): HTMLElement | null {
   }
   const c = openConversation();
   const key = c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding";
-  // A first send turns the member's empty conversation into the one the site made: same panel.
-  if (!drawn || (drawn.key !== key && !(drawn.key.startsWith("to") && key.startsWith("c")))) drawn = make(key, o.prefill);
-  const d = drawn;
+  // The same panel, with what is typed in it, only while it is the same conversation: found once the
+  // team list came, or made by the site on the first send to that member.
+  const same = drawn && (drawn.key === key || drawn.key === "finding" && o.to !== null
+    || (drawn.key === `to${o.to?.handle}` && c?.as === "user" && c.with.handle === o.to?.handle));
+  if (!same) drawn = make(key, o.prefill);
+  const d = drawn!;
   d.key = key;
   const name = c?.with.name ?? o.to?.name ?? "";
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
@@ -94,10 +98,14 @@ export function supportDmPanel(): HTMLElement | null {
   d.card.replaceChildren(...(name ? card(c, name) : []));
   const messages = c?.messages ?? [];
   d.list.replaceChildren(...(messages.length ? messages.map((m) => line(m, name)) : name ? [h("li", { class: "note" }, `No messages with ${name} yet.`)] : []));
-  d.error.textContent = o.error ?? "";
-  d.error.hidden = !o.error;
-  // Nobody to write to yet, a send on its way, or a writer the member blocked who can't answer.
+  const error = o.error ?? supportReadError();
+  d.error.textContent = error ?? "";
+  d.error.hidden = !error;
+  // Nobody to write to yet, or a send on its way.
   d.send.disabled = !name || o.sending;
+  // On screen and in front is read; a window in the background leaves it unread.
+  const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
+  if (c && visible) markSupportRead(c.id);
   if (messages.length !== d.count) {
     d.count = messages.length;
     queueMicrotask(() => {
