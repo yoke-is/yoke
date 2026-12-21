@@ -107,7 +107,7 @@ For PR merges, the risk rule above determines when to ask. For reversible deploy
 - Anything done on a person's behalf is logged and undoable. A new action ships with its log entry and its undo in the same PR.
 - One key stops everything: every agent, schedule and connection. Anything long-running must honor the global stop.
 - A person's data stays on their Mac in plain files they can read (`~/Library/Application Support/is.yoke.app/`, `~/.yoke/`). What leaves the Mac is listed below, and nothing else does.
-  A project moved to Yoke's project server keeps its tasks, its memories and the chat sent through it on that server, with every earlier version (a forgotten memory or a changed task stays in its history), in plain text the server can read; its code and other files stay on the Mac (**Project server**, below).
+  A project moved to Yoke's project server keeps its tasks, its memories and the chat sent through it on that server, with every earlier version (a forgotten memory or a changed task stays in its history; a message its writer deletes doesn't), in plain text the server can read; its code and other files stay on the Mac (**Project server**, below).
 
 ## What leaves the Mac, and how
 <!-- One blank line between these bullets: git then merges edits to neighbouring bullets cleanly. -->
