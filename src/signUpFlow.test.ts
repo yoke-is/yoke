@@ -71,6 +71,12 @@ describe('hosted email sign-in', () => {
     for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('oauth%2Fcallback', 'other'), ios.replace('oauth%2Fcallback', 'evil.test%2Foauth%2Fcallback'), ios.replace('%3A%2F%2F', '%3A%2F')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
+  it("resumes the page address the iPhone app opens for every sign-in", () => {
+    // The address src-tauri-ios/src/auth.rs's every_sign_in_opens_the_relays_sign_in_page_first builds.
+    const page = new URL('https://yoke.is/sign-in?resume=https%3A%2F%2Fclerk.yoke.is%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dabc%26redirect_uri%3Dis.yoke.ios%253A%252F%252Foauth%252Fcallback%26scope%3Dopenid%2520profile%2520email%2520offline_access%2520user%253Aorg%253Aread%26code_challenge%3DxTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs%26code_challenge_method%3DS256%26state%3Dstate-1');
+    const authorize = 'https://clerk.yoke.is/oauth/authorize?response_type=code&client_id=abc&redirect_uri=is.yoke.ios%3A%2F%2Foauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20user%3Aorg%3Aread&code_challenge=xTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs&code_challenge_method=S256&state=state-1';
+    expect(resumeUrl(resumeParam(page.search), 'https://clerk.yoke.is', 'abc', 'mac')).toBe(authorize);
+  });
   it('resumes the redirect each app that shares the client id actually sends', () => {
     // Read from the apps' own source, so a changed redirect fails here instead of at sign-in.
     const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');

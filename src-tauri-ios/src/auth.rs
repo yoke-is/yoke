@@ -14,6 +14,10 @@ const SCOPES: &str = "openid profile email offline_access user:org:read";
 /// Where Clerk sends the person back: the app's own URL scheme (its bundle id).
 pub const SCHEME: &str = "is.yoke.ios";
 pub const REDIRECT: &str = "is.yoke.ios://oauth/callback";
+/// Every sign-in opens this relay's sign-in page first, as the Mac's does: it gives an account
+/// without a team its first one, and asks someone in several which to use, before resuming
+/// Clerk's authorization. The page serves both of Yoke's Clerk instances.
+pub const SIGN_IN_RELAY: &str = "https://yoke.is";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Refresh this long before the access token runs out.
 const EARLY: Duration = Duration::from_secs(60);
@@ -84,8 +88,18 @@ impl Attempt {
         }
     }
 
-    /// The page the sign-in sheet opens.
-    pub fn url(&self, cfg: &Config) -> String {
+    /// The page the sign-in sheet opens: `relay`'s sign-in page, which resumes this attempt's
+    /// authorization once the person is signed in. The redirect stays the app's own scheme.
+    pub fn url(&self, cfg: &Config, relay: &str) -> String {
+        format!(
+            "{}/sign-in?resume={}",
+            relay.trim_end_matches('/'),
+            enc(&self.authorize(cfg))
+        )
+    }
+
+    /// Clerk's authorize URL for this attempt.
+    fn authorize(&self, cfg: &Config) -> String {
         format!(
             "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
             cfg.issuer,
@@ -502,7 +516,7 @@ mod tests {
     fn the_page_asks_for_a_pkce_code_back_at_the_apps_own_scheme() {
         let cfg = Config::from(Some("https://clerk.yoke.is/"), Some("abc")).unwrap();
         let a = Attempt::new();
-        let url = a.url(&cfg);
+        let url = dec(a.url(&cfg, SIGN_IN_RELAY).split_once("?resume=").unwrap().1);
         assert!(url.starts_with(
             "https://clerk.yoke.is/oauth/authorize?response_type=code&client_id=abc&"
         ));
@@ -510,6 +524,22 @@ mod tests {
         assert!(url.contains("&code_challenge_method=S256&"));
         assert!(!url.contains(&a.verifier), "only the challenge travels");
         assert!(url.ends_with(&format!("&state={}", a.state)));
+    }
+
+    #[test]
+    fn every_sign_in_opens_the_relays_sign_in_page_first() {
+        let cfg = Config::from(Some("https://clerk.yoke.is/"), Some("abc")).unwrap();
+        let a = Attempt {
+            verifier: "verifier-1".into(),
+            state: "state-1".into(),
+        };
+        assert_eq!(SIGN_IN_RELAY, "https://yoke.is");
+        // The address relay/test/relay.test.ts checks /sign-in accepts, with the challenge worked
+        // out apart from this code (Python's hashlib and base64).
+        assert_eq!(
+            a.url(&cfg, "https://yoke.is/"),
+            "https://yoke.is/sign-in?resume=https%3A%2F%2Fclerk.yoke.is%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dabc%26redirect_uri%3Dis.yoke.ios%253A%252F%252Foauth%252Fcallback%26scope%3Dopenid%2520profile%2520email%2520offline_access%2520user%253Aorg%253Aread%26code_challenge%3DxTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs%26code_challenge_method%3DS256%26state%3Dstate-1"
+        );
     }
 
     #[test]
