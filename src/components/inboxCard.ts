@@ -3,7 +3,7 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
@@ -374,7 +374,7 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (open && state.mode.kind !== "inbox") forget();
+  if (open && !inboxShown()) forget();
   if (!open) return null;
   const source = open;
   if (!shown) {

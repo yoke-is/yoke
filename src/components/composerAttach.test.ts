@@ -155,6 +155,52 @@ describe("a screenshot from the clipboard or Finder", () => {
       app.state.role = "host";
     }
   });
+
+  it("sends an invited person's picture once when they paste another while it is still sending", async () => {
+    const other = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    app.state.role = "guest";
+    let sent!: () => void;
+    call.mockImplementation(async (cmd) => {
+      if (cmd === "chat_send") await new Promise<void>((done) => (sent = done));
+      return null;
+    });
+    try {
+      const { composer } = await import("./composer");
+      const { resetAttachments } = await import("./attachments");
+      const { observeStop } = await import("../stopSignal");
+      observeStop(false);
+      resetAttachments();
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      const paste = (bytes: string, name: string) => {
+        const file = new File([Uint8Array.from(atob(bytes), (byte) => byte.charCodeAt(0))], name, { type: "image/png" });
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { files: [file], types: ["Files"], getData: () => "" } });
+        document.querySelector<TextBox>(".vc-text")!.dispatchEvent(event);
+      };
+      const names = () => [...document.querySelectorAll("img.attach-thumb")].map((i) => i.getAttribute("alt"));
+
+      paste(png, "First.png");
+      await vi.waitFor(() => expect(names()).toHaveLength(1));
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sent).toBeDefined());
+      // While the first message is on its way, the second paste fits both pictures again.
+      paste(other, "Second.png");
+      await vi.waitFor(() => expect(names()).toHaveLength(2));
+      sent();
+      await vi.waitFor(() => expect(names()).toHaveLength(1));
+      const sends = () => call.mock.calls.filter(([cmd]) => cmd === "chat_send").map(([, a]) => String(a?.text));
+      expect(sends()).toEqual([`![First.png](data:image/png;base64,${png})`]);
+
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(2));
+      sent();
+      expect(sends()[1]).toBe(`![Second.png](data:image/png;base64,${other})`);
+    } finally {
+      app.state.role = "host";
+    }
+  });
 });
 
 it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
@@ -179,6 +225,33 @@ it("stages a fresh sketch revision when only its note changes during an attachme
   note.value="Revised note";note.dispatchEvent(new Event("input"));release({path:"/tmp/Sketch-1.excalidraw",name:"Sketch-1.excalidraw"});await flush();
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
   expect(saves).toBe(2);expect(at.messageFor(p.id,"").message).toContain("![Revised note]");
+ }finally{at.resetAttachments();}
+});
+
+it("adds a snapshot of the sketch to the Library under its name, attaching nothing",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let fail=true;
+ call.mockImplementation(async(cmd:string)=>{
+  if(cmd!=="library_add")return null;
+  if(fail)throw{kind:"invalid",message:"The disk is full."};
+  return{id:"01K",kind:"file",title:"Move example.com.png"};
+ });
+ call.mockClear();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const said=()=>document.querySelector(".toast")?.textContent;
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
+  const press=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Add snapshot to library"]')!.click();await flush();};
+  await press();expect(said()).toContain("The disk is full.");
+  fail=false;draw();await press();
+  const added=call.mock.calls.filter(([cmd])=>cmd==="library_add");
+  expect(added).toHaveLength(2);
+  expect(added[1][1]).toEqual({id:"p",item:{kind:"file",title:"Move example.com.png",mime:"image/png",data:"cGljdHVyZQ=="}});
+  expect(document.querySelector(".inline-sketch")).not.toBeNull();
+  expect(call.mock.calls.some(([cmd])=>cmd==="chat_attach"||cmd==="drawing_save")).toBe(false);
  }finally{at.resetAttachments();}
 });
 
