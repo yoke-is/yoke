@@ -6275,7 +6275,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         online(&rooms);
         let link = if me == "Hana" {
             rooms
-                .link(&own.id, RoomRole::Owner)
+                .link(&own.id, RoomRole::Owner, None)
                 .unwrap()
                 .named(project)
                 .url
@@ -9162,6 +9162,50 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn an_owners_link_ask_carries_how_long_it_lasts_and_a_length_the_relay_doesnt_take_is_refused()
+    {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = LinkingRelay {
+            people: people(Owner, Collaborator),
+            links: Default::default(),
+        };
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let day = 86_400_000;
+        let now = crate::chat::now_ms();
+        *relay.links.now.borrow_mut() = now;
+        let mut seq = 0;
+        let ask = OwnerAsk::Link {
+            role: Viewer,
+            lasts: Some(day),
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        let Some(Ok(Answer::Links(made))) = g.answer(&id) else {
+            panic!("no links");
+        };
+        assert_eq!(made[0].expires, Some(now + day));
+        let kept = &h.room.links[0];
+        assert_eq!((kept.expires, kept.lasts), (Some(now + day), Some(day)));
+        let ask = OwnerAsk::Link {
+            role: Collaborator,
+            lasts: Some(5),
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        assert!(matches!(g.answer(&id), Some(Err(e)) if e == crate::room::BAD_LASTS));
+        assert_eq!(h.room.links.len(), 1);
+        // No length is left out, so a host from before lengths still takes the ask.
+        let plain = serde_json::to_value(OwnerAsk::Link {
+            role: Viewer,
+            lasts: None,
+        })
+        .unwrap();
+        assert_eq!(plain, serde_json::json!({"do": "link", "role": "viewer"}));
+    }
+
+    #[test]
     fn an_owner_makes_lists_and_revokes_the_hosts_secret_links_through_its_app() {
         use crate::room::Links;
         use crate::room::RoomRole::{Collaborator, Owner, Viewer};
@@ -9179,7 +9223,10 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             &mut h,
             &mut g,
             &relay,
-            OwnerAsk::Link { role: Viewer },
+            OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            },
             &mut seq,
         );
         let Some(Ok(Answer::Links(made))) = g.answer(&id) else {
@@ -9203,7 +9250,10 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             &mut h,
             &mut g,
             &relay,
-            OwnerAsk::Link { role: Viewer },
+            OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            },
             &mut seq,
         );
         assert!(
@@ -9289,7 +9339,13 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         h.refresh(&relay).unwrap();
         for (ask, why) in [
             (OwnerAsk::Links, crate::room::OWNERS_ONLY),
-            (OwnerAsk::Link { role: Owner }, crate::room::OWNERS_ONLY),
+            (
+                OwnerAsk::Link {
+                    role: Owner,
+                    lasts: None,
+                },
+                crate::room::OWNERS_ONLY,
+            ),
             (
                 OwnerAsk::RevokeLink { link: "l0".into() },
                 crate::room::OWNERS_REVOKE,
@@ -9390,7 +9446,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                         links: Default::default(),
                     };
                     let ask = if link {
-                        OwnerAsk::Link { role }
+                        OwnerAsk::Link { role, lasts: None }
                     } else {
                         OwnerAsk::Invite { role }
                     };
@@ -9518,7 +9574,10 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 people,
                 links: Default::default(),
             };
-            let made = OwnerAsk::Link { role: Viewer };
+            let made = OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            };
             let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
             assert!(matches!(g.answer(&id), Some(Ok(_))), "{actor:?}");
             let l = &h.room.links[0];
@@ -9576,7 +9635,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             let mut seq = 0;
             // One link a role, so a second non-Owner link that the revoke leaves is a Collaborator's.
             for (made, role) in [(1, Viewer), (2, Collaborator)] {
-                let ask = OwnerAsk::Link { role };
+                let ask = OwnerAsk::Link { role, lasts: None };
                 let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
                 assert_eq!(h.room.links.len(), 1 + made);
                 assert_eq!(shown(&mut g, &id), held(&h), "{asker:?} made one");
@@ -9755,7 +9814,13 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             h.link(role, &relay.links).unwrap();
         }
         let mut seq = 0;
-        for ask in [OwnerAsk::Links, OwnerAsk::Link { role: Collaborator }] {
+        for ask in [
+            OwnerAsk::Links,
+            OwnerAsk::Link {
+                role: Collaborator,
+                lasts: None,
+            },
+        ] {
             let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut seq);
             let Some(Ok(Answer::Links(shown))) = g.answer(&id) else {
                 panic!("{ask:?}: no links");

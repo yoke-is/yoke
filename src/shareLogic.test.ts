@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, LINK_LASTS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, stopsAt, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the four roles, most access first, and says what a Team lead can do", () => {
@@ -45,13 +45,36 @@ describe("share logic", () => {
       expect(inviteMade({ ...base, created: null }, nameOf)).toBe("");
     });
     it("says whether it is open, used, expired or revoked", () => {
-      expect(inviteState(base, nameOf)).toBe("Open · never expires");
-      expect(inviteState({ ...base, reusable: false, expires: dec(21) }, nameOf)).toBe("Open · expires Dec 21");
+      const now = dec(1);
+      expect(inviteState(base, nameOf, now)).toBe("Open · never expires");
+      expect(inviteState({ ...base, reusable: false, expires: dec(21) }, nameOf, now)).toBe("Open · expires Dec 21");
       expect(inviteState({ ...base, reusable: false, status: "used" }, nameOf)).toBe("Used");
-      expect(inviteState({ ...base, reusable: false, status: "expired", expires: dec(10) }, nameOf)).toBe("Expired Dec 10");
+      expect(inviteState({ ...base, reusable: false, status: "expired", expires: dec(10) }, nameOf, dec(20))).toBe("Expired Dec 10");
+      // A secret link that runs out says when, as a single-use invite does.
+      expect(inviteState({ ...base, expires: dec(21) }, nameOf, now)).toBe("Open · expires Dec 21");
+      expect(inviteState({ ...base, status: "expired", expires: dec(10) }, nameOf, dec(20))).toBe("Expired Dec 10");
       expect(inviteState({ ...base, status: "revoked", revoked: dec(15) }, nameOf)).toBe("Revoked Dec 15");
       expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: { owner: "user_ana" } }, nameOf)).toBe("Revoked Dec 15 by Ana");
       expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: "host" }, nameOf)).toBe("Revoked Dec 15 by you");
+    });
+    it("names the hour a link stops within a day, and the day after that", () => {
+      const soon = new Date(2026, 11, 14, 15, 4).getTime();
+      expect(inviteState({ ...base, expires: soon }, nameOf, dec(14))).toBe(`Open · expires ${new Date(soon).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
+      expect(stopsAt(dec(16), dec(14))).toBe("Dec 16");
+      expect(linkExpiry({ expires: null })).toBe("Never expires");
+      expect(linkExpiry({})).toBe("Never expires");
+      expect(linkExpiry({ expires: dec(16) }, dec(14))).toBe("Expires Dec 16");
+    });
+    it("offers to change how long a secret link lasts while it is listed, open or run out", () => {
+      expect(lastsChangeable(base)).toBe(true);
+      expect(lastsChangeable({ ...base, status: "expired" })).toBe(true);
+      expect(lastsChangeable({ ...base, status: "revoked" })).toBe(false);
+      expect(lastsChangeable({ ...base, reusable: false })).toBe(false);
+    });
+    it("offers every length the relay takes, and Never, and reads each choice back", () => {
+      expect(LINK_LASTS.map((l) => l.ms)).toEqual([60_000, 3_600_000, 86_400_000, 604_800_000, 2_592_000_000, 31_536_000_000, null]);
+      for (const l of LINK_LASTS) expect(lastsFrom(lastsValue(l.ms))).toBe(l.ms);
+      expect(lastsFrom("5")).toBe(null);
     });
     it("says what became of each person", () => {
       expect([personOutcome({ admitted: true }), personOutcome({ admitted: false })]).toEqual(["In the project", "Waiting for Admit"]);

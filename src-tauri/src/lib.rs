@@ -371,6 +371,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invites",
     "room_join_request",
     "room_link",
+    "room_link_lasts",
     "room_link_revoke",
     "room_links_revoke_all",
     "room_move",
@@ -1483,8 +1484,9 @@ async fn guest_hire(
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
-/// there is none yet; the host's links after it, each naming the project `name` (each carries
-/// the room key: show it, never log it).
+/// there is no live one yet, working for `lasts` milliseconds (none: until revoked); the host's
+/// links after it, each naming the project `name` (each carries the room key: show it, never log
+/// it).
 #[tauri::command]
 async fn guest_link(
     b: State<'_, Bridge>,
@@ -1492,11 +1494,13 @@ async fn guest_link(
     id: String,
     name: String,
     role: String,
+    lasts: Option<u64>,
 ) -> R<Vec<room::LinkView>> {
     let role = invite_role(Some(&role))?;
+    let lasts = room::link_lasts(lasts).map_err(BridgeError::Invalid)?;
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.links(&id, room::OwnerAsk::Link { role }, &name))
+        from_room(g.links(&id, room::OwnerAsk::Link { role, lasts }, &name))
     })
     .await
 }
@@ -6384,18 +6388,32 @@ async fn room_invite(
 }
 
 /// The project room's reusable secret link for `role`: anyone who opens it joins with that
-/// role at once, until it is revoked. Made on first ask, the same link after (it carries the
-/// room key: show it, never log it). Its link names the project `name` for the join page.
+/// role at once, until it is revoked or runs out. Made on first ask, working for `lasts`
+/// milliseconds (none: until revoked); the same link after while it lasts (it carries the room
+/// key: show it, never log it). Its link names the project `name` for the join page.
 #[tauri::command]
 async fn room_link(
     r: RoomsState<'_>,
     id: String,
     role: String,
     name: Option<String>,
+    lasts: Option<u64>,
 ) -> R<room::LinkView> {
     let role = invite_role(Some(&role))?;
     let name = name.unwrap_or_default();
-    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
+    on_rooms(r, move |r| r.link(&id, role, lasts).map(|v| v.named(&name))).await
+}
+
+/// Make the project room's secret link `link` work for `lasts` milliseconds from now (none:
+/// until revoked), renewing one that ran out. Its new expiry.
+#[tauri::command]
+async fn room_link_lasts(
+    r: RoomsState<'_>,
+    id: String,
+    link: String,
+    lasts: Option<u64>,
+) -> R<Option<u64>> {
+    on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
 /// The project room's secret links, for the role cards, and its invite history: every invite
@@ -8868,6 +8886,7 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_link_lasts,
             room_links_revoke_all,
             room_old_link_revoke,
             room_old_links,

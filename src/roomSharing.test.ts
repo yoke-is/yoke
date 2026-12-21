@@ -135,7 +135,7 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   find("Retry")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-7"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toEqual([
-    ["room_link", { id: p.id, role: "collaborator", name: p.name }], ["room_link", { id: p.id, role: "collaborator", name: p.name }],
+    ["room_link", { id: p.id, role: "collaborator", name: p.name, lasts: null }], ["room_link", { id: p.id, role: "collaborator", name: p.name, lasts: null }],
   ]);
   await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
   expect(find("Retry")).toBeUndefined();
@@ -817,7 +817,7 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   fold.dispatchEvent(new Event("toggle"));
   const rows = () => [...document.querySelectorAll(".share-invite")].map((r) => r.textContent);
   expect(rows()).toEqual([
-    "Owner secret linkOpen · never expiresMade by Ana · Dec 14BoIn the projectCyWaiting for Admit",
+    "Owner secret linkOpen · never expiresMade by Ana · Dec 14Change to…1 minute1 hour1 day1 week1 month1 yearNeverBoIn the projectCyWaiting for Admit",
     "Viewer single-use inviteExpired Dec 17Made Dec 10",
   ]);
   openCard("Owner");
@@ -826,6 +826,45 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   // Unfolded stays unfolded across the redraw.
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
+});
+
+it("makes a link that lasts the length picked, shows when it stops, and changes or renews one from the history", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  const hour = 3_600_000;
+  const soon = Date.now() + hour;
+  const entry = (id: string, status: string, expires: number | null) => ({ id, role: "viewer", reusable: true, created: 1, expires, status, revoked: null, by: "host", revoked_by: null, people: [] });
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_link") return { ...link(a.role), expires: soon };
+    if (cmd === "room_history") return [entry("l-viewer", "active", soon), entry("l-old", "expired", 1)];
+    if (cmd === "room_link_lasts") return Date.now() + 86_400_000;
+    return null;
+  });
+  const p = project("sharing-lasts");
+  mount(p);
+  await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+  const pick = document.querySelector<HTMLSelectElement>('select[aria-label="New links last"]')!;
+  expect([...pick.options].map((o) => o.textContent)).toEqual(["1 minute", "1 hour", "1 day", "1 week", "1 month", "1 year", "Never"]);
+  expect(pick.value).toBe("never");
+  pick.value = String(hour);
+  pick.dispatchEvent(new Event("change"));
+  inCard("Viewer", "Create secret link")!.click();
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-expiry")?.textContent).toMatch(/^Expires \d/));
+  expect(app.call).toHaveBeenCalledWith("room_link", { id: p.id, role: "viewer", name: p.name, lasts: hour });
+  // The choice stays for the next link, across the redraw.
+  expect(document.querySelector<HTMLSelectElement>('select[aria-label="New links last"]')!.value).toBe(String(hour));
+  const change = await vi.waitFor(() => document.querySelector<HTMLSelectElement>('select[aria-label="Change to: Viewer secret link"]')!);
+  change.value = "86400000";
+  change.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Viewer secret link now works for 1 day from now."));
+  expect(app.call).toHaveBeenCalledWith("room_link_lasts", { id: p.id, link: "l-viewer", lasts: 86_400_000 });
+  // A link that ran out is renewed from its row, here until it's revoked.
+  const renew = document.querySelector<HTMLSelectElement>('select[aria-label="Renew for: Viewer secret link"]')!;
+  renew.value = "never";
+  renew.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_link_lasts", { id: p.id, link: "l-old", lasts: null }));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Viewer secret link now works until it's revoked."));
 });
 
 it("revokes every open link from the invite history at once, and offers it only while one is open", async () => {
@@ -955,6 +994,7 @@ it("drops a links read error that arrives after the room went", async () => {
 
 it("reads the history again when someone joins, and hides it while a read is failing", async () => {
   const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  const inWeek = Date.now() + 7 * 86_400_000;
   let room = { ...openRoom, members: [] as never[] };
   let used = false;
   let failing = false;
@@ -963,14 +1003,14 @@ it("reads the history again when someone joins, and hides it while a read is fai
     if (cmd === "room_links") return [];
     if (cmd === "room_history") {
       if (failing) throw { message: "Sharing is busy right now." };
-      return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: used ? "used" : "active", revoked: null, by: "host", revoked_by: null, people: used ? ["user_dee"] : [] }];
+      return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: inWeek, status: used ? "used" : "active", revoked: null, by: "host", revoked_by: null, people: used ? ["user_dee"] : [] }];
     }
     return null;
   });
   const p = project("sharing-history-joined");
   mount(p);
   await prepareInvite(p);
-  await vi.waitFor(() => expect(document.querySelector(".share-invite-state")?.textContent).toBe("Open · expires Dec 21"));
+  await vi.waitFor(() => expect(document.querySelector(".share-invite-state")?.textContent).toBe(`Open · expires ${new Date(inWeek).toLocaleDateString([], { month: "short", day: "numeric" })}`));
   // Dee opens the invite: the room tells the window, which reads the room, and so the history.
   watchRooms();
   const changed = events.listen.mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;

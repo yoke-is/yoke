@@ -1042,14 +1042,40 @@ impl Rooms {
         })
     }
 
-    /// The project room's reusable secret link for `role`, made now if it has none (the
-    /// link carries the room key: show it, never log it). A new link is logged.
-    pub fn link(&self, project: &str, role: room::RoomRole) -> Result<room::LinkView, String> {
-        let (view, made) = self.with(project, |h, _, api| (h.link(role, api), Vec::new()))?;
+    /// The project room's reusable secret link for `role`, made now, working for `lasts` (None:
+    /// until revoked), if it has no live one (the link carries the room key: show it, never log
+    /// it). A new link is logged.
+    pub fn link(
+        &self,
+        project: &str,
+        role: room::RoomRole,
+        lasts: Option<u64>,
+    ) -> Result<room::LinkView, String> {
+        let now = crate::chat::now_ms();
+        let (view, made) = self.with(project, |h, _, api| {
+            (h.link_lasting(role, lasts, api, now), Vec::new())
+        })?;
         if made {
             self.log_link(project, "create", &view.id, Some(role), "revoke the link");
         }
         Ok(view)
+    }
+
+    /// Make the project room's secret link `id` work for `lasts` from now (None: until revoked),
+    /// renewing one that ran out, and log it with the length it had. Its new expiry.
+    pub fn link_lasts(
+        &self,
+        project: &str,
+        id: &str,
+        lasts: Option<u64>,
+    ) -> Result<Option<u64>, String> {
+        let now = crate::chat::now_ms();
+        let (was, expires) = self.with(project, |h, _, api| {
+            (h.set_link_lasts(id, lasts, api, now), Vec::new())
+        })?;
+        let undo = format!("set it to {} again", room::lasts_words(was.lasts));
+        self.log_link(project, "lasts", id, Some(was.role), &undo);
+        Ok(expires)
     }
 
     /// The project room's secret links and invite history, from one read of the relay's
@@ -2974,6 +3000,68 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["action"], "email_unconfirmed");
         assert_eq!(lines[0]["undo"], "withdraw the invite");
+    }
+
+    #[test]
+    fn a_links_length_goes_to_the_relay_and_each_change_is_logged_with_the_length_it_had() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let reply = if request.starts_with("POST ") {
+                    let made = serde_json::json!({"id": "l1", "secret": "s3cret", "role": "viewer", "reusable": true, "created": 5, "expires": 4_000_000_000_000u64});
+                    json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("PATCH ") && request.contains(r#""lasts":null"#) {
+                    json_reply("200 OK", r#"{"id":"l1","expires":null}"#)
+                } else if request.starts_with("PATCH ") {
+                    json_reply("200 OK", r#"{"id":"l1","expires":4000000000001}"#)
+                } else {
+                    json_reply("200 OK", r#"{"invites":[]}"#)
+                };
+                kept.lock().unwrap().push(request);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let r = hosting(d.path(), &base);
+        let week = 604_800_000;
+        let made = r.link("p", RoomRole::Viewer, Some(week)).unwrap();
+        assert_eq!(made.expires, Some(4_000_000_000_000));
+        assert_eq!(
+            r.link_lasts("p", "l1", Some(86_400_000)).unwrap(),
+            Some(4_000_000_000_001)
+        );
+        assert_eq!(r.link_lasts("p", "l1", None).unwrap(), None);
+        let asked = asked.lock().unwrap();
+        let body = |q: &String| q.split("\r\n\r\n").nth(1).unwrap_or_default().to_string();
+        assert!(
+            body(&asked[0]).contains(r#""lasts":604800000"#),
+            "{}",
+            asked[0]
+        );
+        assert!(asked[1].starts_with(&format!("PATCH /api/rooms/{ROOM}/invites/l1 HTTP")));
+        assert!(body(&asked[1]).contains(r#""lasts":86400000"#));
+        let lines = link_log(d.path()).0;
+        let undo: Vec<_> = lines
+            .iter()
+            .map(|l| (l["action"].as_str(), l["undo"].as_str()))
+            .collect();
+        assert_eq!(
+            undo,
+            [
+                (Some("create"), Some("revoke the link")),
+                (Some("lasts"), Some("set it to last 1 week again")),
+                (Some("lasts"), Some("set it to last 1 day again")),
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|l| l["link"] == "l1" && l["role"] == "viewer"));
+        assert!(!link_log(d.path()).1.contains("s3cret"));
     }
 
     #[test]

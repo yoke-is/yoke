@@ -13,7 +13,7 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -295,6 +295,7 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
       { class: `share-invite ${v.status}` },
       h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v, nameOf))),
       made ? h("div", { class: "share-joined" }, made) : null,
+      lastsChangeable(v) ? changeLastsPicker(p, v) : null,
       people.length
         ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
         : null,
@@ -311,6 +312,44 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
   fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
   return fold;
+}
+
+/** How long each project's new secret links last, as the host last chose; Never until they do. */
+const newLasts = new Map<string, number | null>();
+
+const lastsOptions = (placeholder?: string) => [
+  ...(placeholder ? [h("option", { value: "" }, placeholder)] : []),
+  ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label)),
+];
+
+/** How long a link made from the role cards lasts. A live link keeps its own length. */
+function lastsPicker(p: Project): HTMLElement {
+  const pick = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...lastsOptions()) as HTMLSelectElement;
+  pick.value = lastsValue(newLasts.get(p.id) ?? null);
+  pick.addEventListener("change", () => newLasts.set(p.id, lastsFrom(pick.value)));
+  return h("label", { class: "share-lasts-row" }, "New links last ", pick);
+}
+
+/** In the history: make a secret link last a new length from now, renewing one that ran out. */
+function changeLastsPicker(p: Project, v: InviteView): HTMLElement {
+  const verb = v.status === "expired" ? "Renew for" : "Change to";
+  const pick = h("select", { class: "share-lasts", "aria-label": `${verb}: ${inviteTitle(v)}` }, ...lastsOptions(`${verb}…`)) as HTMLSelectElement;
+  pick.addEventListener("change", () => {
+    if (pick.value) changeLasts(p, v, lastsFrom(pick.value));
+  });
+  return h("div", { class: "share-invite-lasts" }, pick);
+}
+
+function changeLasts(p: Project, v: InviteView, ms: number | null) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      await call("room_link_lasts", { id: p.id, link: v.id, lasts: ms });
+      edited(p.id);
+      void loadInvites(p);
+      const length = LINK_LASTS.find((l) => l.ms === ms)?.label.toLowerCase();
+      notes.set(p.id, ms === null ? `${inviteTitle(v)} now works until it's revoked.` : `${inviteTitle(v)} now works for ${length} from now.`);
+    }),
+  );
 }
 
 /** How long a role's copy icon shows its check. */
@@ -400,7 +439,7 @@ function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) 
     void runSignedIn(p, async () => {
       let l: LinkView;
       try {
-        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name, lasts: newLasts.get(p.id) ?? null });
       } catch (e) {
         slot.fail(e);
         throw e;
@@ -476,7 +515,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
               ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
               : iconButton(Link, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
-          h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
+          h("div", { class: "share-link-acts" }, joined, h("span", { class: "share-expiry" }, linkExpiry(l)), button("Revoke", () => revokeLink(p, l), "link")),
         ]
       : [focusKeyed(button([icon(Link, 14), "Share secret link"], toggle, "btn share-existing link-action"), `${roleKey}-share`, roleKey), joined];
   return h(
@@ -791,6 +830,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     section(
       Link,
       "Share a secret link",
+      lastsPicker(p),
       h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
