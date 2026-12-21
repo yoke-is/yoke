@@ -106,6 +106,18 @@ describe("inboxOf", () => {
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
   });
 
+  it("counts Yoke's notes on one message to many agents once, and none once each agent has answered", () => {
+    const agents = ["fern", "basil", "sage"];
+    const told: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `m${i}`, at: i, text: "@all I'm away tonight", to: "p", label: cook, cook, group_id: "g" }));
+    const notes: ChatEvent[] = agents.map((cook, i) => ({ type: "agent_chat", id: `not-picked-up-m${i}`, at: 10 + i, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: `m${i}`, is_final: false, text: ask(`Not picked up: ${cook} is paused.`) }));
+    const work: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `w${i}`, at: i, text: "Check the build", to: "p", label: cook, cook, author: ana }));
+    const done: ChatEvent[] = agents.map((_, i) => ({ type: "reply", id: `w${i}`, at: 20 + i, file: `w${i}`, seq: null, is_final: true, text: "It passes." }));
+    const count = (thread: ChatEvent[]) => inboxCount(inboxOf([project("p", agents)], new Map([["p", thread]]), HOST, ["DROdio"], { p: seenAll(thread) }));
+    expect(count([...work, ...told, ...notes])).toBe(1);
+    expect(count([...work, ...told, ...notes, done[0]])).toBe(1);
+    expect(count([...work, ...told, ...notes, ...done])).toBe(0);
+  });
+
   it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
     const thread: ChatEvent[] = [
       { type: "posted", id: "t", at: 1, file: "t.md", text: "_Shown before review._\n\nDeploying now." },

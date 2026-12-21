@@ -9,7 +9,7 @@ Checked 2026-12-19 against main. Each claim names the file it comes from. This i
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
 | Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, the routes on `yoke.is` that the file lists. Released Mac apps use `https://yoke.is` (`DEFAULT_RELAY` in `src-tauri/src/relay.rs`) | `relay/wrangler.toml`, `relay/README.md` |
 | yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") and `.github/workflows/test.yml` |
-| iPhone app | Not shipped. CI builds it unsigned for the simulator; "Signing and TestFlight upload come later" | `.github/workflows/ios.yml` |
+| iPhone app | TestFlight, internal testing only: `testflight.yml`, run by hand from main, signs and uploads it. On a PR, CI builds it unsigned for the simulator and a device | `.github/workflows/testflight.yml`, `.github/workflows/ios.yml` |
 
 ## Release and deploy steps
 
@@ -44,4 +44,4 @@ Checked 2026-12-19 against main. Each claim names the file it comes from. This i
 - **Publishing a very-high-risk release** asks a person first; any other goes out once the release gate and review pass (`AGENTS.md` "Releasing").
 - **Relay production deploy**: Cloudflare credentials. The Clerk and APNs settings live in the Cloudflare dashboard, and `keep_vars = true` keeps them through a deploy (`relay/README.md`). The credits Durable Object migration is to be applied "only through the normal reviewed deployment" (`relay/README.md`).
 - **Site deploy**: none beyond merging. The workflow holds the Cloudflare token as a repository secret (yoke-site `.github/workflows/test.yml`).
-- **iPhone**: Apple team signing keys and TestFlight setup, not done yet (`ios.yml`).
+- **iPhone**: an App Store Connect API key, the Apple team id and the tester's Apple ID, as secrets of the `ios-release` environment (the header of `testflight.yml` names them).

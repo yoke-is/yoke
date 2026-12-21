@@ -105,7 +105,8 @@
 .board-view .board-state { margin: 48px auto; max-width: 480px; text-align: center; color: var(--b-muted); }
 .board-view .board-state strong { color: var(--ink); font-size: 15px; }
 .board-view .board-state p { margin: 6px 0 14px; word-break: break-word; }
-.board-view .board-state button, .board-view .drawer button:is(.close, .refer, .secret-link-button) {
+.board-view .board-state button { background: var(--ink); color: var(--white); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.board-view .drawer button:is(.close, .refer, .secret-link-button) {
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; padding: 6px 12px; cursor: pointer;
 }
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
@@ -177,26 +178,9 @@
 .board-view .drawer .needs-you-part + .needs-you-part { margin-top: 8px; }
 .board-view .drawer .needs-you-part :is(.why, .proposal, .how) { margin-bottom: 0; overflow-wrap: anywhere; }
 .board-view .drawer .unblock-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.board-view .drawer .unblock-actions button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
-.board-view .drawer .unblock-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
+.board-view .drawer .unblock-actions button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; background: var(--ink); color: var(--white); border-radius: 6px; font-size: 12.5px; }
+.board-view .drawer .unblock-actions .approve { background: var(--amber); color: var(--ink); }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
-.board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
-.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
-.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
-.board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
-.board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
-.board-view .drawer .mentions-list .mention-expand { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
-.board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
-.board-view .drawer .mentions-list .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
-.board-view .drawer .mentions-list .who b { color: var(--ink); }
-.board-view .drawer .mentions-list .mention-jump { width: auto; }
-.board-view .drawer .mentions-list > li { padding: 6px 0; }
-.board-view .drawer .mentions-list .mention-full { color: var(--ink); overflow-wrap: anywhere; }
-.board-view .drawer .mentions-list .mention-full p { margin: 6px 0; }
-.board-view .drawer .mentions-list .mention-full pre { white-space: pre-wrap; }
-
-.board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
 .board-view .drawer .discussion-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .board-view .drawer .discussion-line { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .discussion-line.reply { margin-left: 16px; }
@@ -204,12 +188,9 @@
 .board-view .drawer .discussion-line .who b { color: var(--ink); }
 .board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
 .board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-line.card-comment .text { white-space: pre-wrap; }
 .board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
 .board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
-.board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
-.board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
-.board-view .drawer .comment .who b { color: var(--ink); }
-.board-view .drawer .comment .text { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
@@ -268,7 +249,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   display: flex; align-items: center; gap: 12px; background: var(--ink); color: #fff; font-size: 13px;
   padding: 8px 10px 8px 14px; border-radius: 8px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2);
 }
-.board-toast button { background: #fff; color: var(--ink); }
+/* On the toast's own black, a button takes amber to be seen. */
+.board-toast button, .board-prompt button:not([type="button"]) { background: var(--amber); color: var(--ink); }
+.board-prompt[role="alertdialog"] button[type="submit"] { background: var(--danger); color: var(--white); }
 .board-prompt {
   position: absolute; left: 50%; top: 30%; transform: translateX(-50%); z-index: 5; width: min(360px, 90%);
   display: flex; flex-wrap: wrap; gap: 8px; background: #fff; padding: 14px; border-radius: 10px;
@@ -276,7 +259,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-prompt p { margin: 0; width: 100%; font-weight: 600; font-size: 13px; }
 .board-prompt input { flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--b-rule); border-radius: 6px; }
-.board-prompt button[type="button"] { background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px var(--b-rule); }
 
 .board-view .board-content { display: contents; }
 
@@ -383,7 +365,21 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
 .board-view .task-assignee { margin: 0 0 4px; }
 /* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
-.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: start; gap: 8px 8px; }
+/* The section's heading, with its ? at the top right. */
+.drawer .arci-head { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+.drawer .arci-head > h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.drawer .arci-head > .term-help-text { grid-column: 1 / -1; }
+/* Each row's ? sits right of its people, and opens its explanation under the label. */
+.drawer .arci-row > .term-help { margin-top: 4px; }
+.drawer .arci-row > .term-help-text { grid-column: 2 / -1; }
+/* Start now waits, greyed, for someone Responsible. */
+.drawer .start-task:disabled { opacity: 1; background: var(--rule); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }
+.board-view .drawer .unblock.needs-you { position: relative; }
+.board-view .drawer .unblock.needs-you > .term-help { position: absolute; top: 8px; right: 8px; }
+/* Room for the ? beside the heading, so a narrow drawer wraps the heading before it reaches the ?. */
+.board-view .drawer .unblock.needs-you > h3 { padding-right: 26px; }
+.board-view .drawer .unblock.needs-you > .term-help-text { margin: 0 0 8px; }
 .drawer .arci-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; }
 /* Letter and label sit level with the row's first line of people, above a note under them. */
 .drawer .arci-row > .arci { margin: 6px 0 0; font-size: 11px; width: 18px; height: 18px; }
