@@ -211,7 +211,7 @@ fn session(
                 let _ = ws.close(None);
                 return Ok(End::Again);
             }
-            let Some(next) = next_part(shared, &mut sent, part)? else {
+            let Some(next) = next_part(shared, dir, &mut sent, part)? else {
                 if asked.is_some_and(|t| t.elapsed() >= quiet) {
                     return Err(End::Dropped("the server answers no ping".into()));
                 }
@@ -272,7 +272,12 @@ struct Part {
 /// The first agent, in a project the node follows, with output the server hasn't had: up to
 /// `part` bytes of it. What `sent` holds of an agent that is gone, or of an earlier one with its
 /// id, is dropped from it. The node's lock is held only to list the agents, not to read.
-fn next_part(shared: &Shared, sent: &mut Sent, part: usize) -> Result<Option<Part>, End> {
+fn next_part(
+    shared: &Shared,
+    dir: &Path,
+    sent: &mut Sent,
+    part: usize,
+) -> Result<Option<Part>, End> {
     let candidates: Vec<(String, Option<String>, String, PathBuf)> = {
         let s = shared.lock();
         sent.agents
@@ -293,9 +298,12 @@ fn next_part(shared: &Shared, sent: &mut Sent, part: usize) -> Result<Option<Par
         let Ok(len) = f.metadata().map(|m| m.len()) else {
             continue;
         };
-        // Shorter than what was sent: the file was written anew.
+        // Shorter than what was sent: the file was written anew. Saved at once, as it may have
+        // grown past the old count by the next connection.
         if sent.agents.get(&agent).is_some_and(|had| len < had.bytes) {
             sent.agents.remove(&agent);
+            sent.save(dir)
+                .map_err(|e| End::Dropped(format!("couldn't save what was sent: {e}")))?;
         }
         let offset = sent.agents.get(&agent).map_or(0, |had| had.bytes);
         if len <= offset {

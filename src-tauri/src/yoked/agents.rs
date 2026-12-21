@@ -328,8 +328,13 @@ impl Agents {
     }
 
     /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
-    /// is started with, which this returns.
+    /// is started with, which this returns. Output an earlier agent left under this id goes: it
+    /// may be of another project, and would be taken for this agent's.
     pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        match fs::remove_file(self.output(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         let mut b = [0u8; 16];
         getrandom::getrandom(&mut b).map_err(io::Error::other)?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();

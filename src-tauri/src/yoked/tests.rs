@@ -2676,7 +2676,10 @@ fn verify(key: &super::key::NodeKey, message: &str, sig: &Value) {
 /// The next binary frame on a data connection: its header line, how many bytes follow, and the
 /// acknowledgement relay/src/nodeData.ts sends for it, which counts the whole frame.
 fn part(ws: &mut ServerSide) -> (Value, usize, Value) {
+    // Pings keep reads from timing out.
+    let until = Instant::now() + Duration::from_secs(10);
     loop {
+        assert!(Instant::now() < until, "no part came");
         if let tungstenite::Message::Binary(b) = ws.read().unwrap() {
             let nl = b.iter().position(|&c| c == b'\n').expect("a header line");
             let header: Value = serde_json::from_slice(&b[..nl]).unwrap();
@@ -2724,13 +2727,13 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         let mut f = fs::OpenOptions::new().append(true).open(&out).unwrap();
         f.write_all(&vec![b'x'; 8 << 20]).unwrap();
     }
-    fs::create_dir_all(local.parent().unwrap()).unwrap();
-    fs::write(&local, "local only\n").unwrap();
     let start: super::agents::Start = serde_json::from_value(
         json!({"name": "l1", "project": "p1", "folder": work, "prompt": "work", "autonomy": "teammate"}),
     )
     .unwrap();
     n.shared.lock().agents.begin("l1", &start).unwrap();
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, "local only\n").unwrap();
 
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -2888,7 +2891,13 @@ struct DataNode {
 }
 
 impl DataNode {
+    /// Its waits are long enough that a test held up on a busy Mac doesn't lose its connection.
     fn new(home: &Path, text: &str) -> DataNode {
+        DataNode::hearing(home, text, Duration::from_secs(20))
+    }
+
+    /// One that waits `quiet` to hear from the server.
+    fn hearing(home: &Path, text: &str, quiet: Duration) -> DataNode {
         let n = node(home, Arc::default(), Timing::default());
         let key = Arc::new(super::key::for_test());
         n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
@@ -2900,8 +2909,7 @@ impl DataNode {
         pair_with(&mut c, "p1", &server, &key.id());
         let out = n.shared.lock().agents.output("a1");
         fs::create_dir_all(out.parent().unwrap()).unwrap();
-        fs::write(&out, text).unwrap();
-        let mut d = DataNode {
+        let d = DataNode {
             n,
             c,
             key,
@@ -2913,10 +2921,12 @@ impl DataNode {
             data: None,
         };
         d.begin();
+        fs::write(&d.out, text).unwrap();
+        let mut d = d;
         let (s, q) = (d.n.shared.clone(), d.quit.clone());
         let waits = super::uplink::Waits {
             drop: (Duration::from_millis(50), Duration::from_millis(100)),
-            quiet: Duration::from_millis(500),
+            quiet,
             ..Default::default()
         };
         // one-shot: ends when `quit` is set.
@@ -2927,11 +2937,20 @@ impl DataNode {
     }
 
     /// Record `a1` as spawned, as a start does.
-    fn begin(&mut self) {
+    fn begin(&self) {
         let start = serde_json::from_value(json!({"name": "a1", "project": self.project,
             "folder": "/", "prompt": "work", "autonomy": "teammate"}))
         .unwrap();
         self.n.shared.lock().agents.begin("a1", &start).unwrap();
+    }
+
+    /// Wait until `bytes` of `a1`'s output are saved as acknowledged.
+    fn saved(&self, bytes: u64) {
+        wait_for("the acknowledgement to be saved", &|| {
+            let p = super::pairing::Paired::read(&self.n.dir, &self.key).unwrap();
+            let sent = super::data::Sent::read(&self.n.dir, &p);
+            sent.agents.get("a1").is_some_and(|a| a.bytes == bytes)
+        });
     }
 
     fn sign_in(&self, nonce: &str) -> ServerSide {
@@ -2991,10 +3010,12 @@ fn output_goes_from_the_start_again_after_a_new_pairing() {
     let mut d = DataNode::new(home.path(), "0123456789");
     let mut ws = d.sign_in("nonce-1");
     assert_eq!(takes(&mut ws), (0, 10));
+    d.saved(10);
     // Paired again with the same server, account and key: the server may have lost what it had.
     pair_with(&mut d.c, "p2", &d.server, &d.key.id());
     let mut ws = d.sign_in("nonce-2");
     assert_eq!(takes(&mut ws), (0, 10), "paired again");
+    d.saved(10);
     // Unpaired first, which makes a new key.
     let r = d.c.ask("u1", "node.unpaired", json!({}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
@@ -3007,30 +3028,38 @@ fn output_goes_from_the_start_again_after_a_new_pairing() {
 #[test]
 fn a_replaced_output_file_goes_from_its_start() {
     let home = tempfile::tempdir().unwrap();
-    let mut d = DataNode::new(home.path(), "0123456789");
+    let d = DataNode::new(home.path(), "0123456789");
     let mut ws = d.sign_in("nonce-1");
     assert_eq!(takes(&mut ws), (0, 10));
     fs::write(&d.out, "new").unwrap();
-    assert_eq!(takes(&mut ws), (0, 3), "shorter than what was sent");
-    // Another agent under the same id, whose output is as long.
+    // Not acknowledged: the shorter file is remembered on the next connection too, though by
+    // then it is longer than what was sent before.
+    let (h, bytes, _) = part(&mut ws);
+    assert_eq!((h["offset"].as_u64(), bytes), (Some(0), 3));
+    fs::write(&d.out, "newer than before").unwrap();
+    drop(ws);
+    let mut ws = d.sign_in("nonce-2");
+    assert_eq!(takes(&mut ws), (0, 17), "shorter than what was sent");
+}
+
+#[test]
+fn an_agent_with_an_earlier_ones_id_sends_only_its_own_output() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    d.saved(10);
     d.begin();
-    assert_eq!(takes(&mut ws), (0, 3), "another agent's output");
-    // Every part was acknowledged, so nothing goes again.
-    ws.get_ref()
-        .set_read_timeout(Some(Duration::from_millis(800)))
-        .unwrap();
-    while let Ok(m) = ws.read() {
-        assert!(!matches!(m, tungstenite::Message::Binary(_)), "sent again");
-        if matches!(m, tungstenite::Message::Ping(_)) {
-            break;
-        }
-    }
+    assert!(!d.out.exists(), "the earlier one's output is gone");
+    fs::write(&d.out, "its own, longer").unwrap();
+    assert_eq!(takes(&mut ws), (0, 15));
 }
 
 #[test]
 fn a_data_connection_that_answers_no_ping_is_opened_again() {
     let home = tempfile::tempdir().unwrap();
-    let d = DataNode::new(home.path(), "");
+    let quiet = Duration::from_secs(2);
+    let d = DataNode::hearing(home.path(), "", quiet);
     // Nothing reads this end, so no ping is answered.
     let _silent = d.sign_in("nonce-1");
     let mut ws = d.sign_in("nonce-2");
@@ -3038,7 +3067,7 @@ fn a_data_connection_that_answers_no_ping_is_opened_again() {
     ws.get_ref()
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + quiet * 2 + quiet / 2;
     while Instant::now() < until {
         match ws.read() {
             Ok(tungstenite::Message::Close(_)) => panic!("closed though it answered"),
