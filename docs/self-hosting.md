@@ -84,8 +84,8 @@ anywhere else over plain HTTP. Choose one of these setups:
   the server when the certificate is renewed.
 
 Also set `NODE_SERVER_ORIGIN` to your public address, such as `https://yoke.example.com`. Paired Macs
-sign their connections to that address, and the server shouldn't take it from whatever `Host` a
-caller sends.
+sign their connections to that address, and with it set the server answers a request for any other
+address with 421. Behind a proxy, have it pass the client's `Host` on, as Caddy does by default.
 
 ## Where projects are kept, and backups
 
