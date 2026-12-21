@@ -101,7 +101,7 @@
 .settings .autonomy-title { font-size: 18px; color: var(--ink); }
 .settings .autonomy-track { width: 100%; padding: 5px 0; border-bottom: 2px solid transparent; }
 .settings .autonomy-track.custom { border-bottom: 2px dotted var(--muted); }
-.settings .autonomy input[type=range] { width: 100%; accent-color: var(--ink); padding: 0; }
+.settings .autonomy .autonomy-slider { width: 100%; padding: 0; border: 0; }
 .settings .autonomy-levels { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
 .settings .autonomy details { margin: 12px 0; }
 .settings .autonomy summary { cursor: pointer; font-weight: 500; }
@@ -118,3 +118,8 @@
 .settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); font-weight: 600; }
 .settings .knightwatch .warn { color: var(--danger); }
 .settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }
+.fleet-macs { list-style: none; margin: 8px 0 0; padding: 0; }
+.fleet-mac { margin: 0 0 12px; }
+.fleet-mac h3 { margin: 0 0 2px; font-size: 13px; }
+.settings .fleet-mac p { margin: 0; }
+.fleet-claims { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }

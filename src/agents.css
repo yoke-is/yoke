@@ -185,6 +185,14 @@
 .agent-count.count-amber::before { background: var(--warn-mark); }
 .agent-count.count-red::before { background: var(--bad); }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
+/* A person's and a Mac's row fold their agents from a caret like an agent's. */
+.fold-caret { flex: none; display: inline-flex; align-items: center; padding: 0; border-radius: 5px; background: transparent; color: var(--muted); }
+.fold-caret > svg { width: 14px; height: 14px; transition: transform 0.12s; }
+.fold-caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
+/* Under a person's row, their Macs sit one step in, and each Mac's agents a step further. */
+.agents > .owner-head ~ .mac-head { margin-inline-start: 16px; }
+.agents > .owner-head ~ .agent.on-mac, .agents > .owner-head ~ .remote-cooks { margin-inline-start: 32px; }
+.agents > .owner-head ~ .agent.agent-child.on-mac { margin-inline-start: 48px; }
 
 /* Leads view: a Leads | All agents control, then one row per job that opens to its exceptions and agents. */
 .agents-view { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.06); }
