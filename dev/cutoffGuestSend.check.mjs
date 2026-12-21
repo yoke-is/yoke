@@ -1,10 +1,14 @@
 // Headless check: a guest cut off from the room (?mode=guest&cutoff) is told why, has no message
-// box to send from, and can leave the project.
+// box to send from, and can leave the project. One cut off while typing sees why the send was
+// refused and keeps their words, until the window refreshes and the note replaces the box.
 //   python3 scripts/check-ui.py -- node dev/cutoffGuestSend.check.mjs OUT_DIR [chromium|webkit]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const REASON = "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.";
+// What the core answers a send once the guest is out: `ended` (left_org) in src-tauri/src/guest.rs.
+const REFUSAL = 'This project no longer lets your Yoke account in.';
+const NOTE = "You can't send messages in this project any more.";
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
 const engine = kind === 'webkit' ? webkit : chromium;
@@ -19,10 +23,34 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   const notice = page.locator('main.chat .banner').filter({ has: page.getByText(REASON, { exact: true }) });
   await notice.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ timeout: 5000 });
-  assert.equal(await page.locator('main.chat .composer-wrap').innerText(), "You can't send messages in this project any more.");
+  assert.equal(await page.locator('main.chat .composer-wrap').innerText(), NOTE);
   assert.equal(await page.getByRole('textbox', { name: 'Message', exact: true }).count(), 0);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-cannot-send.png` });
   console.log(`${kind}: told why, with no message box and a way to leave`);
+
+  url.searchParams.delete('cutoff');
+  await page.goto(url.href);
+  await page.locator('html[data-mock-ready]').waitFor();
+  // The core has marked the guest out; the window hasn't re-read their state yet.
+  await page.evaluate((message) => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    ipc.invoke = async (cmd, ...rest) => {
+      if (cmd === 'chat_send') throw { kind: 'failed', message };
+      const answer = await invoke(cmd, ...rest);
+      return cmd === 'guest_view' ? { ...answer, connected: false, removed: true, left_org: true } : answer;
+    };
+  }, REFUSAL);
+  const box = page.getByRole('textbox', { name: 'Message', exact: true });
+  await box.fill('Half a thought');
+  await box.press('Enter');
+  await page.locator('main.chat .composer-wrap').getByText(REFUSAL, { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal((await box.innerText()).trim(), 'Half a thought');
+  await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-while-typing.png` });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('main.chat .composer-wrap').getByText(NOTE, { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await box.count(), 0);
+  console.log(`${kind}: cut off while typing, told why with the words kept, then the note`);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

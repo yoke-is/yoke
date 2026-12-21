@@ -19,7 +19,7 @@ const focused = (page) => page.evaluate(() => {
 
 const scenes = [
   // [name, how it opens, the dialog's name, how it closes, where focus should be after]
-  ['toolbar-invite', (p) => p.locator('.bar-acts button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.bar-acts button:has-text("Invite people")'],
+  ['sidebar-invite', (p) => p.locator('.side button.people-invite').click(), /^Share the .+ project$/, 'Escape', '.side button.people-invite'],
   ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agents' }).click(), /^Add agents to Yoke$/, 'close', '.bar-acts button:has-text("Add agents")'],
   ['start-invite', (p) => p.locator('.chat-start button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'scrim', '.chat-start button:has-text("Invite people")'],
   ['keyboard-composer', async (p) => { await p.locator('.composer-wrap .vc-text').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agents' }).focus(); await p.keyboard.press('Enter'); }, /^Add agents to Yoke$/, 'Escape', '.bar-acts button:has-text("Add agents")'],
