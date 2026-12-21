@@ -218,8 +218,9 @@ pub enum Event {
         unwatched: bool,
         /// Which of the host's window paths sent it (`composer-enter`, `inbox-card`, ...), so a
         /// message recorded twice can be traced to what sent it. A fixed word from the window's
-        /// code ([`send_source`]), never the person's words. It stays in this Mac's thread file:
-        /// the room and the phone get the message without it.
+        /// code ([`send_source`]), never the person's words. The room and the phone get the
+        /// message without it; the person's own chat archive (Postgres or WebDAV, when they chose
+        /// one) keeps it with the rest of the thread file's line.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
     },

@@ -802,8 +802,9 @@ async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, co
 }
 
 /** Which window path sent a message, recorded on the host's own line in the thread file so a
- *  message sent twice can be traced. A fixed word, never the person's words; the core keeps it out
- *  of the room, the phone and the agents' tickets. */
+ *  message sent twice can be traced. A fixed word, never the person's words. The core keeps it out
+ *  of the room, the phone and the agents' tickets; the person's own chat archive, when they chose
+ *  one, keeps it with the rest of the line. */
 export type SendSource =
   | "composer" | "composer-enter" | "composer-return" | "composer-send-button" | "voice-command" | "voice-countdown" | "push-to-talk"
   | "drag-popover" | "inbox-card-approval" | "inbox-card-approved" | "inbox-card-reply" | "inbox-card-moved"
