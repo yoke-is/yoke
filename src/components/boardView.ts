@@ -24,6 +24,7 @@ import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectRegistry.css";
+import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
@@ -93,6 +94,16 @@ function content(p: Project, presentation?: DetailPresentation) {
 }
 
 const syncing = new Set<string>();
+/** Each project's last sync, kept beside its button until the next one, across relaunches too. */
+const lastSyncs = new Map<string, LastSync | null>();
+const lastSyncOf = (id: string) => {
+  if (!lastSyncs.has(id)) lastSyncs.set(id, loadLastSync(id));
+  return lastSyncs.get(id) ?? null;
+};
+const keepLastSync = (id: string, last: LastSync) => {
+  lastSyncs.set(id, last);
+  saveLastSync(id, last);
+};
 export function syncButton(p: Project) {
   const tracker = p.task_tracker ?? "beads";
   const label = tracker === "linear" ? "Linear sync" : tracker === "postgres" ? "Refresh" : "GitHub sync";
@@ -101,13 +112,13 @@ export function syncButton(p: Project) {
     syncing.add(p.id);
     render();
     try {
-      const count = await call<number>("sync_project_tasks", { id:p.id, tracker });
-      if (state.selected === p.id) {
-        stopBoard();
-        showNotice(`${label} complete. ${count} ${count === 1 ? "issue" : "issues"} on this Board.`);
-      }
+      const outcome = await call<SyncOutcome>("sync_project_tasks", { id:p.id, tracker });
+      // A sync that finished keeps the finished style even when Beads noted an error: what moved
+      // did move, and the words say what Beads reported.
+      keepLastSync(p.id, { at: Date.now(), words: syncDoneWords(label, outcome), failed: false });
+      if (state.selected === p.id) stopBoard();
     } catch (e) {
-      showNotice((e as UiError).message || "Sync failed. Check the project tracker.");
+      keepLastSync(p.id, { at: Date.now(), words: (e as UiError).message || "Sync failed. Check the project tracker.", failed: true });
     } finally {
       syncing.delete(p.id);
       render();
@@ -127,7 +138,14 @@ export function syncButton(p: Project) {
   };
   const b = focusKeyed(button(syncing.has(p.id) ? "Syncing…" : label, start, "btn"), `board-sync:${p.id}`);
   b.disabled = syncing.has(p.id);
-  return b;
+  const last = lastSyncOf(p.id);
+  const words = syncing.has(p.id)
+    ? tracker === "beads" ? "Syncing with GitHub. This can take up to 2 minutes." : "Syncing…"
+    : last ? lastSyncLine(last) : "";
+  if (!words) return b;
+  const line = h("span", { class: `board-sync-outcome${last?.failed && !syncing.has(p.id) ? " failed" : ""}`, role: "status", id: `board-sync-outcome-${p.id}` }, words);
+  b.setAttribute("aria-describedby", line.id);
+  return h("span", { class: "board-sync" }, b, line);
 }
 
 /** This Mac's bd copy of each moved project, as its last pass left it, when the Board last heard

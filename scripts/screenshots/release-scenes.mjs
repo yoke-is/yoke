@@ -831,7 +831,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      await settled(page, '.drawer dl:has(.risk-pill)');
       return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },
@@ -1531,6 +1531,12 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(() => localStorage.setItem('yoke-mock-risk-levels', JSON.stringify({ ask_before_merging_at: 'very-high', autonomy: 'yolo', low: 'a', medium: 'b', high: 'c', very_high: 'd' })));
+      // The rows show the level from each project's last read, and the next one can be 15 s away.
+      // Every project, not the selected one: the first `app` row is another Mac's.
+      await page.evaluate(async () => {
+        const { refreshProject, state } = await import('/src/app.ts');
+        await Promise.all(state.projects.map((p) => refreshProject(p.id)));
+      });
       await view(page, 'chat');
       const row = page.locator('aside.panel li.agent', { has: page.locator('button[aria-label="More for app"]') }).first();
       await row.waitFor();

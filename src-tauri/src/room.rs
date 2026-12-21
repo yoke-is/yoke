@@ -5567,6 +5567,8 @@ impl HostRoom {
             // kept first, and only the picks for beads that fit go.
             let latest = &self.room.changes.latest;
             let changes = serde_json::json!(latest);
+            let added = &self.room.changes.added;
+            let added_json = serde_json::json!(added);
             let ids = bead_ids(value);
             let extra = accountable.map(|(host, all)| {
                 let people = crate::accountable::people(host, &self.room.members);
@@ -5612,11 +5614,15 @@ impl HostRoom {
                 a
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
-            let mut v = fit_beads_within(value, reserve + changes.to_string().len() + 20);
+            let news = changes.to_string().len() + added_json.to_string().len() + 40;
+            let mut v = fit_beads_within(value, reserve + news);
             let kept = bead_ids(&v["beads"]);
             self.shared = Some(kept.clone());
             if !latest.is_empty() {
                 v["changes"] = changes;
+            }
+            if !added.is_empty() {
+                v["added"] = added_json;
             }
             if let Some(mut a) = extra {
                 for key in ["chosen", "chosen_ids", "defaults"] {
