@@ -1,6 +1,6 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
-import { prompts } from "../agentPrompts";
+import { realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
@@ -11,14 +11,16 @@ import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
 import { beadKind, inboxKindIcon } from "./inboxKind";
+import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
+import { roleIn } from "../role";
 
-export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
+export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
-const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
+const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
 /** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
 export function handsCount(): number {
@@ -96,6 +98,28 @@ function goTo(project: string) {
 /** The task a checklist item stands for, if any. */
 const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.source.split("/").at(-1) ?? null : null);
 
+/** One checklist item: its title, its task, its project, its steps, and Mark handled (Undo puts it back). */
+function handsRow(item: HandsItem, p: Priority): HTMLElement {
+  const project = state.projects.find(x => x.id === item.project)?.name ?? "Project";
+  const beforeOpen = () => goTo(item.project);
+  const task = taskOf(item);
+  const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
+  // A task's item is that task (or epic); any other came from a message in the chat.
+  const kind = task ? beadKind(item.project, task) : "chat";
+  return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+}
+
+/** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
+ *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */
+export function handsIn(project: string, priority: (task: string | null) => Priority): HTMLElement[] {
+  if (roleIn(project) !== "host") return [];
+  void refreshHands();
+  const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
+  const p = state.projects.find(x => x.id === project);
+  const live = p && realPrompts(p.id).length ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
+  return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
+}
+
 /** The Inbox's section of what only the person can do: each checklist item with its steps and
  *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
  *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
@@ -109,24 +133,15 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     const task = taskOf(i);
     return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
   });
-  const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
-    const project = state.projects.find(p => p.id === item.project)?.name ?? "Project";
-    const beforeOpen = () => goTo(item.project);
-    const task = taskOf(item);
-    const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
-    // A task's item is that task (or epic); any other came from a message in the chat.
-    const kind = task ? beadKind(item.project, task) : "chat";
-    return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
-  });
-  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => handsRow(item, priority(item.project, taskOf(item))));
+  const live = state.projects.flatMap(p => realPrompts(p.id).length && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !error) return null;
   // The count is what the filter shows.
-  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
-  const title = "Only you can do";
-  return h("section", { class: "inbox-section hands", "aria-label": title },
-    h("h2", {}, title, n ? h("span", { class: "inbox-count" }, String(n)) : null),
-    ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []),
+  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? realPrompts(p.id).length : 0), 0);
+  return needsDisclosure("inbox", ONLY_YOU_TITLE, { class: "inbox-section hands" },
+    h("h2", {}, ONLY_YOU_TITLE, n ? h("span", { class: "inbox-count" }, String(n)) : null),
+    ...(error ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, error)] : []),
     ...(rows.length ? [h("p", { class: "muted" }, "Mark an item handled once you've done its steps; Undo puts it back."), h("ul", { class: "hands-list" }, ...rows)] : []),
     ...(snapshot.items.some(i => i.active && i.source.startsWith("task/")) ? [h("p", { class: "muted" }, "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.")] : []),
     ...live);

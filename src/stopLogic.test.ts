@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -92,6 +92,16 @@ describe("the bar's kitchens", () => {
     expect(kitchensUnchecked({ ...base, settled: true, checked: false })).toBe("Agents may still run: their swarms haven't been stopped yet.");
     expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: "Couldn't read the projects" })).toBe("Agents may still run: Couldn't read the projects");
     expect(kitchensUnchecked({ ...base, settled: true, checked: true })).toBeNull();
+  });
+
+  it("names this Mac's node while it hasn't confirmed Stop, and clears once it does", () => {
+    const all = { ...base, settled: true, checked: true, kitchens: [k({})] };
+    expect(stopTitle({ ...all, node_unconfirmed: true })).toBe("Not everything stopped");
+    expect(nodeUnconfirmed({ ...all, node_unconfirmed: true })).toBe("Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking.");
+    expect(stopTitle({ ...all, node_unconfirmed: false })).toBe("Everything is stopped");
+    expect(nodeUnconfirmed({ ...all, node_unconfirmed: false })).toBeNull();
+    expect(nodeUnconfirmed(all)).toBeNull();
+    expect(nodeUnconfirmed({ ...all, stopped: false, node_unconfirmed: true })).toBeNull();
   });
 
   it("gives each kitchen a line, naming the host when it isn't this Mac", () => {

@@ -6,6 +6,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
+let nodeStopped = "cancelled";
 let started: unknown = null;
 let aliasFails = "";
 /** What `setup_install` fails with, if anything. */
@@ -18,6 +19,8 @@ let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
+  // The host approves invited people's requests first, so a guest's new agent waits.
+  if (cmd === "guest_hire") return { state: "waiting", name: a!.name };
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
     if (aliasFails) throw { kind: "failed", message: aliasFails };
@@ -53,7 +56,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
-  if (cmd === "node_agent_stop") return "cancelled";
+  if (cmd === "node_agent_stop") return nodeStopped;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -109,6 +112,7 @@ beforeEach(() => {
   setupGate = null;
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
+  nodeStopped = "cancelled";
   app.state.status = new Map();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
@@ -503,12 +507,15 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
-  it("keeps the view switch right after the project name, ahead of the members' circles", async () => {
+  it("names the project on Build only for screen readers, so the view switch sits right after the Concierge's mark, ahead of the members' circles", async () => {
     vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
     try {
       const bar = (await import("./toolbar")).toolbar();
-      const toggle = bar.querySelector("h1")!.nextElementSibling!;
-      expect([toggle.className, toggle.nextElementSibling?.className]).toEqual(["modes view-toggle", "member-avatars"]);
+      const heading = bar.querySelector("h1")!;
+      // The sidebar already shows the project's name; a visible copy beside Build repeated it.
+      expect([heading.textContent, heading.className]).toEqual([p.name, "visually-hidden"]);
+      const shown = [...bar.children].filter((el) => !el.classList.contains("visually-hidden")).map((el) => el.className);
+      expect(shown.slice(0, 3)).toEqual(["concierge-mark mark-gray", "modes view-toggle", "member-avatars"]);
     } finally { vi.doUnmock("../room"); }
   });
 
@@ -656,34 +663,63 @@ describe("toolbar", () => {
     expect(dialogOverlay()).toBeNull();
   });
 
-  /** Add agents, with Advanced's chat picker open unless `chats` is false. */
+  /** Add agents, with the Plow chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
     withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    d.querySelector<HTMLElement>(".where-here")!.click();
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
 
-  it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
+  it("opens on where agents run: this Mac's list, or a worker Mac's setup in Settings", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    withText(bar, "Add agents")!.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    const where = d.querySelector<HTMLElement>('[role="group"][aria-label="Where agents run"]')!;
+    const boxes = [...where.querySelectorAll<HTMLButtonElement>("button")];
+    expect(boxes.map((b) => [b.className.includes("where-worker"), b.querySelector(".label")!.textContent])).toEqual([[false, "On this Mac"], [true, "+ Add another Mac"]]);
+    const list = d.querySelector<HTMLElement>(".add-agent")!;
+    expect([where.hidden, list.hidden]).toEqual([false, true]);
+    boxes[0].click();
+    expect([where.hidden, list.hidden]).toEqual([true, false]);
+    d.querySelector<HTMLElement>(".dialog-x")!.click();
+
+    withText(bar, "Add agents")!.click();
+    vi.mocked(app.setMode).mockClear();
+    dialogOverlay()!.querySelector<HTMLElement>(".where-worker")!.click();
+    expect(dialogOverlay()).toBeNull();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+    const { macsSection } = await import("./macsSection");
+    const macs = macsSection((async () => []) as never);
+    expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
+    macs.stop();
+  });
+
+  it("opens on two parts: AI providers' tiles, then existing agents with the chat picker", async () => {
     const { d } = await openAddAgent(false);
+    expect(d.querySelector(".dialog h2")!.textContent).toBe("Add agents to Yoke");
+    const parts = [...d.querySelectorAll<HTMLElement>(".add-agent > section")];
+    expect(parts.map((s) => s.querySelector("h3")!.textContent)).toEqual(["Connect AI providers", "Connect existing agents"]);
+    const labels = (s: HTMLElement) => [...s.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")].map((t) => [t.querySelector(".label")!.textContent, t.disabled]);
+    expect(labels(parts[0])).toEqual([["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false]]);
+    expect(labels(parts[1])).toEqual([["Session", false]]);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
-    expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false], ["Session", false],
-    ]);
     expect(tiles[4].textContent).toContain("Planned");
-    expect(d.querySelector<HTMLDetailsElement>("details.agent-type-help")!.open).toBe(false);
-    expect(d.querySelector("details.agent-type-help")!.textContent).toContain("Works in this project");
+    expect(d.textContent).not.toContain("About");
+    expect(d.textContent).not.toContain("Advanced");
+    expect(d.textContent).not.toContain(`For ${app.state.projects[0].name}.`);
     expect(tiles[0].getAttribute("aria-description")).toBe("Works in this project");
     expect(tiles.every((t) => t.querySelector(".product-icon svg"))).toBe(true);
     expect(d.querySelector(".glyph")).toBeNull();
     expect(tiles[5].querySelector(".account-icon .icon")).not.toBeNull();
-    const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
+    const advanced = parts[1].querySelector<HTMLDetailsElement>("details.plow-chats")!;
     expect(advanced.open).toBe(false);
-    expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
-    expect(advanced.textContent).toContain("Connect an existing chat");
+    expect(advanced.querySelector("summary")!.textContent).toBe("Plow chats");
     expect(advanced.querySelector(".bots")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("list_plow_chats");
     // Opened by hand: the summary's toggle builds the picker, once.
@@ -704,6 +740,8 @@ describe("toolbar", () => {
     const form = () => d.querySelector("form.hire")!.getAttribute("aria-label");
     tile.click();
     expect([tile.getAttribute("aria-pressed"), form()]).toEqual(["true", "Connect a session"]);
+    // Its form opens in its own part, under Connect existing agents.
+    expect(d.querySelector(".add-existing form.hire")).not.toBeNull();
     d.querySelector<HTMLButtonElement>(".type-hire")!.click();
     expect([tile.getAttribute("aria-pressed"), form()]).toEqual(["false", "New Claude agent"]);
   });
@@ -913,6 +951,24 @@ describe("toolbar", () => {
       d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "p", agent: "a-1" }));
       await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Stopped Atlas and everything it started."));
+    } finally {
+      d.remove();
+    }
+  });
+
+  it("doesn't call a node agent the node has no record of finished when Stop it ends nothing", async () => {
+    nodeStopped = "not_found";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      node.checked = true;
+      node.dispatchEvent(new Event("change"));
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(d.querySelector(".node-agent-stop")).not.toBeNull());
+      d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing and Atlas may still run."));
     } finally {
       d.remove();
     }
@@ -1163,6 +1219,9 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(d.querySelector(".chat-picks")?.textContent).toContain("Added as @codex-bot"));
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "codex-bot", chat: "cht_c" });
     expect(d.querySelector(".aliases")!.textContent).toBe("@grokGrokRemove@codex-botCodex BotRemove");
+    // Where it went, and how to reach it, said beside the list it went to.
+    const said = d.querySelector(".aliases")!.nextElementSibling!;
+    expect([said.getAttribute("role"), said.textContent]).toEqual(["status", "Added @codex-bot, listed under Added. Type @codex-bot in any chat to message it, or click its name to rename it."]);
   });
 
   it("keeps chats with people out of the agents, and asks before adding one", async () => {
@@ -1296,7 +1355,7 @@ describe("toolbar", () => {
   });
 
   it.each([
-    ["an agent: added under its name", "agent", "Added @atlas. Type @atlas in any chat to talk to Atlas.", true],
+    ["an agent: added under its name", "agent", "Added @atlas, listed under Plow chats. Type @atlas in any chat to talk to Atlas.", true],
     ["a person: texted but not added", "people", "Plow doesn't know +1 415 555 0100 as an agent, so Yoke didn't add it.", false],
   ])("starts a chat from the Plow agent tile with %s", async (_, kind, note, adds) => {
     started = { chat: { uid: "cht_new", name: "Atlas", members: ["You", "Atlas"], kind, people: kind === "people" ? ["Atlas"] : [] }, created: true };
@@ -1410,6 +1469,12 @@ describe("toolbar", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
+    // It says it waits for the host's approval, and lists how the host answered once they do.
+    await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the host declined it." }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the host declined it."), { timeout: 3000 });
+    adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
+    expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });

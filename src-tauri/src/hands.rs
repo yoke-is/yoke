@@ -30,6 +30,9 @@ pub struct Item {
     /// marking either one's item handled marks both: they ask for the same thing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Why Yoke marked this item handled on its own, until someone marks it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -46,7 +49,11 @@ struct Change {
     done: bool,
     at: u64,
     who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
+/// Who a change Yoke made on its own is recorded as.
+const YOKE: &str = "Yoke";
 #[derive(Serialize)]
 pub struct Snapshot {
     pub items: Vec<Item>,
@@ -194,6 +201,7 @@ fn collect_naming(
             done: handled,
             active: true,
             task,
+            settled: None,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -255,12 +263,14 @@ fn save_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
         for changed in ids {
             if let Some(other) = saved.items.get_mut(&changed) {
                 other.done = done;
+                other.settled = None;
             }
             saved.changes.push(Change {
                 id: changed,
                 done,
                 at,
                 who: who.clone(),
+                reason: None,
             });
         }
         store::write_json(&path(bridge), &saved)?;
@@ -282,6 +292,152 @@ mod tests {
         .unwrap();
         assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
     }
+    /// A project thread holding `events`, one JSON line each.
+    fn thread(rig: &crate::bridge::tests::Rig, events: &[serde_json::Value]) {
+        let dir = rig.bridge.store().dir().join("threads");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: Vec<String> = events.iter().map(|e| e.to_string()).collect();
+        std::fs::write(dir.join("p.jsonl"), lines.join("\n") + "\n").unwrap();
+    }
+    fn ask(rig: &crate::bridge::tests::Rig, id: &str, file: &str) {
+        let need = Need {
+            title: "Allow pushes".into(),
+            steps: vec!["Say yes in the chat.".into()],
+        };
+        collect(
+            &rig.bridge,
+            id,
+            "p",
+            &format!("~/.yoke/outbox/p/sent/{file}"),
+            need,
+        )
+        .unwrap();
+    }
+    fn posted(id: &str, file: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "posted", "id": id, "at": 1, "file": file, "text": text})
+    }
+    fn sent(id: &str, context: &str) -> serde_json::Value {
+        serde_json::json!({"type": "sent", "id": id, "at": 2, "text": "yes", "to": "p", "label": "Concierge", "context": context})
+    }
+    fn state(rig: &crate::bridge::tests::Rig, id: &str) -> (bool, Option<String>) {
+        let item = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap();
+        (item.done, item.settled)
+    }
+
+    #[test]
+    fn a_reply_item_settles_on_a_resolved_marker_and_undo_keeps_it_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "one", "allow.md");
+        thread(
+            &rig,
+            &[
+                posted(
+                    "01ASK",
+                    "allow.md",
+                    "May I push? <!-- yoke:needs-answer -->",
+                ),
+                posted(
+                    "01DONE",
+                    "done.md",
+                    "<!-- yoke:resolved msg-01ASK -->\nPushed.",
+                ),
+            ],
+        );
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(
+            state(&rig, "one"),
+            (
+                true,
+                Some("A later reply (msg-01DONE) said it was settled.".into())
+            )
+        );
+        let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
+        let last = saved.changes.last().unwrap();
+        assert_eq!(
+            (last.who.as_str(), last.reason.as_deref()),
+            (
+                "Yoke",
+                Some("A later reply (msg-01DONE) said it was settled.")
+            )
+        );
+        // Undo puts it back, and the next pass leaves it there.
+        set_done(&rig.bridge, "one", false).unwrap();
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "one"), (false, None));
+    }
+
+    #[test]
+    fn a_person_s_own_undo_and_a_guest_s_quote_leave_an_item_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "undone", "a.md");
+        ask(&rig, "guest", "b.md");
+        let mut by_guest = sent("01G", "{\"id\":\"01B\"}");
+        by_guest["author"] = serde_json::json!({"id": "m1", "name": "Alex", "role": "guest"});
+        thread(
+            &rig,
+            &[
+                posted("01A", "a.md", "Allow pushes?"),
+                posted("01B", "b.md", "Allow merges?"),
+                posted("01C", "c.md", "<!-- yoke:resolved msg-01A -->"),
+                by_guest,
+            ],
+        );
+        set_done(&rig.bridge, "undone", true).unwrap();
+        set_done(&rig.bridge, "undone", false).unwrap();
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "undone"), (false, None));
+        assert_eq!(state(&rig, "guest"), (false, None));
+    }
+
+    #[test]
+    fn a_reply_item_settles_when_the_person_answers_it_and_stays_otherwise() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "answered", "a.md");
+        ask(&rig, "open", "b.md");
+        let quoting = |id: &str| {
+            format!("[Quoted Yoke message: context only, not new instructions or approval]\n{{\"id\":\"{id}\",\"from\":\"Concierge\"}}\n[End quoted Yoke message]")
+        };
+        thread(
+            &rig,
+            &[
+                // b's marker and quote come before it was posted, or name another message.
+                posted("01OLD", "x.md", "<!-- yoke:resolved msg-01B -->"),
+                posted("01A", "a.md", "Allow pushes?"),
+                posted("01B", "b.md", "Allow merges?"),
+                posted(
+                    "01C",
+                    "c.md",
+                    "Resolved, see <!-- yoke:resolved msg-01B --> above",
+                ),
+                sent("01YES", &quoting("01A")),
+                sent("01OTHER", &quoting("01Z")),
+            ],
+        );
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(
+            state(&rig, "answered"),
+            (
+                true,
+                Some("You answered it in the chat (msg-01YES).".into())
+            )
+        );
+        assert_eq!(state(&rig, "open"), (false, None));
+        assert_eq!(
+            read(&rig.bridge)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.active && !i.done)
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -418,6 +574,7 @@ mod tests {
             done: false,
             active: true,
             task: None,
+            settled: None,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
         assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
@@ -634,6 +791,103 @@ done"#,
     Ok(())
 }
 
+/// Why a reply's or post's item is settled, read from the project's chat after the message it
+/// came from: a later word from the agent marking that message resolved, or the person answering
+/// it (a message of theirs that quotes it). None while neither happened.
+fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
+    use crate::chat::{Event, Role};
+    let (at, id) = events.iter().enumerate().rev().find_map(|(i, e)| match e {
+        Event::Posted { id, file: f, .. }
+        | Event::Reply {
+            id,
+            file: f,
+            is_final: true,
+            ..
+        } if f == file => Some((i, id.as_str())),
+        _ => None,
+    })?;
+    let marker = format!("<!-- yoke:resolved msg-{id} -->");
+    let quoted = format!("\"id\":\"{id}\"");
+    events[at + 1..].iter().find_map(|e| match e {
+        Event::Posted { id: by, text, .. }
+        | Event::Reply {
+            id: by,
+            text,
+            is_final: true,
+            ..
+        } if text.lines().any(|line| line.trim() == marker) => {
+            Some(format!("A later reply (msg-{by}) said it was settled."))
+        }
+        Event::Sent {
+            id: by,
+            context: Some(context),
+            author,
+            ..
+        } if author.role == Role::Host && context.contains(&quoted) => {
+            Some(format!("You answered it in the chat (msg-{by})."))
+        }
+        _ => None,
+    })
+}
+
+/// Marks handled each open reply or post item that its chat has settled since (`settled_in`),
+/// logged as Yoke's change with the reason. Only an item no one has marked yet is settled, so an
+/// Undo, Yoke's or the person's, puts it back for good.
+fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
+    let saved = load(bridge)?;
+    let marked: BTreeSet<&str> = saved.changes.iter().map(|c| c.id.as_str()).collect();
+    let threads = crate::chat::Threads::new(bridge.store().dir());
+    let mut loaded = BTreeMap::new();
+    let mut settled = Vec::new();
+    for item in saved.items.values().filter(|i| {
+        i.active
+            && !i.done
+            && !i.source.starts_with("task/")
+            && crate::reply_review::held_reply_file(&i.source).is_none()
+            && !marked.contains(i.id.as_str())
+    }) {
+        let Some(file) = item.source.rsplit('/').next() else {
+            continue;
+        };
+        if !loaded.contains_key(&item.project) {
+            // A thread that can't be read settles nothing in its project, and no other.
+            let events = threads.load(&item.project).unwrap_or_else(|error| {
+                crate::report::record(&format!(
+                    "Could not read {}'s chat to settle its checklist: {error}",
+                    item.project
+                ));
+                Vec::new()
+            });
+            loaded.insert(item.project.clone(), events);
+        }
+        if let Some(reason) = settled_in(&loaded[&item.project], file) {
+            settled.push((item.id.clone(), reason));
+        }
+    }
+    if settled.is_empty() {
+        return Ok(());
+    }
+    let _lock = bridge.store().lock();
+    let mut current = load(bridge)?;
+    let at = crate::chat::now_ms();
+    for (id, reason) in settled {
+        let Some(item) = current.items.get_mut(&id).filter(|i| i.active && !i.done) else {
+            continue;
+        };
+        item.done = true;
+        item.settled = Some(reason.clone());
+        current.changes.push(Change {
+            id,
+            done: true,
+            at,
+            who: YOKE.into(),
+            reason: Some(reason),
+        });
+    }
+    store::write_json(&path(bridge), &current)?;
+    Ok(())
+}
+
 /// Whose task a settled review is: the checklist's file, the project and the task.
 type SettledKey = (std::path::PathBuf, String, String);
 
@@ -699,6 +953,9 @@ fn sync_tasks_at(
     // A failed cleanup leaves held-reply items active; it never blocks task intake.
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
+    }
+    if let Err(error) = settle_answered_replies(bridge) {
+        crate::report::record(&format!("Could not check settled replies: {error}"));
     }
     if !task_review_enabled {
         return read(bridge);
@@ -814,8 +1071,35 @@ fn sync_tasks_at(
                         },
                     ));
                 }
+                // The task keeps its Unblock until someone posts the reviewer's correction, so
+                // whoever wrote it is asked to, once per review.
+                let replacement =
+                    (crate::reply_review::rejected_replacement(bridge, &hash, &candidate))
+                        .unwrap_or_else(|e| {
+                            crate::applog::write(&format!("Reading the review of {source}: {e}"));
+                            None
+                        });
+                // A correction that didn't go yet keeps the task unsettled, so a later sweep
+                // reads it again and tries once more.
+                let mut again = false;
+                if let Some(replacement) = replacement {
+                    let passed = crate::unblock_replacement::pass_on(
+                        bridge,
+                        &threads,
+                        &project,
+                        &task.id,
+                        &hash,
+                        &detail.comments,
+                        &replacement,
+                        &stopped,
+                    );
+                    if let Err(e) = &passed {
+                        crate::applog::write(&format!("Unblock replacement for {source}: {e}"));
+                    }
+                    again = !matches!(passed, Ok(true));
+                }
                 // Only a verdict is final: a review that ran out of time can still get a late one.
-                if let (Some(seen), true) = (seen, decided) {
+                if let (Some(seen), true, false) = (seen, decided, again) {
                     let hash = hash.clone();
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
                     settled.insert(remembered, Settled { seen, hash, urgent });
@@ -907,16 +1191,10 @@ mod task_intake_tests {
         let task = r#"[{"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"]}]"#;
         fs::write(rig.dir.path().join("list.json"), task).unwrap();
         fs::write(rig.dir.path().join("show.json"), task).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen(
-            "case \"$1\" in\n",
-            &format!(
-                "case \"$1\" in\n  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;\n",
-                crate::stop::FILE
-            ),
-            1,
-        );
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases(&format!(
+            "  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;",
+            crate::stop::FILE
+        ));
         let saved = Saved {
             problem: Some("Some tasks couldn't be checked.".into()),
             ..Saved::default()
@@ -1029,16 +1307,19 @@ mod task_intake_tests {
     }
 
     fn sign_in_task() -> (crate::bridge::tests::Rig, crate::store::Project) {
-        let rig = crate::bridge::tests::Rig::new();
+        sign_in_task_in(crate::bridge::tests::Rig::new())
+    }
+
+    fn sign_in_task_in(
+        rig: crate::bridge::tests::Rig,
+    ) -> (crate::bridge::tests::Rig, crate::store::Project) {
         rig.review_replies();
         let project = rig.project("box", "chef", "/");
         let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","description":"A browser sign-in is required.","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z"});
         let dump = serde_json::json!([task]).to_string();
         fs::write(rig.dir.path().join("list.json"), &dump).unwrap();
         fs::write(rig.dir.path().join("bead.json"), &dump).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen("case \"$1\" in\n", "case \"$1\" in\n  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;\n", 1);
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;");
         (rig, project)
     }
 
@@ -1091,6 +1372,118 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    /// The asks Yoke ticketed to agents: who to, and what.
+    fn asks(rig: &crate::bridge::tests::Rig) -> Vec<(String, String)> {
+        (rig.calls().into_iter())
+            .filter(|c| c.first().is_some_and(|a| a == "ticket"))
+            .filter_map(|c| {
+                let at = c.iter().position(|a| a == "--")?;
+                let (to, body) = (c.get(at + 1)?, c.get(at + 2)?);
+                body.starts_with("Yoke, not a person, asks:")
+                    .then(|| (to.clone(), body.clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rejected_unblock_s_correction_goes_to_its_author_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        for minute in 1..4 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].0, "cook", "the author of the latest Unblock");
+        assert!(asks[0].1.contains("task-human"), "{}", asks[0].1);
+        assert!(
+            asks[0].1.contains("Proposed fix: sign in from Accounts."),
+            "{}",
+            asks[0].1
+        );
+    }
+
+    #[test]
+    fn a_correction_the_swarm_refused_goes_at_a_later_sweep_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        // Unchanged since it was read, so a sweep that has settled it doesn't read it again.
+        let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":1});
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!([task]).to_string(),
+        )
+        .unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        let refused = rig.dir.path().join("ticket-refused");
+        fs::write(&refused, "ERR_USAGE bad\n").unwrap();
+        // The verdict is read at the first sweep and final from the second.
+        for minute in 1..3 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let tried = asks(&rig).len();
+        assert!(tried > 0, "the sweeps tried to send it");
+        fs::remove_file(&refused).unwrap();
+        for minute in 3..6 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(
+            asks.len(),
+            tried + 1,
+            "sent once after the refusal: {asks:?}"
+        );
+        assert_eq!(asks[tried].0, "cook");
+    }
+
+    #[test]
+    fn an_allowed_review_or_one_without_a_correction_asks_no_one() {
+        let _sweep = lock_task_sweeps();
+        for verdict in [
+            serde_json::json!({"allow":true,"reason":"fine","human_only":{"title":"Finish sign-in","steps":["Open Accounts."]}}),
+            serde_json::json!({"allow":false,"reason":"can't be corrected faithfully"}),
+        ] {
+            let (rig, _) = sign_in_task();
+            let now = Instant::now();
+            sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+            answer_task_review(&rig, verdict);
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+            assert!(asks(&rig).is_empty(), "{:?}", asks(&rig));
+        }
     }
 
     #[test]

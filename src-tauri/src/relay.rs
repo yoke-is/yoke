@@ -277,6 +277,19 @@ pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
         .map_err(why)
 }
 
+/// Tell a room the signed-in person just changed their name or photo, so it asks Clerk at once
+/// and its host hears of it before anything they send after this answers.
+pub fn profile_changed(base: &str, token: &Token, room: &str) -> Result<(), String> {
+    agent()
+        .post(&format!("{base}/api/rooms/{room}/profile-changed"))
+        // The save it follows has already worked: a slow room keeps it waiting no longer.
+        .timeout(Duration::from_secs(5))
+        .set("Authorization", &bearer(token)?)
+        .call()
+        .map(drop)
+        .map_err(why)
+}
+
 /// The close code of every socket in a room its host deleted: final, never reconnected.
 pub const CLOSE_DELETED: u16 = 4005;
 
@@ -541,10 +554,17 @@ impl Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         sealed: &str,
+        level: crate::redact::Level,
         preview: Option<&crate::item_share_preview::Preview>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ItemShareCreated, String> {
-        let mut body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        // Beside the sealed bytes, how much was hidden from them: the relay shows nothing to
+        // anyone with the link unless something was.
+        let mut body = serde_json::json!({
+            "visibility": visibility,
+            "sealed": sealed,
+            "level": level.as_str(),
+        });
         if let Some(preview) = preview {
             // The one part of a link the relay can read: its card's name and excerpt.
             body["preview"] = serde_json::json!(preview);
@@ -615,12 +635,13 @@ impl Api {
         &self,
         id: &str,
         sealed: &str,
+        level: crate::redact::Level,
         may_send: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         self.change_item_share(
             "PUT",
             id,
-            Some(serde_json::json!({ "sealed": sealed })),
+            Some(serde_json::json!({ "sealed": sealed, "level": level.as_str() })),
             may_send,
         )
     }
@@ -654,6 +675,111 @@ impl Api {
             },
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(item_share_error(error)),
+        }
+    }
+}
+
+impl Api {
+    /// `method` on stream `id` of this room, signed as the host. Whether it may go while
+    /// everything is stopped is the caller's to decide: ending exposure always may.
+    fn stream_request(&self, method: &str, id: &str) -> Result<ureq::Request, String> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("That isn't a live stream id.".into());
+        }
+        let auth = bearer(&self.token)?;
+        Ok(ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .request(method, &format!("{}/streams/{id}", self.url))
+            .set("Authorization", &auth))
+    }
+}
+
+/// What a person reads when the relay refuses a stream change, by the relay's code.
+fn stream_error(error: ureq::Error) -> String {
+    let ureq::Error::Status(status, response) = error else {
+        return identity(error);
+    };
+    let code: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512))
+            .unwrap_or_default();
+    match (status, code["error"].as_str()) {
+        (_, Some("too_many_streams")) => {
+            "This project already has 3 live streams. Stop one to start another.".into()
+        }
+        (_, Some("needs_hide")) => {
+            "A live stream for anyone with the link must hide sensitive data.".into()
+        }
+        (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (404, Some("not_found")) => "That live stream has ended.".into(),
+        (404 | 405, _) => {
+            "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
+        }
+        _ => "Yoke couldn't reach the live stream service.".into(),
+    }
+}
+
+impl crate::streams::StreamApi for Api {
+    fn create_stream(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        hide: bool,
+        level: crate::redact::Level,
+        publish_hash: &str,
+    ) -> Result<(), crate::streams::CreateError> {
+        use crate::streams::CreateError;
+        let body = serde_json::json!({
+            "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
+        });
+        let request = self
+            .stream_request("PUT", id)
+            .map_err(CreateError::Refused)?;
+        match request.send_json(body) {
+            Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
+            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
+            // answers (408) or a rate limit may come after it was.
+            Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
+                Err(CreateError::Refused(stream_error(error)))
+            }
+            // No answer, or one we can't read: it may have been made.
+            Ok(_) => Err(CreateError::Unsure(SHARING_FAILED.into())),
+            Err(error) => Err(CreateError::Unsure(stream_error(error))),
+        }
+    }
+
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        publish_secret: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "visibility": visibility });
+        if let Some(secret) = publish_secret {
+            body["publish_secret"] = secret.into();
+        }
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+
+    fn end_stream(&self, id: &str) -> Result<(), String> {
+        match self.stream_request("DELETE", id)?.call() {
+            Ok(r) if r.status() == 204 => Ok(()),
+            // Only the relay's own answer counts: a proxy's 404 page says nothing about the stream.
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
+                _ => Err(SHARING_FAILED.into()),
+            },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
         }
     }
 }
@@ -793,6 +919,23 @@ impl Members for Api {
             .into_json()
             .map_err(|e| e.to_string())?;
         Ok(r.requests)
+    }
+    /// `PATCH /api/projects/<room>/name`, which only the room's creator may make. Read from the
+    /// room's connection loop: a short wait, so pings and presence keep going.
+    fn set_name(&self, name: &str) -> Result<bool, String> {
+        let url = self.url.replacen("/api/rooms/", "/api/projects/", 1);
+        let r = ureq::AgentBuilder::new()
+            .timeout(JOIN_REQUESTS_WAIT)
+            .build()
+            .request("PATCH", &format!("{url}/name"))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }));
+        match r {
+            Ok(_) => Ok(true),
+            // Asking again can't change these: no such route, not the creator, a name it won't take.
+            Err(ureq::Error::Status(400 | 403 | 404 | 405, _)) => Ok(false),
+            Err(e) => Err(identity(e)),
+        }
     }
     fn set_join_request(
         &self,
@@ -1039,6 +1182,20 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
     }
 }
 
+/// Have the relay keep the project's name when it isn't the one last sent, so the web app lists a
+/// project still on this Mac by name. A failed send is tried again at the next poll.
+pub(crate) fn send_name(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(name) = sous.project_name().and_then(|n| lock().name_due(&n)) else {
+        return;
+    };
+    match members.set_name(&name) {
+        Ok(true) => lock().name_kept(name),
+        Ok(false) => lock().name_refused(name),
+        Err(e) => eprintln!("yoke: keeping the project's name on the relay: {e}"),
+    }
+}
+
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
 /// The `since` a one-shot connection asks with, so the relay replays nothing: the largest
@@ -1248,6 +1405,7 @@ fn session(
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
             polled = Instant::now();
             poll_requests(room, members, changed);
+            send_name(room, sous, members);
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1435,6 +1593,106 @@ mod tests {
         assert!(api
             .set_join_request("not a user", JoinStatus::Open)
             .is_err());
+    }
+
+    #[test]
+    fn the_projects_name_goes_to_its_project_route_and_a_lasting_refusal_is_told_apart() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for three requests
+        std::thread::spawn(move || {
+            for status in ["200 OK", "403 Forbidden", "503 Service Unavailable"] {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let reply = json_reply(status, r#"{"seq":1}"#);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::with_token(&room, token);
+        assert_eq!(api.set_name("Launch plan"), Ok(true));
+        let sent = rx.recv().unwrap();
+        assert!(
+            sent.starts_with("PATCH /api/projects/r1/name HTTP/1.1\r\n"),
+            "{sent}"
+        );
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("\r\nauthorization: bearer fake-clerk-token\r\n"),
+            "{sent}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["name"], "Launch plan");
+        assert_eq!(
+            body["id"].as_str().map(str::len),
+            Some(26),
+            "a request id the relay takes"
+        );
+        assert_eq!(
+            api.set_name("Launch plan"),
+            Ok(false),
+            "not the room's creator"
+        );
+        assert!(api.set_name("Launch plan").is_err(), "worth trying again");
+    }
+
+    #[test]
+    fn the_relay_is_told_the_projects_name_once_and_again_when_it_changes() {
+        use crate::room::tests::Asking;
+        let d = tempfile::tempdir().unwrap();
+        let room = Mutex::new(host_room(d.path()));
+        let sous = FakeSous::default();
+        let relay = Asking::default();
+        // No name read: nothing goes.
+        send_name(&room, &sous, &relay);
+        assert!(relay.named.borrow().is_empty());
+        *sous.name.borrow_mut() = Some("Launch plan".into());
+        send_name(&room, &sous, &relay);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // Kept with the room, so the app's next launch doesn't send it again.
+        let again = Mutex::new(crate::room::HostRoom::load(d.path(), "P").unwrap().unwrap());
+        send_name(&again, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // A failed send is tried again at the next poll.
+        *sous.name.borrow_mut() = Some("Launch plan v2".into());
+        let down = Asking {
+            refuse_marks: true,
+            ..Default::default()
+        };
+        send_name(&room, &sous, &down);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan", "Launch plan v2"]);
+        // A room moved to another relay tells that relay too.
+        let moved =
+            room.lock()
+                .unwrap()
+                .room
+                .moved_to("https://other.test", "r2", "org_1", "user_h", 0);
+        let moved = Mutex::new(crate::room::HostRoom::new(d.path(), moved).unwrap());
+        send_name(&moved, &sous, &relay);
+        assert_eq!(
+            *relay.named.borrow(),
+            ["Launch plan", "Launch plan v2", "Launch plan v2"]
+        );
+        // A relay that refuses a name for good isn't asked again for it, only for a new one.
+        let refusing = Asking {
+            refuse_names: true,
+            ..Default::default()
+        };
+        *sous.name.borrow_mut() = Some("Launch plan v3".into());
+        send_name(&room, &sous, &refusing);
+        send_name(&room, &sous, &refusing);
+        assert_eq!(*refusing.named.borrow(), ["Launch plan v3"]);
+        *sous.name.borrow_mut() = Some("Launch plan v4".into());
+        send_name(&room, &sous, &refusing);
+        assert_eq!(
+            *refusing.named.borrow(),
+            ["Launch plan v3", "Launch plan v4"]
+        );
     }
 
     #[test]
@@ -2328,6 +2586,7 @@ mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 role: crate::room::RoomRole::Owner,
+                admitted: true,
                 ..Default::default()
             },
             Member {
@@ -2439,11 +2698,12 @@ mod tests {
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let (link, _) = h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
         let member = |seq: u64, admitted: bool| {
             serde_json::from_value::<Frame>(serde_json::json!({
                 "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
                 "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+                "invite": link.id,
             }))
             .unwrap()
         };

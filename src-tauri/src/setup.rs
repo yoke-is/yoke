@@ -14,7 +14,11 @@ use std::time::Duration;
 /// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
 const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
 const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
-const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/latest/download";
+/// The bd setup installs: the one CI runs the read-only bd copy's tests against. A newer bd can
+/// change what that copy depends on (bd 1.4 refuses writes and keys comments differently from
+/// 1.2), so move it only with CI's.
+const BD_VERSION: &str = "1.4.0";
+const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/download/v";
 const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 /// Where claude and tmux are looked for after kitchen's own folder.
 const TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
@@ -316,6 +320,17 @@ pub(crate) fn open_with_storage(
                 crate::storage::disconnect(&id);
             }
         })?;
+    // Keep improving starts on for a new project whose tasks are in Beads, the tracker its
+    // improver schedule reads; the person turns it off in Settings. Not being able to save it
+    // leaves the project added with it off.
+    let p = if storage.plan.tasks == crate::storage::Tasks::Beads {
+        b.store().set_improving(&p.id, true).unwrap_or_else(|e| {
+            eprintln!("yoke: turning Keep improving on for {}: {e}", p.name);
+            p
+        })
+    } else {
+        p
+    };
     let beads = ensure_beads(b, &p);
     // The add counts only once it is logged, so it can be undone. Without its log the
     // project is forgotten again; the kitchen started for it and its beads stay.
@@ -864,10 +879,10 @@ fn bd_asset(sums: &str) -> Option<&str> {
 }
 
 pub fn install_bd(dir: &Path) -> Result<String, String> {
-    let sums = String::from_utf8(get(&format!("{BD_RELEASES}/checksums.txt"))?)
+    let sums = String::from_utf8(get(&format!("{BD_RELEASES}{BD_VERSION}/checksums.txt"))?)
         .map_err(|e| e.to_string())?;
     let asset = bd_asset(&sums).ok_or("bd's release has no build for this Mac")?;
-    let tarball = get(&format!("{BD_RELEASES}/{asset}"))?;
+    let tarball = get(&format!("{BD_RELEASES}{BD_VERSION}/{asset}"))?;
     if Some(sha256(&tarball).as_str()) != sum_for(&sums, asset) {
         return Err(format!("{asset} doesn't match its checksum"));
     }
@@ -993,6 +1008,23 @@ mod tests {
             "The swarm runtime's SHA256SUMS isn't signed by its release key"
         );
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
+    }
+
+    #[test]
+    fn ci_tests_the_bd_setup_installs() {
+        let ci =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
+        let ci = std::fs::read_to_string(ci).expect("read .github/workflows/ci.yml");
+        let pins: Vec<&str> = ci
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("BD_VERSION:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            pins,
+            [BD_VERSION],
+            "ci.yml pins BD_VERSION once, unquoted, to setup.rs's BD_VERSION"
+        );
     }
 
     /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
@@ -1178,6 +1210,18 @@ mod tests {
             open_named(&rig.bridge, "work/chef", ""),
             Err(crate::bridge::BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_new_project_starts_with_keep_improving_on_and_adding_it_again_keeps_the_choice() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert!(p.improving);
+        assert!(rig.bridge.store().get_project(&p.id).unwrap().improving);
+        rig.bridge.store().set_improving(&p.id, false).unwrap();
+        let again = open_named(&rig.bridge, "/work/chef", "Again").unwrap();
+        assert_eq!(again.id, p.id);
+        assert!(!again.improving);
     }
 
     #[test]

@@ -945,12 +945,8 @@ mod polling_tests {
             .unwrap();
         assert!(first.errors.is_empty());
         assert_eq!(first.events.len(), 1);
-        let script = rig.dir.path().join("kitchen");
-        let text = fs::read_to_string(&script).unwrap();
         // A restarted supervisor rejects a cursor from its previous epoch.
-        let expired = text.replace("  status) ", "  status) case \"$*\" in *--since*) echo 'Invalid status cursor' >&2; exit 1 ;; esac; ");
-        assert_ne!(expired, text);
-        fs::write(&script, expired).unwrap();
+        rig.kitchen_cases("  status) case \"$*\" in *--since*) echo 'Invalid status cursor' >&2; exit 1 ;; esac; exit 99 ;;");
         let reopened = Threads::new(rig.bridge.store().dir());
         let again = reopened
             .poll_with_activity(&rig.bridge, &p.id, None, &|| false)

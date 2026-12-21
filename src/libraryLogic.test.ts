@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -128,10 +128,27 @@ describe("libraryRights", () => {
     expect(libraryRights("host", null)).toEqual(all);
     expect(libraryRights("guest", "owner")).toEqual(all);
     expect(libraryRights("guest", "collaborator")).toEqual({ ...none, add: true });
+    // A Team lead changes item by item (mayChange), not every item.
+    expect(libraryRights("guest", "lead")).toEqual({ ...none, add: true });
     expect(libraryRights("guest", "viewer")).toEqual(none);
     // A role this app doesn't know is the least: look only.
     expect(libraryRights("guest", "admin")).toEqual(none);
     expect(libraryRights("guest", undefined)).toEqual(none);
+  });
+});
+
+describe("mayChange", () => {
+  it("lets a Team lead change only the items the host marked, and Owners every item", () => {
+    const marked = { lead_edit: true };
+    const unmarked = {};
+    expect(mayChange("guest", "lead", marked)).toBe(true);
+    expect(mayChange("guest", "lead", unmarked)).toBe(false);
+    expect(mayChange("guest", "lead", { lead_edit: false })).toBe(false);
+    expect(mayChange("guest", "owner", unmarked)).toBe(true);
+    expect(mayChange("host", null, unmarked)).toBe(true);
+    // The mark is for a Team lead: it gives nobody else a change.
+    expect(mayChange("guest", "collaborator", marked)).toBe(false);
+    expect(mayChange("guest", "viewer", marked)).toBe(false);
   });
 });
 

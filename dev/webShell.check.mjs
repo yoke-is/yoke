@@ -129,6 +129,7 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
       callback.searchParams.set('state', authorize.searchParams.get('state'));
       return route.fulfill({ status: 302, headers: { location: callback.href } });
     }
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem` && request.method() === 'POST') {
       calls.redeem++;

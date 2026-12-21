@@ -2714,6 +2714,19 @@ fn queued_hashes(bridge: &KitchenBridge) -> Result<std::collections::HashSet<Str
 
 pub(crate) const URGENT_MARKER: &str = "<!-- yoke:urgent -->\n";
 
+/// The corrected text of a review that rejected `text`, when it gave one Yoke would show.
+pub(crate) fn rejected_replacement(
+    bridge: &KitchenBridge,
+    hash: &str,
+    text: &str,
+) -> Result<Option<String>> {
+    let path = (bridge.store().dir().join("reply-reviews")).join(format!("{hash}.json"));
+    let review: Option<Review> = store::read_json(&path)?;
+    Ok((review.and_then(|r| r.verdict))
+        .filter(|v| !v.allow)
+        .and_then(|v| v.replacement(text)))
+}
+
 /// Review metadata determines interruption, never arbitrary candidate prose.
 pub(crate) fn reviewed_text(
     bridge: &KitchenBridge,

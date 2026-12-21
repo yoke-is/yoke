@@ -3,7 +3,7 @@ import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
-import { deleteAccount } from "./account";
+import { accountProjects, deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
@@ -18,19 +18,25 @@ import { Room, randomHex, type SharePreview } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
 import { myProjects } from "./projects";
+import { NodeHub, nodes, type NodeEnv } from "./nodes";
+import { NodeData } from "./nodeData";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
   ROOMS: DurableObjectNamespace<Room>;
+  NODES: DurableObjectNamespace<NodeHub>;
+  NODE_DATA: DurableObjectNamespace<NodeData>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
   WEB_STAGING_INVITES?: string;
+  /** The git commit this Worker was deployed from, set by `npm run deploy:*` with `--var`. */
+  BUILD_COMMIT?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -177,9 +183,10 @@ const handler = {
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
-    // The app shows room controls only when this names a protocol it speaks.
+    // The app shows room controls only when this names a protocol it speaks. `commit` answers
+    // 'does this deploy have PR #N?' in one request; null when it was deployed without the script.
     if (pathname === "/api/health") {
-      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL, commit: env.BUILD_COMMIT || null }) : json({ error: "method_not_allowed" }, 405);
     }
 
     if (pathname === "/api/rooms") {
@@ -204,7 +211,10 @@ const handler = {
     if (pathname === "/api/credits") return credits(request, env);
 
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account/projects") return accountProjects(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
+
+    if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
@@ -221,7 +231,9 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      return toRoom(env, project[1], new Request(url, request));
+      const inner = new Request(url, request);
+      inner.headers.set("x-yoke-room", project[1]);
+      return toRoom(env, project[1], inner);
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
@@ -230,6 +242,11 @@ const handler = {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
         const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
+      // Each one asks Clerk, so each address gets a budget of them too.
+      if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
+        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       const url = new URL(request.url);
