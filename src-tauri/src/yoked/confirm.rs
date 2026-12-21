@@ -29,11 +29,11 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// By the folder's real path, so a link that points somewhere else since isn't covered.
+    /// `folder` is the real path the agent starts in ([`agents::real_folder`]).
     pub fn new(project: &str, folder: &str, role: Role) -> Scope {
         Scope {
             project: project.into(),
-            folder: std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into()),
+            folder: folder.into(),
             concierge: role == Role::Concierge,
         }
     }

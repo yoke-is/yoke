@@ -228,6 +228,28 @@ impl Start {
     }
 }
 
+/// `folder` by its real path, with no link in it: what the person is asked about is then where the
+/// agent works. An agent that may write near it could point a link somewhere else meanwhile.
+pub fn real_folder(folder: &str) -> Result<String, String> {
+    fs::canonicalize(folder)
+        .ok()
+        .filter(|f| f.is_dir())
+        .and_then(|f| f.into_os_string().into_string().ok())
+        .ok_or_else(|| format!("{folder} isn't a folder on this Mac."))
+}
+
+/// Why a start fails whose folder was swapped for a link after it was asked for.
+pub const FOLDER_MOVED: &str =
+    "The agent's folder changed while it was starting, so it wasn't started. Start it again.";
+
+/// Whether `folder`, a real path when it was read, still is one.
+pub fn folder_stays(folder: &str) -> Result<(), String> {
+    match real_folder(folder) {
+        Ok(now) if now == folder => Ok(()),
+        _ => Err(FOLDER_MOVED.into()),
+    }
+}
+
 /// Why global Stop fails when this Mac's processes couldn't be listed.
 pub const UNLISTED_ALL: &str =
     "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.";

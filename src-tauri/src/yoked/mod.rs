@@ -159,8 +159,12 @@ pub fn run(
             Err(e) => (State::Failed, e),
         },
         "stop" => {
-            // A start still waiting for the person's confirm is stopped too, whatever they answer.
-            shared.lock().asking.values_mut().for_each(|s| *s = true);
+            // A start not saved yet is stopped too, whatever the person then answers.
+            let mut s = shared.lock();
+            s.pending_starts
+                .values_mut()
+                .for_each(|stopped| *stopped = true);
+            drop(s);
             // The node's own agents first, all at once, so one slow to exit holds up no other.
             // Without a listing no agent can be told running or ended, so none is stopped.
             let (running, unlisted) = match shared.lock().agents.running_listed() {
@@ -349,8 +353,8 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
-        // Its start still waits for the person's confirm: it starts nothing, whatever they answer.
-        if let Some(stopped) = s.asking.get_mut(id) {
+        // Its start isn't saved yet: it starts nothing, whatever the person then answers.
+        if let Some(stopped) = s.pending_starts.get_mut(id) {
             *stopped = true;
             return (State::Done, "cancelled".into());
         }
@@ -395,6 +399,18 @@ const CANCELLED: &str = "It was stopped while it was starting.";
 const ABOVE_CONCIERGE: &str =
     "A Concierge can't start an agent above the autonomy level its person confirmed for it.";
 
+/// Whether start `id`, which a person asked for, may go on: no Stop came since they did, even one
+/// followed by a Resume.
+fn not_stopped(s: &Server, id: &str) -> Result<(), String> {
+    if s.stopped() {
+        return Err(server::STOPPED.into());
+    }
+    match s.pending_starts.get(id) {
+        Some(false) => Ok(()),
+        _ => Err(CANCELLED.into()),
+    }
+}
+
 /// Save the agent `start` asks for as starting, as request `id`, once its level is allowed: where
 /// its output goes, and its tag. One a person starts above the level they have confirmed asks
 /// them, with the node unlocked while they answer; no yes, or a Stop meanwhile, saves nothing. One
@@ -408,32 +424,23 @@ fn begin_start(
     let level = start.autonomy.ok_or("An agent starts with a level.")?;
     let scope = confirm::Scope::new(&start.project, &start.folder, start.role);
     let ask = by.is_none() && {
-        let mut s = shared.lock();
-        let ask = !s.confirmed.cover(&scope, level);
-        if ask {
-            // Stopped while the runtime's sign-in was checked: nobody is asked.
-            if s.stopped() {
-                return Err(server::STOPPED.into());
-            }
-            s.asking.insert(id.into(), false);
-        }
-        ask
+        let s = shared.lock();
+        // Stopped while the runtime was checked: nobody is asked.
+        not_stopped(&s, id)?;
+        !s.confirmed.cover(&scope, level)
     };
-    let answer = if ask {
-        shared.confirm.confirm(&confirm::start_reason(start, level))
-    } else {
-        Ok(())
-    };
-    let mut s = shared.lock();
     if ask {
-        let cancelled = s.asking.remove(id).unwrap_or(true);
-        answer?;
-        if s.stopped() {
-            return Err(server::STOPPED.into());
-        }
-        if cancelled {
-            return Err(CANCELLED.into());
-        }
+        let reason = confirm::start_reason(start, level);
+        shared.confirm.confirm(&reason)?;
+    }
+    agents::folder_stays(&start.folder)?;
+    let mut s = shared.lock();
+    if by.is_none() {
+        not_stopped(&s, id)?;
+        // From here a Stop finds its row.
+        s.pending_starts.remove(id);
+    }
+    if ask {
         s.confirmed.raise(scope, level);
     }
     if let Some(by) = by {
@@ -459,7 +466,24 @@ fn start_agent(
     params: &Map<String, Value>,
     by: Option<&str>,
 ) -> (State, String) {
-    let start: Start = match serde_json::from_value(Value::Object(params.clone())) {
+    if by.is_none() {
+        let mut s = shared.lock();
+        s.pending_starts.insert(id.into(), false);
+    }
+    let ended = start_checked(shared, id, params, by);
+    // One that failed before it was saved is still here.
+    shared.lock().pending_starts.remove(id);
+    ended
+}
+
+/// [`start_agent`], with a person's start already in [`Server::pending_starts`].
+fn start_checked(
+    shared: &Arc<Shared>,
+    id: &str,
+    params: &Map<String, Value>,
+    by: Option<&str>,
+) -> (State, String) {
+    let mut start: Start = match serde_json::from_value(Value::Object(params.clone())) {
         Ok(s) => s,
         Err(_) => {
             return (
@@ -468,6 +492,15 @@ fn start_agent(
             )
         }
     };
+    let folder = match agents::real_folder(&start.folder) {
+        // A Concierge's folder was a real path when it started; one that is a link now isn't it.
+        Ok(f) if by.is_some() && f != start.folder => {
+            return (State::Failed, agents::FOLDER_MOVED.into())
+        }
+        Ok(f) => f,
+        Err(e) => return (State::Failed, e),
+    };
+    start.folder = folder;
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
             State::Failed,
@@ -489,6 +522,10 @@ fn start_agent(
             return (State::Failed, e);
         }
     };
+    if let Err(e) = agents::folder_stays(&start.folder) {
+        let _ = shared.lock().agents.set(id, Life::Exited, None, None);
+        return (State::Failed, e);
+    }
     let spawned = agents::spawn(
         &launch,
         Path::new(&start.folder),

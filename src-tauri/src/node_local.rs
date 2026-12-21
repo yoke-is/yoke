@@ -405,6 +405,22 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     Err("This Mac's Yoke node didn't start.".into())
 }
 
+/// Whether a start at `level` may go to the node in `dir`. One from before starts asked for a
+/// confirm can still run, while agents run on it: it would start any level without asking.
+fn may_send_start(dir: &Path, level: crate::risk::Autonomy) -> Result<(), String> {
+    if level == crate::risk::Autonomy::Intern {
+        return Ok(());
+    }
+    let status = ask(dir, "node.status", json!({}))?;
+    if status.get("confirms_starts") == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    Err(format!(
+        "Agents are still running on an older version of this Mac's Yoke node, which can't ask you to confirm {}. Once they have ended, or you stop them, start this one again.",
+        level.name()
+    ))
+}
+
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
@@ -424,6 +440,7 @@ pub fn start_agent(
         Path::new("/bin/launchctl"),
         START_TIMEOUT,
     )?;
+    may_send_start(&contract::dir(home), autonomy)?;
     let mut params = json!({
         "name": name,
         "project": project,
@@ -750,6 +767,21 @@ fn follow(
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn a_node_that_cant_ask_the_person_is_sent_no_start_that_must() {
+        use crate::risk::Autonomy;
+        let older = tempfile::tempdir().unwrap();
+        stand_in(older.path(), |id| Message::ok(id, json!({"node": "0.1.0"})));
+        assert_eq!(may_send_start(older.path(), Autonomy::Intern), Ok(()));
+        let why = may_send_start(older.path(), Autonomy::Teammate).unwrap_err();
+        assert!(why.contains("can't ask you to confirm Teammate"), "{why}");
+        let newer = tempfile::tempdir().unwrap();
+        stand_in(newer.path(), |id| {
+            Message::ok(id, json!({"confirms_starts": true}))
+        });
+        assert_eq!(may_send_start(newer.path(), Autonomy::Yolo), Ok(()));
+    }
 
     #[test]
     fn a_starts_answer_is_waited_for_past_the_persons_prompt() {

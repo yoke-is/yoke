@@ -108,8 +108,9 @@ pub struct Server {
     pub pending_pair: Option<super::pairing::Pending>,
     /// The levels the person confirmed starting agents at.
     pub confirmed: super::confirm::Levels,
-    /// The starts whose prompt is open, by request id, each with whether a Stop came meanwhile.
-    pub asking: HashMap<String, bool>,
+    /// The starts a person asked for that aren't saved as starting yet, by request id, each with
+    /// whether a Stop came meanwhile: their runtime is being checked, or the person is being asked.
+    pub pending_starts: HashMap<String, bool>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
@@ -202,7 +203,7 @@ impl Server {
             follow,
             pending_pair: None,
             confirmed: Default::default(),
-            asking: HashMap::new(),
+            pending_starts: HashMap::new(),
             waiting: HashMap::new(),
             replacing: None,
             agents,
@@ -486,6 +487,8 @@ impl Server {
                 b["node"] = VERSION.into();
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
+                // A node before this asked nobody, so the app sends that one no start that must ask.
+                b["confirms_starts"] = true.into();
                 reply(Message::ok(id, b))
             }
             // Decided with the server held, so no start can come between this and the refusals.
