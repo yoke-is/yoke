@@ -43,7 +43,7 @@ export function guestShutOut(id: Id): boolean {
 }
 
 /** Who the viewer is in project `id`: its host, an admitted Owner, or else the room role the host
- *  gave (an Owner not yet admitted counts as a Collaborator). */
+ *  gave (an Owner not yet admitted, and a Team lead for now, count as a Collaborator). */
 export function accessIn(id: Id): Access {
   if (!isGuestIn(id)) return "host";
   if (admittedOwner(id)) return "owner";

@@ -37,7 +37,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [] } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [] };
@@ -53,7 +53,7 @@ async function profile(browser, viewport, uat, { refuse = false } = {}) {
       return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/` }));
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
-    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
@@ -139,6 +139,25 @@ async function check(name, browser, viewport) {
     await done();
   }
   {
+    // A project still on the person's Mac is listed, says when it opens here, and says why it doesn't yet.
+    const kept = { project: 'b'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Sam Rivera', onServer: false };
+    const { open, done } = await profile(browser, viewport, 1797500000, { projects: [kept] });
+    const page = await open();
+    await page.goto(app);
+    await pressContinue(page);
+    await signedIn(page);
+    const row = page.locator('.web-room-list li');
+    await row.waitFor();
+    assert.equal(await page.locator('.web-no-projects').count(), 0, 'no empty-screen copy when something is listed');
+    assert.match(await row.innerText(), /Project on Sam Rivera's Mac[\s\S]*Opens fully here once it moves to Yoke's server/);
+    const box = await row.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the row fits the window');
+    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
+    await row.getByRole('button').click();
+    await page.getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.").waitFor();
+    await done();
+  }
+  {
     // A refused sign-in says so and doesn't go round again, even after a reload.
     const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse: true });
     const page = await open();
@@ -171,7 +190,7 @@ async function check(name, browser, viewport) {
     assert.equal(seen.signIn, 0);
     await done();
   }
-  console.log(`${name} ${size}: landing, Open Yoke, sign out, refusal, signed-out visits and invite links passed.`);
+  console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
 }
 
 await mkdir(out, { recursive: true });

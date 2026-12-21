@@ -308,7 +308,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
-      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id))) : null,
+      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id, undefined, /* agent */ true))) : null,
     shippingSection(p),
   );
 }

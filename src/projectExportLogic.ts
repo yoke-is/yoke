@@ -6,7 +6,7 @@ export interface LostProject { project: string; name: string | null; people: num
 
 type Fields = Record<string, any>;
 export interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Fields }
-export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string; admitted: boolean }[]; events: LogEvent[] }
+export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string; admitted: boolean }[]; memories: { key: string; seq: number; text: string }[]; events: LogEvent[] }
 
 export const projectName = (p: LostProject) => p.name || "Unnamed project";
 
@@ -22,10 +22,17 @@ export function agreement(lost: readonly LostProject[]): string {
 
 export const exportFile = (p: LostProject, now: Date) => `${projectName(p)} ${now.toISOString().slice(0, 10)}`;
 
-/** The server names someone with no name by their email address; the copy is passed on, so it never does. */
-const shown = (name: string) => (/^[^\s@]+@[^\s@]+$/.test(name.trim()) ? "Someone with no name" : name);
-
 export function buildExport(p: LostProject, read: ProjectRead, now: Date): string {
+  // The server names someone with no name by their email address; the copy is passed on, so it
+  // never does. Each such person gets a number instead, the same wherever they appear, given in the
+  // order the copy first names them.
+  const nameless = new Map<string, number>();
+  const shown = (name: string) => {
+    const address = name.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+$/.test(address)) return name;
+    if (!nameless.has(address)) nameless.set(address, nameless.size + 1);
+    return `Someone with no name (${nameless.get(address)})`;
+  };
   const names = new Map<string, string>();
   // Someone who left is named by the line that says they joined.
   for (const e of read.events) if (e.kind === "member" && e.data.name) names.set(e.ref, e.data.name);
@@ -34,6 +41,7 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
   const when = (at: number) => new Date(at).toISOString();
   const who = (e: LogEvent) => ({ by: name(e.by), ...(e.agent && { agent: e.agent }), at: when(e.at) });
   const of = (kind: string, ref: string) => read.events.filter((e) => e.kind === kind && e.ref === ref);
+  const bySeq = new Map(read.events.map((e) => [e.seq, e]));
   const states = new Map(read.events.filter((e) => e.kind === "request").map((e) => [e.data.id as string, e.data.state as string]));
   const message = (e: LogEvent) => {
     const { id, text, re, to } = e.data;
@@ -52,5 +60,10 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
         : { ...who(e), text: e.data.text }),
     })),
     channels: read.channels.map((c) => ({ name: c.name, only_for: c.people && c.people.map(name), messages: of("message", c.id).map(message) })),
+    // A memory's seq is that of the event that last saved it, which names who did.
+    memories: read.memories.map((m) => {
+      const saved = bySeq.get(m.seq);
+      return { key: m.key, text: m.text, ...(saved && who(saved)) };
+    }),
   }, null, 2);
 }

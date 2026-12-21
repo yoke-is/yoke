@@ -487,7 +487,7 @@ describe("Remove this Mac and Delete account", () => {
   let fail: unknown;
   let projects: () => unknown;
   const garden = { project: "a".repeat(32), name: "Garden", people: 3 };
-  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] } };
+  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] }, memories: { memories: [{ key: "water", seq: 3, text: "Water on Mondays" }], seq: 3 } };
 
   async function menu() {
     who = ANA;
@@ -576,6 +576,10 @@ describe("Remove this Mac and Delete account", () => {
     const saved = app.call.mock.calls.find(([c]) => c === "auth_save_export")![1] as { name: string; text: string };
     expect(saved.name).toMatch(/^Garden \d{4}-\d\d-\d\d$/);
     expect(JSON.parse(saved.text).tasks).toEqual([{ id: "t-1", title: "Plant", comments: [] }]);
+    expect(JSON.parse(saved.text).memories).toEqual([{ key: "water", text: "Water on Mondays" }]);
+    // Memories are read before the log, so the event that saved each one is in the log read.
+    const reads = app.call.mock.calls.filter(([c]) => c === "auth_project_read").map(([, a]) => (a as { part: string }).part);
+    expect(reads.indexOf("memories")).toBeLessThan(reads.indexOf("events"));
     expect(dialog().querySelector(".lost-projects [role=status]")!.textContent).toBe(`Saved ${saved.name}.json to Downloads.`);
     expect(calls()).not.toContain("auth_delete_account");
   });
@@ -690,5 +694,117 @@ describe("Remove this Mac and Delete account", () => {
     expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
     expect(calls()).not.toContain("auth_delete_account");
     expect(personChip()).toBeNull();
+  });
+});
+
+const { observeStop } = await import("./stopSignal");
+
+describe("a saved sign-in that couldn't be checked", () => {
+  const rowText = () => accountMenu().querySelector(".account-row")!.textContent;
+  let reachable = false;
+  const offline = () =>
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") {
+        if (!reachable) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+        return ANA;
+      }
+      return null;
+    });
+  const asked = () => calls().filter((c) => c === "auth_person").length;
+
+  beforeEach(() => {
+    reachable = false;
+    observeStop(false);
+    resetSignIn();
+    offline();
+    app.call.mockClear();
+  });
+
+  it("is not shown as signed out, and is read again when the network comes back", async () => {
+    await loadPerson();
+    expect(signedInPerson()).toBeNull();
+    expect(rowText()).toBe("Couldn't reach sign-in");
+    expect(rowText()).not.toContain("Sign up / Sign in");
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(rowText()).toBe("AAna Lee");
+  });
+
+  it("the network coming back asks nothing while everything is stopped", async () => {
+    await loadPerson();
+    observeStop(true);
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(asked()).toBe(1);
+    expect(signedInPerson()).toBeNull();
+  });
+
+  it("asks again on a timer, but not while everything is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      expect(asked()).toBe(1);
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(asked()).toBe(2);
+      expect(signedInPerson()?.user_id).toBe("user_1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks within seconds of Resume, however long everything was stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks again before an action that needs sign-in, instead of starting a second sign-in", async () => {
+    await loadPerson();
+    reachable = true;
+    const then = vi.fn();
+    signedIn("share the Site project", then);
+    await settle();
+    expect(then).toHaveBeenCalledOnce();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("offers Sign in for an action when the check still fails", async () => {
+    await loadPerson();
+    signedIn("share the Site project", () => {});
+    await settle();
+    expect(signInOverlay()!.querySelector("h2")!.textContent).toBe("Share the Site project");
+  });
+
+  it("clicking the row asks again", async () => {
+    await loadPerson();
+    reachable = true;
+    accountMenu().querySelector<HTMLButtonElement>(".sign-in-unchecked")!.click();
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+  });
+
+  it("a signed-out answer still says Sign up / Sign in", async () => {
+    app.call.mockImplementation(async () => null);
+    await loadPerson();
+    expect(rowText()).toBe("Sign up / Sign in");
   });
 });
