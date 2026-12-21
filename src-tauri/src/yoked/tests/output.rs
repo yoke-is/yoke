@@ -206,26 +206,22 @@ impl Sender {
         assert_eq!(body(&r)["ok"], true, "{r:?}");
     }
 
-    /// An agent of the app's project `project`, with no output yet.
     fn agent(&mut self, id: &str, project: &str) {
-        let start: super::super::agents::Start = serde_json::from_value(
-            json!({"name": id, "project": project, "folder": "/f", "prompt": "work", "autonomy": "teammate"}),
-        )
-        .unwrap();
-        let mut s = self.n.shared.lock();
-        let out = s.agents.output(id);
-        s.agents.begin(id, &start).unwrap();
-        fs::create_dir_all(out.parent().unwrap()).unwrap();
-        // As a start opens it: what is there stays.
-        let mut f = fs::OpenOptions::new();
-        f.create(true).append(true).open(out).unwrap();
+        agent(&self.n, id, project);
     }
 
     fn write(&self, id: &str, text: &str) {
-        use std::io::Write;
-        let out = self.n.shared.lock().agents.output(id);
-        let mut f = fs::OpenOptions::new().append(true).open(out).unwrap();
-        f.write_all(text.as_bytes()).unwrap();
+        write(&self.n, id, text);
+    }
+
+    /// End both connections. From here the server has only what the test says it has.
+    fn cut(&self) -> super::super::pairing::Paired {
+        let shared = &self.n.shared;
+        // Up first, so neither is still connecting and says otherwise later.
+        wait_for("the connection", &|| shared.lock().live.is_some());
+        self.quit.store(true, Ordering::SeqCst);
+        wait_for("the connection to end", &|| shared.lock().live.is_none());
+        super::super::pairing::Paired::unverified(&self.n.dir).unwrap()
     }
 
     /// Wait until the node has looked at every agent's output again, and sent what it would.
@@ -253,6 +249,28 @@ impl Sender {
             self.relay.of(id).last() == Some(&(room.to_string(), offset, text.to_string()))
         });
     }
+}
+
+/// An agent of the app's project `project`, with no output yet.
+pub(super) fn agent(n: &Node, id: &str, project: &str) {
+    let start: super::super::agents::Start = serde_json::from_value(
+        json!({"name": id, "project": project, "folder": "/f", "prompt": "work", "autonomy": "teammate"}),
+    )
+    .unwrap();
+    let mut s = n.shared.lock();
+    let out = s.agents.output(id);
+    s.agents.begin(id, &start).unwrap();
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    // As a start opens it: what is there stays.
+    let mut f = fs::OpenOptions::new();
+    f.create(true).append(true).open(out).unwrap();
+}
+
+pub(super) fn write(n: &Node, id: &str, text: &str) {
+    use std::io::Write;
+    let out = n.shared.lock().agents.output(id);
+    let mut f = fs::OpenOptions::new().append(true).open(out).unwrap();
+    f.write_all(text.as_bytes()).unwrap();
 }
 
 impl Drop for Sender {
@@ -478,28 +496,26 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
     d.sent("b", &[(&a, 27, "the second's")]);
 }
 
+/// Agent `b`, as the node lists it before reading its output.
+fn listed(shared: &Shared, p: &super::super::pairing::Paired) -> super::super::data::Sending {
+    let mut all = super::super::data::sending(shared, p);
+    all.retain(|(agent, ..)| agent.id == "b");
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
 #[test]
 fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
-    use super::super::data::{read_part, sending, Part, Sent};
+    use super::super::data::{read_part, Part, Sent};
     let mut d = Sender::new();
     let (a, b) = (room('a'), room('b'));
     d.follow(&[("01APP", &a)]);
     d.agent("b", "01APP");
     d.write("b", "text");
-    // The connections stay out of it: what the server has is set here. Up first, so neither is
-    // still connecting and says otherwise later.
+    let p = d.cut();
     let shared = d.n.shared.clone();
-    wait_for("the connection", &|| shared.lock().live.is_some());
-    d.quit.store(true, Ordering::SeqCst);
-    wait_for("the connection to end", &|| shared.lock().live.is_none());
-    let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
     let live = || shared.lock().live = Some((p.clone(), [a.clone(), b.clone()].into()));
-    let listed = || {
-        let mut all = sending(&shared, &p);
-        all.retain(|(agent, ..)| agent.id == "b");
-        assert_eq!(all.len(), 1);
-        all.remove(0)
-    };
+    let listed = || listed(&shared, &p);
     let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
     live();
     let part = Part {
@@ -528,4 +544,48 @@ fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
     d.agent("b", "01APP");
     d.write("b", "another agent's, and longer");
     assert_eq!(read(next), None, "another agent has its id");
+}
+
+#[test]
+fn a_part_listed_for_an_agent_isnt_read_from_a_later_one_with_its_id() {
+    use super::super::data::{read_part, Sent};
+    let mut d = Sender::new();
+    let a = room('a');
+    d.follow(&[("01APP", &a)]);
+    let p = d.cut();
+    let shared = d.n.shared.clone();
+    shared.lock().live = Some((p.clone(), [a.clone()].into()));
+    let listed = || listed(&shared, &p);
+    // Both began after the node followed the project, so both go to one room, from 0: only
+    // their tags tell them apart.
+    d.agent("b", "01APP");
+    let earlier = listed();
+    d.agent("b", "01APP");
+    d.write("b", "the later one's");
+    let later = listed();
+    assert_eq!(earlier.1, later.1);
+    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+    assert_eq!(read(earlier), None, "listed for the earlier agent");
+    assert_eq!(read(later).unwrap().bytes, b"the later one's");
+}
+
+#[test]
+fn a_part_read_as_everything_stops_isnt_sent() {
+    use super::super::data::{read_part, Sent};
+    let mut d = Sender::new();
+    let a = room('a');
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "text");
+    let p = d.cut();
+    let shared = d.n.shared.clone();
+    shared.lock().live = Some((p.clone(), [a.clone()].into()));
+    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+
+    let next = listed(&shared, &p);
+    d.c.ask("s1", "stop", json!({}));
+    assert!(shared.lock().stopped());
+    assert_eq!(read(next), None, "stopped after the agent was listed");
+    d.c.ask("s2", "resume", json!({}));
+    assert_eq!(read(listed(&shared, &p)).unwrap().bytes, b"text");
 }

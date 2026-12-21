@@ -312,12 +312,16 @@ impl Server {
     }
 
     /// The room `agent`'s output goes to in the pairing `to`, and from where in it: only while the
-    /// server has said, on this pairing's connection, that it has that project.
+    /// server has said, on this pairing's connection, that it has that project, and never while
+    /// everything is stopped.
     pub fn sends(
         &self,
         to: &super::pairing::Paired,
         agent: &super::agents::Agent,
     ) -> Option<(String, u64)> {
+        if self.stopped {
+            return None;
+        }
         let (room, from) = self.follow.output(to, agent)?;
         let (paired, live) = self.live.as_ref()?;
         (paired == to && live.contains(room)).then(|| (room.to_string(), from))

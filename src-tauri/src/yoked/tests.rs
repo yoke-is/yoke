@@ -2499,6 +2499,8 @@ fn the_node_works_with_the_real_relay() {
         env("YOKE_NODE_TOKEN"),
         env("YOKE_NODE_ROOM"),
     );
+    // A project of another team, and what the agents write.
+    let (not_theirs, text) = (env("YOKE_NODE_OTHER_ROOM"), env("YOKE_NODE_OUTPUT"));
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
     let n = node(home.path(), Arc::default(), Timing::default());
@@ -2579,6 +2581,39 @@ fn the_node_works_with_the_real_relay() {
         kept() == ["before Stop", "while stopped"]
     });
     wait_for("the relay to take the rest", &|| sent() == Some(8));
+
+    // Both write as soon as the node follows their projects, before the relay answers for the
+    // other team's.
+    for (id, project) in [("a", "01OTHER"), ("b", "01APP")] {
+        output::agent(&n, id, project);
+    }
+    let ids = json!({room.as_str(): "01APP", not_theirs.as_str(): "01OTHER"});
+    ask(
+        "f2",
+        "node.follow",
+        json!({"projects": [room, not_theirs], "project_ids": ids}),
+    );
+    for id in ["a", "b"] {
+        output::write(&n, id, &text);
+    }
+    wait_for("the relay to refuse the other team's project", &|| {
+        let days = fs::read_dir(n.dir.join("log")).unwrap();
+        let log: String = days
+            .filter_map(|f| fs::read_to_string(f.unwrap().path()).ok())
+            .collect();
+        log.lines().any(|l| {
+            ["server.detached", "not_member", not_theirs.as_str()]
+                .iter()
+                .all(|t| l.contains(*t))
+        })
+    });
+    let sent_of = |id: &str| super::data::Sent::read(&n.dir).agents.get(id).copied();
+    wait_for("the relay to acknowledge the output", &|| {
+        sent_of("b") == Some(text.len() as u64)
+    });
+    // Longer than an idle node waits to look again.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(sent_of("a"), None, "a project the person isn't in");
     quit.store(true, Ordering::SeqCst);
     data.join().unwrap();
     up.join().unwrap();
