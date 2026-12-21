@@ -69,12 +69,15 @@ const proxied = env.YOKE_TRUST_PROXY === "1";
 if (!loopback && !tls && !proxied)
   fail(`not starting: ${listen} is reachable from other machines, and the Yoke app's sign-in tokens must not cross a network unencrypted. HTTPS is needed: set YOKE_TLS_CERT and YOKE_TLS_KEY, or put a reverse proxy that serves HTTPS in front of a loopback YOKE_LISTEN (or set YOKE_TRUST_PROXY=1 when that proxy reaches this server over a private network).`);
 // Paired Macs sign their connections to this origin, and the front door serves only its host.
-const origin = env.NODE_SERVER_ORIGIN?.trim();
+let origin = env.NODE_SERVER_ORIGIN?.trim();
 if (origin) {
   let url;
   try { url = new URL(origin); } catch {}
-  if (!url || !/^https?:$/.test(url.protocol) || url.origin !== origin.replace(/\/$/, ""))
-    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, such as https://yoke.example.com, not ${origin}.`);
+  const bare = url && /^https?:$/.test(url.protocol) && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+  if (!bare || /[?#]$/.test(origin))
+    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, such as https://yoke.example.com, not ${origin}.`);
+  // Written the way the server builds it, so a capital letter, a default port or a trailing slash doesn't count as another address.
+  env.NODE_SERVER_ORIGIN = origin = url.origin;
 }
 
 const data = resolve(env.YOKE_DATA || join(here, "data"));

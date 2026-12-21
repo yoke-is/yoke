@@ -11,8 +11,15 @@ name: Server download
 #
 # Two jobs, so no dependency code shares a job with a token that can write to the repo. `package`
 # installs relay/'s dependencies and builds the tarball with no secrets and a read-only token.
-# `attach` checks out nothing and installs nothing: it checks the tarball's checksum and uploads the
-# two files. It never replaces an asset, so a second run for the same release fails instead.
+# `attach` checks out nothing and installs nothing: it checks that the tarball wasn't damaged on its
+# way between the jobs and uploads the checksum, then the tarball, so a release never offers a
+# tarball without its checksum. It never replaces a tarball: a run for a release that has both
+# files stops there, and one that finds only the checksum (a run that failed before the tarball went
+# up) replaces that checksum and uploads both. The checksum shows a download is whole; it doesn't show
+# who built it, since both files sit on the same release.
+#
+# A release whose tag isn't vX.Y.Z (a pre-release such as v0.2.0-rc1) gets no server download: that
+# run says so and passes.
 #
 # Run it by hand (Actions → Server download → Run workflow, with the tag) to retry a release whose
 # run failed. A tag from before relay/selfhost existed has nothing to package, so that run fails.
@@ -39,6 +46,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      skip: ${{ steps.tag.outputs.skip }}
     steps:
       - name: Read the tag
         id: tag
@@ -46,28 +54,42 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            if [ "$GITHUB_EVENT_NAME" = release ]; then
+              echo "::notice::$TAG isn't a vX.Y.Z release tag, so it gets no server download"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::not a release tag: $TAG"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: steps.tag.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - if: steps.tag.outputs.skip != 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Check the tag's version
+        if: steps.tag.outputs.skip != 'true'
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
           set -euo pipefail
           have="$(node -p 'require("./package.json").version')"
           [ "$have" = "$VERSION" ] || { echo "::error::package.json at this tag says $have, not $VERSION"; exit 1; }
-      - run: npm ci
+      - if: steps.tag.outputs.skip != 'true'
+        run: npm ci
         working-directory: relay
       # package:selfhost first builds relay/redact-wasm to WebAssembly (npm run build:redact).
-      - run: rustup target add wasm32-unknown-unknown
+      - if: steps.tag.outputs.skip != 'true'
+        run: rustup target add wasm32-unknown-unknown
       - name: Package and checksum it
+        if: steps.tag.outputs.skip != 'true'
         working-directory: relay
         env:
           VERSION: ${{ steps.tag.outputs.version }}
@@ -79,7 +101,8 @@ jobs:
           [ -f "$name" ] || { echo "::error::packaging wrote no $name"; exit 1; }
           sha256sum "$name" > "$name.sha256"
           cat "$name.sha256"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - if: steps.tag.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yoke-server
           path: |
@@ -91,6 +114,7 @@ jobs:
   attach:
     name: Attach it to the release
     needs: package
+    if: needs.package.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -111,4 +135,15 @@ jobs:
           sha256sum -c "yoke-server-$VERSION.tar.gz.sha256"
           draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)"
           [ "$draft" = false ] || { echo "::error::$TAG is still a draft; this attaches only to a published release"; exit 1; }
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "yoke-server-$VERSION.tar.gz" "yoke-server-$VERSION.tar.gz.sha256"
+          tarball="yoke-server-$VERSION.tar.gz"
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          has() { grep -qxF "$1" <<< "$assets"; }
+          if has "$tarball"; then
+            has "$tarball.sha256" || { echo "::error::$TAG has $tarball without its checksum; delete the tarball from the release, then run this again"; exit 1; }
+            echo "::notice::$TAG already has $tarball and its checksum"
+            exit 0
+          fi
+          # Only a checksum: an earlier run stopped before the tarball went up, so nobody downloaded one.
+          if has "$tarball.sha256"; then gh release delete-asset "$TAG" "$tarball.sha256" --repo "$GITHUB_REPOSITORY" --yes; fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$tarball.sha256"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$tarball"
