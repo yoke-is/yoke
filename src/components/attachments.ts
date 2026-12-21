@@ -15,6 +15,7 @@ import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, roleIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
@@ -28,6 +29,10 @@ const notes = new Map<string, Note>();
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
+/** An invited member's picture fitted again on a later paste, and the one it was first attached
+ *  as, so a message sent before that paste still clears it. */
+const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
+const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
@@ -45,7 +50,8 @@ export interface Outgoing {
 /** The message went: what it carried is no longer pending; anything attached since stays. */
 export function sentWith(id: string, { sent, note }: Outgoing) {
   if (note && notes.get(id) === note) notes.delete(id);
-  const left = attached(id).filter((f) => !sent.includes(f));
+  const gone = new Set(sent.map(first));
+  const left = attached(id).filter((f) => !gone.has(first(f)));
   if (left.length) files.set(id, left);
   else files.delete(id);
 }
@@ -137,7 +143,11 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
   if (taken.length) {
     const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
     if (!stillInProject()) return;
-    const refit = new Map(pictures.map((f, i) => [f, { ...f, thumb: fitted[i], image: fitted[i] }]));
+    const refit = new Map(pictures.map((f, i) => {
+      const again = { ...f, thumb: fitted[i], image: fitted[i] };
+      firstAttached.set(again, first(f));
+      return [f, again];
+    }));
     // One removed while fitting stays removed.
     files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
     notes.delete(p.id);
@@ -192,6 +202,9 @@ async function capture(p: Project) {
   }
 }
 
+/** What a sketch is called, attached or kept in the Library. */
+const sketchName = (draft: SketchDraft) => draft.note.trim() || "Sketch feedback";
+
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
 export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
@@ -223,6 +236,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       load: () => (seed ? Promise.resolve(seed) : load()),
       seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),
@@ -234,7 +248,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
-        image.name = draft.note.trim() || "Sketch feedback";
+        image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);

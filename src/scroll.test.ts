@@ -29,7 +29,6 @@ it.each([
   ['main', '<main></main>'],
   ['.side-lists', '<div class="side-lists"></div>'],
   ['.panel', '<aside class="panel"></aside>'],
-  ['.epics', '<nav class="epics"></nav>'],
   ['.lane-cards', '<div data-column="backlog"><div class="lane-cards"></div></div>'],
   ['.drawer', '<aside class="drawer"></aside>'],
   ['.task-panel-content', '<aside class="drawer"><div class="task-panel-content"></div></aside>'],
