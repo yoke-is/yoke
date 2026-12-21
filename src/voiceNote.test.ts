@@ -159,6 +159,40 @@ describe("a voice note", () => {
     expect(voiceOutcome(KEY)).toBe("That note is too big for the Library (25 MB at most).");
   });
 
+  it("cancelled while macOS asks for the microphone, stops the stream that arrives after", async () => {
+    let grant!: (s: MediaStream) => void;
+    getUserMedia.mockImplementationOnce(() => new Promise<MediaStream>((r) => (grant = r)));
+    const started = startVoiceNote(KEY, project, vi.fn());
+    expect(voiceNote()?.phase.kind).toBe("asking");
+    cancelVoiceNote();
+    expect(voiceNote()).toBeNull();
+    grant({ getTracks: () => [track] } as unknown as MediaStream);
+    await started;
+    expect(track.stop).toHaveBeenCalled();
+    expect(FakeRecorder.last).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("says how to allow the microphone when macOS refuses it, holding nothing", async () => {
+    getUserMedia.mockImplementationOnce(async () => {
+      throw new Error("NotAllowedError");
+    });
+    await startVoiceNote(KEY, project, vi.fn());
+    expect(voiceNote()).toBeNull();
+    expect(voiceOutcome(KEY)).toBe("Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.");
+  });
+
+  it("stops the microphone when the recorder can't start", async () => {
+    vi.stubGlobal("MediaRecorder", class {
+      constructor() {
+        throw new Error("NotSupportedError");
+      }
+    });
+    await startVoiceNote(KEY, project, vi.fn());
+    expect(track.stop).toHaveBeenCalled();
+    expect(voiceNote()).toBeNull();
+  });
+
   it("records one at a time", async () => {
     await startVoiceNote(KEY, project, vi.fn());
     await startVoiceNote("card:P1:yoke-1", project, vi.fn());
