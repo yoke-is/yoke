@@ -166,6 +166,10 @@ jobs:
           key: npm-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/package-lock.json') }}
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
+      # relay/redact-wasm builds the Mac's redactor to WebAssembly (npm run build:redact).
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Redactor crate's format and lint
+        run: cargo fmt --check --manifest-path redact-wasm/Cargo.toml && cargo clippy --release --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml -- -D warnings
       - name: Save the npm cache on main
         if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -175,6 +179,8 @@ jobs:
       - run: npm run typecheck
       - name: Project server on plain workerd
         run: npm run test:workerd
+      - name: Self-hosted server download, unpacked and run on workerd
+        run: npm run test:selfhost
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter
@@ -419,6 +425,7 @@ jobs:
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
+          bash scripts/tests/ios-check-signing.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
