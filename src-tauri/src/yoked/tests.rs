@@ -84,6 +84,7 @@ fn node_keyed(
         confirm: confirm.clone(),
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
+        talks: Mutex::default(),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -985,6 +986,115 @@ while read -r line; do
 done
 echo ended > ended.txt
 "#;
+
+/// Stand-ins that start their turn and stay in it, writing down every line they're sent.
+const BUSY_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"request_id":"open"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
+      echo started > started.txt ;;
+  esac
+done
+"#;
+const BUSY_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      echo started > started.txt ;;
+  esac
+done
+"#;
+
+#[test]
+fn lowering_a_running_agent_takes_its_higher_permission_away_mid_turn_or_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, stub) in [("claude", BUSY_CLAUDE), ("codex", BUSY_CODEX)] {
+        fs::write(bin.join(name), stub).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    n.confirm.answer(true);
+    let mut c = Client::connected(&n);
+    let life = |c: &mut Client, id: &str| {
+        let list = body(&c.ask(&format!("list-{id}"), "agent.list", json!({})));
+        let agents = list["agents"].as_array().unwrap().clone();
+        agents.iter().find(|a| a["id"] == id).unwrap()["life"].clone()
+    };
+    for runtime in ["claude", "codex"] {
+        let work = home.path().join(runtime);
+        fs::create_dir_all(&work).unwrap();
+        let r = c.ask(
+            &format!("start-{runtime}"),
+            "agent.start",
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime,
+                   "role": "concierge", "autonomy": "yolo"}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        let agent = body(&r)["result"].as_str().unwrap().to_string();
+        // In its turn, launched bypassing every prompt.
+        file_when_written(&work.join("started.txt"));
+        let r = c.ask(
+            &format!("lower-{runtime}"),
+            "agent.autonomy",
+            json!({"agent": agent, "autonomy": "intern"}),
+        );
+        if runtime == "claude" {
+            // Lowered in place, mid-turn: Claude Code is told to ask again, and it keeps working.
+            assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+            let until = Instant::now() + Duration::from_secs(10);
+            let sent = loop {
+                let sent = fs::read_to_string(work.join("in.txt")).unwrap_or_default();
+                if sent.contains("set_permission_mode") || Instant::now() > until {
+                    break sent;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let switch: Value = serde_json::from_str(
+                sent.lines()
+                    .find(|l| l.contains("set_permission_mode"))
+                    .expect(&sent),
+            )
+            .unwrap();
+            assert_eq!(switch["request"]["mode"], "default", "{sent}");
+            assert_eq!(life(&mut c, &agent), "running");
+        } else {
+            // Codex's sandbox holds for the running turn: the agent is stopped, and says so.
+            let why = body(&r)["result"].as_str().unwrap().to_string();
+            assert!(
+                why.starts_with(
+                    "codex was stopped: its runtime can't drop to Intern while it works."
+                ),
+                "{why}"
+            );
+            assert_eq!(life(&mut c, &agent), "stopped");
+            let events = n.shared.lock().events_after(0).unwrap();
+            assert!(events
+                .iter()
+                .map(body)
+                .any(|e| e["kind"] == "agent.stopped" && e["why"] == why.as_str()));
+        }
+    }
+}
 
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {

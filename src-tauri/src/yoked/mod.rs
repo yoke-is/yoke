@@ -62,11 +62,30 @@ pub struct Shared {
     pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.
     pub budget: Mutex<budget::Budget>,
+    /// Each running agent's conversation, by agent id, while its output is read: how a lower
+    /// reaches it now. Its own lock, so a write to an agent never waits on the server's.
+    pub talks: Mutex<std::collections::HashMap<String, Arc<dyn Lowers>>>,
+}
+
+/// A running agent whose access can be brought down while it works.
+pub trait Lowers: Send + Sync {
+    /// Bring it down to `to` now: true once done in place, false when its runtime can't.
+    fn lower(&self, to: adapters::Access) -> std::io::Result<bool>;
+}
+
+impl<W: std::io::Write + Send> Lowers for Live<W> {
+    fn lower(&self, to: adapters::Access) -> std::io::Result<bool> {
+        Live::lower(self, to)
+    }
 }
 
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Server> {
         self.server.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn talks(&self) -> MutexGuard<'_, std::collections::HashMap<String, Arc<dyn Lowers>>> {
+        self.talks.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -325,6 +344,20 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
         "project": a.project, "from": from, "to": to.name()}),
     );
+    drop(s);
+    // Its runtime took its permission mode at launch: a lower reaches the running agent now, its
+    // running turn included. One whose runtime can't be lowered in place is stopped, and the log
+    // says so; a raise waits for its next start.
+    let (was, lower) = (agents::access(now), agents::access(Some(to)));
+    if lower < was {
+        let talk = shared.talks().get(id).cloned();
+        if !matches!(talk.map(|t| t.lower(lower)), Some(Ok(true))) {
+            stop_agent(shared, id);
+            let why = format!("{} was stopped: its runtime can't drop to {} while it works. Start it again to go on at {}.", a.name, to.name(), to.name());
+            let _ = shared.lock().record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "why": why}));
+            return Ok(why);
+        }
+    }
     Ok(to.name().to_string())
 }
 
@@ -442,10 +475,13 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
         let _ = live.send(&start.prompt);
+        let live = Arc::new(live);
+        shared.talks().insert(id.to_string(), live.clone());
         let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
         // one-shot: reads one agent's output until its last process closes it.
         std::thread::spawn(move || {
             let _ = live.pump(stdout, |event| heard(&sh, &who, &stdin, event));
+            sh.talks().remove(&who.id);
         });
     }
     let sh = shared.clone();

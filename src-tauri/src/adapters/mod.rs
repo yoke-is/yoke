@@ -32,7 +32,8 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
 
 /// What an agent may do without asking. No one is there to answer a permission prompt, so what
 /// would ask is refused.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     /// Read and run what needs no approval: no edits, and no command that would ask.
     #[default]
@@ -93,6 +94,12 @@ pub trait Protocol: Send {
     fn interrupt(&mut self) -> Vec<String>;
     /// One line of its stdout. A line that means nothing here is an empty step.
     fn read(&mut self, line: &str) -> Step;
+    /// The lines that bring it down to `to` now, its running turn included; None when this runtime
+    /// can't lower a running agent in place, so the caller stops it instead.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let _ = to;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -24,6 +24,20 @@ impl<W: Write> Live<W> {
         self.with(true, |s| s.send(text))
     }
 
+    /// Bring the running agent down to `to` now: true once the lines that do it went, false when
+    /// its runtime can't lower it in place.
+    pub fn lower(&self, to: super::Access) -> io::Result<bool> {
+        let mut in_place = true;
+        self.with(false, |s| match s.lower(to) {
+            Some(lines) => lines,
+            None => {
+                in_place = false;
+                Vec::new()
+            }
+        })?;
+        Ok(in_place)
+    }
+
     pub fn interrupt(&self) -> io::Result<()> {
         // Nothing to end in an agent that can take nothing.
         self.with(false, Session::interrupt)

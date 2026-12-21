@@ -183,6 +183,19 @@ impl Protocol for Talk {
         vec![control("interrupt", "interrupt")]
     }
 
+    /// Claude Code switches a running session's permission mode on a control request, for the
+    /// tool calls that follow, the running turn's too.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let mode = match to {
+            Access::Ask => "default",
+            Access::Edit => "acceptEdits",
+            Access::Bypass => "bypassPermissions",
+        };
+        let request = json!({"type": "control_request", "request_id": "lower",
+            "request": {"subtype": "set_permission_mode", "mode": mode}});
+        Some(vec![request.to_string()])
+    }
+
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         let events = match v["type"].as_str() {
