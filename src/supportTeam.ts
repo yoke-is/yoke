@@ -5,6 +5,7 @@
 import { call } from "./app";
 import { browserGuest } from "./platform";
 import type { Project } from "./logic";
+import { connectionsRunning } from "./stopSignal";
 import { mentionKey } from "./thread";
 
 export interface SupportMember {
@@ -44,14 +45,15 @@ export function supportTeam(user: string | null, now = Date.now()): Promise<Supp
   return read;
 }
 
-/** The group as last read for `user`, starting a read when that is stale; `then` runs once it ends. */
+/** The group as last read for `user`, starting a read when that is stale and nothing is stopped;
+ *  `then` runs once it ends. */
 export function supportTeamNow(user: string | null, then: () => void, now = Date.now()): SupportMember[] {
   if (!user) {
     kept = null;
     return [];
   }
   const fresh = kept?.user === user && now - kept.at < TEAM_MS;
-  if (!fresh) void supportTeam(user, now).then(then);
+  if (!fresh && connectionsRunning()) void supportTeam(user, now).then(then);
   return kept?.user === user ? kept.members : [];
 }
 

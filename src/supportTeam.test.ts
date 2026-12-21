@@ -4,6 +4,8 @@ const app = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./app", () => app);
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("./platform", () => platform);
+const stop = vi.hoisted(() => ({ running: true }));
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
 
 const ADA = { handle: "cs_0011223344556677", name: "Ada Park" };
 const SAM = { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" };
@@ -13,6 +15,20 @@ describe("Yoke's support group", () => {
     vi.resetModules();
     app.call.mockReset();
     platform.browserGuest = false;
+    stop.running = true;
+  });
+
+  it("isn't read for the @ menu while everything is stopped; what was read stays offered", async () => {
+    const team = await import("./supportTeam");
+    stop.running = false;
+    expect(team.supportTeamNow("user_a", () => {}, 0)).toEqual([]);
+    expect(app.call).not.toHaveBeenCalled();
+    stop.running = true;
+    app.call.mockResolvedValueOnce([ADA]);
+    await team.supportTeam("user_a", 0);
+    stop.running = false;
+    expect(team.supportTeamNow("user_a", () => {}, 400_000 + Date.now())).toEqual([ADA]);
+    expect(app.call).toHaveBeenCalledTimes(1);
   });
 
   it("is read once per 5 minutes per signed-in person, again for someone else, and not when signed out", async () => {

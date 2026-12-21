@@ -66,6 +66,7 @@ function make(p: Project, prefill: string): Drawn {
   const top = h("div", { class: "ticket-top" });
   const list = h("ol", { class: "ticket-lines", "aria-live": "polite" });
   const go = () => {
+    if (openTicket()?.sending) return;
     const text = box.value;
     void sendTicket(text).then((ok) => {
       // Only the words that went are cleared: anything typed while sending stays.
