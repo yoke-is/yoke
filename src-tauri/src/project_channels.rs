@@ -161,10 +161,53 @@ fn refused(code: &str, why: String) -> BridgeError {
     })
 }
 
-fn ask(server: &dyn Server, method: &str, path: &str, body: Value) -> Result<Value> {
-    server
-        .ask(method, path, Some(body))
-        .map_err(|r| refused(r.code.as_deref().unwrap_or_default(), r.why))
+fn why_not(r: Refusal) -> BridgeError {
+    refused(r.code.as_deref().unwrap_or_default(), r.why)
+}
+
+/// Ask `server` for a change to a channel. With no answer the server may have made it all the same,
+/// so its channels are read again: when they show it, by `made`, it is made, and is logged like
+/// any other. None is its answer then.
+fn ask_change(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+    (method, path, body): (&str, &str, Value),
+    made: &dyn Fn(&[Channel]) -> bool,
+) -> Result<Option<Value>> {
+    match server.ask(method, path, Some(body)) {
+        Ok(said) => Ok(Some(said)),
+        Err(r) if r.code.is_some() => Err(why_not(r)),
+        Err(r) => {
+            if refresh(dir, project, server, &|| true).is_err() {
+                return Err(BridgeError::Refused(format!(
+                    "{} Yoke couldn't check whether the change was made: look at the channel \
+                     again once the server can be reached.",
+                    r.why
+                )));
+            }
+            if made(&channels::view(dir, project)?.channels) {
+                Ok(None)
+            } else {
+                Err(why_not(r))
+            }
+        }
+    }
+}
+
+/// Whether `now` is what a change from `was` to `asked` makes. The server keeps whoever closes a
+/// channel in it, so it may hold more than was asked.
+fn became(
+    now: &Option<Vec<String>>,
+    was: &Option<Vec<String>>,
+    asked: &Option<Vec<String>>,
+) -> bool {
+    now != was
+        && match (now, asked) {
+            (None, None) => true,
+            (Some(now), Some(asked)) => asked.iter().all(|a| now.contains(a)),
+            _ => false,
+        }
 }
 
 /// `channels::add`, on `server` first when the project moved to it.
@@ -182,8 +225,21 @@ pub fn add(
     };
     let mut channel = channels::draft(dir, project, name, agents, people)?;
     let body = json!({ "name": channel.name, "agents": channel.agents, "people": channel.people });
-    let made = ask(server, "POST", "/channels", body)?;
-    channel.id = made_id(&made).map_err(BridgeError::Failed)?.to_string();
+    let had = channels::view(dir, project)?.channels;
+    let name = channel.name.clone();
+    let new = |all: &[Channel]| {
+        all.iter()
+            .find(|c| c.name == name && !had.iter().any(|h| h.id == c.id))
+            .cloned()
+    };
+    let change = ("POST", "/channels", body);
+    match ask_change(dir, project, server, change, &|all| new(all).is_some())? {
+        Some(made) => channel.id = made_id(&made).map_err(BridgeError::Failed)?.to_string(),
+        None => {
+            channel = new(&channels::view(dir, project)?.channels)
+                .ok_or_else(|| refused("no_channel", String::new()))?;
+        }
+    }
     let view = channels::add_made(dir, project, &channel, by)?;
     Ok((channel, view))
 }
@@ -202,7 +258,11 @@ pub fn set_people(
         let there = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
-        ask(server, "PATCH", &path, json!({ "people": people }))?;
+        let change = ("PATCH", path.as_str(), json!({ "people": people }));
+        let had = was.as_ref().and_then(|c| c.people.clone());
+        ask_change(dir, project, server, change, &|all| {
+            (all.iter().find(|c| c.id == id)).is_some_and(|c| became(&c.people, &had, &people))
+        })?;
     }
     channels::set_people_from(dir, project, id, people, by, was)
 }
@@ -222,7 +282,11 @@ pub fn set_agents(
         let there = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
         let path = format!("/channels/{there}");
-        ask(server, "PATCH", &path, json!({ "agents": agents }))?;
+        let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
+        let had = was.as_ref().and_then(|c| c.agents.clone());
+        ask_change(dir, project, server, change, &|all| {
+            (all.iter().find(|c| c.id == id)).is_some_and(|c| became(&c.agents, &had, &agents))
+        })?;
     }
     channels::set_agents_from(dir, project, id, agents, by, was)
 }
@@ -249,7 +313,11 @@ pub fn remove(
         }
         let there = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
-        ask(server, "DELETE", &format!("/channels/{there}"), json!({}))?;
+        let path = format!("/channels/{there}");
+        let change = ("DELETE", path.as_str(), json!({}));
+        ask_change(dir, project, server, change, &|all| {
+            !all.iter().any(|c| c.id == id)
+        })?;
     }
     channels::remove_from(dir, project, id, by, was)
 }

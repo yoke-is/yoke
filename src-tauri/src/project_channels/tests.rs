@@ -647,3 +647,86 @@ fn a_channel_there_was_no_room_for_goes_once_someone_else_removes_one() {
     assert_eq!(log.channels.borrow().len(), 1);
     assert_eq!(log.channels.borrow()[0]["name"], "Plans");
 }
+
+/// What the log says was done, oldest first.
+fn done(d: &Path) -> Vec<String> {
+    std::fs::read_to_string(d.join(format!("channels/{PROJECT}.jsonl")))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["action"].to_string())
+        .collect()
+}
+
+#[test]
+fn a_change_made_there_whose_answer_was_lost_is_done_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let on = Some(&log as &dyn Server);
+    log.lose_answer.set(true);
+    let (c, _) = add(d, PROJECT, on, "Plans", None, None, "Hana").unwrap();
+    assert_eq!((c.id.as_str(), log.channels.borrow().len()), ("c-0", 1));
+    log.lose_answer.set(true);
+    let agents = set_agents(d, PROJECT, on, &c.id, some(&["ada"]), "Hana").unwrap();
+    assert_eq!(
+        (agents.1, here(d)[0].agents.clone()),
+        (None, some(&["ada"]))
+    );
+    log.lose_answer.set(true);
+    let people = set_people(d, PROJECT, on, &c.id, some(&["user_web"]), "Hana").unwrap();
+    assert_eq!(
+        (people.1, here(d)[0].people.clone()),
+        (None, some(&["user_web"]))
+    );
+    log.lose_answer.set(true);
+    remove(d, PROJECT, on, &c.id, "Hana").unwrap();
+    assert!(here(d).is_empty());
+    assert_eq!(
+        done(d),
+        [
+            "\"channel_add\"",
+            "\"channel_agents\"",
+            "\"channel_people\"",
+            "\"channel_remove\""
+        ]
+    );
+}
+
+#[test]
+fn a_change_that_cant_be_checked_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let on = Some(&log as &dyn Server);
+    let (c, _) = add(d, PROJECT, on, "Plans", None, None, "Hana").unwrap();
+    log.down.set(true);
+    let why = set_people(d, PROJECT, on, &c.id, some(&["user_web"]), "Hana").unwrap_err();
+    assert!(why.to_string().contains("couldn't check whether"), "{why}");
+    assert_eq!((here(d)[0].people.clone(), done(d).len()), (None, 1));
+}
+
+#[test]
+fn a_newer_change_read_back_first_isnt_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let was = here(d)[0].clone();
+    let web = |people: Value| {
+        log.ask("PATCH", "/channels/c-0", Some(json!({ "people": people })))
+            .unwrap();
+    };
+    web(json!(["user_web", "user_eve"]));
+    web(json!(["user_web"]));
+    refresh(d, PROJECT, &log, &always).unwrap();
+    let both = some(&["user_web", "user_eve"]);
+    let (_, before) =
+        channels::set_people_from(d, PROJECT, &c.id, both, "Hana", Some(was)).unwrap();
+    assert_eq!(
+        (before, here(d)[0].people.clone()),
+        (None, some(&["user_web"]))
+    );
+}

@@ -87,6 +87,25 @@ describe("the Channels panel", () => {
     await flush();
   });
 
+  it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
+    const was = saved;
+    saved = { ...was, channels: [...was.channels, { id: "c-secret", name: "Secret", at: 5 }] };
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", "c-secret");
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+    draw();
+    expect(panel.currentChannel("p")).toBe("c-secret");
+    expect(panel.channelTurns("p", turns)).toEqual([]);
+    expect(document.querySelector(".channel-error")!.textContent).toBe("Secret was removed. Choose another channel.");
+    panel.choose("p", "general");
+    draw();
+    expect(panel.currentChannel("p")).toBe("general");
+    expect(document.querySelector(".channel-error")).toBeNull();
+  });
+
   it("shows the chosen channel's messages and counts what waits on the person in the others", () => {
     draw(["m2"]);
     expect(names()).toEqual([["General", "", true], ["launch", "1", false]]);
