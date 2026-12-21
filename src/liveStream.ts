@@ -95,10 +95,10 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
     // A read that fails keeps what was shown: an unconfirmed stop never looks finished.
     let failed = false;
     try {
-      [streams, ended] = await Promise.all([
-        call<StreamView[]>("stream_state", { id: project }),
-        call<StreamEnded | null>("stream_ended", { id: project }),
-      ]);
+      // In turn: reading the streams is what finds one the server ended, and notes it.
+      const read = await call<StreamView[]>("stream_state", { id: project });
+      ended = await call<StreamEnded | null>("stream_ended", { id: project });
+      streams = read;
       failures = 0;
     } catch { failed = true; failures++; }
     if (listening.signal.aborted) return;

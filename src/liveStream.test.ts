@@ -6,13 +6,24 @@ const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let streams: StreamView[] = [];
 let stopConfirms = true;
 let ended: { project: string; reached_end: boolean } | null = null;
+/** The next stream_state finds, as the Mac's read of the server does, that the server ended the
+ *  streams: it drops them and writes the note only once that read has answered. */
+let serverEndsOnRead = false;
 
 vi.mock("./app", () => ({
   showNotice: vi.fn(),
   call: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
     calls.push({ cmd, args });
     if (cmd === "item_share_members_apart") return false;
-    if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
+    if (cmd === "stream_state") {
+      if (serverEndsOnRead) {
+        await new Promise((done) => setTimeout(done, 0));
+        serverEndsOnRead = false;
+        streams = [];
+        ended = { project: "p", reached_end: true };
+      }
+      return streams.map((s) => ({ ...s }));
+    }
     if (cmd === "stream_ended") return ended && { ...ended };
     if (cmd === "stream_dismiss_ended") { ended = null; return null; }
     if (cmd === "stream_create") {
@@ -36,6 +47,7 @@ beforeEach(async () => {
   streams = [];
   stopConfirms = true;
   ended = null;
+  serverEndsOnRead = false;
   localStorage.clear();
   Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
   const { observeStop } = await import("./stopSignal");
@@ -203,4 +215,22 @@ it("says only that the live stream ended when the server ended it sooner, and no
   buttonIn(dialog, "Create link").click();
   await vi.waitFor(() => expect(status.textContent).toContain("Live"));
   expect(status.textContent).not.toContain("ended");
+});
+
+it("reads whether the stream ended only after the read that finds it ended has answered", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "live", ends_at: null, viewers: 1 }];
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { liveStreamStatus, VIEWERS_MS } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  try {
+    await vi.waitFor(() => expect(status.textContent).toContain("Live · 1 watching"));
+    serverEndsOnRead = true;
+    await vi.advanceTimersByTimeAsync(VIEWERS_MS);
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  await vi.waitFor(() => expect(status.textContent).toBe("The live stream endedIt ran for its 7 days.Dismiss"));
 });
