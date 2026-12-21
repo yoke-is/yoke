@@ -200,40 +200,30 @@ describe("planLines", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW, 90, true)!.moveFrom).toBeUndefined();
   });
 
-  it("says which agents on that account switch in place, are replaced, wait for the person, or stay and why", () => {
+  it("says which agents on that account are replaced, wait for the person, or stay and why", () => {
     const plan = [
-      agent("app", "in_place"), agent("qa", "in_place"), agent("api", "replaced"), agent("back", "held"),
+      agent("app", "replaced"), agent("qa", "replaced"), agent("api", "replaced"), agent("back", "held"),
       agent("lead", "concierge"), agent("cx", "codex", "a"), agent("sam", "not_yours"), agent("old", "not_running"),
-      agent("elsewhere", "in_place", "b"),
+      agent("elsewhere", "replaced", "b"),
     ];
     expect(planLines(plan, "a")).toEqual([
-      "Switch in place, same conversation: 2 agents.",
-      "Replaced by a new agent with the same tickets: an agent.",
+      "Replaced by a new agent with the same tickets: 3 agents.",
       "Wait for you after a Move back or a failed move: an agent.",
       "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
     ]);
     expect(planLines(plan, "z")).toEqual([]);
   });
 
-  it("says a lead that can switch but isn't ready waits, rather than calling it one that never moves", () => {
-    expect(planLines([agent("sous", "lead_not_ready"), agent("cx", "codex")], "a")).toEqual([
-      "Stay: the lead agent (until it’s ready to switch), an agent (Codex).",
-    ]);
-    expect(planLines([agent("sous", "lead_not_ready"), agent("sous", "lead_not_ready", "a", "q")], "a")).toEqual([
-      "Stay: 2 lead agents (until they’re ready to switch).",
-    ]);
-  });
-
   it("names an agent only by the name the person gave it, and counts the rest by project", () => {
-    const plan = [agent("Dragon", "in_place"), agent("qa", "in_place"), agent("ops", "in_place", "a", "q"), agent("eng", "replaced", "a", "q")];
+    const plan = [agent("Dragon", "replaced"), agent("qa", "replaced"), agent("ops", "replaced", "a", "q"), agent("eng", "held", "a", "q")];
     const names = {
       given: (p: { cook: string }) => (p.cook === "qa" ? "Ada" : null),
       project: (id: string) => ({ p: "Yoke", q: "Site" })[id] ?? null,
     };
     const lines = planLines(plan, "a", names);
     expect(lines).toEqual([
-      "Switch in place, same conversation: Ada, an agent in Yoke, an agent in Site.",
-      "Replaced by a new agent with the same tickets: an agent in Site.",
+      "Replaced by a new agent with the same tickets: Ada, an agent in Yoke, an agent in Site.",
+      "Wait for you after a Move back or a failed move: an agent in Site.",
     ]);
     expect(lines.join(" ")).not.toMatch(/Dragon|ops|eng/);
   });
