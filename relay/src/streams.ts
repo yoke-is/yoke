@@ -126,11 +126,12 @@ export function createStream(sql: SqlStorage, id: string, body: Record<string, u
  *  clock is asked. */
 export function changeStream(sql: SqlStorage, id: string, body: Record<string, unknown>, now: number): StreamAnswer {
   const { visibility, state, undoes } = body;
-  if (Object.keys(body).some((k) => k !== "visibility" && k !== "state" && k !== "undoes") || (visibility === undefined) === (state === undefined)) return refused("bad_stream", 400);
+  if ((visibility === undefined) === (state === undefined)) return refused("bad_stream", 400);
   if (visibility === "domain") return refused("visibility_unavailable", 400);
   if (visibility !== undefined && visibility !== "anyone" && visibility !== "members") return refused("bad_stream", 400);
   if (state !== undefined && (typeof state !== "string" || !STATES.includes(state))) return refused("bad_stream", 400);
   const closes = state === "paused" || visibility === "members";
+  if (!closes && Object.keys(body).some((k) => k !== "visibility" && k !== "state" && k !== "undoes")) return refused("bad_stream", 400);
   if (!closes && (!Number.isSafeInteger(undoes) || (undoes as number) < 0)) return refused("bad_stream", 400);
   ready(sql);
   expire(sql, now);

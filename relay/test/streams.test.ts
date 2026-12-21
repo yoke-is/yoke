@@ -139,6 +139,7 @@ for (const [ends, opens] of [[{ state: "paused" }, { state: "live" }], [{ visibi
   it(`always takes "${close}", whatever comes with it`, async () => {
     const p = await project();
     const s = await made(p);
+    expect(await call(p.host, "PATCH", s.at, { ...ends, change: 7 })).toMatchObject({ status: 200, body: ends });
     for (const undoes of [undefined, 0, -1, 1.5, "7", null, 2 ** 60]) {
       const ended = await call(p.host, "PATCH", s.at, { ...ends, undoes });
       expect(ended).toMatchObject({ status: 200, body: ends });

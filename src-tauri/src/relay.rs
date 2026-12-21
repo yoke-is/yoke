@@ -796,6 +796,10 @@ impl crate::streams::StreamApi for Api {
         }
     }
 
+    fn sign_in(&self) -> Result<(), String> {
+        bearer(&self.token).map(|_| ())
+    }
+
     fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
         #[derive(serde::Deserialize)]
         struct Streams {

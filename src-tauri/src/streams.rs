@@ -67,6 +67,9 @@ impl<T: StreamApi + ?Sized> StreamApi for &T {
     fn list_streams(&self) -> Result<Vec<Listed>, String> {
         (**self).list_streams()
     }
+    fn sign_in(&self) -> Result<(), String> {
+        (**self).sign_in()
+    }
 }
 
 /// Why the server didn't make a stream: it answered no, or no answer came, so it may have.
@@ -137,6 +140,11 @@ pub trait StreamApi {
     fn end_stream(&self, id: &str) -> Result<(), String>;
     /// The streams of the project the server still serves.
     fn list_streams(&self) -> Result<Vec<Listed>, String>;
+    /// Get the sign-in the next request needs, which can take a request of its own, so that
+    /// whether everything is stopped can be looked at right before that request goes.
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -224,25 +232,30 @@ impl Saved {
 
     /// Set it live again by undoing this Mac's last pause. One whose answer never came has a number
     /// this Mac doesn't know, so it pauses once more to get one; that also undoes a pause another
-    /// Mac made meanwhile. A Stop pressed while the server is asked keeps it from going live.
+    /// Mac made meanwhile. A Stop pressed while the server is asked keeps it from going live, and
+    /// it then reads as what is known: `was`, before this Resume, or paused once more.
     fn resume(
         &mut self,
+        was: Option<bool>,
         api: &dyn StreamApi,
         is_stopped: &dyn Fn() -> bool,
     ) -> Result<Answer, String> {
+        let mut known = was;
         if self.pause_number.is_none() {
             match api.set_stream_paused(&self.id, true, None)? {
                 Answer::Holds(n) => {
                     self.pause_number = Some(n);
-                    self.paused = Some(true);
+                    known = Some(true);
                 }
                 other => return Ok(other),
             }
         }
-        if is_stopped() {
+        let signed_in = api.sign_in();
+        if signed_in.is_err() || is_stopped() {
+            self.paused = known;
+            signed_in?;
             return Err(STREAM_STOPPED.into());
         }
-        self.paused = None;
         api.set_stream_paused(&self.id, false, self.pause_number)
     }
 
@@ -545,11 +558,11 @@ impl Streams {
         {
             match api_at(&s.relay, &s.room) {
                 Ok(api) => {
-                    s.paused = None;
+                    let was = s.paused.take();
                     if stopped {
                         s.pause_number = None;
                     }
-                    asking.push((at, api));
+                    asking.push((at, api, was));
                 }
                 Err(e) => {
                     eprintln!("yoke: pausing or resuming a live stream: {e}");
@@ -569,12 +582,12 @@ impl Streams {
             }
         }
         let mut ended = Vec::new();
-        for (at, api) in asking {
+        for (at, api, was) in asking {
             let s = &mut streams[at];
             let answer = if stopped {
                 api.set_stream_paused(&s.id, true, None)
             } else {
-                s.resume(&api, is_stopped)
+                s.resume(was, &api, is_stopped)
             };
             match answer {
                 Ok(Answer::Holds(n)) => {
@@ -683,8 +696,9 @@ impl Streams {
                 Answer::Holds(n) => {
                     streams[at].narrow_number = Some(n);
                     // A Stop may have been pressed while the server was asked.
+                    let signed_in = api.sign_in();
                     let stopped = is_stopped();
-                    if stopped && number.is_none() {
+                    if (stopped || signed_in.is_err()) && number.is_none() {
                         streams[at].visibility = Visibility::Members;
                         streams[at].pending_visibility = None;
                     }
@@ -692,6 +706,7 @@ impl Streams {
                     if stopped {
                         return Err(WIDEN_STOPPED.into());
                     }
+                    signed_in?;
                     api.set_stream_visibility(id, visibility, Some(n))?
                 }
                 other => other,
@@ -913,6 +928,9 @@ mod tests {
         listed: RefCell<Vec<Listed>>,
         /// Streams the server says have ended.
         gone: RefCell<Vec<String>>,
+        /// Whether everything is stopped, for a test in which Stop is pressed during a sign-in.
+        stopped: RefCell<bool>,
+        stop_at_sign_in: RefCell<bool>,
     }
 
     impl Fake {
@@ -1057,6 +1075,12 @@ mod tests {
         fn list_streams(&self) -> Result<Vec<Listed>, String> {
             self.answer("GET".into())?;
             Ok(self.listed.borrow().clone())
+        }
+        fn sign_in(&self) -> Result<(), String> {
+            if *self.stop_at_sign_in.borrow() {
+                *self.stopped.borrow_mut() = true;
+            }
+            Ok(())
         }
     }
 
@@ -1800,6 +1824,49 @@ mod tests {
             .unwrap();
         assert!(!api.paused.borrow()[&id]);
         assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
+    }
+
+    #[test]
+    fn a_stream_a_stopped_resume_never_reached_still_reads_as_paused() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let first = start(&s, &api, Visibility::Anyone).id;
+        let second = start(&s, &api, Visibility::Anyone).id;
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        // Stop is pressed once the first is live, before the second is asked.
+        let looks = std::cell::Cell::new(0);
+        let stopped = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 2
+        };
+        assert!(s.sync_paused(&stopped, |_, _| Ok(&api)));
+        let states: Vec<StreamState> = s.list("p").unwrap().iter().map(|v| v.state).collect();
+        assert_eq!(states, [StreamState::Live, StreamState::Paused]);
+        assert!(!api.paused.borrow()[&first]);
+        assert!(api.paused.borrow()[&second], "live through the Stop");
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&first], "live through the Stop");
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_sign_in_is_renewed_wins() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| true)
+            .unwrap();
+        *api.stop_at_sign_in.borrow_mut() = true;
+        let stopped = || *api.stopped.borrow();
+        assert!(s.sync_paused(&stopped, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&id], "live through the Stop");
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
+        *api.stopped.borrow_mut() = false;
+        assert_eq!(
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &stopped),
+            Err(WIDEN_STOPPED.into())
+        );
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
     }
 
     #[test]
