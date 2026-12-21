@@ -117,6 +117,12 @@ export function kitchenLabel(p: Project): string {
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 
+/** "Hosted on this Mac" / "Hosted on imac" / "Hosted on yoke.is": where a project lives, the
+ *  server's address for one on the server, else the Mac its swarm runs on. */
+export function hostedOn(p: Project, server?: string | null): string {
+  return `Hosted on ${server || (p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host)}`;
+}
+
 /** A project's name, and where its swarm runs when another project has the same name, so two
  *  of them can be told apart: "Yoke · yoke on this Mac". */
 export function projectLabel(p: Project, all: readonly Project[]): string {
