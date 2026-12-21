@@ -217,6 +217,39 @@ const LIBRARY: &str =
   copy of it.
 ";
 
+/// For a message posted in a card's Discussion: how to grill or brainstorm the card there.
+const CARD_DISCUSSION: &str =
+    "- This message was posted in a card's Discussion: the \"re: epic-…\" or
+  \"re: task-…\" at its start names the card. Your reply shows there under it, and
+  the person's answer comes back as another message from that Discussion.
+  When it asks you to grill an idea or a plan, or to brainstorm it, use your own
+  grilling or brainstorming skill if you have one; otherwise:
+  Grill: walk the decisions the card leaves open, one round at a time. Ask a few
+  numbered questions per round, each with your recommended answer, worded so that
+  \"yes\" accepts it. Look up what the card, the code or the tracker can answer
+  instead of asking it. Wait for their answers before the next round, stop when
+  nothing is left open, then sum up what was decided.
+  Brainstorm: say what you take the card to be for and ask what you must know,
+  then offer two or three approaches with their trade-offs, and say which you
+  recommend and why.
+  Either way, file or change no task from it until the person confirms the
+  outcome, and keep each reply short enough to read on the card.
+";
+
+/// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
+/// "re: task-…", after any leading @mention.
+fn in_card_discussion(text: &str) -> bool {
+    let t = text.trim_start();
+    let t = match t.strip_prefix('@') {
+        Some(rest) => rest
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, r)| r)
+            .trim_start(),
+        None => t,
+    };
+    t.starts_with("re: epic-") || t.starts_with("re: task-")
+}
+
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
@@ -955,6 +988,14 @@ pub fn render_with_risks(
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
+            (
+                "card_discussion",
+                if in_card_discussion(text) {
+                    CARD_DISCUSSION
+                } else {
+                    ""
+                },
+            ),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -1240,6 +1281,56 @@ mod tests {
         assert!(t.contains("begins \"re: epic-…\""), "{t}");
         assert!(t.contains("--parent with the epic's canonical id"), "{t}");
         assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+    }
+
+    #[test]
+    fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
+        let brief = |text: &str| {
+            let t = render("01JTEST", "01JPROJ", &host("Pat"), text);
+            let head = t.split_once("[End of Yoke preamble").unwrap().0;
+            head.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        for text in [
+            "re: epic-74a7i grill this plan",
+            "@birch re: task-74a7i.2 brainstorm it",
+            "  @birch   re: epic-x1 grill me",
+        ] {
+            let t = brief(text);
+            assert!(t.contains("posted in a card's Discussion"), "{text}: {t}");
+            assert!(
+                t.contains("use your own grilling or brainstorming skill if you have one"),
+                "{text}"
+            );
+            assert!(
+                t.contains("each with your recommended answer, worded so that \"yes\" accepts it"),
+                "{text}"
+            );
+            assert!(
+                t.contains("offer two or three approaches with their trade-offs"),
+                "{text}"
+            );
+            assert!(
+                t.contains("file or change no task from it until the person confirms"),
+                "{text}"
+            );
+        }
+        for text in [
+            "grill this plan",
+            "please re: epic-74a7i grill it",
+            "@birch grill re: epic-74a7i",
+            "re: msg-01J grill",
+        ] {
+            assert!(!brief(text).contains("card's Discussion"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_discussion_brief_does_not_need_beads() {
+        let mut project = scope("P");
+        project.storage.tasks = Some("Use Linear.".into());
+        let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
+        assert!(!t.contains("bd create"), "{t}");
+        assert!(t.contains("posted in a card's Discussion"), "{t}");
     }
 
     #[test]
