@@ -2,7 +2,7 @@
 // to workerd on a private Unix socket. workerd never learns a client's address, so this is what tells the
 // relay: it sets CF-Connecting-IP and X-Forwarded-Proto on every request, replacing any a client sent, unless
 // a proxy the operator runs sits in front and sets them (`proxied`).
-import { connect } from "node:net";
+import { connect, isIP } from "node:net";
 import { createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
 
@@ -12,7 +12,8 @@ const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-e
 export function frontHeaders(headers, remote, { proxied, tls }) {
   const out = { ...headers };
   const address = String(remote ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
-  if (!proxied || !out["cf-connecting-ip"]) out["cf-connecting-ip"] = address;
+  // A proxy's address counts only as one IP literal: a list or any other text would be a fresh bucket each time.
+  if (!proxied || !isIP(String(out["cf-connecting-ip"] ?? "").trim())) out["cf-connecting-ip"] = address;
   if (!proxied || !out["x-forwarded-proto"]) out["x-forwarded-proto"] = tls ? "https" : "http";
   return out;
 }
@@ -29,7 +30,10 @@ export function serveFront({ host, port, socketPath, proxied, cert, key }) {
       for (const h of HOP) delete back[h];
       res.writeHead(answer.statusCode ?? 502, back);
       answer.pipe(res);
+      answer.on("error", () => res.destroy());
+      answer.on("aborted", () => res.destroy());
     });
+    res.on("close", () => res.writableFinished || upstream.destroy());
     upstream.on("error", () => {
       if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "server_unavailable" }));

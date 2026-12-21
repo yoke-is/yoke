@@ -77,10 +77,25 @@ const text = JSON.stringify;
 const modules = readdirSync(join(here, "worker")).filter((f) => f !== "index.js" && f !== "manifest.json" && f !== "ratelimit.js");
 // --print-config shows the config without running it.
 const printOnly = process.argv.includes("--print-config");
+const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platform === "win32" ? "workerd.cmd" : "workerd");
+let certificate;
+if (!printOnly) {
+  if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
+  try {
+    if (tls) certificate = { cert: readFileSync(certFile), key: readFileSync(keyFile) };
+  } catch (e) {
+    fail(`can't read the TLS certificate or key: ${e.message}`);
+  }
+  // A folder this makes is private to you; one you made yourself keeps its own permissions.
+  if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
+  else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
+}
 // workerd listens only on a socket in a folder private to this run; front.mjs takes the requests on
 // YOKE_LISTEN and passes them on with the client's address and protocol, which workerd can't see itself.
 const run = printOnly ? "<run>" : mkdtempSync(join(tmpdir(), "yoke-server-"));
 const socketPath = join(run, "workerd.sock");
+// A Unix socket's path has room for about 100 bytes.
+if (Buffer.byteLength(socketPath) > 100) fail(`the temp folder's path is too long for workerd's socket (${socketPath}): set TMPDIR to a short folder such as /tmp.`);
 // Outbound requests reach public addresses only. YOKE_ALLOW_LOCAL_FETCH=1 opens this machine and its network
 // too, for a stand-in Clerk in tests; a server others use never needs it.
 const localFetch = env.YOKE_ALLOW_LOCAL_FETCH === "1";
@@ -116,12 +131,6 @@ if (printOnly) {
   process.stdout.write(config);
   process.exit(0);
 }
-
-const workerd = env.WORKERD || join(here, "node_modules", ".bin", process.platform === "win32" ? "workerd.cmd" : "workerd");
-if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in ${here} once (or set WORKERD to a workerd binary).`);
-// A folder this makes is private to you; one you made yourself keeps its own permissions.
-if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
-else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
 writeFileSync(join(run, "config.capnp"), config, { mode: 0o600 });
 const clean = () => rmSync(run, { recursive: true, force: true });
 
@@ -135,7 +144,14 @@ child.on("error", (e) => {
   clean();
   fail(`could not run workerd: ${e.message}`);
 });
-const front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, ...(tls && { cert: readFileSync(certFile), key: readFileSync(keyFile) }) });
+let front;
+try {
+  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, ...certificate });
+} catch (e) {
+  child.kill("SIGTERM");
+  clean();
+  fail(`can't serve HTTPS with that certificate and key: ${e.message}`);
+}
 front.on("error", (e) => {
   child.kill("SIGTERM");
   clean();

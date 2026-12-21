@@ -51,6 +51,7 @@ function frontDoor() {
   assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8::1", "x-forwarded-proto": "https" });
   assert.deepEqual(frontHeaders(spoofed, "10.0.0.2", { proxied: true, tls: false }), spoofed);
   assert.deepEqual(frontHeaders({ host: "yoke.example" }, "10.0.0.2", { proxied: true, tls: false }), { host: "yoke.example", "cf-connecting-ip": "10.0.0.2", "x-forwarded-proto": "http" });
+  assert.equal(frontHeaders({ "cf-connecting-ip": "198.51.100.9, 10.0.0.2" }, "10.0.0.2", { proxied: true, tls: false })["cf-connecting-ip"], "10.0.0.2", "a proxy's list is not an address");
   console.log("PASS the front door replaces a client's own CF-Connecting-IP and X-Forwarded-Proto with what it saw, and keeps a trusted proxy's.");
 }
 
