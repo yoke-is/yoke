@@ -691,12 +691,9 @@ describe("beadMentions", () => {
   it("finds the messages and replies that name the id, whole ids only, newest first", () => {
     const found = beadMentions(turns(events), "yoke-7k2");
     expect(found.map((m) => m.key)).toEqual(["m3#0", "m1#0", "m1"]);
-    expect(found[2]).toMatchObject({ who: "DROdio", at: 10, snippet: "is yoke-7k2 done? not yoke-7k2.4" });
-    expect(found[1].snippet).toBe("yoke-7k2 shipped.");
+    expect(found[2]).toEqual({ key: "m1", at: 10, text: "is yoke-7k2 done? not yoke-7k2.4" });
     expect(found[1].text).toBe("yoke-7k2 shipped.");
     expect(found[0].text).toBe(`Started yoke-7k2 follow-up. ${"word ".repeat(40)}`);
-    expect(found[0].snippet.endsWith("…")).toBe(true);
-    expect(found[0].snippet.length).toBeLessThanOrEqual(111);
     expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
     expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
   });
@@ -709,55 +706,32 @@ describe("beadMentions", () => {
     ];
     const found = beadMentions(turns(typed), "yoke-7k2");
     expect(found.map((m) => m.key)).toEqual(["t1#0", "t1"]);
-    expect(found[0].snippet).toBe("Filed epic-7k2.4 and task-7k2 for this.");
     expect(beadMentions(turns(typed), "yoke-7k2.4").map((m) => m.key)).toEqual(["t1#0"]);
   });
 
-  it("reads the message's Markdown: no ** or backticks in the snippet, even where it cuts a bold run", () => {
-    const md = "**Done:** shipped yoke-7k2 with `npm test` green.\n\n- see [the PR](https://github.com/x/y/pull/1)\n- next: yoke-7k2.4";
-    const [m] = beadMentions(turns([ev({ type: "sent", id: "m7", at: 1, text: md, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(m.snippet).toBe("Done: shipped yoke-7k2 with npm test green. see the PR next: yoke-7k2.4");
-    expect(m.parts[0]).toEqual({ kind: "strong", children: [{ kind: "text", text: "Done:" }] });
-    expect(m.parts).toContainEqual({ kind: "code", text: "npm test" });
-    const long = `**${"bold words ".repeat(12)}and yoke-7k2 in bold** then plain`;
-    const [cut] = beadMentions(turns([ev({ type: "sent", id: "m6", at: 1, text: long, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(cut.snippet).not.toContain("*");
-    expect(cut.snippet).toMatch(/^….*and yoke-7k2 in bold then plain$/);
-    expect(cut.parts[1]).toMatchObject({ kind: "strong" });
-  });
-
   it.each([
-    ["a heading reads as its words", "## Plan for yoke-7k2\nShip it.", "Plan for yoke-7k2 Ship it."],
-    ["a fenced block reads as code", "yoke-7k2:\n```sh\nnpm   test\n```\nthen go", "yoke-7k2: npm test then go"],
-    ["a numbered list loses its numbers", "1. yoke-7k2 first\n2. then yoke-7k2.4", "yoke-7k2 first then yoke-7k2.4"],
-    ["a link reads as its words", "see [the PR for yoke-7k2](https://x.y/pull/9) now", "see the PR for yoke-7k2 now"],
-  ])("%s", (_, text, snippet) => {
-    expect(beadMentions(turns([ev({ type: "sent", id: "m5", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2")[0].snippet).toBe(snippet);
-  });
-
-  it("cuts inside italic or a link and keeps what's left of it formatted", () => {
-    const text = `*${"slow words ".repeat(8)}about yoke-7k2 and [a link ${"that runs on ".repeat(10)}](https://x.y) after*`;
-    const [m] = beadMentions(turns([ev({ type: "sent", id: "m4", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(m.snippet.startsWith("…")).toBe(true);
-    expect(m.snippet.endsWith("…")).toBe(true);
-    expect(m.parts[1]).toMatchObject({ kind: "em" });
-    const em = m.parts[1] as { children: { kind: string }[] };
-    expect(em.children.at(-1)).toMatchObject({ kind: "link" });
+    ["in bold", "**Done: yoke-7k2** with `npm test` green", true],
+    ["in code", "see `yoke-7k2`", true],
+    ["in a heading", "## Plan for yoke-7k2\nShip it.", true],
+    ["in a fenced block", "Run:\n```sh\nbd show yoke-7k2\n```", true],
+    ["in a quote", "> yoke-7k2 is next", true],
+    ["in a table", "| Task |\n| --- |\n| yoke-7k2 |", true],
+    ["in a link's words", "see [the PR for yoke-7k2](https://x.y/pull/9) now", true],
+    ["at the end of a list item, whatever the next starts with", "- yoke-7k2\n- .4 of the way", true],
+    ["after a longer id that starts the same", "yoke-7k2.4 first, then yoke-7k2 itself", true],
+    ["only as the start of a longer id", "1. first\n2. then yoke-7k2.4", false],
+  ])("counts an id %s", (_, text, named) => {
+    const said = turns([ev({ type: "sent", id: "m5", at: 1, text, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(said, "yoke-7k2")).toHaveLength(named ? 1 : 0);
   });
 
   it("counts an id in the words, even in _emphasis_, but not one only in a link's address", () => {
     const said = (text: string) => beadMentions(turns([ev({ type: "sent", id: "m3", at: 1, text, to: "p", label: "AD", author: me })]), "yoke-7k2");
-    expect(said("shipped _yoke-7k2_ today")[0].snippet).toBe("shipped yoke-7k2 today");
+    expect(said("shipped _yoke-7k2_ today")).toHaveLength(1);
     expect(said("merged [the PR](https://x.y/yoke-7k2)")).toEqual([]);
   });
 
-  it("keeps the id in view in a long message, and skips status lines", () => {
-    const long = `${"x ".repeat(100)}see yoke-7k2 here`;
-    const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
-    expect(beadMentions(t, "yoke-7k2")[0].snippet).toMatch(/^….*see yoke-7k2 here$/);
-    // The snippet is around the whole id, not an earlier longer id that starts the same.
-    const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
-    expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
+  it("skips status lines", () => {
     const noted = turns(events);
     expect(beadMentions([{ ...noted[1], replies: [{ key: "bot|m2|note|1", at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });
