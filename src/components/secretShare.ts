@@ -64,6 +64,10 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
  *  true once that address is on the clipboard. */
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
+/** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
+export const CARD_PREVIEW_NOTE = "Its pasted preview card isn't encrypted.";
+export const CARD_PREVIEW_DETAIL =
+  "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 
 /** An action that ended well and has already said so in the status line. */
@@ -88,6 +92,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const hideLocked = () => !!item.stream && visibility === "anyone";
   let hide = hideLocked() || (link?.hide ?? defaultHide(visibility));
   let busy = false;
+  // What the link row says while a link is being made or sealed again; cleared when that ends.
+  let making: string | null = null;
   const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
   const anyoneOption = h("option", { value: "anyone" }, item.stream ? "Anyone with this link can watch" : "Anyone with this link can view");
@@ -110,6 +116,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       });
     } else {
       void run("creating a link", "", "Couldn't create the link.", async () => {
+        making = "Making the link…";
+        refresh();
         const made = actions.createLink(visibility, hide, lifetime.signal);
         // Started inside the click, so the browser lets it finish once the link exists.
         const copied = writeClipboard(made.then((l) => {
@@ -200,8 +208,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
         h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section"),
-        item.cardPreview ? h("p", { class: "secret-share-muted" },
-          "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.") : null),
+        item.cardPreview ? h("p", { class: "secret-share-muted secret-share-card-note", title: CARD_PREVIEW_DETAIL }, CARD_PREVIEW_NOTE) : null),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
@@ -272,8 +279,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
             ? "Viewers watch the whole project as it happens and can't change anything. Sensitive data is always hidden."
             : "Viewers see only this item.";
     address.value = pending ? "" : link?.url ?? "";
-    address.hidden = !link || !!pending;
-    noLink.hidden = !!link;
+    address.hidden = !link || !!pending || !!making;
+    noLink.textContent = making ?? "No link yet";
+    noLink.hidden = !!link && !making;
     if (!link || pending) justCopied = false;
     const copied = justCopied;
     linkLabel.data = copied ? "Copied" : link ? "Copy link" : "Create link";
@@ -308,6 +316,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       if (dialog.open && !(error instanceof Settled)) status.textContent = macReason(error) ?? failure;
     } finally {
       busy = false;
+      making = null;
       if (dialog.open) {
         refresh();
         if (focused instanceof HTMLElement && dialog.contains(focused)
@@ -334,6 +343,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     }
     const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
     void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
+      making = "Updating the link…";
+      refresh();
       try {
         link = await actions.setVisibility(current, nextVisibility, nextHide, lifetime.signal);
       } catch (error) {
