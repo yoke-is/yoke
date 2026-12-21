@@ -109,6 +109,12 @@ async function check() {
   console.log("PASS refuses plain HTTP on an address other machines reach:");
   shown(open.stderr.trim());
 
+  const misaddressed = once({ NODE_SERVER_ORIGIN: "yoke.example.com" });
+  assert.equal(misaddressed.status, 2);
+  assert.match(misaddressed.stderr, /NODE_SERVER_ORIGIN should be the address people reach this server at, such as https:\/\/yoke\.example\.com, not yoke\.example\.com\./);
+  console.log("PASS refuses a NODE_SERVER_ORIGIN that isn't an address:");
+  shown(misaddressed.stderr.trim());
+
   const config = once({}, ["--print-config"]);
   assert.equal(config.status, 0, config.stderr);
   assert.match(config.stdout, /^# Requests come in on http:\/\/127\.0\.0\.1:8787 /);

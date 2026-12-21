@@ -1,0 +1,114 @@
+name: Server download
+
+# Attaches the self-hosted server (relay/selfhost) to each published release, built from its tag:
+# yoke-server-<version>.tar.gz, and yoke-server-<version>.tar.gz.sha256 in `shasum -a 256 -c` form.
+# docs/self-hosting.md says how to fetch and check them.
+#
+# This is a workflow of its own, not a job in release.yml: a release is cut and published from a
+# person's Mac, and the run that release.yml starts on the new tag is cancelled then (AGENTS.md,
+# Releasing), so a job there would never run. A release that is already published can still take
+# assets.
+#
+# Two jobs, so no dependency code shares a job with a token that can write to the repo. `package`
+# installs relay/'s dependencies and builds the tarball with no secrets and a read-only token.
+# `attach` checks out nothing and installs nothing: it checks the tarball's checksum and uploads the
+# two files. It never replaces an asset, so a second run for the same release fails instead.
+#
+# Run it by hand (Actions → Server download → Run workflow, with the tag) to retry a release whose
+# run failed. A tag from before relay/selfhost existed has nothing to package, so that run fails.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The published release's tag, such as v0.1.31"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-download-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package the server (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Check the tag's version
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          have="$(node -p 'require("./package.json").version')"
+          [ "$have" = "$VERSION" ] || { echo "::error::package.json at this tag says $have, not $VERSION"; exit 1; }
+      - run: npm ci
+        working-directory: relay
+      # package:selfhost first builds relay/redact-wasm to WebAssembly (npm run build:redact).
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Package and checksum it
+        working-directory: relay
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm run package:selfhost -- "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          name="yoke-server-$VERSION.tar.gz"
+          [ -f "$name" ] || { echo "::error::packaging wrote no $name"; exit 1; }
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yoke-server
+          path: |
+            ${{ runner.temp }}/out/yoke-server-${{ steps.tag.outputs.version }}.tar.gz
+            ${{ runner.temp }}/out/yoke-server-${{ steps.tag.outputs.version }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  attach:
+    name: Attach it to the release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: yoke-server
+          path: server
+      - name: Check and upload
+        working-directory: server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.package.outputs.version }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum -c "yoke-server-$VERSION.tar.gz.sha256"
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)"
+          [ "$draft" = false ] || { echo "::error::$TAG is still a draft; this attaches only to a published release"; exit 1; }
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "yoke-server-$VERSION.tar.gz" "yoke-server-$VERSION.tar.gz.sha256"
