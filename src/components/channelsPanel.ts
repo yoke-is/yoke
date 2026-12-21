@@ -46,7 +46,9 @@ type Part = "agents" | "people";
 /** The channel whose agents or people are being changed, the choice and why the last change was refused. */
 let editing: { project: string; channel: string; part: Part; pick: Pick; error?: string } | null = null;
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
-let settings: { project: string; channel: string; agents: Pick; people: Pick; error?: string; saving?: boolean } | null = null;
+/** `opened`: the channel's agents and people as the panel last took them from the channel, to tell a
+ *  part changed here from one someone else changed. */
+let settings: { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean } | null = null;
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
 /** Each project's last change of a channel's agents or people (both, from one settings save), which
@@ -96,6 +98,17 @@ function take(project: string, view: ChannelsView | null) {
   noteNames(project, view);
   // Someone else removed the channel its Agents or People form is for.
   if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
+  // A part of the open settings left as it was follows a change made elsewhere, so Save never sends
+  // back what someone else just changed. A part changed here keeps what was chosen.
+  const open = settings?.project === project ? view.channels.find((c) => c.id === settings!.channel) : undefined;
+  for (const part of ["agents", "people"] as const) {
+    if (!settings || !open || settings.saving) break;
+    const there = open[part] ?? null;
+    if (same(chosenOf(settings[part]), settings.opened[part]) && !same(there, settings.opened[part])) {
+      settings[part] = pickOf(there ?? undefined);
+      settings.opened[part] = there;
+    }
+  }
 }
 
 /** Read a project's channels again when someone else changes them on its server, or a message from
@@ -563,7 +576,7 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people) };
+  settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
   moveTo(project, channel);
   editing = null;
   render();

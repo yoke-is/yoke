@@ -710,6 +710,59 @@ describe("a channel's settings panel", () => {
     drawBoth();
     expect(undo()).toBeUndefined();
   });
+  it("sends only what was changed in it, and follows someone else's change to the rest", async () => {
+    const plans = { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] };
+    saved = { channels: [general, plans], placed: {}, on_server: [plans.id] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", plans.id);
+    panel.openChannelSettings("p", plans.id);
+    drawBoth();
+    // On the project's server, another Owner takes Cy out of it while the panel is open.
+    saved = { ...saved, channels: [general, { ...plans, people: ["m1"] }] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect(document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m2"]')!.checked).toBe(false);
+    // Only the agents change here.
+    const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    drawBoth();
+    const ana = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-agent[value="ana"]')!;
+    ana.checked = true;
+    ana.dispatchEvent(new Event("change"));
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_agents", { id: "p", channel: plans.id, agents: ["ana"] });
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_people")).toEqual([]);
+    panel.closeChannelSettings();
+    saved = { channels: [general, launch], placed: {} };
+    told({ payload: "p" });
+    await flush();
+  });
+
+  it("shows a channel someone else made private as private while its settings are open", async () => {
+    const notes: { id: string; name: string; at: number; people?: string[] } = { id: "c-notes", name: "notes", at: 5 };
+    saved = { channels: [general, notes], placed: {}, on_server: [notes.id] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    panel.choose("p", notes.id);
+    panel.openChannelSettings("p", notes.id);
+    drawBoth();
+    expect(pressed("public")).toBe("true");
+    saved = { ...saved, channels: [general, { ...notes, people: ["m1"] }] } as typeof saved;
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect([pressed("public"), pressed("private")]).toEqual(["false", "true"]);
+    expect(document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!.checked).toBe(true);
+    panel.closeChannelSettings();
+    saved = { channels: [general, launch], placed: {} };
+    told({ payload: "p" });
+    await flush();
+  });
 });
 
 describe("a channel's settings panel, when things go wrong", () => {
