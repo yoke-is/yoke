@@ -227,7 +227,7 @@ it("emails the address, with nothing in it that lets anyone else in", async () =
   });
   expect(await (await invite("ada@example.com")).json()).toMatchObject({ emailed: true });
   expect(sent).toMatchObject([{ to: ["ada@example.com"], reply_to: mail(p.host), subject: `${p.host.user.slice(5)} invited you to Garden on Yoke` }]);
-  expect(sent[0].text).toContain("Sign in with ada@example.com to join, in any browser:\nhttps://app.yoke.is\n");
+  expect(sent[0].text).toContain("Sign up or log in with ada@example.com to join, in any browser:\nhttps://app.yoke.is\n");
   // Past the room's hourly limit the invite still stands, and the answer says no email went.
   for (let i = 0; i < 9; i++) await invite(`a${i}@example.com`);
   expect(await (await invite("late@example.com")).json()).toMatchObject({ email: "late@example.com", emailed: false });

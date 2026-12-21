@@ -242,7 +242,7 @@ export function mountExistingSession(clerk, config, root = document) {
   form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
   toggle.addEventListener('click', async (event) => {
     event.preventDefault();
-    try { await clerk.signOut({ redirectUrl: location.href }); }
+    try { await clerk.signOut(() => {}); location.reload(); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
   // Going straight on keeps "Signing you in…" up; otherwise ask.
