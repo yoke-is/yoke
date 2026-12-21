@@ -1650,10 +1650,13 @@ fn rehire(
     }
     // The old agent stops only once its replacement is up and taking tickets.
     if !h.checked_in(&name)? {
+        // Stopped again, so a later try starts clean; if that fails, `tried_before` finds it.
+        let gone = h.retire(&name).is_ok();
         return Err(failed(&format!(
-            "the agent {} \"{}\": the new agent started but didn't report ready, so the agent keeps its work. Yoke checks for the new agent before trying again",
+            "the agent {} \"{}\": the new agent started but didn't report ready, so the agent keeps its work.{}",
             self::stays(m),
-            m.from_label
+            m.from_label,
+            if gone { "" } else { " Check the swarm for the new agent before moving it again" },
         )));
     }
     // Keep enough context to recover if the app exits during the handoff, without copying
@@ -1855,7 +1858,7 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanHow {
-    /// The swarm runtime switches its account and the same conversation continues.
+    /// A lead its Kitchen cuts over: the same conversation continues on the new account.
     InPlace,
     /// A replacement starts on the new account and takes over its tickets and tasks.
     Replaced,
@@ -4445,7 +4448,11 @@ mod tests {
             ..eng_to_work()
         };
         let error = rehire(&h, &running, &[], &["now-full".into()]).unwrap_err();
-        assert_eq!(*h.steps.borrow(), ["hire eng-moved", "ready? eng-moved"]);
+        // The new agent is stopped again; the old one keeps running.
+        assert_eq!(
+            *h.steps.borrow(),
+            ["hire eng-moved", "ready? eng-moved", "retire eng-moved"]
+        );
         assert!(h.tickets.borrow().is_empty());
         assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
         assert!(error.to_string().contains("keeps its work"), "{error}");
