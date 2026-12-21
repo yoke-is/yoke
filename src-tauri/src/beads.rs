@@ -3,6 +3,7 @@
 //! through `write` a rename, a comment, a move, a label or an epic's rank; a bead's description is never edited.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
+use crate::project_tasks;
 use crate::said::{self, Said};
 use crate::storage::{self, Change, TaskStore};
 use crate::store::Project;
@@ -206,12 +207,33 @@ pub(crate) fn transfer_tasks(
     to: &str,
     before_write: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<String>> {
+    reaching(b, |moved| {
+        transfer_tasks_with(b, project, from, to, before_write, moved)
+    })
+}
+
+fn transfer_tasks_with(
+    b: &KitchenBridge,
+    project: &Project,
+    from: &str,
+    to: &str,
+    before_write: impl FnOnce() -> Result<()>,
+    moved: &Moved,
+) -> Result<Vec<String>> {
     let remote = TaskStore::for_project(b.store(), &project.id)?;
     if remote.is_none() && !b.has_beads(project)? {
         return Ok(Vec::new());
     }
+    let server = match remote {
+        Some(_) => None,
+        None => moved_to(b, project, moved.servers)?,
+    };
+    if server.is_some() {
+        // bd's copy is what lists the tasks: bring it up to date first.
+        (moved.catch_up)(project);
+    }
     let who = format!("--assignee={from}");
-    let tasks: Vec<_> = if let Some(store) = &remote {
+    let mut tasks: Vec<_> = if let Some(store) = &remote {
         store.list()?
     } else {
         parse_list(&bd_read(
@@ -240,16 +262,27 @@ pub(crate) fn transfer_tasks(
     let actor = b.host_author().name;
     args.extend([assignee.as_str(), "--actor", actor.as_str()]);
     before_write()?;
+    let give = Write::Assignee {
+        assignee: to.to_string(),
+    };
     if let Some(store) = remote {
         for task in &tasks {
-            store.write(
-                &task.id,
-                Change::Edit(&Write::Assignee {
-                    assignee: to.to_string(),
-                }),
-                &actor,
-            )?;
+            store.write(&task.id, Change::Edit(&give), &actor)?;
         }
+    } else if let Some(server) = server {
+        // The copy can be behind the server, so each task goes over only while the server still
+        // has it open and with `from`: one someone else took meanwhile stays theirs.
+        let mut handed = Vec::new();
+        let gave = tasks.iter().try_for_each(|task| {
+            if project_tasks::board::hand_over(server.as_ref(), &task.id, from, to)? {
+                handed.push(task.id.clone());
+            }
+            Ok::<_, String>(())
+        });
+        // Those given before a refusal stay given: the copy shows them either way.
+        (moved.catch_up)(project);
+        gave.map_err(BridgeError::Refused)?;
+        tasks.retain(|task| handed.contains(&task.id));
     } else {
         bd(b, project, &args)?;
     }
@@ -1104,6 +1137,17 @@ pub(crate) fn hold(
     on: bool,
     actor: &str,
 ) -> Result<()> {
+    reaching(b, |moved| hold_with(b, project, ids, on, actor, moved))
+}
+
+fn hold_with(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+    on: bool,
+    actor: &str,
+    moved: &Moved,
+) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -1112,14 +1156,105 @@ pub(crate) fn hold(
         check_bead_id(id)?;
         args.push(id);
     }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        let held = ids.iter().try_for_each(|id| {
+            project_tasks::board::label(server.as_ref(), id, crate::asks::ONE_READING, on)
+        });
+        (moved.catch_up)(project);
+        return held.map_err(BridgeError::Refused);
+    }
     let flag = if on { "--add-label" } else { "--remove-label" };
     args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
     bd(b, project, &args)?;
     Ok(())
 }
 
+/// Finds the server of a moved project, by its id.
+pub(crate) type Servers<'a> =
+    dyn Fn(&str) -> std::result::Result<Box<dyn project_tasks::Server>, String> + 'a;
+
+/// How this Mac reaches a project that moved to its server: the server, and how the project's bd
+/// copy catches up with it.
+pub(crate) struct Moved<'a> {
+    pub servers: &'a Servers<'a>,
+    /// Brings the project's bd copy up to date from its server now, so what the Board reads right
+    /// after a write shows it.
+    pub catch_up: &'a dyn Fn(&Project),
+}
+
+/// Runs `f` with the real way this Mac reaches a moved project.
+fn reaching<T>(b: &KitchenBridge, f: impl FnOnce(&Moved) -> T) -> T {
+    let servers = crate::bd_mirror::server_of(b.store().dir());
+    let catch_up = |project: &Project| catch_up(b, project);
+    f(&Moved {
+        servers: &servers,
+        catch_up: &catch_up,
+    })
+}
+
+/// Brings a moved project's bd copy up to date from its server now, waiting behind a pass already
+/// under way, rather than leaving the Board on the old copy until the loop's next pass
+/// (`bd_mirror::EVERY`). The change that asked for it returns only after this pass, so its time
+/// includes the pass's. A pass that fails leaves the copy as it was, says why in the app log, and
+/// the loop tries again.
+fn catch_up(b: &KitchenBridge, project: &Project) {
+    let dir = b.store().dir();
+    let running = || !dir.join(crate::stop::FILE).exists();
+    let server = crate::bd_mirror::server_of(dir);
+    let pass = b.local_search_path().and_then(|path| {
+        crate::bd_mirror::mirror_project(dir, project, path, &server, &running, true)
+    });
+    if let Err(e) = pass {
+        crate::applog::write(&format!("bd copy of {}: {e}", project.name));
+    }
+}
+
+/// Said when a change to a moved project is asked for while everything is stopped.
+pub(crate) const STOPPED_ON_SERVER: &str =
+    "Everything is stopped, so Yoke doesn't reach this project's server. Resume, then try again.";
+
+/// The server of `project` when it has moved there, where bd refuses writes, else none. Refused
+/// while everything is stopped, since a change there would go over the network.
+fn moved_to(
+    b: &KitchenBridge,
+    project: &Project,
+    servers: &Servers,
+) -> Result<Option<Box<dyn project_tasks::Server>>> {
+    if !crate::bd_mirror::kept_here(project) {
+        return Ok(None);
+    }
+    if b.store().dir().join(crate::stop::FILE).try_exists()? {
+        return Err(BridgeError::Refused(STOPPED_ON_SERVER.into()));
+    }
+    servers(&project.id).map(Some).map_err(BridgeError::Refused)
+}
+
+/// The server a moved project's memories are on, when they are kept in bd.
+fn memory_server(
+    b: &KitchenBridge,
+    project: &Project,
+    servers: &Servers,
+) -> Result<Option<Box<dyn project_tasks::Server>>> {
+    if b.store().storage(&project.id)?.memories != crate::storage::Memories::Beads {
+        return Ok(None);
+    }
+    moved_to(b, project, servers)
+}
+
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
+    reaching(b, |moved| {
+        set_priority_with(b, project, id, priority, moved)
+    })
+}
+
+fn set_priority_with(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    priority: u8,
+    moved: &Moved,
+) -> Result<()> {
     check_bead_id(id)?;
     if priority > 4 {
         return Err(BridgeError::Invalid(format!(
@@ -1128,6 +1263,12 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
     }
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         return store.write(id, Change::Priority(priority), &b.host_author().name);
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        project_tasks::board::priority(server.as_ref(), id, priority)
+            .map_err(BridgeError::Refused)?;
+        (moved.catch_up)(project);
+        return Ok(());
     }
     bd(
         b,
@@ -1168,8 +1309,56 @@ pub fn remember(
     host: &str,
     now: u64,
 ) -> Result<()> {
-    let said = credit(&memories(b, project)?, key, host, now);
+    reaching(b, |moved| {
+        remember_with(b, project, key, text, priority, host, now, moved)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remember_with(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    host: &str,
+    now: u64,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    remember_on(
+        b,
+        project,
+        server.as_deref(),
+        key,
+        text,
+        priority,
+        host,
+        now,
+    )?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remember_on(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    host: &str,
+    now: u64,
+) -> Result<()> {
+    let said = credit(&saved(b, project, server)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
+    if let Some(server) = server {
+        return project_tasks::board::remember(server, key, Some(&args[6]))
+            .map_err(BridgeError::Refused);
+    }
     if storage::save_memory(b.store(), &project.id, key, &args[6], false)? {
         return Ok(());
     }
@@ -1183,8 +1372,38 @@ pub fn remember(
 
 /// Delete memory `key` (`bd forget`) as `host`, returning it as it was so it can be restored.
 pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Result<SavedMemory> {
-    let was = find(&memories(b, project)?, key)?;
+    reaching(b, |moved| forget_with(b, project, key, host, moved))
+}
+
+fn forget_with(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    host: &str,
+    moved: &Moved,
+) -> Result<SavedMemory> {
+    let server = memory_server(b, project, moved.servers)?;
+    let was = forget_on(b, project, server.as_deref(), key, host)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(was)
+}
+
+fn forget_on(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    key: &str,
+    host: &str,
+) -> Result<SavedMemory> {
+    let was = find(&saved(b, project, server)?, key)?;
     let args = forget_args(key, host)?;
+    if let Some(server) = server {
+        return project_tasks::board::remember(server, key, None)
+            .map(|_| was)
+            .map_err(BridgeError::Refused);
+    }
     if storage::delete_memory(b.store(), &project.id, key)? {
         return Ok(was);
     }
@@ -1194,13 +1413,42 @@ pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Re
 /// Put back a memory `forget` deleted, with its text, priority and the human it came from.
 /// Refused when the key was saved again since, so an undo never overwrites newer words.
 pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str) -> Result<()> {
-    if memories(b, project)?.iter().any(|s| s.key == m.key) {
+    reaching(b, |moved| restore_with(b, project, m, host, moved))
+}
+
+fn restore_with(
+    b: &KitchenBridge,
+    project: &Project,
+    m: &SavedMemory,
+    host: &str,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    restore_on(b, project, server.as_deref(), m, host)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
+}
+
+fn restore_on(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    m: &SavedMemory,
+    host: &str,
+) -> Result<()> {
+    if saved(b, project, server)?.iter().any(|s| s.key == m.key) {
         return Err(BridgeError::Invalid(format!(
             "mem:{} was saved again after it was deleted; edit that one instead",
             m.key
         )));
     }
     let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
+    if let Some(server) = server {
+        return project_tasks::board::remember(server, &m.key, Some(&args[6]))
+            .map_err(BridgeError::Refused);
+    }
     if storage::save_memory(b.store(), &project.id, &m.key, &args[6], true)? {
         return Ok(());
     }
@@ -1210,6 +1458,21 @@ pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .map(|_| ())
+}
+
+/// The project's memories, read from its server when it has moved there, since bd's copy of them
+/// catches up only on the mirror's next pass.
+fn saved(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+) -> Result<Vec<SavedMemory>> {
+    match server {
+        Some(server) => {
+            parse_memories(&project_tasks::board::memories(server).map_err(BridgeError::Refused)?)
+        }
+        None => memories(b, project),
+    }
 }
 
 fn find(saved: &[SavedMemory], key: &str) -> Result<SavedMemory> {
@@ -1369,6 +1632,17 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
+    reaching(b, |moved| write_with(b, project, id, w, actor, moved))
+}
+
+fn write_with(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    w: &Write,
+    actor: &str,
+    moved: &Moved,
+) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
     let remote = TaskStore::for_project(b.store(), &project.id)?;
     let starts = matches!(w, Write::Status { status } if status == "in_progress");
@@ -1398,6 +1672,11 @@ pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &
     }
     if let Some(store) = remote {
         return store.write(id, Change::Edit(w), actor);
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        project_tasks::board::write(server.as_ref(), id, w).map_err(BridgeError::Refused)?;
+        (moved.catch_up)(project);
+        return Ok(());
     }
     for args in commands {
         bd(
@@ -3053,5 +3332,425 @@ mod tests {
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
         assert!(read(hour).is_empty());
         assert_eq!(asked(), 2);
+    }
+
+    /// A project on a rig, moved to its server when `moved`, and the server it moved to.
+    fn on_server(
+        moved: bool,
+    ) -> (
+        crate::bridge::tests::Rig,
+        Project,
+        std::rc::Rc<project_tasks::tests::Fake>,
+    ) {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("project");
+        std::fs::create_dir_all(folder.join(".beads")).unwrap();
+        if moved {
+            std::fs::write(
+                folder.join(".beads/config.yaml"),
+                format!("{}\n", project_tasks::LOCK),
+            )
+            .unwrap();
+        }
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let server = std::rc::Rc::new(project_tasks::tests::Fake::default());
+        server.change(
+            "p-1",
+            serde_json::json!({ "title": "Old", "status": "blocked", "priority": 2, "assignee": "eng",
+                "labels": ["needs-you", "ui"], "metadata": { "team": "x" } }),
+        );
+        (rig, p, server)
+    }
+
+    fn the(
+        server: &std::rc::Rc<project_tasks::tests::Fake>,
+    ) -> impl Fn(&str) -> std::result::Result<Box<dyn project_tasks::Server>, String> + '_ {
+        |_| Ok(Box::new(server.clone()) as Box<dyn project_tasks::Server>)
+    }
+
+    fn nothing(_: &Project) {}
+
+    /// Reaches a moved project through `servers`, leaving its bd copy as it is.
+    fn reach<'a>(servers: &'a Servers<'a>) -> Moved<'a> {
+        Moved {
+            servers,
+            catch_up: &nothing,
+        }
+    }
+
+    #[test]
+    fn a_moved_projects_board_writes_reach_its_server_and_not_bd() {
+        let (rig, p, server) = on_server(true);
+        let w = |w: Write| write_with(&rig.bridge, &p, "p-1", &w, "Pat", &reach(&the(&server)));
+        w(Write::Title {
+            title: " New name ".into(),
+        })
+        .unwrap();
+        w(Write::Comment {
+            text: " Looks good ".into(),
+        })
+        .unwrap();
+        w(Write::Label { label: "ux".into() }).unwrap();
+        w(Write::Rank { rank: Some(3) }).unwrap();
+        w(Write::Assignee {
+            assignee: " ".into(),
+        })
+        .unwrap();
+        set_priority_with(&rig.bridge, &p, "p-1", 0, &reach(&the(&server))).unwrap();
+        let task = server.task("p-1");
+        assert_eq!(task["title"], "New name");
+        assert_eq!(task["labels"], serde_json::json!(["needs-you", "ui", "ux"]));
+        assert_eq!(
+            task["metadata"],
+            serde_json::json!({ "team": "x", "rank": 3 })
+        );
+        assert_eq!(task["assignee"], serde_json::Value::Null);
+        assert_eq!(task["priority"], 0);
+        assert_eq!(server.comments("p-1"), ["Looks good"]);
+
+        // Closing settles what the task asked of a person; taking its rank off keeps its other
+        // metadata.
+        w(Write::Status {
+            status: "closed".into(),
+        })
+        .unwrap();
+        w(Write::Rank { rank: None }).unwrap();
+        let task = server.task("p-1");
+        assert_eq!(task["status"], "closed");
+        assert_eq!(task["labels"], serde_json::json!(["ui", "ux"]));
+        assert_eq!(task["metadata"], serde_json::json!({ "team": "x" }));
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_project_that_has_not_moved_still_writes_bd() {
+        let (rig, p, server) = on_server(false);
+        let nowhere = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            panic!("a project still in bd has no server to ask")
+        };
+        write_with(
+            &rig.bridge,
+            &p,
+            "p-1",
+            &Write::Title {
+                title: "New".into(),
+            },
+            "Pat",
+            &reach(&nowhere),
+        )
+        .unwrap();
+        set_priority_with(&rig.bridge, &p, "p-1", 1, &reach(&nowhere)).unwrap();
+        assert_eq!(
+            rig.calls(),
+            [
+                vec!["update", "p-1", "--title=New", "--actor", "Pat"],
+                vec!["update", "p-1", "--priority", "1"],
+            ]
+        );
+        assert_eq!(server.task("p-1")["title"], "Old");
+    }
+
+    #[test]
+    fn a_write_the_server_refuses_says_why_and_reaches_nothing() {
+        let (rig, p, server) = on_server(true);
+        server.refuse("viewer");
+        let refused = write_with(
+            &rig.bridge,
+            &p,
+            "p-1",
+            &Write::Title {
+                title: "New".into(),
+            },
+            "Pat",
+            &reach(&the(&server)),
+        );
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why == "Viewers can't change this project's tasks."),
+            "{refused:?}"
+        );
+        // A project whose server this Mac can't reach is refused too, and bd isn't tried.
+        let unkept = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            Err("This Mac doesn't keep the project's room, so Yoke can't reach its server.".into())
+        };
+        let refused = set_priority_with(&rig.bridge, &p, "p-1", 0, &reach(&unkept));
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why == "This Mac doesn't keep the project's room, so Yoke can't reach its server."),
+            "{refused:?}"
+        );
+        assert_eq!(server.task("p-1")["title"], "Old");
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn a_label_added_on_the_server_meanwhile_is_kept() {
+        let (rig, p, server) = on_server(true);
+        let label = |l: &str| {
+            write_with(
+                &rig.bridge,
+                &p,
+                "p-1",
+                &Write::Label { label: l.into() },
+                "Pat",
+                &reach(&the(&server)),
+            )
+        };
+        server.race(1);
+        label("ux").unwrap();
+        assert_eq!(
+            server.task("p-1")["labels"],
+            serde_json::json!(["needs-you", "ui", "other-2", "ux"])
+        );
+        server.race(3);
+        let refused = label("perf");
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why == "Someone else kept changing this task at the same time. Try again in a moment."),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_moved_projects_memories_are_saved_forgotten_and_restored_on_its_server() {
+        let (rig, p, server) = on_server(true);
+        let servers = the(&server);
+        let on = memory_server(&rig.bridge, &p, &servers).unwrap();
+        let on = on.as_deref();
+        assert!(
+            on.is_some(),
+            "a moved project keeps its memories on its server"
+        );
+        remember_on(
+            &rig.bridge,
+            &p,
+            on,
+            "deploy-day",
+            "Fridays",
+            Some(1),
+            "Pat",
+            1_797_124_800_000,
+        )
+        .unwrap();
+        assert_eq!(
+            server.memories()["deploy-day"],
+            "[P1] Fridays (said by Pat, 2026-12-13 01:20 UTC)"
+        );
+        let was = forget_on(&rig.bridge, &p, on, "deploy-day", "Pat").unwrap();
+        assert!(server.memories().is_empty());
+        // bd's copy hasn't caught up, so whether the key was saved again is read from the server.
+        server.remember("other", Some("x"));
+        restore_on(&rig.bridge, &p, on, &was, "Sam").unwrap();
+        assert_eq!(
+            server.memories()["deploy-day"],
+            "[P1] Fridays (said by Pat, 2026-12-13 01:20 UTC)"
+        );
+        let again = restore_on(&rig.bridge, &p, on, &was, "Sam");
+        assert!(matches!(again, Err(BridgeError::Invalid(_))), "{again:?}");
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+        let refused = forget_on(&rig.bridge, &p, on, "nothing", "Pat");
+        assert!(
+            matches!(refused, Err(BridgeError::Invalid(_))),
+            "{refused:?}"
+        );
+
+        let (rig, p, _) = on_server(false);
+        assert!(memory_server(&rig.bridge, &p, &servers).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_moved_projects_bd_copy_catches_up_right_after_each_change_the_server_took() {
+        let (rig, p, server) = on_server(true);
+        let caught = std::cell::Cell::new(0);
+        let count = |_: &Project| caught.set(caught.get() + 1);
+        let servers = the(&server);
+        let moved = Moved {
+            servers: &servers,
+            catch_up: &count,
+        };
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 1);
+        set_priority_with(&rig.bridge, &p, "p-1", 0, &moved).unwrap();
+        assert_eq!(caught.get(), 2);
+        hold_with(&rig.bridge, &p, &["p-1".into()], true, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 3);
+        remember_with(&rig.bridge, &p, "k", "Fridays", None, "Pat", 0, &moved).unwrap();
+        assert_eq!(caught.get(), 4);
+        let was = forget_with(&rig.bridge, &p, "k", "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 5);
+        restore_with(&rig.bridge, &p, &was, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 6);
+        // A change the server didn't take changed nothing to catch up with.
+        server.refuse("viewer");
+        assert!(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved).is_err());
+        assert!(set_priority_with(&rig.bridge, &p, "p-1", 1, &moved).is_err());
+        assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
+        assert_eq!(caught.get(), 6);
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_reading_answers_hold_and_its_undo_reach_a_moved_projects_server() {
+        let (rig, p, server) = on_server(true);
+        let held = ["p-1".to_string()];
+        hold_with(&rig.bridge, &p, &held, true, "Pat", &reach(&the(&server))).unwrap();
+        assert_eq!(
+            server.task("p-1")["labels"],
+            serde_json::json!(["needs-you", "ui", "one-reading"])
+        );
+        // Someone adds a label between the read and the change: it stays.
+        server.race(1);
+        hold_with(&rig.bridge, &p, &held, false, "Pat", &reach(&the(&server))).unwrap();
+        assert_eq!(
+            server.task("p-1")["labels"],
+            serde_json::json!(["needs-you", "ui", "other-3"])
+        );
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_retired_agents_tasks_go_to_its_replacement_on_a_moved_projects_server() {
+        let (rig, p, server) = on_server(true);
+        server.change(
+            "p-2",
+            serde_json::json!({ "status": "open", "assignee": "eng" }),
+        );
+        server.change("p-1", serde_json::json!({ "assignee": "eng" }));
+        // The copy still says p-4 is eng's; on the server qa took it since. p-5 isn't there at all,
+        // and p-6 became an epic.
+        server.change(
+            "p-6",
+            serde_json::json!({ "status": "open", "assignee": "eng", "issue_type": "epic" }),
+        );
+        server.change(
+            "p-4",
+            serde_json::json!({ "status": "open", "assignee": "qa" }),
+        );
+        std::fs::write(
+            rig.dir.path().join("list.json"),
+            r#"[
+                {"id":"p-1","issue_type":"task","status":"blocked","assignee":"eng"},
+                {"id":"p-2","issue_type":"task","status":"open","assignee":"eng"},
+                {"id":"p-3","issue_type":"task","status":"closed","assignee":"eng"},
+                {"id":"p-4","issue_type":"task","status":"open","assignee":"eng"},
+                {"id":"p-5","issue_type":"task","status":"open","assignee":"eng"},
+                {"id":"p-6","issue_type":"task","status":"open","assignee":"eng"}
+            ]"#,
+        )
+        .unwrap();
+        let caught = std::cell::Cell::new(0);
+        let count = |_: &Project| caught.set(caught.get() + 1);
+        let servers = the(&server);
+        let moved = Moved {
+            servers: &servers,
+            catch_up: &count,
+        };
+        let given =
+            transfer_tasks_with(&rig.bridge, &p, "eng", "eng-moved", || Ok(()), &moved).unwrap();
+        assert_eq!(given, ["task-1 (bd id p-1)", "task-2 (bd id p-2)"]);
+        assert_eq!(server.task("p-1")["assignee"], "eng-moved");
+        assert_eq!(server.task("p-2")["assignee"], "eng-moved");
+        assert_eq!(server.task("p-4")["assignee"], "qa");
+        assert_eq!(server.task("p-6")["assignee"], "eng");
+        // Once before the copy lists the tasks, once after they moved.
+        assert_eq!(caught.get(), 2);
+        assert_eq!(
+            rig.calls(),
+            [vec!["list", "--assignee=eng", "--limit", "0", "--json"]]
+        );
+    }
+
+    #[test]
+    fn while_everything_is_stopped_a_moved_project_takes_no_change() {
+        let (rig, p, server) = on_server(true);
+        std::fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let servers = |_: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
+            asked.set(asked.get() + 1);
+            Ok(Box::new(server.clone()) as Box<dyn project_tasks::Server>)
+        };
+        let refused = |r: Result<()>| {
+            assert!(
+                matches!(&r, Err(BridgeError::Refused(why)) if why == "Everything is stopped, so Yoke doesn't reach this project's server. Resume, then try again."),
+                "{r:?}"
+            )
+        };
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        refused(write_with(
+            &rig.bridge,
+            &p,
+            "p-1",
+            &title,
+            "Pat",
+            &reach(&servers),
+        ));
+        refused(set_priority_with(
+            &rig.bridge,
+            &p,
+            "p-1",
+            0,
+            &reach(&servers),
+        ));
+        refused(hold_with(
+            &rig.bridge,
+            &p,
+            &["p-1".into()],
+            true,
+            "Pat",
+            &reach(&servers),
+        ));
+        assert_eq!(asked.get(), 0);
+        assert_eq!(server.task("p-1")["title"], "Old");
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn no_code_the_project_server_refuses_with_reaches_the_person_as_it_is() {
+        let (rig, p, server) = on_server(true);
+        let title = Write::Title {
+            title: "New".into(),
+        };
+        for (code, said) in [
+            (
+                "id_used",
+                "The project server didn't take that change. Try again in a moment.",
+            ),
+            (
+                "not_found",
+                "The project server doesn't take that change. Update Yoke, then try again.",
+            ),
+            (
+                "no_change",
+                "There was nothing for the project server to change.",
+            ),
+            (
+                "unauthorized",
+                "Yoke's sign-in has ended. Sign in again, then try once more.",
+            ),
+            (
+                "not_member",
+                "You're no longer in this project on its server.",
+            ),
+            (
+                "something_new",
+                "The project server didn't take that change. Try again in a moment.",
+            ),
+        ] {
+            server.refuse(code);
+            let r = write_with(&rig.bridge, &p, "p-1", &title, "Pat", &reach(&the(&server)));
+            assert!(
+                matches!(&r, Err(BridgeError::Refused(why)) if why == said),
+                "{code}: {r:?}"
+            );
+            let servers = the(&server);
+            let on = memory_server(&rig.bridge, &p, &servers).unwrap();
+            let r = remember_on(&rig.bridge, &p, on.as_deref(), "k", "t", None, "Pat", 0);
+            assert!(
+                matches!(&r, Err(BridgeError::Refused(why)) if why == said),
+                "memory, {code}: {r:?}"
+            );
+        }
     }
 }
