@@ -3,14 +3,14 @@ import { expect, it, vi } from "vitest";
 
 it("reads the scene, the run count, how many at once and the throttle, and refuses what can't run", async () => {
   const { repeatArgs } = await import("./screenshots/scene-repeat.mjs");
-  expect(repeatArgs(["--scene", "retire-now"])).toEqual({ scene: "retire-now", repeat: 40, parallel: 4, throttle: 1 });
-  expect(repeatArgs(["--scene", "retire-now", "--repeat", "3", "--parallel", "8", "--throttle", "6"])).toEqual({ scene: "retire-now", repeat: 3, parallel: 3, throttle: 6 });
+  expect(repeatArgs(["--scene", "board-view"])).toEqual({ scene: "board-view", repeat: 40, parallel: 4, throttle: 1 });
+  expect(repeatArgs(["--scene", "board-view", "--repeat", "3", "--parallel", "8", "--throttle", "6"])).toEqual({ scene: "board-view", repeat: 3, parallel: 3, throttle: 6 });
   expect(() => repeatArgs([])).toThrow("Pass --scene ID: one of the scenes in scripts/screenshots/release-scenes.mjs");
   expect(() => repeatArgs(["--scene", "no-such-scene"])).toThrow("No scene called no-such-scene in scripts/screenshots/release-scenes.mjs");
-  expect(() => repeatArgs(["--scene", "retire-now", "--parallel", "0"])).toThrow("--parallel takes a whole number from 1 up, not 0");
-  expect(() => repeatArgs(["--scene", "retire-now", "--throttle", "2.5"])).toThrow("--throttle takes a whole number from 1 up, not 2.5");
-  expect(() => repeatArgs(["--scene", "retire-now", "--repeat", "0"])).toThrow("--repeat takes a whole number from 1 up, not 0");
-  expect(() => repeatArgs(["--scene", "retire-now", "--repeat", "abc"])).toThrow("--repeat takes a whole number from 1 up, not abc");
+  expect(() => repeatArgs(["--scene", "board-view", "--parallel", "0"])).toThrow("--parallel takes a whole number from 1 up, not 0");
+  expect(() => repeatArgs(["--scene", "board-view", "--throttle", "2.5"])).toThrow("--throttle takes a whole number from 1 up, not 2.5");
+  expect(() => repeatArgs(["--scene", "board-view", "--repeat", "0"])).toThrow("--repeat takes a whole number from 1 up, not 0");
+  expect(() => repeatArgs(["--scene", "board-view", "--repeat", "abc"])).toThrow("--repeat takes a whole number from 1 up, not abc");
 });
 
 it("runs every index once, never more than the limit at a time, and keeps results in order", async () => {
@@ -31,12 +31,12 @@ it("runs every index once, never more than the limit at a time, and keeps result
 
 it("counts the failed runs and lists each distinct failure once, with the runs it came from", async () => {
   const { summary } = await import("./screenshots/scene-repeat.mjs");
-  const lost = "Scene retire-now: \"Press Retire\" (.retire) never showed";
-  expect(summary([{ ms: 1200 }, { ms: 3400, error: lost }, { ms: 900 }, { ms: 15100, error: lost }, { ms: 2000, error: "Scene retire-now: Nothing to capture" }])).toEqual([
+  const lost = "Scene board-view: \"Press Retire\" (.retire) never showed";
+  expect(summary([{ ms: 1200 }, { ms: 3400, error: lost }, { ms: 900 }, { ms: 15100, error: lost }, { ms: 2000, error: "Scene board-view: Nothing to capture" }])).toEqual([
     "3 of 5 runs failed",
     `2× ${lost}`,
     "   runs 2 (3.4 s), 4 (15.1 s)",
-    "1× Scene retire-now: Nothing to capture",
+    "1× Scene board-view: Nothing to capture",
     "   runs 5 (2.0 s)",
   ]);
   expect(summary([{ ms: 10 }, { ms: 20 }])).toEqual(["0 of 2 runs failed"]);
@@ -45,7 +45,7 @@ it("counts the failed runs and lists each distinct failure once, with the runs i
 it("says to set YOKE_MOCK_URL when it is missing, not a bare Invalid URL", async () => {
   const { execFileSync } = await import("node:child_process");
   const script = fileURLToPath(new URL("./screenshots/scene-repeat.mjs", import.meta.url));
-  const run = () => execFileSync("node", [script, "--scene", "retire-now"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
+  const run = () => execFileSync("node", [script, "--scene", "board-view"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
   expect(run).toThrow(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
 
@@ -73,9 +73,9 @@ function scenePage(step: { x: number; y: number; width: number; height: number }
 it("fails a run whose step points at a control outside the frame, as a release capture would", async () => {
   const { runScene } = await import("./screenshots/scene-repeat.mjs");
   const scene = { query: "", steps: [{ text: "Press Retire", at: ".retire" }], run: async () => ({ selector: ".window" }) };
-  await expect(runScene("retire-now", scene, scenePage({ x: 200, y: 200, width: 50, height: 20 }).open)).resolves.toBeUndefined();
-  await expect(runScene("retire-now", scene, scenePage({ x: 1000, y: 800, width: 50, height: 20 }).open)).rejects.toThrow(
-    'Scene retire-now: Nothing in the picture for "Press Retire" (.retire)',
+  await expect(runScene("board-view", scene, scenePage({ x: 200, y: 200, width: 50, height: 20 }).open)).resolves.toBeUndefined();
+  await expect(runScene("board-view", scene, scenePage({ x: 1000, y: 800, width: 50, height: 20 }).open)).rejects.toThrow(
+    'Scene board-view: Nothing in the picture for "Press Retire" (.retire)',
   );
 });
 
@@ -85,7 +85,7 @@ it("counts a run that failed once as failed, without the second try a release ca
   try {
     const { open, opened } = scenePage({ x: 200, y: 200, width: 50, height: 20 });
     const scene = { query: "q", steps: [], run: async () => { throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation."); } };
-    await expect(runScene("retire-now", scene, open)).rejects.toThrow(/Execution context was destroyed/);
+    await expect(runScene("board-view", scene, open)).rejects.toThrow(/Execution context was destroyed/);
     expect(opened).toEqual(["q"]);
   } finally {
     said.mockRestore();
