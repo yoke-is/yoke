@@ -76,7 +76,7 @@ What this unlocks:
 - **Takeover:** if a lease isn't renewed for **10 minutes** (a setting), the work returns to the board, and any member's agents may take it, within what the project grants them.
 - **Fencing:** each lease carries a fencing number. When the first Mac returns, its stale lease is refused, so two Macs never complete the same work.
 - **Ids run once:** every request carries an id, and an id runs only once. A returning Mac can't repeat work someone else took over.
-- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. A removed Mac's pending Stops end as unconfirmed.
+- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. Once neither may still write in the project, its creator can. A removed Mac's pending Stops end as unconfirmed.
 - **No wider access:** taking over work never gives an agent files or tools it didn't already have.
 - **Work in progress:** the node, not the agent, pushes the agent's committed work (never untracked files) to the project's git remote, on a per-task branch, at each commit and at least every 10 minutes. Before the first push to a public remote, the node asks the project owner once. The next agent continues from that branch. Without a push, takeover starts from scratch.
 - **Visible:** each takeover shows who took what, and when.

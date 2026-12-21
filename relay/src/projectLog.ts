@@ -523,11 +523,11 @@ export class ProjectLog {
     return { status: 200, body: this.work.stop(author.user, id) };
   }
 
-  /** Lets stopped work be taken again. */
-  allowTask(author: Author, id: string, body: Fields): Answer {
+  /** Lets stopped work be taken again. `canWrite` says who may still write in the project. */
+  allowTask(author: Author, id: string, body: Fields, canWrite: (user: string) => boolean): Answer {
     checked(body, {});
     this.read(id);
-    this.work.allow(author.user, id);
+    this.work.allow(author.user, id, this.host, canWrite);
     return { status: 200, body: { task: id } };
   }
 
