@@ -5,6 +5,10 @@ describe("imessageOrigin", () => {
   it("reads when Plow says the host's iMessage was sent", () => {
     const text = '<!-- yoke:imessage {"chat":"cht_1","message":"msg_1","sent":"2026-12-21T02:00:00Z"} -->\nOn my way';
     expect(imessageOrigin(text)).toEqual({ sent: Date.UTC(2026, 11, 21, 2, 0, 0) });
+    // With what the mark tells the lead after it.
+    const told = '<!-- yoke:imessage {"chat":"cht_1","message":"msg_1","sent":"2026-12-21T02:00:00Z"} Private: the host\'s iMessage. -->\nOn my way';
+    expect(imessageOrigin(told)).toEqual({ sent: Date.UTC(2026, 11, 21, 2, 0, 0) });
+    expect(withoutImessageMark(told)).toBe("On my way");
   });
 
   it("still marks one whose mark has no time or can't be read", () => {

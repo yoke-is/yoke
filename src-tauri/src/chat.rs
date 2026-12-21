@@ -140,12 +140,16 @@ pub struct FromImessage {
     pub sent: Option<String>,
 }
 
-/// The thread's text for the host's iMessage `body`: its mark, then the words.
+/// What the mark tells the lead: the routes `host_only` doesn't follow are its to keep closed.
+pub const IMESSAGE_PRIVATE: &str = "Private: the host's iMessage. Answer only by replying here; don't post it, file it as a task or pass its words to other agents.";
+
+/// The thread's text for the host's iMessage `body`: its mark, which tells the lead it is private,
+/// then the words.
 pub fn imessage_text(from: &FromImessage, body: &str) -> String {
     let mark = serde_json::to_string(from)
         .unwrap_or_default()
         .replace("--", "- -");
-    format!("{IMESSAGE_MARK}{mark} -->\n{body}")
+    format!("{IMESSAGE_MARK}{mark} {IMESSAGE_PRIVATE} -->\n{body}")
 }
 
 /// Whether `e` is the host's message from iMessage, which only the host sees: never shared with a
