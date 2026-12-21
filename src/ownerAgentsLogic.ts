@@ -50,14 +50,16 @@ export interface OwnerOffer {
   name: string;
   /** Which kind of agent it is: claude, codex, gemini, antigravity or grok. */
   runtime: string;
-  state: "asking" | "waiting" | "approved" | "declined" | "refused" | "withdrawn";
+  state: "asking" | "waiting" | "approved" | "declined" | "refused" | "withdrawing" | "withdrawn" | "removed";
   /** Why the host's app turned it down, or a Withdraw didn't go through (`refused`). */
   error?: string;
+  /** A `refused` Withdraw, not a refused offer: the host may still have the agent. */
+  withdraw?: boolean;
 }
 
 /** Those in the project, or on their way, first; then the rest; each by name. */
 export function sortedOffers(list: readonly OwnerOffer[]): OwnerOffer[] {
-  const out = (o: OwnerOffer) => Number(!["asking", "waiting", "approved"].includes(o.state));
+  const out = (o: OwnerOffer) => Number(!(["asking", "waiting", "approved", "withdrawing"].includes(o.state) || (o.state === "refused" && o.withdraw)));
   return [...list].sort((x, y) => out(x) - out(y) || x.name.localeCompare(y.name));
 }
 
@@ -69,15 +71,19 @@ export function offerLine(o: OwnerOffer): string {
     case "approved": return "In this project. Yoke can't see what it's doing yet.";
     case "declined": return "The host declined it";
     case "refused": return o.error?.trim() || "The host's Yoke didn't take it";
+    case "withdrawing": return "Withdrawing it: waiting for the host's Yoke to take it out";
     case "withdrawn": return "You withdrew it from this project";
+    case "removed": return "The host removed it from this project";
   }
 }
 
 /** What the person can do with it: take it out while it's in or on its way, offer it again
- *  once it's out. A refused one can be either, since a Withdraw that didn't go through leaves it in. */
+ *  once it's out. Neither while a Withdraw waits for the host. A refused Withdraw leaves it in,
+ *  so Withdraw tries again; a refused offer can be offered again, or withdrawn. */
 export function offerActions(o: OwnerOffer): { withdraw: boolean; offerAgain: boolean } {
+  const refusedWithdraw = o.state === "refused" && !!o.withdraw;
   return {
     withdraw: ["asking", "waiting", "approved", "refused"].includes(o.state),
-    offerAgain: ["declined", "refused", "withdrawn"].includes(o.state),
+    offerAgain: ["declined", "withdrawn", "removed"].includes(o.state) || (o.state === "refused" && !refusedWithdraw),
   };
 }

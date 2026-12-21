@@ -69,7 +69,8 @@
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
-//   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout waiting and probe approved
+//   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout waiting, probe approved and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
+//   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -897,7 +898,7 @@ let rejoined = false;
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
 const guestOffers: { name: string; runtime: string; state: string; error?: string }[] = params.has("myagents")
-  ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }]
+  ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }]
   : [];
 const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
@@ -2716,13 +2717,25 @@ mockIPC(async (cmd, args) => {
       void emit("guest-changed", null);
       return { state: "added", name: a.name };
     }
-    // As GuestRoom::withdraw_offer and offer_again: Withdraw takes the agent out, Offer again asks
-    // the host again, which the mock host holds for its Approve.
+    // As GuestRoom::withdraw_offer and offer_again: Withdraw waits for the host's Yoke to take the
+    // agent out (never with myagents=away), Offer again asks the host again, which the mock host
+    // holds for its Approve.
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
       const o = guestOffers.find((x) => x.name.toLowerCase() === String(a.name).toLowerCase());
       if (!o) throw { kind: "invalid", message: "That agent isn't one you offered to this project." };
-      o.state = cmd === "guest_withdraw_agent" ? "withdrawn" : "waiting";
+      if (cmd === "guest_offer_agent") o.state = "waiting";
+      else if (o.state === "declined" || o.state === "removed") o.state = "withdrawn";
+      else if (o.state !== "withdrawn") {
+        o.state = "withdrawing";
+        if (params.get("myagents") !== "away") {
+          setTimeout(() => {
+            if (o.state !== "withdrawing") return;
+            o.state = "withdrawn";
+            void emit("guest-changed", null);
+          }, 1500);
+        }
+      }
       return guestOffers.map((x) => ({ ...x }));
     }
     case "guest_dismiss": {

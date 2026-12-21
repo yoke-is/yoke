@@ -1,7 +1,8 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownerOffers.check.mjs OUT_DIR
 // An admitted Owner's own window lists the agents their Yoke offered to the project, under them:
-// one waiting for the host's Approve, one approved, each with Withdraw; Withdraw takes one out and
-// Offer again, its undo, asks the host again.
+// one waiting for the host's Approve and one approved, each with Withdraw, and one the host removed,
+// with Offer again. Withdraw waits for the host's Yoke before it says the agent is out (and keeps
+// waiting while that Yoke is away), and Offer again, its undo, asks the host again.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,18 +23,22 @@ const shot = async (locator, name) => {
   }
 };
 
-const mockUrl = new URL(process.env.YOKE_MOCK_URL);
-mockUrl.search = new URLSearchParams({ mode: 'guest', access: 'owner', myagents: '1', relay: 'up', silent: '1', update: 'none' });
+const urlWith = (myagents) => {
+  const u = new URL(process.env.YOKE_MOCK_URL);
+  u.search = new URLSearchParams({ mode: 'guest', access: 'owner', myagents, relay: 'up', silent: '1', update: 'none' });
+  return u.href;
+};
+const WITHDRAWING = "Withdrawing it: waiting for the host's Yoke to take it out";
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
   page.setDefaultTimeout(10_000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(mockUrl.href);
+  await page.goto(urlWith('1'));
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
-  const group = page.locator('.owner-agents-group');
+  let group = page.locator('.owner-agents-group');
   await group.waitFor();
   const head = (await group.locator('.owner-agents-head.own .owner-name').innerText()).trim();
   console.log(`Own group: ${JSON.stringify(head)}`);
@@ -45,22 +50,41 @@ try {
   assert.deepEqual(shown, [
     "probe Withdraw In this project. Yoke can't see what it's doing yet.",
     "scout Withdraw Waiting for the host's Approve",
+    'ranger Offer again The host removed it from this project',
   ]);
-  assert.equal(await rows().locator('.owner-offer-again').count(), 0, 'nothing to offer again while both are in or on their way');
   await shot(group, 'owner-offers');
   await shot(rows().filter({ hasText: 'scout' }), 'owner-offer-waiting');
   await shot(rows().filter({ hasText: 'probe' }), 'owner-offer-approved');
+  await shot(rows().filter({ hasText: 'ranger' }), 'owner-offer-removed');
 
-  // Withdraw takes the approved one out; Offer again, its undo, asks the host again.
+  // Withdraw waits for the host's Yoke, with nothing to press, then says the agent is out.
   await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').click();
+  await rows().filter({ hasText: WITHDRAWING }).waitFor();
+  assert.deepEqual((await text())[0], `probe ${WITHDRAWING}`);
+  assert.equal(await rows().filter({ hasText: 'probe' }).locator('button').count(), 0, 'no button while the Withdraw waits');
+  await shot(group, 'owner-offers-withdrawing');
   await rows().filter({ hasText: 'You withdrew it from this project' }).waitFor();
   assert.deepEqual(await text(), [
     "scout Withdraw Waiting for the host's Approve",
     'probe Offer again You withdrew it from this project',
+    'ranger Offer again The host removed it from this project',
   ]);
   await shot(group, 'owner-offers-withdrawn');
-  await rows().filter({ hasText: 'probe' }).locator('.owner-offer-again').click();
-  await rows().filter({ hasText: 'probe' }).filter({ hasText: "Waiting for the host's Approve" }).waitFor();
+  // Offer again, Withdraw's undo and the way back after the host's Remove, asks the host again.
+  for (const name of ['probe', 'ranger']) {
+    await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
+    await rows().filter({ hasText: name }).filter({ hasText: "Waiting for the host's Approve" }).waitFor();
+  }
+
+  // While the host's Yoke is away, the Withdraw keeps waiting: it never says the agent is out.
+  await page.goto(urlWith('away'));
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  group = page.locator('.owner-agents-group');
+  await rows().filter({ hasText: 'scout' }).locator('.owner-offer-withdraw').click();
+  await rows().filter({ hasText: 'scout' }).filter({ hasText: WITHDRAWING }).waitFor();
+  await page.waitForTimeout(2500);
+  assert.deepEqual(await rows().filter({ hasText: 'scout' }).allInnerTexts().then((t) => t.map((r) => r.replace(/\s+/g, ' ').trim())), [`scout ${WITHDRAWING}`]);
+  await shot(rows().filter({ hasText: 'scout' }), 'owner-offer-withdrawing-away');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

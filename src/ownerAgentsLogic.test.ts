@@ -23,19 +23,23 @@ describe("Owners' agents", () => {
 });
 
 describe("This Mac's own offered agents", () => {
-  const o = (name: string, state: OwnerOffer["state"], error?: string): OwnerOffer => ({ name, runtime: "claude", state, error });
+  const o = (name: string, state: OwnerOffer["state"], error?: string, withdraw?: boolean): OwnerOffer => ({ name, runtime: "claude", state, error, withdraw });
 
   it("list those in the project or on their way first, each by name", () => {
     expect(sortedOffers([o("zed", "withdrawn"), o("probe", "approved"), o("ada", "declined"), o("scout", "waiting")]).map((x) => x.name)).toEqual(["probe", "scout", "ada", "zed"]);
+    // Still in the project: one whose Withdraw waits for the host, or that the host refused.
+    expect(sortedOffers([o("bee", "removed"), o("cat", "withdrawing"), o("ant", "refused", "No", false), o("dog", "refused", "No", true)]).map((x) => x.name)).toEqual(["cat", "dog", "ant", "bee"]);
   });
 
   it("say where each stands, never that it is working or idle", () => {
-    expect([o("a", "asking"), o("a", "waiting"), o("a", "approved"), o("a", "declined"), o("a", "withdrawn")].map(offerLine)).toEqual([
+    expect([o("a", "asking"), o("a", "waiting"), o("a", "approved"), o("a", "declined"), o("a", "withdrawing"), o("a", "withdrawn"), o("a", "removed")].map(offerLine)).toEqual([
       "Offering it to the host…",
       "Waiting for the host's Approve",
       "In this project. Yoke can't see what it's doing yet.",
       "The host declined it",
+      "Withdrawing it: waiting for the host's Yoke to take it out",
       "You withdrew it from this project",
+      "The host removed it from this project",
     ]);
     expect(offerLine(o("a", "refused", "The host's Yoke is stopped; offer the agent again after Resume."))).toBe("The host's Yoke is stopped; offer the agent again after Resume.");
     expect(offerLine(o("a", "refused"))).toBe("The host's Yoke didn't take it");
@@ -49,5 +53,10 @@ describe("This Mac's own offered agents", () => {
     expect(acts("declined")).toEqual({ withdraw: false, offerAgain: true });
     expect(acts("withdrawn")).toEqual({ withdraw: false, offerAgain: true });
     expect(acts("refused")).toEqual({ withdraw: true, offerAgain: true });
+    // Nothing to press while a Withdraw waits for the host; once it refused one, Withdraw tries again.
+    expect(acts("withdrawing")).toEqual({ withdraw: false, offerAgain: false });
+    expect(offerActions(o("a", "refused", "Withdraw didn't go through: try again", true))).toEqual({ withdraw: true, offerAgain: false });
+    // The host's Remove leaves Offer again.
+    expect(acts("removed")).toEqual({ withdraw: false, offerAgain: true });
   });
 });

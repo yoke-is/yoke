@@ -592,10 +592,20 @@ pub enum OfferState {
     Approved,
     /// The host's Deny. It isn't offered again until its person says so.
     Declined,
-    /// The host's app turned it down, or a Withdraw didn't go through, for `error`.
-    Refused { error: String },
+    /// The host's app turned it down, or with `withdraw` a Withdraw didn't go through (so the
+    /// host may still have it), for `error`.
+    Refused {
+        error: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        withdraw: bool,
+    },
+    /// Its person's Withdraw is on its way: the host hasn't said it took the agent out yet.
+    Withdrawing,
     /// Its person took it out of the project. It isn't offered again until they say so.
     Withdrawn,
+    /// Approved, but the host's latest list of the project's agents no longer has it: the host
+    /// removed it. It isn't offered again until its person says so.
+    Removed,
 }
 
 /// An offered agent as the person's window shows it.
@@ -1188,22 +1198,42 @@ impl GuestRoom {
     /// dropped, an approved agent removed), and isn't offered again until they say so.
     pub fn withdraw_offer(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
         let at = self.offer_at(name)?;
-        if self.j.offers[at].state == OfferState::Withdrawn {
+        if matches!(
+            self.j.offers[at].state,
+            OfferState::Withdrawn | OfferState::Withdrawing
+        ) {
             return Ok(self.offers());
         }
-        // An unanswered offer is taken back: its answer no longer says how the agent stands.
-        if let Some(a) = self.j.offers[at].ask.take() {
-            self.forget_ask(&a.id);
-        }
-        // Not sent to a host that never had it: one declined, or one it refused.
+        // Not sent to a host that doesn't have it: one declined, removed, or whose offer it
+        // refused. A refused Withdraw is sent again, as the host may still have the agent.
         let had = !matches!(
             self.j.offers[at].state,
-            OfferState::Declined | OfferState::Refused { .. }
+            OfferState::Declined
+                | OfferState::Removed
+                | OfferState::Refused {
+                    withdraw: false,
+                    ..
+                }
         );
         if had {
-            self.send_offer_ask(at, true)?;
+            // Sent before the unanswered offer is forgotten, so a failed send leaves it as it was.
+            let before = self.j.offers[at].ask.take();
+            if let Err(e) = self.send_offer_ask(at, true) {
+                self.j.offers[at].ask = before;
+                return Err(e);
+            }
+            // An unanswered offer is taken back: its answer no longer says how the agent stands.
+            if let Some(a) = before {
+                self.forget_ask(&a.id);
+            }
+            // It stays in the project until the host says it took it out.
+            self.j.offers[at].state = OfferState::Withdrawing;
+        } else {
+            if let Some(a) = self.j.offers[at].ask.take() {
+                self.forget_ask(&a.id);
+            }
+            self.j.offers[at].state = OfferState::Withdrawn;
         }
-        self.j.offers[at].state = OfferState::Withdrawn;
         let (n, r) = (
             self.j.offers[at].name.clone(),
             self.j.offers[at].runtime.clone(),
@@ -1217,9 +1247,14 @@ impl GuestRoom {
     /// as at first, and the host approves it again unless it still has it.
     pub fn offer_again(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
         let at = self.offer_at(name)?;
+        // Not while it is in the project or on its way, nor while a Withdraw waits for the host.
         if matches!(
             self.j.offers[at].state,
-            OfferState::Asking | OfferState::Waiting | OfferState::Approved
+            OfferState::Asking
+                | OfferState::Waiting
+                | OfferState::Approved
+                | OfferState::Withdrawing
+                | OfferState::Refused { withdraw: true, .. }
         ) {
             return Ok(self.offers());
         }
@@ -1302,13 +1337,42 @@ impl GuestRoom {
             }
             (true, Err(e)) => OfferState::Refused {
                 error: format!("Withdraw didn't go through: {e}"),
+                withdraw: true,
             },
             (false, Ok(_)) => OfferState::Approved,
             (false, Err(e)) if declined(e.as_str()) => OfferState::Declined,
-            (false, Err(error)) => OfferState::Refused { error },
+            (false, Err(error)) => OfferState::Refused {
+                error,
+                withdraw: false,
+            },
         };
         self.j.offers[at].state = state;
         self.persist();
+    }
+
+    /// Match approved offers to the host's latest list of the project's agents, `agents`: one
+    /// it no longer lists was removed by the host, and one removed that it lists again is back.
+    /// The host leaves `owner_agents` out when no Owner has an agent there.
+    fn reconcile_offers(&mut self, agents: &serde_json::Value) {
+        let me = self.j.member.clone();
+        let listed: Vec<String> = (agents["owner_agents"].as_array().into_iter().flatten())
+            .filter(|a| a["member"].as_str() == Some(me.as_str()))
+            .filter_map(|a| a["name"].as_str().map(str::to_lowercase))
+            .collect();
+        let mut changed = false;
+        for o in &mut self.j.offers {
+            let has = listed.contains(&o.name.to_lowercase());
+            let now = match (&o.state, has) {
+                (OfferState::Approved, false) => OfferState::Removed,
+                (OfferState::Removed, true) => OfferState::Approved,
+                _ => continue,
+            };
+            o.state = now;
+            changed = true;
+        }
+        if changed {
+            self.persist();
+        }
     }
 
     /// One line in `agent-offers.jsonl`, beside the joined room's file: what was done with which
@@ -1922,10 +1986,12 @@ impl GuestRoom {
                     .or(self.j.beads.take())
             }
             "agents" => {
-                self.j.agents = self
-                    .open_body("agents", &body, f.seq)
-                    .map(|(_, v)| v)
-                    .or(self.j.agents.take())
+                let opened: Option<serde_json::Value> =
+                    self.open_body("agents", &body, f.seq).map(|(_, v)| v);
+                if let Some(v) = &opened {
+                    self.reconcile_offers(v);
+                }
+                self.j.agents = opened.or(self.j.agents.take())
             }
             "yjs" => match crate::canvas_room::open(&self.key, Sender::Host, &self.j.room, &body) {
                 Ok(p) => {
@@ -8756,7 +8822,12 @@ pub(crate) mod tests {
         assert!(h.room.held.is_empty());
         // Withdraw takes the approved agent out of the project, and holds through a restart.
         g.withdraw_offer("Scout").unwrap();
+        assert_eq!(
+            states(&g)[0],
+            ("scout".to_string(), OfferState::Withdrawing)
+        );
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Withdrawn));
         assert!(h.owner_agents().is_empty());
         let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
         g.hello(true, None, Some(Owner));
@@ -8800,6 +8871,109 @@ pub(crate) mod tests {
                 line("offer_again", "scout", false, "Withdraw"),
             ]
         );
+    }
+
+    #[test]
+    fn a_withdraw_waits_for_the_host_a_refused_one_goes_again_and_the_hosts_remove_shows() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let state = |g: &GuestRoom| g.view(Instant::now()).offers[0].state.clone();
+        let approve = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            let id = (h.room.held.iter())
+                .find(|x| x.offer.as_ref().is_some_and(|o| o.name == "scout"))
+                .map(|x| x.id.clone())
+                .unwrap();
+            let (out, done) = h.approve("m1", &id, &sous);
+            done.unwrap();
+            for f in relayed(out, HOST, seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle"}]});
+        let send = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            let f = h.snapshot("agents", &snap).unwrap();
+            for f in relayed(vec![f], HOST, seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        assert!(g.offer_mine(&[("scout".to_string(), "claude".to_string())]));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        approve(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Approved);
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Approved);
+
+        // With the host's Yoke away, the Withdraw waits, through a restart, and nothing says the
+        // agent is out while the host still has it.
+        g.withdraw_offer("scout").unwrap();
+        assert_eq!(state(&g), OfferState::Withdrawing);
+        assert_eq!(
+            g.offer_again("scout").unwrap()[0].state,
+            OfferState::Withdrawing
+        );
+        let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        g.hello(true, None, Some(Owner));
+        assert_eq!(state(&g), OfferState::Withdrawing);
+        assert_eq!(h.owner_agents().len(), 1);
+
+        // The host's app turns the Withdraw down: it can't read the relay's list to check Sam.
+        struct Unreadable;
+        impl crate::room::Members for Unreadable {
+            fn list(&self) -> Result<Vec<crate::room::Member>, String> {
+                Err("relay error".into())
+            }
+            fn admit(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn revoke(&self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn drop_invite(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn invite(&self, _: crate::room::RoomRole) -> Result<(String, String), String> {
+                Err("relay error".into())
+            }
+        }
+        trade(&mut h, &mut g, &Unreadable, &mut seq, &sous);
+        assert!(
+            matches!(state(&g), OfferState::Refused { withdraw: true, .. }),
+            "{:?}",
+            state(&g)
+        );
+        assert_eq!(h.owner_agents().len(), 1);
+        // Withdraw again goes to the host again, and this time takes it out.
+        g.withdraw_offer("scout").unwrap();
+        assert_eq!(state(&g), OfferState::Withdrawing);
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(state(&g), OfferState::Withdrawn);
+        assert!(h.owner_agents().is_empty());
+
+        // Offered again and approved, then the host's Remove: Sam's window says so, and Offer
+        // again is open to them.
+        g.offer_again("scout").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        approve(&mut h, &mut g, &mut seq);
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Approved);
+        h.remove_agent("m1", "scout").unwrap();
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Removed);
+        // It isn't offered again on its own, only at Sam's press.
+        assert!(!g.offer_mine(&[("scout".to_string(), "claude".to_string())]));
+        g.offer_again("scout").unwrap();
+        assert_eq!(state(&g), OfferState::Asking);
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        approve(&mut h, &mut g, &mut seq);
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Approved);
     }
 
     #[test]
