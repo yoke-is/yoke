@@ -357,8 +357,8 @@ pub(crate) fn reviewer_ready(agent: &AgentState) -> bool {
         && agent.paused.is_none()
 }
 
-/// An orphaned reply has no known author to exclude. Reviewers only answer review tickets, so
-/// any idle one may check it. The Concierge takes the check when no reviewer is free, because
+/// An orphaned reply has no known author to exclude, so any idle reviewer may check it, whatever
+/// else it reviews. The Concierge takes the check when no reviewer is free, because
 /// the reply stays hidden until a verdict arrives.
 fn idle_reviewer(
     bridge: &KitchenBridge,
