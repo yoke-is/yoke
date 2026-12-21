@@ -317,7 +317,8 @@ impl Event {
             | Event::Steered { at, .. }
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
-            | Event::Reaction { at, .. } => *at,
+            | Event::Reaction { at, .. }
+            | Event::AskedAgain { at, .. } => *at,
         }
     }
 }
