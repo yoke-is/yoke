@@ -34,6 +34,7 @@ import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -51,6 +52,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { shortClipModal } from "./components/shortClip";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
@@ -209,11 +211,12 @@ function draw(top: HTMLElement[]) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
@@ -274,7 +277,7 @@ function draw(top: HTMLElement[]) {
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.

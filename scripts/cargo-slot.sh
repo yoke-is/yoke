@@ -25,13 +25,14 @@
 #   YOKE_CARGO_MIN_FREE_GIB  `cargo-slot.sh [+toolchain] SUB` for a SUB that builds (build, check,
 #                        clippy, test, run, bench, doc, fix, rustc, install, and the short
 #                        forms) refuses (exit 28) while the disk holding CARGO_TARGET_DIR, or
-#                        else the current folder, has less free space than this (default 20;
-#                        0 turns it off). A Rust build needs several GiB, and one that runs
-#                        out fails late with 'No space left on device'.
+#                        else the current folder, has less free space than this (default 20 or
+#                        1% of that disk, whichever is more; 0 turns it off), checked before the
+#                        slot wait and again once the slot is held. A Rust build needs several
+#                        GiB, and one that runs out fails late with 'No space left on device'.
 #   YOKE_CARGO_MAX_GIB   the most the build folder's debug/ may hold before replaced objects are removed
 #                        (default 60; 0 turns it off)
-#   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB  the cargo to run, a load and the free
-#                        KiB to report, for tests
+#   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB, YOKE_CARGO_SIZE_KIB  the cargo to run, a load,
+#                        and the free and total KiB to report, for tests
 # Works with macOS's bash 3.2.
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -53,9 +54,47 @@ if [ -z "${YOKE_CARGO:-}" ] && ! command -v cargo >/dev/null 2>&1; then
   fi
 fi
 
+# Refuses (exit 28) a cargo SUB that builds while the disk is under the floor. It runs before the
+# slot wait and again once the slot is held: a build can wait up to YOKE_SLOT_TIMEOUT for a slot,
+# and others fill the disk meanwhile.
+check_floor() {
+  local sub="$1" floor disk df_line free_kib size_kib readable
+  case "$sub" in +*) sub="${2:-}" ;; esac
+  case "$sub" in
+    build|b|check|c|clippy|test|t|run|r|bench|doc|fix|rustc|install) ;;
+    *) return 0 ;;
+  esac
+  floor="${YOKE_CARGO_MIN_FREE_GIB:-}"
+  case "$floor" in
+    *[!0-9]*) echo "cargo-slot: YOKE_CARGO_MIN_FREE_GIB=$floor is not a whole number of GiB; not checking free disk." >&2; return 0 ;;
+  esac
+  # A target dir not made yet lands on the disk of its nearest existing parent.
+  disk="${CARGO_TARGET_DIR:-$PWD}"
+  while [ ! -d "$disk" ] && [ "$disk" != "$(dirname "$disk")" ]; do disk=$(dirname "$disk"); done
+  # Size and Available are the third and first fields before the NN% capacity one, so a space in
+  # the device or mount name doesn't shift them.
+  if [ -n "${YOKE_CARGO_FREE_KIB+set}" ]; then
+    free_kib="$YOKE_CARGO_FREE_KIB"; size_kib="${YOKE_CARGO_SIZE_KIB:-0}"
+  else
+    df_line=$(df -Pk "$disk" 2>/dev/null | awk 'NR==2{for(i=2;i<=NF;i++) if ($i ~ /^[0-9]+%$/) {print $(i-3), $(i-1); exit}}')
+    size_kib="${df_line% *}"; free_kib="${df_line#* }"
+  fi
+  case "$size_kib" in ""|*[!0-9]*) size_kib=0 ;; esac
+  # Unset, the floor is 20 GiB or 1% of the disk, whichever is more: two builds at once each add
+  # several GiB, and on a big shared disk 20 GiB goes before anyone notices.
+  if [ -z "$floor" ]; then
+    floor=$((10#$size_kib / 100 / 1048576)); [ "$floor" -ge 20 ] || floor=20
+  fi
+  readable=yes; case "$free_kib" in ""|*[!0-9]*) readable=no ;; esac # never blocks a build
+  if [ "$readable" = yes ] && [ "$((10#$floor))" -gt 0 ] && [ "$((10#$free_kib))" -lt $((10#$floor * 1048576)) ]; then
+    echo "cargo-slot: only $((10#$free_kib / 1048576)) GiB free on the disk holding $disk, under the $((10#$floor)) GiB a build needs; not starting cargo $sub. Free space first (YOKE_CARGO_MIN_FREE_GIB=0 skips this check)." >&2
+    return 28
+  fi
+}
 # slot.sh runs this script again once it has a slot, so copying crates waits its turn too.
 if [ "${1:-}" = --holding-slot ]; then
   shift
+  check_floor "$@" || exit 28
   warmed=""
   case "${1:-}" in
     build|check|clippy|test) warmed=$(python3 "$here/cargo-warm.py" fill "$cargo") ;;
@@ -72,26 +111,7 @@ fi
 
 if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
 
-# The subcommand, past a leading +toolchain.
-sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
-case "$sub" in
-  build|b|check|c|clippy|test|t|run|r|bench|doc|fix|rustc|install)
-    floor="${YOKE_CARGO_MIN_FREE_GIB:-20}"
-    case "$floor" in
-      *[!0-9]*) echo "cargo-slot: YOKE_CARGO_MIN_FREE_GIB=$floor is not a whole number of GiB; not checking free disk." >&2; floor=0 ;;
-    esac
-    # A target dir not made yet lands on the disk of its nearest existing parent.
-    disk="${CARGO_TARGET_DIR:-$PWD}"
-    while [ ! -d "$disk" ] && [ "$disk" != "$(dirname "$disk")" ]; do disk=$(dirname "$disk"); done
-    # Available is the field before the NN% capacity one, so a space in the device or mount name
-    # doesn't shift it.
-    free_kib="${YOKE_CARGO_FREE_KIB-$(df -Pk "$disk" 2>/dev/null | awk 'NR==2{for(i=2;i<=NF;i++) if ($i ~ /^[0-9]+%$/) {print $(i-1); exit}}')}"
-    readable=yes; case "$free_kib" in ""|*[!0-9]*) readable=no ;; esac # never blocks a build
-    if [ "$readable" = yes ] && [ "$((10#$floor))" -gt 0 ] && [ "$((10#$free_kib))" -lt $((10#$floor * 1048576)) ]; then
-      echo "cargo-slot: only $((10#$free_kib / 1048576)) GiB free on the disk holding $disk, under the $((10#$floor)) GiB a build needs; not starting cargo $sub. Free space first (YOKE_CARGO_MIN_FREE_GIB=0 skips this check)." >&2
-      exit 28
-    fi ;;
-esac
+check_floor "$@" || exit 28
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
