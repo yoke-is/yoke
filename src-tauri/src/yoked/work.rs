@@ -430,10 +430,8 @@ impl Work {
         else {
             let ending = |h: &&Held| h.agent == agent && h.task == task && h.ending();
             return Err(match self.held.values().find(ending) {
-                Some(h) if h.finished => {
-                    "The task is done, but it was stopped first, so this agent is being ended."
-                        .into()
-                }
+                Some(h) if h.finished => "The task is done, but this agent is being ended.".into(),
+                Some(h) if h.stop => WAS_STOPPED.into(),
                 Some(h) => h.refused.clone().unwrap_or_else(|| GONE.into()),
                 None => "This agent doesn't have that task.".into(),
             });
@@ -457,12 +455,13 @@ impl Work {
     }
 
     /// Whether take `id` waits only for the agent that had the task before to end.
-    fn waits_for_end(&self, id: &str) -> bool {
+    pub(super) fn waits_for_end(&self, id: &str) -> bool {
         (self.held.get(id)).is_some_and(|h| !h.told && !h.over() && h.renewed > 0)
     }
 
-    /// Whether finish `id` is still to be logged; from now on it isn't.
-    fn note_finished(&mut self, id: &str) -> bool {
+    /// Whether finish `id` is still to be logged; from now on it isn't. Kept with the next save, so
+    /// one asked about again after a restart may be logged twice.
+    pub(super) fn note_finished(&mut self, id: &str) -> bool {
         (self.held.get_mut(id)).is_some_and(|h| !std::mem::replace(&mut h.noted, true))
     }
 

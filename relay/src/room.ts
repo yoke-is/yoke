@@ -1386,6 +1386,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  /** From now on `user`'s nodes are told of changes here, until their hub says none is concerned. */
+  private tellNodesOf(user: string) {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+  }
+
   /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
   private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
@@ -1406,12 +1412,11 @@ export class Room extends DurableObject<RoomEnv> {
   async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
     const may = await this.nodeRole(user);
     if ("error" in may && may.error === "no_project") return may;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
     if ("error" in may) {
-      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      if (this.nodeFollowers().length) this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return may;
     }
-    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.tellNodesOf(user);
     this.log.expire(Date.now());
     return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
   }
@@ -1426,6 +1431,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
       this.log.expire(Date.now());
       const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      if (type === "take" && answer.status === 200) this.tellNodesOf(user);
       await this.schedule();
       return answer;
     } catch (e) {
@@ -1448,7 +1454,9 @@ export class Room extends DurableObject<RoomEnv> {
   async nodeLeft(user: string, node: string): Promise<{ stops: Pick<Lease, "task" | "fence">[]; holding: boolean }> {
     const log = "error" in (await this.nodeRole(user)) ? undefined : this.openLog();
     const by = { user, node };
-    return log ? { holding: log.holding(by), stops: log.stops(by) } : { holding: false, stops: [] };
+    if (!log?.holding(by)) return { holding: false, stops: [] };
+    this.tellNodesOf(user);
+    return { holding: true, stops: log.stops(by) };
   }
 
   /** `user`'s `node` was revoked and will never answer for what it took here. */

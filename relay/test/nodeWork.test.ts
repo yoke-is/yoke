@@ -249,10 +249,10 @@ it("sends a Stop to a connected Mac at once", async () => {
 
 it("sends a Mac the Stops of work it took in a project it no longer follows", async () => {
   const p = await project();
-  const [now, later, away] = [await newTask(p), await newTask(p), await newTask(p)];
+  const [now, later, third, away] = [await newTask(p), await newTask(p), await newTask(p), await newTask(p)];
   const m = await mac(p.host, p);
   const conn = await m.open();
-  for (const t of [now, later, away]) await conn.take(t);
+  for (const t of [now, later, third, away]) await conn.take(t);
   conn.send({ type: "detach", project: p.room });
   conn.send({ type: "ping" });
   await conn.until("pong");
@@ -264,6 +264,20 @@ it("sends a Mac the Stops of work it took in a project it no longer follows", as
     expect((await conn.say("stopped", { task: t, fence: 1, outcome: "cancelled" })).status).toBe(200);
   }
   conn.ws.close(1000);
+  // It goes away while it follows the project, so a change there tells it no more. Back without
+  // following it, it is told again.
+  const followed = await m.open();
+  followed.ws.close(1000);
+  await vi.waitFor(async () => {
+    await newTask(p);
+    expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toEqual([]);
+  }, { timeout: 3000, interval: 50 });
+  const again = await m.open(false);
+  await vi.waitFor(async () => expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toHaveLength(1), { timeout: 3000, interval: 20 });
+  await p.api(p.host, "POST", `/tasks/${third}/stop`, {});
+  expect(await again.until("leases")).toMatchObject({ stops: [{ task: third, fence: 1 }] });
+  expect((await again.say("stopped", { task: third, fence: 1, outcome: "cancelled" })).status).toBe(200);
+  again.ws.close(1000);
   // Away when it is stopped, and its lease long over when it is back.
   await p.api(p.host, "POST", `/tasks/${away}/stop`, {});
   await runOut(p, away);

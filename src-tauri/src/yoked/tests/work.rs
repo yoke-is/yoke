@@ -1118,6 +1118,11 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         (refused("stale_lease"), true),
         (refused("id_used"), true),
     ];
+    let hears = |status: i32, why: &Value| match why["error"].as_str() {
+        Some("stale_lease") => "The task went back to the board: this Mac no longer has it.",
+        Some("id_used") => "The project server refused it (id_used).",
+        _ => panic!("{status} is no refusal"),
+    };
     for ((status, said), ends) in answers {
         let d = tempfile::tempdir().unwrap();
         let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
@@ -1150,7 +1155,8 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         if ends {
             assert_eq!(b1, work::Answer::Waiting);
             let no = w.finish("a1", "t-1").unwrap_err();
-            assert_ne!(no, "This agent doesn't have that task.");
+            assert_eq!(no, hears(status, &said));
+            assert!(w.waits_for_end(&next), "not for the server");
             let how = (crate::yoked::done::State::Done, "cancelled".to_string());
             assert!(w.ended(&due[0].0, how).is_some());
             let b1 = w.answer(&next, &an_agent("b1"), false);
@@ -1159,8 +1165,30 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
             assert_eq!(b1, work::Answer::Yes);
             let again = w.finish("a1", "t-1").unwrap();
             assert_eq!(w.answer(&again, &a, true), work::Answer::Yes);
+            assert_eq!(
+                (w.note_finished(&again), w.note_finished(&again)),
+                (true, false)
+            );
         }
     }
+}
+
+#[test]
+fn a_lost_lease_ends_the_agent_even_while_its_finish_is_out() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+    w.finish("a1", "t-1").unwrap();
+    let sent = w.to_send(&|_| true).unwrap().remove(0);
+    let ping = w.ping(&|_| true);
+    let lost = json!({"lost": ["t-1"], "stops": [], "ping": ping["id"]});
+    w.leases(&"a".repeat(32), &lost).unwrap();
+    let yes = json!({"type": "answer", "id": sent["id"], "status": 200, "body": {"task": "t-1"}});
+    w.answered(&yes).unwrap();
+    let no = w.finish("a1", "t-1").unwrap_err();
+    assert_eq!(no, "The task is done, but this agent is being ended.");
+    assert_eq!(w.due_to_end(&|_| true).len(), 1);
 }
 
 #[test]

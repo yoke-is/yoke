@@ -157,34 +157,27 @@ export class NodeHub extends DurableObject<NodeEnv> {
   private pulling = new Map<string, Promise<void>>();
   private dirty = new Set<string>();
 
-  /** A project of the person's changed. Answers whether any of their nodes follows it or took work in it. */
+  /** A project of the person's changed. Answers whether any of their nodes follows it. One that only
+   *  has work left there is told too, and asking for it keeps the project telling this hub, as a poke that fails does. */
   async poke(project: string): Promise<boolean> {
     const took = this.sql.exec<{ node: string }>("SELECT node FROM work WHERE project = ? AND tell IS NULL", project).toArray();
     const follow = this.followers(project).length > 0;
-    const [left] = await Promise.all([Promise.all(took.map(({ node }) => this.tellStops(node, project))), follow && this.pull(project)]);
-    return follow || left.some(Boolean);
+    await Promise.all([...took.map(({ node }) => this.tellStops(node, project)), follow && this.pull(project)]);
+    return follow;
   }
 
   /** Sends `node`, when it no longer follows `project`, the Stops it hasn't answered there: only it can
-   *  say how work it took ended. One that follows the project is sent them with its events. Answers
-   *  whether it is still to be told of changes there; once it has nothing left there, the project is
-   *  forgotten. */
-  private async tellStops(node: string, project: string): Promise<boolean> {
+   *  say how work it took ended. One that follows the project is sent them with its events. Once it has
+   *  nothing left there, the project is forgotten. */
+  private async tellStops(node: string, project: string) {
     const rooms = this.env.ROOMS;
     const user = this.sql.exec<{ user: string }>("SELECT user FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project).toArray()[0]?.user;
-    if (!rooms || !user || this.cursorOf(node, project)) return false;
-    try {
-      const { stops, holding } = await rooms.get(rooms.idFromName(project)).nodeLeft(user, node);
-      const ws = this.sockets(node)[0];
-      if (ws && stops.length) post(ws, { type: "leases", project, lost: [], stops });
-      // Followed again meanwhile, it may have asked for work.
-      if (!holding && !this.cursorOf(node, project)) this.sql.exec("DELETE FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project);
-      return holding;
-    } catch (e) {
-      // The project's next change, or the node's next connection, asks again.
-      console.error("reading a node's Stops failed:", e);
-      return true;
-    }
+    if (!rooms || !user || this.cursorOf(node, project)) return;
+    const { stops, holding } = await rooms.get(rooms.idFromName(project)).nodeLeft(user, node);
+    const ws = this.sockets(node)[0];
+    if (ws && stops.length) post(ws, { type: "leases", project, lost: [], stops });
+    // Followed again meanwhile, it may have asked for work.
+    if (!holding && !this.cursorOf(node, project)) this.sql.exec("DELETE FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project);
   }
 
   /** The cursors on `project` of nodes connected now, each with its socket. */
@@ -307,7 +300,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       answer = { status: 503, body: { error: "unavailable" } };
     }
     // Noted again, in case the project was forgotten while the take was out.
-    if (type === "take" && this.accepts(node)) this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
+    if (type === "take" && answer.status === 200 && this.accepts(node)) this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
     if (type === "take" && !this.accepts(node)) {
       // Revoked while the take was out, which may have landed after the project was told.
       this.sql.exec("INSERT OR REPLACE INTO work (node, project, user, tell) VALUES (?, ?, ?, ?)", node, project, user, Date.now());
@@ -554,7 +547,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline, lease_ms: leaseMs(this.env) });
     await this.schedule();
     const took = this.sql.exec<{ project: string }>("SELECT project FROM work WHERE node = ? AND tell IS NULL", id).toArray();
-    await Promise.all(took.map(({ project }) => this.tellStops(id, project)));
+    await Promise.all(took.map(({ project }) => this.tellStops(id, project).catch((e) => console.error("reading a node's Stops failed:", e))));
   }
 
   /** Wakes for the earliest auth deadline, node falling silent or project to tell of a revoked node. */
