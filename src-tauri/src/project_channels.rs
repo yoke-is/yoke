@@ -18,7 +18,7 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
     if !crate::bd_mirror::kept_here(project) {
         // Its folder says it moved. A change made here alone while that can't be read would leave
         // a channel made private open on the server.
-        if !channels::on_server(dir, &project.id)?.is_empty() {
+        if channels::any_there(dir, &project.id)? {
             return Err(BridgeError::Refused(
                 "Yoke can't tell whether this project is still on its server, so nothing was \
                  changed. Check that the project's folder is there, then try again."
@@ -54,33 +54,36 @@ pub(crate) fn refresh(
 }
 
 /// Add each channel this Mac made before the move to the server. A private one goes with those of
-/// its people who are still in the project: the server refuses anyone else.
+/// its people who are still in the project: the server refuses anyone else. The host may change one
+/// while the others are being added, so each is read again just before it is asked for.
 fn carry(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<(), String> {
     let mut members: Option<BTreeSet<String>> = None;
     for c in channels::not_on_server(dir, project).map_err(|e| e.to_string())? {
-        let people = match &c.people {
-            None => None,
-            Some(people) => {
-                let members = match &members {
-                    Some(m) => m,
-                    None => members.insert(member_ids(server)?),
-                };
-                Some(
-                    people
-                        .iter()
-                        .filter(|p| members.contains(*p))
-                        .collect::<Vec<_>>(),
-                )
-            }
-        };
-        let add = |again: bool| -> std::result::Result<_, String> {
-            let id = channels::asked_as(dir, project, &c.id, again).map_err(|e| e.to_string())?;
+        let mut add = |used: Option<&str>| -> std::result::Result<_, String> {
+            let now = channels::asked_as(dir, project, &c.id, used).map_err(|e| e.to_string())?;
+            let Some((c, id)) = now else { return Ok(None) };
+            let people = match &c.people {
+                None => None,
+                Some(people) => {
+                    let members = match &members {
+                        Some(m) => m,
+                        None => members.insert(member_ids(server)?),
+                    };
+                    let still = people.iter().filter(|p| members.contains(*p));
+                    Some(still.collect::<Vec<_>>())
+                }
+            };
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
-            Ok(server.ask("POST", "/channels", Some(body)))
+            Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };
-        let mut made = add(false)?;
+        let Some((id, mut made)) = add(None)? else {
+            continue;
+        };
         if matches!(&made, Err(r) if r.code.as_deref() == Some("id_used")) {
-            made = add(true)?;
+            let Some((_, again)) = add(Some(&id))? else {
+                continue;
+            };
+            made = again;
         }
         match made {
             Ok(made) => {

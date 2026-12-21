@@ -379,18 +379,38 @@ pub(crate) fn not_on_server(dir: &Path, project: &str) -> Result<Vec<Channel>> {
     Ok(saved.channels)
 }
 
-/// The id channel `id`'s adding to the server is asked under, kept before it is asked so a try
-/// whose answer was lost isn't made twice. `again` makes up another.
-pub(crate) fn asked_as(dir: &Path, project: &str, id: &str, again: bool) -> Result<String> {
+/// Channel `id` as it is now, and the id its adding to the server is asked under, kept before it is
+/// asked so a try whose answer was lost, or one made at the same time, adds it once. None when
+/// there is nothing to add any more: it is gone, there already, or refused. `used` is an id
+/// someone else had, which another then takes the place of.
+pub(crate) fn asked_as(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    used: Option<&str>,
+) -> Result<Option<(Channel, String)>> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
-    if let Some(asked) = saved.asked.get(id).filter(|_| !again) {
-        return Ok(asked.clone());
+    let Some(channel) = saved.channels.iter().find(|c| c.id == id).cloned() else {
+        return Ok(None);
+    };
+    if saved.on_server.contains_key(id) || saved.refused.contains(id) {
+        return Ok(None);
+    }
+    if let Some(asked) = saved.asked.get(id).filter(|a| used != Some(a.as_str())) {
+        return Ok(Some((channel, asked.clone())));
     }
     let asked = crate::store::new_id();
     saved.asked.insert(id.into(), asked.clone());
     save(dir, project, &saved)?;
-    Ok(asked)
+    Ok(Some((channel, asked)))
+}
+
+/// Whether any of the project's channels is on its server, or may be: one whose adding was asked
+/// for and not answered.
+pub(crate) fn any_there(dir: &Path, project: &str) -> Result<bool> {
+    let saved = load(dir, project)?;
+    Ok(!saved.on_server.is_empty() || !saved.asked.is_empty())
 }
 
 /// Record that the server won't take channel `id`.
@@ -412,7 +432,10 @@ pub(crate) fn now_on_server(dir: &Path, project: &str, id: &str, server_id: &str
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     saved.asked.remove(id);
-    saved.on_server.insert(id.into(), server_id.into());
+    // Not one the host removed meanwhile.
+    if saved.channels.iter().any(|c| c.id == id) {
+        saved.on_server.insert(id.into(), server_id.into());
+    }
     save(dir, project, &saved)
 }
 

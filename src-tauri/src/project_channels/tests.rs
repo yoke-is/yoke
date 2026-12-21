@@ -434,3 +434,90 @@ fn a_list_read_before_the_hosts_change_doesnt_undo_it() {
     assert!(!channels::take(d, PROJECT, &known, &[stale]).unwrap());
     assert_eq!(here(d)[0].people, some(&[]));
 }
+
+/// The host does `then` while the first channel is being added.
+struct During<'a> {
+    log: &'a Log,
+    then: std::cell::RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl Server for During<'_> {
+    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+        let said = self.log.ask(m, p, b);
+        if (m, p) == ("POST", "/channels") {
+            if let Some(then) = self.then.take() {
+                then();
+            }
+        }
+        said
+    }
+}
+
+#[test]
+fn what_the_host_does_to_a_channel_while_others_are_added_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let add = |name| {
+        let made = channels::add(d, PROJECT, name, None, None, "Hana").unwrap();
+        made.0.id
+    };
+    add("First");
+    let (plans, old) = (add("Plans"), add("Old"));
+    let host = || {
+        set_people(d, PROJECT, Some(&log), &plans, some(&["user_web"]), "Hana").unwrap();
+        remove(d, PROJECT, Some(&log), &old, "Hana").unwrap();
+    };
+    let server = During {
+        log: &log,
+        then: std::cell::RefCell::new(Some(Box::new(host))),
+    };
+    refresh(d, PROJECT, &server).unwrap();
+    let there: Vec<(Value, Value)> = (log.channels.borrow().iter())
+        .map(|c| (c["name"].clone(), c["people"].clone()))
+        .collect();
+    assert_eq!(
+        there,
+        [
+            (json!("First"), json!(null)),
+            (json!("Plans"), json!(["user_web"]))
+        ]
+    );
+    let names: Vec<String> = here(d).into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["First", "Plans"]);
+    assert_eq!(here(d)[1].people, some(&["user_web"]));
+}
+
+#[test]
+fn a_channel_asked_for_twice_at_once_is_added_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    let asked = |used: Option<&str>| {
+        let now = channels::asked_as(d, PROJECT, &c.id, used).unwrap();
+        now.map(|(_, id)| id)
+    };
+    let first = asked(None).unwrap();
+    assert_eq!(asked(None).unwrap(), first);
+    let second = asked(Some(&first)).unwrap();
+    assert_ne!(second, first);
+    // The other one refused the first too, and takes the same new one.
+    assert_eq!(asked(Some(&first)).unwrap(), second);
+    channels::now_on_server(d, PROJECT, &c.id, "c-0").unwrap();
+    assert_eq!(asked(None), None);
+}
+
+#[test]
+fn no_channel_changes_either_when_one_may_be_on_the_server() {
+    let rig = crate::bridge::tests::Rig::new();
+    let d = rig.dir.path();
+    let gone = d.join("away");
+    let project = rig.project(crate::store::LOCAL, "chef", gone.to_str().unwrap());
+    channels::add(d, &project.id, "Plans", None, None, "Hana").unwrap();
+    let log = Log::new();
+    log.lose_answer.set(true);
+    refresh(d, &project.id, &log).unwrap_err();
+    assert!(server_of(d, &project).is_err());
+}
