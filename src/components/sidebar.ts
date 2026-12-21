@@ -4,9 +4,8 @@ import logoUrl from "../assets/yoke-lockup-line.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
-import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
+import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { environments } from "../registryLogic";
 import { openRegistry } from "./projectRegistry";
 import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
@@ -345,9 +344,15 @@ function initial(name: string): string {
 }
 
 function subtitle(p: Project): string {
-  const host = isGuestIn(p.id) && state.joined?.host?.name;
-  const detail = p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
-  return !isGuestIn(p.id) && p.storage ? environments[p.storage.environment ?? "local"] + " · " + detail : detail;
+  const own = p.subtitle?.trim();
+  const at = onServer(p.id)?.at;
+  // Someone else's project on their Mac says whose it is.
+  if (isGuestIn(p.id) && !at) {
+    const host = state.joined?.host?.name;
+    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+  }
+  const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
+  return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,

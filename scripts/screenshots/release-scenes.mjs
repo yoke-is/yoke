@@ -153,11 +153,11 @@ export const SCENES = {
     alt: 'The tasks that need you, listed in the Inbox',
     query: 'needs=3',
     steps: [
-      { text: 'This counts the tasks that need you, as the red count beside Chat and Board does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
+      { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
       { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
-      await page.locator('.build-bar .needs-step').click();
+      await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
       const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
       await tasks.locator('.inbox-item').first().waitFor();
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
@@ -831,7 +831,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      await settled(page, '.drawer dl:has(.risk-pill)');
       return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },
@@ -1323,7 +1323,7 @@ export const SCENES = {
         const app = await import('/src/app.ts');
         await app.call('bead_write', { id: app.state.selected, bead: 'yoke-m1', write: { kind: 'comment', text: 'Unblock:\nThe blocker: Merging the voice composer is rated medium risk, at your approval threshold.\nProposed fix: Merge PR #49 once CI is green; a revert undoes it.\nWhat you can do: Approve merging PR #49.' } });
       });
-      await page.locator('.build-bar .needs-step').click();
+      await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
       await page.locator('section[aria-label="Merge approvals"] .merge-ask').first().waitFor();
       return { selector: '.window', pad: 0 };
     },
@@ -1530,6 +1530,12 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(() => localStorage.setItem('yoke-mock-risk-levels', JSON.stringify({ ask_before_merging_at: 'very-high', autonomy: 'yolo', low: 'a', medium: 'b', high: 'c', very_high: 'd' })));
+      // The rows show the level from each project's last read, and the next one can be 15 s away.
+      // Every project, not the selected one: the first `app` row is another Mac's.
+      await page.evaluate(async () => {
+        const { refreshProject, state } = await import('/src/app.ts');
+        await Promise.all(state.projects.map((p) => refreshProject(p.id)));
+      });
       await view(page, 'chat');
       const row = page.locator('aside.panel li.agent', { has: page.locator('button[aria-label="More for app"]') }).first();
       await row.waitFor();

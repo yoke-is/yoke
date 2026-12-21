@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
+pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::slug as project_handle;
@@ -1441,13 +1442,15 @@ impl Threads {
         id: Option<String>,
     ) -> Result<Event> {
         // While the lead is busy, the host's message that names no agent goes to an idle
-        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
-        // message was admitted by the lead's autonomy, so it stays with the lead.
-        let researcher = if intake && cook.is_none() && author.role == Role::Host {
-            front_desk::idle_researcher(bridge, to)
-        } else {
-            None
-        };
+        // researcher, so they aren't left waiting behind the lead's queue; a lead that takes it
+        // can hand it to a researcher itself. An invited person's message was admitted by the
+        // lead's autonomy, so it stays with the lead.
+        let researchers = (intake && cook.is_none() && author.role == Role::Host)
+            .then(|| front_desk::researchers(bridge, to));
+        let hand_off = researchers
+            .as_ref()
+            .is_some_and(|r| r.take.is_none() && r.any);
+        let researcher = researchers.and_then(|r| r.take);
         let label = if let Some(researcher) = researcher.as_deref() {
             crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
         } else if let Some(cook) = cook {
@@ -1492,7 +1495,7 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, researcher, &id)?;
+            front_desk::record_route(bridge, thread, to, researcher, &id, true)?;
             front_desk::desk_prompt(bridge, thread, to, &e)
                 .and_then(|prompt| bridge.send_desk_prompt(to, researcher, &id, &prompt))
         } else {
@@ -1505,6 +1508,7 @@ impl Threads {
                 &id,
                 thread,
                 self,
+                hand_off,
             )
         };
         let unconfirmed = match sent {
@@ -2193,7 +2197,7 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, agent, key, text)
+                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
                             .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
@@ -4068,18 +4072,19 @@ mod tests {
                 "hello",
                 0,
             );
-            let doc = if documentation == "agents" {
-                include_str!("../../AGENTS.md")
+            // AGENTS.md's own command: scripts/agents-md.test.ts keeps this copy equal to it.
+            let command = if documentation == "agents" {
+                include_str!("../../test-fixtures/agents-md-command.sh")
             } else {
-                &rendered
+                rendered
+                    .split_once("```sh\n")
+                    .expect("documented shell command")
+                    .1
+                    .split_once("```")
+                    .unwrap()
+                    .0
             };
-            let command = doc
-                .split_once("```sh\n")
-                .expect("documented shell command")
-                .1
-                .split_once("```")
-                .unwrap()
-                .0
+            let command = command
                 .replace("PROJECT_ID", &source.id)
                 .replace("YOUR_ROSTER_NAME", "AD");
             let result = std::process::Command::new("/bin/sh")
