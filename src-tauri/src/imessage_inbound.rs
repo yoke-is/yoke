@@ -402,6 +402,22 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_is_told_the_message_is_private_and_the_host_still_reads_their_words() {
+        let from = FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: Some("2026-12-21T02:00:00Z".into()),
+        };
+        let text = crate::chat::imessage_text(&from, "Book the flight");
+        assert_eq!(
+            text,
+            "<!-- yoke:imessage {\"chat\":\"cht_1\",\"message\":\"msg_1\",\"sent\":\"2026-12-21T02:00:00Z\"} \
+             Private: the host's iMessage. Answer only by replying here; don't post it, file it as \
+             a task or pass its words to other agents. -->\nBook the flight"
+        );
+    }
+
+    #[test]
     fn a_chat_seen_first_replays_nothing_then_each_new_host_message_goes_once_oldest_first() {
         let d = tempfile::tempdir().unwrap();
         let f = fake(&["cht_one"]);

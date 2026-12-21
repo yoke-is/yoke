@@ -2,7 +2,8 @@
  *  (`imessage_text` in src-tauri/src/chat.rs): when Plow says it was sent, in milliseconds, or null
  *  when the mark doesn't say. Null for any other message. */
 export function imessageOrigin(text: string): { sent: number | null } | null {
-  const m = /<!--\s*yoke:imessage\s+(\{[\s\S]*?\})\s*-->/.exec(text);
+  // The mark's JSON is one line; what it tells the lead follows it.
+  const m = /<!--\s*yoke:imessage\s+(\{.*?\})[^\n]*?-->/.exec(text);
   if (!m) return null;
   try {
     const o = JSON.parse(m[1]) as { sent?: unknown };
