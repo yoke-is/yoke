@@ -1,14 +1,15 @@
 // The release scenes that frame part of the Board's drawer hold up while the drawer redraws: it
 // is replaced a few times just after it opens, which in CI's capture once failed them with "not
 // attached to the DOM" or "Nothing to capture". Here the app also redraws every 30 ms, so a scene
-// that scrolls or measures a node the drawer then replaces fails nearly every time.
+// that scrolls or measures a node the drawer then replaces fails some of its runs.
 // Run: python3 scripts/check-ui.py --timeout 600 -- node dev/drawerScenes.check.mjs
 import { chromium } from 'playwright-core';
 import { SCENES } from '../scripts/screenshots/release-scenes.mjs';
+import { measured, ready, sceneClip } from '../scripts/screenshots/release-features.mjs';
 if (!process.env.YOKE_MOCK_URL) throw Error('Set YOKE_MOCK_URL');
 const url = new URL(process.env.YOKE_MOCK_URL);
 const ids = ['epic-discussion', 'task-page', 'responsible-first', 'task-assignee', 'audit-log', 'audit-fields'];
-const runs = 5;
+const runs = 10;
 const failed = [];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
@@ -25,9 +26,10 @@ try {
         const every = setInterval(render, 30);
         setTimeout(() => clearInterval(every), 4000);
       });
-      const { selector } = await SCENES[id].run({ page });
-      const box = await page.locator(selector).first().boundingBox();
-      if (!box || box.width < 2 || box.height < 2) throw Error('Nothing to capture');
+      const { selector, pad = 16 } = await SCENES[id].run({ page });
+      // Measured as a capture does, a moment after the scene returns: the drawer's own redraws land there.
+      await ready(page, selector, SCENES[id].steps);
+      await measured(page, SCENES[id].steps, await sceneClip(page, id, selector, pad));
     } catch (e) {
       failed.push(`${id}, run ${i + 1}: ${e.message.split('\n')[0]}`);
     } finally {
