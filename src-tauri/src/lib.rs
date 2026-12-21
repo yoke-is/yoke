@@ -231,6 +231,8 @@ const HOST_ONLY: &[&str] = &[
     "starter_ci_state",
     // A project's live streams: the host's own.
     "stream_create",
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -6677,6 +6679,25 @@ async fn stream_state(
     .await
 }
 
+/// Whether project `id`'s last stream ended by itself, on the server, since the host last
+/// dismissed that or started another. Reads this Mac's file alone.
+#[tauri::command]
+async fn stream_ended(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    id: String,
+) -> R<Option<streams::Ended>> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| Ok(streams.ended(&id))).await
+}
+
+/// The host has seen that project `id`'s stream ended by itself.
+#[tauri::command]
+async fn stream_dismiss_ended(r: RoomsState<'_>, streams: StreamsState<'_>, id: String) -> R<()> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| streams.dismiss_ended(&id)).await
+}
+
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
 /// names the project answers to and its people's full names, for its mentions and Hide sensitive data.
 #[derive(Clone)]
@@ -8939,6 +8960,8 @@ pub fn run() {
             item_share_members_apart,
             item_share_create,
             stream_create,
+            stream_dismiss_ended,
+            stream_ended,
             stream_set_visibility,
             stream_state,
             stream_stop,

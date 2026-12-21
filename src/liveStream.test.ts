@@ -5,6 +5,7 @@ import type { StreamView } from "./liveStreamLogic";
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let streams: StreamView[] = [];
 let stopConfirms = true;
+let ended: { project: string; reached_end: boolean } | null = null;
 
 vi.mock("./app", () => ({
   showNotice: vi.fn(),
@@ -12,6 +13,8 @@ vi.mock("./app", () => ({
     calls.push({ cmd, args });
     if (cmd === "item_share_members_apart") return false;
     if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
+    if (cmd === "stream_ended") return ended && { ...ended };
+    if (cmd === "stream_dismiss_ended") { ended = null; return null; }
     if (cmd === "stream_create") {
       const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: args.visibility as "anyone", hide: true, state: "live", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null };
       streams.push(s);
@@ -32,6 +35,7 @@ beforeEach(async () => {
   calls.length = 0;
   streams = [];
   stopConfirms = true;
+  ended = null;
   localStorage.clear();
   Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
   const { observeStop } = await import("./stopSignal");
@@ -160,4 +164,43 @@ it("reads how many watch as often as the Mac asks its server, never more often t
   const { VIEWERS_MS } = await import("./liveStream");
   // src-tauri/src/streams.rs READ_EVERY: polled faster, every second read would find the count fresh.
   expect(VIEWERS_MS).toBe(30_000);
+});
+
+it("says the live stream ended, and why, once the server ended it by itself, until the host dismisses it", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "live", ends_at: null, viewers: 2 }];
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { liveStreamStatus, VIEWERS_MS } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  try {
+    await vi.waitFor(() => expect(status.textContent).toContain("Live · 2 watching"));
+    // Its 7 days are up: the Mac's next read of the server drops it and notes why.
+    streams = [];
+    ended = { project: "p", reached_end: true };
+    await vi.advanceTimersByTimeAsync(VIEWERS_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+  await vi.waitFor(() => expect(status.textContent).toBe("The live stream endedIt ran for its 7 days.Dismiss"));
+  expect(status.hidden).toBe(false);
+  expect(status.textContent).not.toContain("Live ·");
+  buttonIn(status, "Dismiss").click();
+  await vi.waitFor(() => expect(status.hidden).toBe(true));
+  expect(calls.filter((c) => c.cmd === "stream_dismiss_ended").map((c) => c.args)).toEqual([{ id: "p" }]);
+});
+
+it("says only that the live stream ended when the server ended it sooner, and nothing once a new one starts", async () => {
+  ended = { project: "p", reached_end: false };
+  const { liveStreamStatus, openLiveStream } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  await vi.waitFor(() => expect(status.textContent).toBe("The live stream endedDismiss"));
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  // Starting a stream clears the Mac's note, as streams.rs does.
+  ended = null;
+  buttonIn(dialog, "Create link").click();
+  await vi.waitFor(() => expect(status.textContent).toContain("Live"));
+  expect(status.textContent).not.toContain("ended");
 });

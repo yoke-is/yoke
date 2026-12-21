@@ -16,6 +16,18 @@ export type StreamView = {
   viewers: number | null;
 };
 
+/** A project's stream the server ended by itself (`Ended` in src-tauri/src/streams.rs). */
+export type StreamEnded = {
+  project: string;
+  /** It ran to the end the server gave it, 7 days after it started; false when ended sooner. */
+  reached_end: boolean;
+};
+
+/** What the top bar says of a stream the server ended by itself, with why when it knows. */
+export function endedText(ended: StreamEnded): { label: string; reason: string | null } {
+  return { label: "The live stream ended", reason: ended.reached_end ? "It ran for its 7 days." : null };
+}
+
 /** What the project's top bar says about its streams: nothing when there is none. A stream whose
  *  stop the server hasn't confirmed still reads as stopping, never as ended, and a paused one
  *  never as live. */
