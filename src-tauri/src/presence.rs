@@ -52,6 +52,10 @@ struct Job {
     /// The Yoke link of the host's iMessage this answers, at the end of what goes.
     #[serde(default)]
     link: Option<String>,
+    /// For a "Responding here": its iMessage has its final answer. Until then the job is kept,
+    /// however many updates come after, as the record that the answer stays in Yoke.
+    #[serde(default)]
+    answered: bool,
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
@@ -141,7 +145,7 @@ impl Saved {
         let stale = |j: &Job| {
             j.pending() && (j.here || j.link.is_some()) && routed != Some(j.project.as_str())
         };
-        for job in self.jobs.iter_mut().filter(|j| stale(&**j)) {
+        for job in self.jobs.iter_mut().filter(|j| stale(j)) {
             job.dismissed |= job.here;
             job.link = None;
         }
@@ -413,6 +417,19 @@ impl Presence {
                         {
                             s.acknowledge(at.min(now), routes);
                         }
+                        if let Event::Reply {
+                            id, is_final: true, ..
+                        } = event
+                        {
+                            let key = format!("{HERE_KEY}{id}");
+                            for j in s
+                                .jobs
+                                .iter_mut()
+                                .filter(|j| j.project == p.id && j.key == key)
+                            {
+                                j.answered = true;
+                            }
+                        }
                         if let Some(feedback) = feedback(&p.id, &events, event) {
                             let here = feedback.key.starts_with(HERE_KEY);
                             // "Responding here" only while routing and Here: Away answers in
@@ -459,6 +476,7 @@ impl Presence {
                                     error: None,
                                     here,
                                     link,
+                                    answered: false,
                                 });
                             }
                         }
@@ -497,9 +515,10 @@ impl Presence {
                     }
                 }
             }
-            let mut done = s.jobs.iter().filter(|j| j.finished()).count();
+            let prunable = |j: &Job| j.finished() && !(j.here && !j.answered);
+            let mut done = s.jobs.iter().filter(|j| prunable(j)).count();
             s.jobs.retain(|j| {
-                if j.finished() && done > 100 {
+                if prunable(j) && done > 100 {
                     done -= 1;
                     false
                 } else {
@@ -2246,6 +2265,28 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 "{case}: {texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_responding_here_outlasts_a_hundred_later_updates_until_its_answer() {
+        let s = setup();
+        route(&s);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, true);
+        for i in 0..101 {
+            post(&s, &format!("o{i}"), 3_100 + i, "Can I merge?");
+        }
+        tick(&s, 3_500, true);
+        // Writing in Yoke settles them all: more than a hundred finished jobs.
+        host_says(&s, "01JZQ8X7M2K4V6N8P0R2T4W6YB", 4_000);
+        tick(&s, 4_500, true);
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        answer(&s, IMSG, 6_000, "Yes, it shipped.");
+        tick(&s, 7_000, true);
+        tick(&s, 8_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "only the Responding here: {sent:?}");
+        assert!(sent[0].1.starts_with("Responding here: "), "{sent:?}");
     }
 
     #[test]
