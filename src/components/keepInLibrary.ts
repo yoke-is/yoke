@@ -3,7 +3,7 @@
 import { Library } from "lucide";
 import { call, render, state } from "../app";
 import { libraryRights, replyTitle, type LibraryItem } from "../libraryLogic";
-import type { UiError } from "../logic";
+import { plainWords } from "../logic";
 import { iconButton } from "./icons";
 import { keptInLibrary } from "./libraryView";
 import { toast } from "./toast";
@@ -22,7 +22,7 @@ async function keep(key: string, project: string, what: string, add: () => Promi
     toast(`Kept ${item.title} in the Library.`);
     render();
   } catch (e) {
-    toast(`Couldn't keep ${what} in the Library: ${(e as Partial<UiError>)?.message ?? "something went wrong."}`);
+    toast(`Couldn't keep ${what} in the Library: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
   } finally {
     keeping.delete(key);
   }

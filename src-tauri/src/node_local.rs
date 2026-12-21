@@ -1143,8 +1143,13 @@ mod tests {
     ) -> Seen {
         let seen: Seen = Default::default();
         let sock = dir.join(contract::CALL_SOCKET);
-        let _ = std::fs::remove_file(&sock);
-        let l = UnixListener::bind(sock).unwrap();
+        // Bound beside the socket and renamed over it, so a socket left by a node that ran here
+        // never goes missing: a follower that found no socket in between would take it that no
+        // node ever ran here, and drop the Stop it is retrying.
+        let fresh = dir.join(format!("{}.new", contract::CALL_SOCKET));
+        let _ = std::fs::remove_file(&fresh);
+        let l = UnixListener::bind(&fresh).unwrap();
+        std::fs::rename(&fresh, &sock).unwrap();
         let s = seen.clone();
         // one-shot: a test's stand-in node, which ends with the test process.
         std::thread::spawn(move || {

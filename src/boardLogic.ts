@@ -580,7 +580,7 @@ export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
     // buildBoard already puts epics first; this keeps them out of the cap.
     shown: [...epics, ...shownTasks],
     hidden: tasks.length - shownTasks.length,
-    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+    count: epics.length ? `${plural(epics.length, "epic")}, ${plural(tasks.length, "task")}` : String(tasks.length),
   };
 }
 
@@ -922,15 +922,4 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
-}
-
-/** Why a change to a task didn't happen, in plain words with the next step, for the toast after
- *  "Couldn't change task-x: ". A refusal Yoke worded for the person is shown as it is; bd's own
- *  text (a command name, "database is locked") never is. */
-export function refusalWords(e: { kind: string; message: string }): string {
-  if (e.kind === "refused") return e.message;
-  if (e.kind === "timeout") return "the task list didn't answer in time. Try again in a moment.";
-  if (e.kind === "unreachable") return "couldn't reach the task list. Try again once it's reachable.";
-  if (/\b(locked|busy)\b/i.test(e.message)) return "the task list is busy with another change. Try again in a moment.";
-  return "the task list didn't take it. Try again, and use Report a problem if it keeps happening.";
 }

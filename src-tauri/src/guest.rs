@@ -962,13 +962,14 @@ impl GuestRoom {
             OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
-            // The host's app checks what a Team lead may invite or remove.
+            // The host's app checks what a Team lead may invite, remove or revoke.
             OwnerAsk::Invite { .. }
             | OwnerAsk::Admit { .. }
             | OwnerAsk::Remove { .. }
             | OwnerAsk::Members
             | OwnerAsk::Link { .. }
-            | OwnerAsk::Links => matches!(self.j.access, Owner | Lead),
+            | OwnerAsk::Links
+            | OwnerAsk::RevokeLink { .. } => matches!(self.j.access, Owner | Lead),
             _ => self.j.access == Owner,
         };
         if !may {
@@ -982,7 +983,7 @@ impl GuestRoom {
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
-                OwnerAsk::RevokeLink { .. } => "Only an Owner can revoke a link.",
+                OwnerAsk::RevokeLink { .. } => "Only an Owner or Team lead can revoke a link.",
                 OwnerAsk::Invite { .. }
                 | OwnerAsk::Admit { .. }
                 | OwnerAsk::Remove { .. }
@@ -9013,31 +9014,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn an_admitted_owner_cant_make_a_team_lead_invite_or_link_yet() {
-        use crate::room::RoomRole::{Collaborator, Lead, Owner};
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, mut g) = pair(d.path());
-        let sous = FakeSous::default();
-        let relay = people(Owner, Collaborator);
-        h.refresh(&relay).unwrap();
-        h.admit("m1", &sous, &relay).1.unwrap();
-        g.hello(true, None, Some(Owner));
-        let mut seq = 1;
-        for ask in [
-            OwnerAsk::Invite { role: Lead },
-            OwnerAsk::Link { role: Lead },
-        ] {
-            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
-            assert_eq!(
-                g.answer(&id),
-                Some(Err("Pick Owner, Collaborator or Viewer.".into()))
-            );
-        }
-        assert!(h.room.invites.is_empty());
-        assert!(!d.path().join("host/room-links.jsonl").exists());
-    }
-
-    #[test]
     fn the_host_does_an_ask_only_for_an_admitted_owner_and_only_once() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
@@ -9423,8 +9399,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     let case = format!("{actor:?} asking {ask:?}: {answer:?}");
                     let expected = if !matches!(actor, Owner | Lead) {
                         None
-                    } else if role == Lead {
-                        Some(Err("Pick Owner, Collaborator or Viewer.".to_string()))
                     } else if actor == Lead && role == Owner {
                         Some(Err(format!("{}.", crate::room::LEAD_INVITES)))
                     } else {
@@ -9433,7 +9407,25 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     let made = !h.room.invites.is_empty() || !h.room.links.is_empty();
                     match expected {
                         None => assert!(matches!(answer, Some(Err(_))) && !made, "{case}"),
-                        Some(Ok(())) => assert!(matches!(answer, Some(Ok(_))) && made, "{case}"),
+                        Some(Ok(())) => {
+                            assert!(made, "{case}");
+                            // Made at the role asked for: a link keeps it, and an invite's
+                            // address carries the relay's secret for it.
+                            match &answer {
+                                Some(Ok(Answer::Links(shown))) if link => {
+                                    let roles: Vec<_> = shown.iter().map(|l| l.role).collect();
+                                    assert_eq!(roles, [role], "{case}");
+                                    let kept: Vec<_> =
+                                        h.room.links.iter().map(|l| l.role).collect();
+                                    assert_eq!(kept, [role], "{case}");
+                                }
+                                Some(Ok(Answer::Link(url))) if !link => {
+                                    let secret = format!("secret-{}", role.label());
+                                    assert!(url.contains(&secret), "{case}");
+                                }
+                                _ => panic!("{case}"),
+                            }
+                        }
                         Some(Err(why)) => {
                             assert_eq!(answer, Some(Err(why)), "{case}");
                             assert!(!made, "{case}");
@@ -9441,6 +9433,165 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn who_may_revoke_which_secret_link_through_the_host() {
+        use crate::room::Maker;
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        // Who made the host's Viewer link, as kept with it, and Kim's (m2) role now.
+        let makers = [
+            ("the host", Some(Maker::Host), None, Viewer),
+            (
+                "Kim as an Owner",
+                Some(Maker::Owner("m2".into())),
+                Some(Owner),
+                Owner,
+            ),
+            (
+                "Kim as a Team lead",
+                Some(Maker::Owner("m2".into())),
+                Some(Lead),
+                Lead,
+            ),
+            (
+                "Kim as a lead, an Owner now",
+                Some(Maker::Owner("m2".into())),
+                Some(Lead),
+                Owner,
+            ),
+            (
+                "Sam as a Team lead",
+                Some(Maker::Owner("m1".into())),
+                Some(Lead),
+                Viewer,
+            ),
+            ("an unknown maker", None, None, Viewer),
+            (
+                "Kim, her role not kept",
+                Some(Maker::Owner("m2".into())),
+                None,
+                Lead,
+            ),
+        ];
+        for actor in ROLES {
+            for (maker, by, by_role, kim) in makers.clone() {
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, people) = host_and(d.path(), actor, kim);
+                let relay = LinkingRelay {
+                    people,
+                    links: Default::default(),
+                };
+                h.link(Viewer, &relay.links).unwrap();
+                h.room.links[0].by = by;
+                h.room.links[0].by_role = by_role;
+                let ask = OwnerAsk::RevokeLink { link: "l0".into() };
+                let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 0);
+                let answer = g.answer(&id);
+                let case = format!("{actor:?} revoking a link {maker} made: {answer:?}");
+                let lead_made = matches!(maker, "Kim as a Team lead" | "Sam as a Team lead");
+                let expected = match actor {
+                    Owner => Ok(()),
+                    Lead if lead_made => Ok(()),
+                    Lead => Err(format!("{}.", crate::room::LEAD_REVOKES)),
+                    Collaborator | Viewer => Err(format!("{}.", crate::room::OWNERS_REVOKE)),
+                };
+                match expected {
+                    Ok(()) => {
+                        assert!(matches!(answer, Some(Ok(Answer::Links(_)))), "{case}");
+                        assert!(h.room.links.is_empty(), "{case}");
+                    }
+                    Err(why) => {
+                        assert_eq!(answer, Some(Err(why)), "{case}");
+                        assert_eq!(h.room.links.len(), 1, "{case}");
+                    }
+                }
+            }
+        }
+        // A link made through the ask keeps its maker and their role then; a Team lead's own
+        // is theirs to revoke.
+        for actor in [Owner, Lead] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, people) = host_and(d.path(), actor, Viewer);
+            let relay = LinkingRelay {
+                people,
+                links: Default::default(),
+            };
+            let made = OwnerAsk::Link { role: Viewer };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
+            assert!(matches!(g.answer(&id), Some(Ok(_))), "{actor:?}");
+            let l = &h.room.links[0];
+            assert_eq!(l.by, Some(Maker::Owner("m1".into())), "{actor:?}");
+            assert_eq!(l.by_role, Some(actor), "{actor:?}");
+            let ask = OwnerAsk::RevokeLink { link: "l0".into() };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 1);
+            assert!(
+                matches!(g.answer(&id), Some(Ok(Answer::Links(_)))),
+                "{actor:?}"
+            );
+            assert!(h.room.links.is_empty(), "{actor:?}");
+        }
+        // A link saved before roles were kept reads as one whose maker's role isn't known.
+        let old: crate::room::SecretLink = serde_json::from_str(
+            r#"{"id":"l0","role":"viewer","secret":"s","created":0,"by":{"owner":"m2"}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.by_role, None);
+    }
+
+    #[test]
+    fn a_team_leads_link_answers_leave_out_the_owner_link_an_owners_keep_it() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        for asker in [Lead, Owner] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, people) = host_and(d.path(), asker, Viewer);
+            let relay = LinkingRelay {
+                people,
+                links: Default::default(),
+            };
+            let (owner, _) = h.link(Owner, &relay.links).unwrap();
+            assert!(
+                owner.url.contains("secret0"),
+                "the fake relay's first secret"
+            );
+            // Each answer as (id, role), and the host's links as an asker may see them: an Owner
+            // sees the host's Owner link, a lead never, nor its secret.
+            let shown = |g: &mut GuestRoom, id: &str| match g.answer(id) {
+                Some(Ok(Answer::Links(l))) => {
+                    let secret = l.iter().any(|l| l.url.contains("secret0"));
+                    assert_eq!(secret, asker == Owner, "{asker:?}");
+                    l.into_iter().map(|l| (l.id, l.role)).collect::<Vec<_>>()
+                }
+                other => panic!("{asker:?}: {other:?}"),
+            };
+            let held = |h: &HostRoom| {
+                let all = h
+                    .room
+                    .links
+                    .iter()
+                    .filter(|l| asker == Owner || l.role != Owner);
+                all.map(|l| (l.id.clone(), l.role)).collect::<Vec<_>>()
+            };
+            let mut seq = 0;
+            // One link a role, so a second non-Owner link that the revoke leaves is a Collaborator's.
+            for (made, role) in [(1, Viewer), (2, Collaborator)] {
+                let ask = OwnerAsk::Link { role };
+                let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+                assert_eq!(h.room.links.len(), 1 + made);
+                assert_eq!(shown(&mut g, &id), held(&h), "{asker:?} made one");
+            }
+            let gone = h.room.links[1].id.clone();
+            let ask = OwnerAsk::RevokeLink { link: gone };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+            assert_eq!(
+                h.room.links.len(),
+                2,
+                "the Owner and Collaborator links are left"
+            );
+            let got = shown(&mut g, &id);
+            assert_eq!(got.len(), if asker == Owner { 2 } else { 1 });
+            assert_eq!(got, held(&h), "{asker:?} revoked one");
         }
     }
 
