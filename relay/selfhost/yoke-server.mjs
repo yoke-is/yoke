@@ -75,7 +75,7 @@ if (origin) {
   try { url = new URL(origin); } catch {}
   const bare = url && /^https?:$/.test(url.protocol) && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
   if (!bare || /[?#]$/.test(origin))
-    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, such as https://yoke.example.com, not ${origin}.`);
+    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https://yoke.example.com, not ${origin}.`);
   // Written the way the server builds it, so a capital letter, a default port or a trailing slash doesn't count as another address.
   env.NODE_SERVER_ORIGIN = origin = url.origin;
 }

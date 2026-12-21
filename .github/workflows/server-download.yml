@@ -140,6 +140,11 @@ jobs:
           has() { grep -qxF "$1" <<< "$assets"; }
           if has "$tarball"; then
             has "$tarball.sha256" || { echo "::error::$TAG has $tarball without its checksum; delete the tarball from the release, then run this again"; exit 1; }
+            # An upload cut off midway can leave the name with less than the file, so check the
+            # release's own pair (this run's build can differ from it byte for byte).
+            mkdir on-release
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir on-release --pattern "$tarball" --pattern "$tarball.sha256"
+            (cd on-release && sha256sum -c "$tarball.sha256") || { echo "::error::$TAG's $tarball doesn't match its checksum; delete both from the release, then run this again"; exit 1; }
             echo "::notice::$TAG already has $tarball and its checksum"
             exit 0
           fi
