@@ -263,7 +263,7 @@ it("Remove is on other Macs' rows, asks first naming the Mac, and removes nothin
     }
     return macs;
   });
-  const s = yourMacsSection(call as never, () => NOW);
+  const s = yourMacsSection(call as never, () => NOW, () => "user_a");
   stop = s.stop;
   document.body.append(s.element);
   await settle();
@@ -287,7 +287,7 @@ it("Remove is on other Macs' rows, asks first naming the Mac, and removes nothin
   expect(removeOf(s.element, "Studio")!.disabled).toBe(true);
   await settle();
   await settle();
-  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-a" });
+  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-a", account: "user_a" });
   expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove"]);
   expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
   s.element.remove();
@@ -301,16 +301,62 @@ it.each([
     if (cmd === "node_revoke") throw words;
     return [mine, studio, air];
   });
-  const s = yourMacsSection(call as never, () => NOW);
+  const s = yourMacsSection(call as never, () => NOW, () => "user_a");
   stop = s.stop;
   await settle();
   removeOf(s.element, "Studio")!.click();
   document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
   await settle();
   await settle();
-  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-s" });
+  expect(call).toHaveBeenCalledWith("node_revoke", { id: "n-s", account: "user_a" });
   const alert = s.element.querySelector<HTMLElement>(".your-macs-error")!;
   expect([alert.hidden, alert.textContent]).toEqual([false, words]);
   expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
   expect(removeOf(s.element, "Studio")!.disabled).toBe(false);
+});
+
+it("a confirm given as one account removes nothing once another is signed in", async () => {
+  let who: string | null = "user_a";
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_revoke") return null;
+    return who === "user_a" ? [mine, studio] : [{ ...studio, this_mac: false }];
+  });
+  const s = yourMacsSection(call as never, () => NOW, () => who);
+  stop = s.stop;
+  await settle();
+  removeOf(s.element, "Studio")!.click();
+  // The person signs in to another account while the question is up.
+  who = "user_b";
+  s.redraw();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+  await settle();
+  await settle();
+  expect(call.mock.calls.filter(([c]) => c === "node_revoke")).toEqual([]);
+  const alert = s.element.querySelector<HTMLElement>(".your-macs-error")!;
+  expect([alert.hidden, alert.textContent]).toEqual([false, "You're signed in to a different account than when you chose Remove, so nothing was removed."]);
+  expect(texts(s.element)).toEqual(["StudioOnlineRemove"]);
+});
+
+it("a failed Remove followed by a failed read keeps the rows and says both", async () => {
+  vi.useFakeTimers();
+  let reads = 0;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_revoke") throw "Yoke couldn't remove that Mac. It is still paired. Try again.";
+    if (++reads > 1) throw "Yoke couldn't reach its server. Check your connection and try again.";
+    return [mine, studio];
+  });
+  const s = yourMacsSection(call as never, () => NOW, () => "user_a");
+  stop = s.stop;
+  await vi.advanceTimersByTimeAsync(0);
+  removeOf(s.element, "Studio")!.click();
+  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove"]);
+  expect(s.element.querySelector(".your-macs-error")!.textContent).toBe("Yoke couldn't remove that Mac. It is still paired. Try again.");
+  const note = s.element.querySelector<HTMLElement>(".your-macs-note")!;
+  expect([note.hidden, note.textContent]).toEqual([false, "Yoke couldn't reach its server. Check your connection and try again."]);
+  expect(removeOf(s.element, "Studio")!.disabled).toBe(false);
+  // The next timed read that fails drops them, as any failed read does.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(texts(s.element)).toEqual([]);
 });

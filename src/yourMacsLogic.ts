@@ -45,6 +45,10 @@ export function yourMacRows(macs: NodeMac[], now: number): YourMacRow[] {
     }));
 }
 
+/** Remove's words when the account signed in now isn't the one its confirm was given for (the
+ *  backend's are the same). */
+export const ACCOUNT_CHANGED = "You're signed in to a different account than when you chose Remove, so nothing was removed.";
+
 /** What Remove asks before it removes another Mac: there is no undo on the server, which never
  *  takes a removed Mac's key again. */
 export function removeDetail(name: string): string {

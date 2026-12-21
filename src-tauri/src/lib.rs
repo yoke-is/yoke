@@ -7469,27 +7469,29 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
 }
 
 /// Removes another of the signed-in person's Macs from Yoke's server after they confirm in
-/// Settings: the server revokes that node's key, and only if their account paired it. Logged in
-/// `node-pairing.jsonl`; there is no undo on the server, so that Mac comes back by pairing again.
+/// Settings: the server revokes that node's key, and only if their account paired it. `account`
+/// is who the row was listed for and confirmed by; a sign-in to anyone else since removes
+/// nothing. Logged in `node-pairing.jsonl`; there is no undo on the server, so that Mac comes
+/// back by pairing again.
 #[tauri::command]
-async fn node_revoke(b: State<'_, Bridge>, id: String) -> R<()> {
+async fn node_revoke(b: State<'_, Bridge>, id: String, account: Option<String>) -> R<()> {
     blocking(&b, move |b| {
-        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
-        // Each id this Mac knows for its own node, whichever account paired it: the node's
-        // word, and the file it signs. This Mac's own node is unpaired, never removed.
-        let dir = yoked::contract::dir(&store::home());
-        let this = [
-            node_local::paired(&dir)
-                .ok()
-                .flatten()
-                .map(|(_, node, _)| node),
-            yoked::pairing::Paired::unverified(&dir).map(|p| p.node),
-        ];
-        let this: Vec<&str> = this.iter().flatten().map(String::as_str).collect();
-        node_server::revoke(&relay::base(), &token, &id, &this).map_err(BridgeError::Failed)?;
-        if let Err(e) = node_server::record(b.store().dir(), "revoked", &person.user_id, &id) {
+        // One at a time with Pair and Unpair, which change this Mac's key and pairing.
+        let _held = node_pairing_held()?;
+        let token = auth::access_token()
+            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        // The account the server acts for is the one this token names.
+        let user = auth::sub_claim(&token)
+            .ok_or_else(|| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        if account.as_deref() != Some(user.as_str()) {
+            return Err(BridgeError::Refused(node_server::ACCOUNT_CHANGED.into()).into());
+        }
+        let home = store::home();
+        let this_key =
+            node_local::this_key(&yoked::contract::dir(&home), || node_local::ensure(&home))
+                .map_err(BridgeError::Refused)?;
+        node_server::revoke(&relay::base(), &token, &id, &this_key).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "revoked", &user, &id) {
             applog::write(&format!(
                 "a removed Mac not noted in node-pairing.jsonl: {e}"
             ));
