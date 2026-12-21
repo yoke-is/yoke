@@ -361,7 +361,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    # 45 before the default leg took on the app-bar fit check (up to 10 as its own job).
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       # dev-tools also builds the command-line checks, which the app bundle leaves out;
@@ -450,13 +451,6 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           npx vitest run scripts/
-      # ci-gate reads this step's conclusion by its name (scripts/ci/app-bar-fit-gate.sh).
-      - name: Install Chromium for layout checks
-        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
-        run: npx playwright-core install --with-deps chromium
-      - name: App bar fits with the relay down and up
-        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
       - name: Restore bundled tmux
         if: matrix.ui
         id: tmux-cache
@@ -515,6 +509,14 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
+      # Last, so a layout failure doesn't hide the Rust results.
+      - name: Install Chromium for layout checks
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: npx playwright-core install --with-deps chromium
+      # ci-gate reads this step's conclusion by its name (scripts/ci/app-bar-fit-gate.sh).
+      - name: App bar fits with the relay down and up
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
 
   # The one required check. It passes when every leg that should run passed, including a PR (its
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.

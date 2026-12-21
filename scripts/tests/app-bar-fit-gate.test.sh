@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 
 leg='build-and-test (default features)'
 step='App bar fits with the relay down and up'
-jobs() { # the conclusion of the check's step in the default leg, or none to leave it out
+jobs_json() { # the conclusion of the check's step in the default leg, or none to leave it out
   local steps='[{"name":"Rust build","conclusion":"success"}'
   [ "$1" = none ] || steps="$steps,{\"name\":\"$step\",\"conclusion\":\"$1\"}"
   printf '{"jobs":[{"name":"%s","steps":%s]},{"name":"build-and-test (voice)","steps":[]}]}' "$leg" "$steps"
@@ -26,19 +26,19 @@ expect() { # want (pass or fail), name, then the script's arguments; jobs JSON o
   fi
 }
 
-expect pass "the step passed in the macOS build" true true skipped <<<"$(jobs success)"
-expect fail "the step failed in the macOS build" true true skipped <<<"$(jobs failure)"
-expect fail "the step was skipped in a macOS build that should run it" true true skipped <<<"$(jobs skipped)"
-expect fail "the macOS build has no such step" true true skipped <<<"$(jobs none)"
-expect fail "the step was cancelled" true true skipped <<<"$(jobs cancelled)"
+expect pass "the step passed in the macOS build" true true skipped <<<"$(jobs_json success)"
+expect fail "the step failed in the macOS build" true true skipped <<<"$(jobs_json failure)"
+expect fail "the step was skipped in a macOS build that should run it" true true skipped <<<"$(jobs_json skipped)"
+expect fail "the macOS build has no such step" true true skipped <<<"$(jobs_json none)"
+expect fail "the step was cancelled" true true skipped <<<"$(jobs_json cancelled)"
 expect fail "the jobs can't be read" true true skipped <<<'not json'
 expect fail "the default leg isn't in the run" true true skipped <<<'{"jobs":[]}'
-expect fail "the separate job ran beside the step" true true success <<<"$(jobs success)"
-expect pass "the separate job passed while the macOS legs were skipped" true false success <<<"$(jobs none)"
-expect fail "the separate job failed" true false failure <<<"$(jobs none)"
-expect fail "the separate job was skipped while the macOS legs were too" true false skipped <<<"$(jobs none)"
-expect pass "nothing wanted the check" false true skipped <<<"$(jobs none)"
-expect fail "the separate job ran unwanted" false false success <<<"$(jobs none)"
+expect fail "the separate job ran beside the step" true true success <<<"$(jobs_json success)"
+expect pass "the separate job passed while the macOS legs were skipped" true false success <<<"$(jobs_json none)"
+expect fail "the separate job failed" true false failure <<<"$(jobs_json none)"
+expect fail "the separate job was skipped while the macOS legs were too" true false skipped <<<"$(jobs_json none)"
+expect pass "nothing wanted the check" false true skipped <<<"$(jobs_json none)"
+expect fail "the separate job ran unwanted" false false success <<<"$(jobs_json none)"
 
 # The gate finds the check by its leg's and step's names, so ci.yml must still give them: the
 # default leg runs the step whenever the check is wanted, and the separate job only without it.
@@ -92,7 +92,7 @@ gate_case() { # want (pass or fail), name, the step's conclusion (or none, or fa
   # the separate job's result, WANT_APP_BAR_FIT, WANT_MACOS
   local got macos=skipped
   [ "$6" != true ] || macos=success
-  if [ "$3" = fail ]; then JOBS=fail; else JOBS=$(jobs "$3"); fi
+  if [ "$3" = fail ]; then JOBS=fail; else JOBS=$(jobs_json "$3"); fi
   if env JOBS="$JOBS" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_RUN_ID=42 CHANGES=success WEB=success \
       RELAY=success RUST_FMT=success RUST_CLIPPY_LINUX=success MACOS="$macos" WANT_MACOS="$6" \
       APP_BAR_FIT="$4" WANT_APP_BAR_FIT="$5" CAPTURE=skipped WANT_CAPTURE=false \
