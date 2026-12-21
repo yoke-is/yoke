@@ -317,15 +317,15 @@ fn confirmed(shared: &Shared, a: Agent) -> Agent {
         return a;
     }
     let procs = tree::snapshot();
-    let Some(leader) = agents::leader_of(&a, &procs) else {
-        return a;
-    };
+    let leader = agents::leader_of(&a, &procs);
     let mut s = shared.lock();
-    // Another Stop may have recorded it meanwhile.
-    if s.agents
+    // Another Stop may have recorded it, and ended its leader, meanwhile: then what it recorded
+    // stands, and says what to look for.
+    let unsure = s
+        .agents
         .get(&a.id)
-        .is_some_and(|now| now.life == Life::Unconfirmed)
-    {
+        .is_some_and(|now| now.life == Life::Unconfirmed);
+    if let Some(leader) = leader.filter(|_| unsure) {
         if let Err(e) = s.agents.found(&a.id, leader) {
             eprintln!("yoked: couldn't save agent {}: {e}", a.id);
         }
@@ -355,7 +355,9 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
         _ => return,
     };
     let stopped = life == Life::Stopped;
-    if let Err(e) = s.agents.set(&a.id, life, None, None) {
+    // The code its own process ended with may have been saved meanwhile.
+    let code = s.agents.get(&a.id).and_then(|now| now.code);
+    if let Err(e) = s.agents.set(&a.id, life, None, code) {
         eprintln!("yoked: couldn't save agent {}: {e}", a.id);
     }
     if stopped {

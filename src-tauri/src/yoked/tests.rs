@@ -3225,7 +3225,8 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
     // program whose environment can't be read, carries no tag and was left by the subshell that
     // started it: no longer the agent's descendant, but still in its session.
     let script = format!(
-        "(env -u {var} {sleep} 60 & echo $! > untagged.pid); {sleep} 60 & echo $! > tagged.pid; wait",
+        "(env -u {var} {sleep} 60 & echo $! > untagged.pid); {sleep} 60 & echo $! > tagged.pid; \
+         perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' {sleep} 60 & echo $! > apart.pid; wait",
         var = super::tree::AGENT_VAR,
         sleep = sleep.display()
     );
@@ -3244,6 +3245,15 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
     let guard = Kill(-(leader.id() as i32));
     let untagged = pid_in(&home.path().join("untagged.pid"));
     pid_in(&home.path().join("tagged.pid"));
+    // One it started, tagged too, leads a session of its own: newer, so it is listed first.
+    let apart = pid_in(&home.path().join("apart.pid"));
+    let _apart = Kill(apart);
+    let ready = Instant::now() + Duration::from_secs(10);
+    // SAFETY: getsid only reads a process's session id.
+    while unsafe { libc::getsid(apart) } != apart || super::tree::tag_of(apart).is_none() {
+        assert!(Instant::now() < ready, "it never led its own session");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Only once the subshell has exited is the untagged one outside the agent's descendants, and
     // only once it has exec'd is its environment its own.
     let until = Instant::now() + Duration::from_secs(10);
@@ -3314,6 +3324,9 @@ fn global_stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     let _ = spawned.wait();
     assert!(!survived, "survived global Stop, which answered {r:?}");
     assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
+    // Stop recorded the session it found, so one it couldn't end would be found again.
+    let saved = n.shared.lock().agents.get(id).unwrap().pid;
+    assert_eq!(saved, Some(spawned.id() as i32));
     assert_eq!(life_of(&mut c, id), "stopped");
 }
 
@@ -3333,7 +3346,8 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     use super::agents::{Life, Outcome};
     // It ran: its own process's end is recorded, and something in its session outlived the Stop.
     let home = tempfile::tempdir().unwrap();
-    let pid = survivor(home.path(), "sleep 60 & sleep 60\n");
+    let pid = survivor(home.path(), "sleep 60 & echo $! > child.pid; wait\n");
+    pid_in(&home.path().join("child.pid"));
     let guard = Kill(-pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
@@ -3363,11 +3377,19 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     // An earlier Stop that failed and answers only now changes nothing.
     super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
     assert_eq!(saved(), Life::Stopped);
-    // One saved as running of which nothing is left had ended by itself.
-    set(Life::Running);
+    // One saved as running of which nothing is left had ended by itself: it takes no room, and
+    // the code it ended with is kept.
+    let code = Some(3);
+    n.shared
+        .lock()
+        .agents
+        .set("a1", Life::Running, None, code)
+        .unwrap();
+    assert!(n.shared.lock().agents.live().is_empty());
     let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
+    assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
 }
 
 #[test]

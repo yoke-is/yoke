@@ -321,9 +321,9 @@ impl Agents {
     }
 
     /// Every agent starting or running.
-    pub fn live(&self) -> Vec<&Agent> {
-        self.by_id
-            .values()
+    pub fn live(&self) -> Vec<Agent> {
+        self.list()
+            .into_iter()
             .filter(|a| matches!(a.life, Life::Starting | Life::Running))
             .collect()
     }
@@ -792,14 +792,14 @@ pub fn leader_of<'a>(a: &Agent, procs: &'a [tree::Proc]) -> Option<&'a tree::Pro
     tagged_root(procs, tag).filter(|p| p.pid == p.sid)
 }
 
-/// The process to end what carries `tag` from, in `procs`, if any runs: the leader of its session
-/// when that carries the tag too, as the agent's own process does, so what is still in that session
-/// goes with it, as for a running agent.
+/// The process to end what carries `tag` from, in `procs`, if any runs: the first started of those
+/// that carry it and lead a session, as the agent's own process does, so what is still in its session
+/// goes with it, as for a running agent. One it started may lead a session of its own too, later.
 fn tagged_root<'a>(procs: &'a [tree::Proc], tag: &str) -> Option<&'a tree::Proc> {
-    let carries = |p: &tree::Proc| p.tag() == Some(tag) && !tree::zombie(p.pid);
-    let p = procs.iter().find(|p| carries(p))?;
-    let leader = procs.iter().find(|l| l.pid == p.sid && carries(l));
-    Some(leader.unwrap_or(p))
+    procs
+        .iter()
+        .filter(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
+        .min_by_key(|p| (p.pid != p.sid, p.start))
 }
 
 /// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
