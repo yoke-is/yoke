@@ -30,6 +30,23 @@ describe("limitBanner", () => {
     expect(limitBanner([], NOW)).toBeNull();
   });
 
+  it("counts this Mac's login on a saved account once, as Settings lists it", () => {
+    const banner = limitBanner([
+      acct("claude-default", "This Mac's Claude login", [["5h", 85]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 85]], { mac_login: true }),
+      acct("w", "Work", [["5h", 10]]),
+    ], NOW);
+    expect(banner?.count).toBe("1 of 2 accounts near limit");
+  });
+
+  it("still warns about this Mac's working login while the saved account it is on reads signed out", () => {
+    const banner = limitBanner([
+      acct("claude-default", "This Mac's Claude login", [["5h", 85]], { same_login_as: "Personal", sign_in: "in" }),
+      acct("p", "Personal", [["5h", 85]], { mac_login: true, sign_in: "out", logged_in: false }),
+    ], NOW);
+    expect(banner?.count).toBe("1 account near limit");
+  });
+
   it("turns blue at 80, yellow at 90 and red at 95, on the most-used window", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 10], ["7d", 80]])], NOW)?.level).toBe("info");
     expect(limitBanner([acct("a", "Main", [["5h", 90]])], NOW)?.level).toBe("warn");
@@ -243,6 +260,57 @@ describe("pauseBanner", () => {
       text: "Agents paused: “Main” hit its limit. 1 agent on it is paused until someone resumes it. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
       key: JSON.stringify(["paused", ["claude-default"]]),
     });
+  });
+
+  it("never offers this Mac's login as room when it is the paused account's own login", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 6]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 99]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend, account: "p" }], NOW)!;
+    expect(b.text).toContain("There's no other Claude account with room");
+  });
+
+  it("counts the saved account paused when agents on this Mac's login are, whichever pause comes first", () => {
+    const accounts = [
+      acct("t", "Team", [["5h", 100]]),
+      acct("claude-default", "This Mac's Claude login", [["5h", 6]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 6]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend, account: "t" }, { paused: spend }], NOW)!;
+    expect(b.text).not.toContain("Personal");
+    expect(b.text).toContain("There's no other Claude account with room");
+  });
+
+  it("counts and names agents paused on either name of one login as one account", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 100]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 100]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend, account: "p" }], NOW)!;
+    expect(b.text).toContain("Agents paused: “Personal” hit its limit. 2 agents on it are paused until someone resumes them.");
+    expect(b.text).not.toContain("more paused on other accounts");
+    // Closing it while only agents on one name were paused keeps it closed for the other name.
+    expect(b.key).toBe(JSON.stringify(["paused", ["p"]]));
+    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.key).toBe(b.key);
+  });
+
+  it("names this Mac's login, not a signed-out saved account Settings shows apart, for agents paused on it", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 100]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 100]], { mac_login: true, sign_in: "out", logged_in: false }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend }], NOW)!;
+    expect(b.text).toContain("Agents paused: “This Mac's Claude login” hit its limit.");
+  });
+
+  it("never offers the saved account as room for agents paused on this Mac's login, its own login", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 99]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 6]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend }], NOW)!;
+    expect(b.text).toContain("There's no other Claude account with room");
   });
 
   it("counts the cooks per account, never offers an account whose cooks are paused too, and ignores pauses that aren't limits", () => {

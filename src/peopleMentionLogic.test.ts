@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -140,5 +140,17 @@ describe("mentionsAny", () => {
     expect(mentionsAny("`@Mark` is a handle", ["Mark"])).toBe(false);
     expect(mentionsAny("mail mark@example.com", ["Mark"])).toBe(false);
     expect(mentionsAny("@Mark", [])).toBe(false);
+  });
+});
+
+describe("whose side panel a person's mention opens", () => {
+  it("on the host's Mac: the host for the person at this Mac, a room member by id", () => {
+    expect(mentionAuthor({ name: "Ana Lee", self: true }, false)).toEqual({ name: "Ana Lee", role: "host" });
+    expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, false)).toEqual({ id: "m1", name: "Mark Smith", role: "guest" });
+  });
+  it("none for someone without an id who isn't the viewer, and none in a guest's window", () => {
+    expect(mentionAuthor({ name: "Sam" }, false)).toBeNull();
+    expect(mentionAuthor({ name: "Ana Lee", self: true }, true)).toBeNull();
+    expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, true)).toBeNull();
   });
 });

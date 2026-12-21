@@ -2,31 +2,36 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo } from "./heldLogic";
+import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. */
-export type RoomRole = "owner" | "collaborator" | "viewer";
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
+export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+/** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
+ *  relay names it, never as another role. */
+export const roleLabel = (r: RoomRole | undefined) =>
+  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
 
 export interface Member {
   id: string;
@@ -46,6 +51,8 @@ export interface Held {
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
+  /** When the host's app held it (ms); absent for one an older Yoke held. */
+  held_at?: number;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -293,10 +300,12 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
         : null,
     );
   };
+  const open = all.some((v) => v.status === "active");
   const fold = h(
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), `Invite history (${all.length})`),
+    open ? withContext(button("Revoke all links", () => revokeAll(p), "link share-revoke-all"), controlContext("Revoke every open link to this project", p)) : null,
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
@@ -423,6 +432,21 @@ function revokeLink(p: Project, l: LinkView) {
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
+}
+
+/** Revoke every open secret link and invite at once. People already in stay. */
+function revokeAll(p: Project) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      // When one fails, `run` reads the room again, which reads the invites again: those that
+      // closed before it show as revoked.
+      const n = await call<RevokedAll>("room_links_revoke_all", { id: p.id });
+      edited(p.id);
+      links.set(p.id, []);
+      void loadInvites(p);
+      notes.set(p.id, revokedAllNote(n));
     }),
   );
 }
@@ -813,6 +837,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
+        ...heldSinceParts(x),
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
@@ -859,7 +884,7 @@ async function peek(id: string) {
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
-    if ((e as UiError)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;
@@ -928,6 +953,12 @@ export interface HeldRequest {
   admitted: boolean;
 }
 
+/** How long a held message has waited, then a separator; nothing for one an older Yoke held. */
+function heldSinceParts(x: Held): (HTMLElement | string)[] {
+  const since = heldSince(x);
+  return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
+}
+
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
 export function heldRequests(projects: readonly Project[]): HeldRequest[] {
   return projects.flatMap((p) => {
@@ -976,6 +1007,16 @@ export function isShared(id: string): boolean {
   return !!rooms.get(id);
 }
 
+/** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */
+function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
+  const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
+  const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
+  b.setAttribute("title", `About ${m.name}`);
+  b.setAttribute("aria-label", m.name);
+  b.setAttribute("aria-pressed", String(pick.pressed(m)));
+  return b;
+}
+
 /** The room's people as the host's app last read them; null while unread or with no room. */
 export function roomMembers(p: Project): Member[] | null {
   const r = rooms.get(p.id);
@@ -983,9 +1024,15 @@ export function roomMembers(p: Project): Member[] | null {
   return r?.members ?? null;
 }
 
+/** What pressing a member's circle does: open their panel, and whether it is the one open now. */
+export interface AvatarPick {
+  open: (m: Member) => void;
+  pressed: (m: Member) => boolean;
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
- *  when it has no room or no one has been admitted yet. */
-export function memberAvatars(p: Project): HTMLElement | null {
+ *  when it has no room or no one has been admitted yet. With `pick`, each circle is a button. */
+export function memberAvatars(p: Project, pick?: AvatarPick): HTMLElement | null {
   const r = rooms.get(p.id);
   // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
   if (r === undefined && state.relayUp) void peek(p.id);
@@ -994,7 +1041,7 @@ export function memberAvatars(p: Project): HTMLElement | null {
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => memberAvatar(initials(m.name), m.name, photoAt(m.photo))),
+    ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo)))),
     more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

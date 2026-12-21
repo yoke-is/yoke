@@ -922,22 +922,141 @@ fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState
     b.status(project).map(|s| s.agents).unwrap_or_default()
 }
 
-/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
-/// screen can't be read is left out: the next read tries again.
-pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+/// What one read of some cooks' screens found.
+#[derive(Debug, Serialize)]
+pub struct PromptRead {
+    pub prompts: Vec<Ask>,
+    /// The cooks whose screens couldn't be read: whether they are at a prompt isn't known.
+    pub unread: Vec<String>,
+}
+
+/// The numbered choice each of `cooks` is stopped at, if any, and whose screen couldn't be read.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<PromptRead> {
     for c in cooks {
         check_cook(c)?;
     }
     let agents = std::cell::OnceCell::new();
-    Ok(cooks
+    let mut unread = Vec::new();
+    let prompts = cooks
         .iter()
         .filter_map(|c| {
-            let screen = peek(b, project, c, false).ok()?;
+            let screen = peek(b, project, c, false)
+                .map_err(|_| unread.push(c.clone()))
+                .ok()?;
             let p = asks::prompt(&screen.lines)?
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
-            Some(asks::prompt_ask(&project.id, c, &p))
+            let ask = asks::prompt_ask(&project.id, c, &p);
+            // Each read of a prompt still up tries again: say a failure once until a keep works.
+            static FAILING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            match keep_prompt_screen(b.store(), &ask, &screen.lines) {
+                Ok(()) => FAILING.store(false, std::sync::atomic::Ordering::Relaxed),
+                Err(e) if !FAILING.swap(true, std::sync::atomic::Ordering::Relaxed) => {
+                    eprintln!("yoke: couldn't keep the screen of {c}'s prompt: {e}");
+                }
+                Err(_) => {}
+            }
+            Some(ask)
         })
-        .collect())
+        .collect();
+    Ok(PromptRead { prompts, unread })
+}
+
+/// The file in the app's data folder that keeps the screen each prompt card was read from,
+/// one JSON object per line (`id`, `at` in ms, `project`, `agent`, `lines`), oldest first.
+/// A card that showed wrongly can then be replayed through [`asks::prompt`] by its id after
+/// it is gone: `jq -c 'select(.id=="ID") | .lines' prompt-screens.jsonl`. A hidden secret
+/// replays as its marker, so a card whose own text held one may not come back identical. The
+/// file is the person's alone (0600).
+pub const PROMPT_SCREENS: &str = "prompt-screens.jsonl";
+const PROMPT_SCREENS_KEPT: usize = 50;
+
+/// Add `ask`'s screen `lines`, secrets redacted, to [`PROMPT_SCREENS`] unless a line for that
+/// id is already there (each read of a prompt still on screen finds it again, and the same
+/// prompt shown later keeps its first sighting), keeping only the newest [`PROMPT_SCREENS_KEPT`].
+fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Result<()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = store.dir().join(PROMPT_SCREENS);
+    let old = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut kept: Vec<(String, &str)> = old
+        .lines()
+        .filter_map(|l| {
+            let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
+            Some((v["id"].as_str()?.to_string(), l))
+        })
+        .collect();
+    if kept.iter().any(|(id, _)| *id == ask.id) {
+        return Ok(());
+    }
+    let line = serde_json::json!({
+        "id": ask.id, "at": crate::chat::now_ms(), "project": ask.project, "agent": ask.agent,
+        "lines": redact_screen(lines),
+    })
+    .to_string();
+    kept.push((ask.id.clone(), &line));
+    let newest = &kept[kept.len().saturating_sub(PROMPT_SCREENS_KEPT)..];
+    let text: String = newest.iter().map(|(_, l)| format!("{l}\n")).collect();
+    // Another Yoke on this Mac (a dev build) writes its own temp file, never this one.
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let written = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
+/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
+/// in its own line or in the lines glued end to end; a glued word across a line break is hidden
+/// on both lines. Gluing can also join two unrelated words at a break and hide both: hiding
+/// too much is the safe side.
+fn redact_screen(lines: &[String]) -> Vec<String> {
+    let glued = lines.concat();
+    let across = crate::secrets::spans(&glued, false);
+    let mut start = 0;
+    lines
+        .iter()
+        .map(|l| {
+            let end = start + l.len();
+            let mut hide: Vec<std::ops::Range<usize>> = crate::secrets::spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > start)
+                    .map(|s| s.start.max(start) - start..s.end.min(end) - start),
+            );
+            hide.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(l.len());
+            let mut at = 0;
+            for r in hide {
+                if r.end <= at {
+                    continue;
+                }
+                out.push_str(&l[at..r.start.max(at)]);
+                out.push_str(crate::secrets::MARKER);
+                at = r.end;
+            }
+            out.push_str(&l[at..]);
+            start = end;
+            out
+        })
+        .collect()
 }
 
 /// What answering a prompt did.
@@ -1414,6 +1533,27 @@ mod tests {
         "╰──────────────────────────────╯",
     ];
 
+    fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+        super::prompts(b, project, cooks).map(|r| r.prompts)
+    }
+
+    #[test]
+    fn prompts_names_the_agents_whose_screens_it_could_not_read() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        // eng1's screen reads fine and shows no prompt; failpeek's read fails.
+        let read = super::prompts(&rig.bridge, &p, &["failpeek".into(), "eng1".into()]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::json!({"prompts": [], "unread": ["failpeek"]})
+        );
+        // Every screen failing is still an answer, not an error.
+        let cooks = ["failpeek".to_string(), "failpeek2".to_string()];
+        let read = super::prompts(&rig.bridge, &p, &cooks).unwrap();
+        assert!(read.prompts.is_empty());
+        assert_eq!(read.unread, cooks);
+    }
+
     #[test]
     fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {
         let rig = Rig::new();
@@ -1433,6 +1573,96 @@ mod tests {
             prompts(&rig.bridge, &p, &["../x".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    /// The kept screen lines of the prompt card `id`, from [`PROMPT_SCREENS`].
+    fn kept_screen(rig: &Rig, id: &str) -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(rig.bridge.store().dir().join(PROMPT_SCREENS))
+            .unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|v| v["id"] == id)
+            .map(|v| serde_json::from_value(v["lines"].clone()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_cards_screen_can_be_found_by_its_id_after_the_card_is_gone() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let mut screen = PROMPT.to_vec();
+        screen[0] = "⏺ Bash(curl -H 'x-api-key: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123')";
+        show(&rig, &screen);
+        let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+        // Read again while it's still up: the same prompt is kept once.
+        prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+        show(&rig, &["just working"]);
+        assert!(prompts(&rig.bridge, &p, &["eng1".into()])
+            .unwrap()
+            .is_empty());
+        let kept = kept_screen(&rig, &found[0].id);
+        assert_eq!(kept.len(), 1, "one line per prompt");
+        assert_eq!(kept[0][1..], lines(&PROMPT[1..]), "the screen, verbatim");
+        assert!(!kept[0][0].contains("sk-ant-"), "{}", kept[0][0]);
+        assert!(kept[0][0].contains(crate::secrets::MARKER));
+        // Replayed, the kept screen makes the same card.
+        let again = asks::prompt(&kept[0]).unwrap();
+        assert_eq!(
+            asks::prompt_ask(&p.id, "eng1", &again).question,
+            found[0].question
+        );
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
+        let screen = lines(&[
+            "$ export TOKEN=sk-ant-api03-abcdefghijklmn",
+            "opqrstuvwxyz0123456789ABCD",
+            "  done",
+        ]);
+        // Line by line, the second half doesn't look like a key. A line that starts with a
+        // space (as a prompt's own lines do) is never glued to the one before.
+        assert_eq!(crate::secrets::redact(&screen[1]), screen[1]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["$ export [REDACTED SECRET]", "[REDACTED SECRET]", "  done"]
+        );
+        // A key that starts a line stays hidden though the line before ends in a word.
+        let key = format!("AKIA{}", "ABCDEFGH23456789");
+        let screen = lines(&["aws key", &format!("{key} is set")]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["aws key", "[REDACTED SECRET] is set"]
+        );
+    }
+
+    #[test]
+    fn only_the_newest_prompt_screens_are_kept() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let mut ids = Vec::new();
+        for n in 0..PROMPT_SCREENS_KEPT + 3 {
+            let mut screen: Vec<String> = lines(PROMPT);
+            screen[3] = format!("│   git push origin main-{n}  │");
+            let screen: Vec<&str> = screen.iter().map(String::as_str).collect();
+            show(&rig, &screen);
+            ids.push(
+                prompts(&rig.bridge, &p, &["eng1".into()]).unwrap()[0]
+                    .id
+                    .clone(),
+            );
+        }
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "each screen is its own prompt");
+        let file = rig.bridge.store().dir().join(PROMPT_SCREENS);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let count = std::fs::read_to_string(file).unwrap().lines().count();
+        assert_eq!(count, PROMPT_SCREENS_KEPT);
+        assert!(kept_screen(&rig, &ids[2]).is_empty(), "the oldest went");
+        assert_eq!(kept_screen(&rig, &ids[3]).len(), 1);
+        assert_eq!(kept_screen(&rig, ids.last().unwrap()).len(), 1);
     }
 
     #[test]

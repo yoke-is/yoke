@@ -20,6 +20,7 @@ pub struct Live {
     pub stop: Arc<Stop>,
 }
 
+/// This Mac's home folder, where its own SSH key lives.
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -100,12 +101,8 @@ impl Link for Live {
             .ok_or_else(|| failed("Yoke couldn't read that Mac's SSH key."))
     }
 
-    fn known(&self, name: &str) -> Result<bool> {
-        known_in(&self.known_hosts(), name)
-    }
-
-    fn known_hosts(&self) -> PathBuf {
-        home().join(".ssh/known_hosts")
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool> {
+        known_in_any(files, name)
     }
 
     fn public_key(&self) -> Result<(String, bool)> {
@@ -233,6 +230,36 @@ impl Link for Live {
     }
 }
 
+fn known_in_any(files: &[PathBuf], name: &str) -> Result<bool> {
+    for file in files {
+        if known_in(file, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The paths in one `ssh -G` known_hosts value. ssh prints them absolute, space-separated and
+/// unquoted, so a word that doesn't start with `/` continues the path before it (a home folder
+/// such as `/Users/Jane Doe`). None when the list can't be read that way.
+fn known_files(value: &str) -> Option<Vec<PathBuf>> {
+    if value == "none" {
+        return Some(vec![]);
+    }
+    let mut paths: Vec<String> = vec![];
+    for word in value.split(' ').filter(|w| !w.is_empty()) {
+        match paths.last_mut() {
+            Some(path) if !word.starts_with('/') => {
+                path.push(' ');
+                path.push_str(word);
+            }
+            _ if word.starts_with('/') => paths.push(word.to_string()),
+            _ => return None,
+        }
+    }
+    Some(paths.into_iter().map(PathBuf::from).collect())
+}
+
 /// Whether `file` holds a key for `name`, hashed or plain, as ssh itself looks it up.
 fn known_in(file: &Path, name: &str) -> Result<bool> {
     if !file.exists() {
@@ -260,7 +287,8 @@ fn helper_script(pipe: &Path) -> String {
     )
 }
 
-/// Host name, port and host key alias from `ssh -G` output.
+/// Host name, port, host key alias and known_hosts files from `ssh -G` output, which prints
+/// those paths with `~` already expanded.
 fn parse_target(config: &str) -> Option<Target> {
     let value = |key: &str| {
         config.lines().find_map(|l| {
@@ -268,6 +296,7 @@ fn parse_target(config: &str) -> Option<Target> {
             (k == key).then(|| v.trim().to_string())
         })
     };
+    let files = |key: &str| known_files(&value(key).unwrap_or_default());
     let host = value("hostname").filter(|h| !h.is_empty() && !h.starts_with('-'))?;
     Some(Target {
         host,
@@ -276,6 +305,8 @@ fn parse_target(config: &str) -> Option<Target> {
         proxied: ["proxyjump", "proxycommand"]
             .iter()
             .any(|k| value(k).is_some_and(|v| v != "none")),
+        user_files: files("userknownhostsfile")?,
+        global_files: files("globalknownhostsfile")?,
     })
 }
 
@@ -420,6 +451,12 @@ mod tests {
         assert!(known_in(&file, "hashed.local").unwrap());
         assert!(!known_in(&file, "other.local").unwrap());
         assert!(!known_in(&dir.path().join("none"), "plain.local").unwrap());
+        let files = [dir.path().join("missing"), file.clone()];
+        assert!(
+            known_in_any(&files, "plain.local").unwrap(),
+            "a missing first file is skipped"
+        );
+        assert!(!known_in_any(&files, "other.local").unwrap());
     }
 
     #[test]
@@ -513,6 +550,29 @@ mod tests {
         assert_eq!(parse_target("hostname -oProxyCommand=x\n"), None);
         let t = parse_target("hostname mini.local\n").unwrap();
         assert_eq!((t.port, t.alias, t.proxied), (22, None, false));
+        let t = parse_target(
+            "hostname m\nuserknownhostsfile /u/a /u/b\nglobalknownhostsfile /etc/ssh/k\n",
+        )
+        .unwrap();
+        assert_eq!(t.user_files, [PathBuf::from("/u/a"), PathBuf::from("/u/b")]);
+        assert_eq!(t.global_files, [PathBuf::from("/etc/ssh/k")]);
+        let t = parse_target("hostname m\nuserknownhostsfile /Users/Jane Doe/.ssh/known_hosts /Users/Jane Doe/.ssh/known_hosts2\n").unwrap();
+        assert_eq!(
+            t.user_files,
+            [
+                PathBuf::from("/Users/Jane Doe/.ssh/known_hosts"),
+                PathBuf::from("/Users/Jane Doe/.ssh/known_hosts2")
+            ]
+        );
+        assert_eq!(
+            parse_target("hostname m\nuserknownhostsfile hosts\n"),
+            None,
+            "a relative path is unreadable"
+        );
+        assert!(parse_target("hostname m\nuserknownhostsfile none\n")
+            .unwrap()
+            .user_files
+            .is_empty());
         assert!(
             parse_target("hostname mini.local\nproxyjump gate\n")
                 .unwrap()

@@ -22,6 +22,10 @@ pub fn waits_on_person(labels: &[String]) -> bool {
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
+/// How Claude Code labels the way out of an optional offer or tip ("Teach auto mode about your
+/// environment?"). A permission prompt's way out reads "No, …", so an option that is exactly one
+/// of these marks an offer nobody has to answer.
+const DISMISSALS: [&str; 2] = ["not now", "don't show again"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +61,9 @@ pub struct Ask {
     /// A question that takes several answers (see [`Prompt::multi_select`]): it has no options.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
+    /// An offer the agent's tool makes that nothing waits on (see [`Prompt::optional`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -77,6 +84,10 @@ pub struct Prompt {
     /// Its options are boxes to tick: pressing a number only ticks one and nothing submits,
     /// so it is shown without options.
     pub multi_select: bool,
+    /// An optional offer or tip (one option is a [`DISMISSALS`] label): the agent isn't stopped
+    /// on the person, so it is never shown as waiting on them. Its subject is its own box only,
+    /// without the reply above it.
+    pub optional: bool,
 }
 
 impl Prompt {
@@ -231,10 +242,9 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     if !block.iter().any(|l| cursor(l)) {
         return None;
     }
-    let question = screen[..first]
-        .iter()
-        .rev()
-        .find(|l| !inner(l).is_empty() && !border(inner(l)))?;
+    let asked =
+        (0..first).rfind(|&i| !inner(&screen[i]).is_empty() && !border(inner(&screen[i])))?;
+    let question = &screen[asked];
     // An option straight above option 1 is another list's, not a question: no prompt to show.
     if option(question).is_some() {
         return None;
@@ -282,7 +292,22 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let window = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
     // The lines above a short box (an edit's own tool line names its file), and all of a long
     // box however long: an answer must go only to the prompt the person saw.
-    let from = top.map_or(window, |t| window.min(t + 1));
+    let labels: Vec<String> = opts
+        .iter()
+        .map(|(_, l)| l.replace('\u{2019}', "'").to_lowercase())
+        .collect();
+    // Any "No" option makes it a refusable request, whatever else it offers.
+    let optional = labels.iter().any(|l| DISMISSALS.contains(&l.as_str()))
+        && !labels.iter().any(|l| {
+            l.strip_prefix("no")
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphabetic()))
+        });
+    // An offer is only its own box; with no box on screen, only its question line.
+    let from = match top {
+        Some(t) if optional => t + 1,
+        None if optional => asked,
+        _ => top.map_or(window, |t| window.min(t + 1)),
+    };
     let subject = screen[from..first]
         .iter()
         .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
@@ -321,6 +346,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         // the frame scrolled, the rule that passes for the top can sit below the arrow.
         topped: top.is_some() && !screen.iter().any(|l| scrolled(l)),
         multi_select,
+        optional,
         subject,
         question,
         options,
@@ -342,10 +368,61 @@ fn hash(parts: &[&str]) -> String {
         .collect()
 }
 
+/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
+/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
+/// in its own line or in the lines' text inside the prompt's box glued end to end, and a glued
+/// word is hidden on each line it crosses. Gluing can also join two unrelated words at a break
+/// and hide both: hiding too much is the safe side.
+fn redact_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    use crate::secrets::{spans, MARKER};
+    let lines: Vec<&str> = lines.collect();
+    // Each line's text inside the box, as a range of the line, and where it starts in `glued`.
+    let mut glued = String::new();
+    let cores: Vec<(std::ops::Range<usize>, usize)> = lines
+        .iter()
+        .map(|l| {
+            let core = inner(l);
+            let start = core.as_ptr() as usize - l.as_ptr() as usize;
+            let at = glued.len();
+            glued.push_str(core);
+            (start..start + core.len(), at)
+        })
+        .collect();
+    let across = spans(&glued, false);
+    lines
+        .iter()
+        .zip(&cores)
+        .map(|(l, (core, at))| {
+            let end = at + core.len();
+            let mut hide = spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > *at)
+                    .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
+            );
+            hide.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(l.len());
+            let mut done = 0;
+            for r in hide {
+                if r.end <= done {
+                    continue;
+                }
+                out.push_str(&l[done..r.start.max(done)]);
+                out.push_str(MARKER);
+                done = r.end;
+            }
+            out.push_str(&l[done..]);
+            out
+        })
+        .collect()
+}
+
 /// The ask for a prompt on `agent`'s screen. Its id covers the screen around
 /// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
 /// about a different command each time, and an answer must only ever go to
-/// the one the person saw.
+/// the one the person saw. Its words are the screen's with keys hidden, since the
+/// ask goes on to the owner's phone; the id and the press still read the screen as it is.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
@@ -355,11 +432,16 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         kind: Kind::Prompt,
         agent: agent.into(),
         bead: None,
-        question: p.question.clone(),
-        subject: p.subject.clone(),
-        excerpt: p.excerpt.clone(),
-        options: p.options.clone(),
+        question: crate::secrets::redact(&p.question),
+        subject: redact_lines(p.subject.split('\n')).join("\n"),
+        excerpt: redact_lines(p.excerpt.split('\n')).join("\n"),
+        options: p
+            .options
+            .iter()
+            .map(|o| crate::secrets::redact(o))
+            .collect(),
         multi_select: p.multi_select,
+        optional: p.optional,
     }
 }
 
@@ -380,6 +462,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         excerpt: String::new(),
         options: Vec::new(),
         multi_select: false,
+        optional: false,
     }
 }
 
@@ -493,6 +576,109 @@ Proceed with the deploy?
                 "{open}: an answer to one command must not go to the other"
             );
         }
+    }
+
+    /// Claude Code's optional "Teach auto mode" offer under the agent's last reply, as the
+    /// waiting-on-you card of 2026-12-20 showed it (reply, title, description, three options).
+    const TEACH_AUTO_MODE: &str = "\
+⏺ Lark was at 79% context, so I swapped in a fresh Lark for the task it had
+  just claimed.
+
+────────────────────────────────────────────────────────────────────────────────
+ Teach auto mode about your environment?
+
+ Auto mode works better when it knows your environment. Takes about a minute.
+
+ ❯ 1. Yes
+   2. Not now
+   3. Don't show again";
+
+    #[test]
+    fn an_optional_offer_is_marked_and_keeps_the_reply_out() {
+        let p = prompt(&lines(TEACH_AUTO_MODE)).unwrap();
+        assert!(p.optional);
+        assert_eq!(
+            p.subject,
+            "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute."
+        );
+        assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
+        assert!(prompt_ask("p", "sous", &p).optional);
+        // Typographic apostrophe too.
+        let curly = TEACH_AUTO_MODE.replace("Don't", "Don\u{2019}t");
+        assert!(prompt(&lines(&curly)).unwrap().optional);
+    }
+
+    #[test]
+    fn a_permission_prompt_is_not_optional() {
+        let p = prompt(&lines(EDIT)).unwrap();
+        assert!(!p.optional);
+        assert!(!prompt_ask("p", "cook", &p).optional);
+        // "don't ask again" inside a Yes is a permission, not a way out of an offer.
+        let bare = prompt(&lines("Proceed?\n❯ 1. Yes, and don't show again\n  2. No")).unwrap();
+        assert!(!bare.optional);
+    }
+
+    #[test]
+    fn a_request_with_a_no_is_never_optional_even_with_a_not_now() {
+        // "Not now" itself isn't a refusal, nor a word that only starts with "no".
+        let s = format!(
+            "{}\n Teach auto mode?\n ❯ 1. Yes\n   2. Nothing more\n   3. Not now",
+            "─".repeat(40)
+        );
+        assert!(prompt(&lines(&s)).unwrap().optional);
+        for no in [
+            "No",
+            "No, and tell Claude what to do differently (esc)",
+            "No (esc)",
+            "No.",
+            "No: skip it",
+        ] {
+            let s = format!(
+                "{}\n Run the deploy?\n ❯ 1. Yes\n   2. Not now\n   3. {no}",
+                "─".repeat(40)
+            );
+            assert!(!prompt(&lines(&s)).unwrap().optional, "{no}");
+        }
+    }
+
+    #[test]
+    fn an_offer_with_no_box_on_screen_keeps_only_its_question() {
+        let s = TEACH_AUTO_MODE.replace(&"─".repeat(80), "");
+        let p = prompt(&lines(&s)).unwrap();
+        assert!(p.optional);
+        assert_eq!(
+            p.subject,
+            "Auto mode works better when it knows your environment. Takes about a minute."
+        );
+        assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_inside_the_box_is_hidden_from_the_card() {
+        // Built here so no raw text matches a provider's key pattern.
+        let (head, tail) = (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm");
+        let screen = lines(&format!(
+            "\
+⏺ Bash(curl)
+╭──────────────────────────────────────────╮
+│ Bash command                             │
+│   curl -H 'x-api-key: {head}            │
+│   {tail}' https://api.example.com │
+│ Do you want to proceed?                  │
+│ ❯ 1. Yes                                 │
+│   2. No                                  │
+╰──────────────────────────────────────────╯"
+        ));
+        let p = prompt(&screen).unwrap();
+        let ask = prompt_ask("p", "cook", &p);
+        for (field, text) in [("excerpt", &ask.excerpt), ("subject", &ask.subject)] {
+            assert!(!text.contains(&head), "{field}: {text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{field}: {text}");
+            assert!(text.contains("[REDACTED SECRET]"), "{field}: {text}");
+            assert!(text.contains("https://api.example.com"), "{field}: {text}");
+        }
+        // Only the card is hidden: the press still checks the screen as it is.
+        assert_eq!(p.anchor, format!("{tail}' https://api.example.com"));
     }
 
     #[test]

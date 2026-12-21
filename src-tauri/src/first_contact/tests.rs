@@ -25,12 +25,20 @@ struct Fake {
     proxied: Cell<bool>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
+    /// The person's known_hosts files, as their ssh config names them.
+    user_files: RefCell<Vec<PathBuf>>,
 }
 
 impl Fake {
     fn new(step: ReachStep) -> Fake {
+        let dir = tempfile::tempdir().unwrap();
+        let user_files = vec![
+            dir.path().join("ssh/known_hosts"),
+            dir.path().join("ssh/known_hosts2"),
+        ];
         Fake {
-            dir: tempfile::tempdir().unwrap(),
+            user_files: RefCell::new(user_files),
+            dir,
             step: Cell::new(step),
             offers: RefCell::new(KEY.into()),
             password: "hunter2",
@@ -44,6 +52,14 @@ impl Fake {
             proxied: Cell::new(false),
             silent: Cell::new(false),
         }
+    }
+    fn known_hosts(&self) -> PathBuf {
+        self.dir.path().join("ssh/known_hosts")
+    }
+    fn write(&self, file: &str, text: &str) {
+        let path = self.dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
     fn hosts(&self) -> String {
         std::fs::read_to_string(self.known_hosts()).unwrap_or_default()
@@ -67,6 +83,8 @@ impl Link for Fake {
             port: 22,
             alias: None,
             proxied: self.proxied.get(),
+            user_files: self.user_files.borrow().clone(),
+            global_files: vec![self.dir.path().join("etc/ssh_known_hosts")],
         })
     }
     fn scan(&self, host: &str, _port: u16) -> Result<Vec<String>> {
@@ -83,14 +101,13 @@ impl Link for Fake {
         let key = line.split_whitespace().nth(2).unwrap();
         Ok(format!("SHA256:{}", &key[key.len() - 3..]))
     }
-    fn known(&self, name: &str) -> Result<bool> {
-        Ok(self
-            .hosts()
-            .lines()
-            .any(|l| l.split_whitespace().next() == Some(name)))
-    }
-    fn known_hosts(&self) -> PathBuf {
-        self.dir.path().join("ssh/known_hosts")
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool> {
+        Ok(files.iter().any(|f| {
+            std::fs::read_to_string(f)
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.split_whitespace().next() == Some(name))
+        }))
     }
     fn public_key(&self) -> Result<(String, bool)> {
         Ok((PUBLIC.into(), self.made_key.get()))
@@ -300,6 +317,7 @@ fn an_edited_record_is_never_run_there() {
         "Mini.local",
         "authorize",
         "ssh-ed25519 AAAA'; rm -rf ~ #",
+        std::path::Path::new(AUTHORIZED_KEYS),
         None,
     )
     .unwrap();
@@ -327,6 +345,8 @@ fn a_mac_on_another_port_is_saved_under_the_name_ssh_checks() {
         port,
         alias: alias.map(str::to_string),
         proxied: false,
+        user_files: vec![],
+        global_files: vec![],
     };
     assert_eq!(known_name(&reach, &at(22, None)), "mini.local");
     assert_eq!(known_name(&reach, &at(2222, None)), "[mini.local]:2222");
@@ -397,6 +417,69 @@ fn forgetting_removes_only_the_line_yoke_added() {
     std::fs::write(&file, "a k1\nb k2\na k1\n").unwrap();
     remove_line(&file, "a k1").unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "a k1\nb k2\n");
+}
+
+#[test]
+fn a_saved_key_in_any_file_ssh_reads_is_a_changed_key_not_a_new_mac() {
+    for file in ["ssh/known_hosts2", "etc/ssh_known_hosts"] {
+        let f = Fake::new(ReachStep::HostKey);
+        f.write(file, &format!("mini.local ssh-ed25519 {OTHER}\n"));
+        assert_eq!(look(&f, "Mini.local").unwrap().step, "changed", "{file}");
+        assert_eq!(
+            trust(&f, "Mini.local", "SHA256:abc").unwrap().step,
+            "changed"
+        );
+        assert_eq!(
+            f.hosts(),
+            "",
+            "{file}: nothing is added beside the saved key"
+        );
+    }
+}
+
+#[test]
+fn a_trusted_key_goes_to_the_file_ssh_config_names_and_undo_takes_it_from_there() {
+    let f = Fake::new(ReachStep::HostKey);
+    let mine = f.dir.path().join("elsewhere/hosts");
+    *f.user_files.borrow_mut() = vec![mine.clone()];
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&mine).unwrap(),
+        format!("mini.local ssh-ed25519 {KEY}\n")
+    );
+    assert_eq!(f.hosts(), "", "~/.ssh/known_hosts isn't one ssh reads here");
+    // The config may change after the trust; undo uses the file the trust wrote.
+    *f.user_files.borrow_mut() = vec![f.known_hosts()];
+    undo(&f, "Mini.local", "trust").unwrap();
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "");
+}
+
+#[test]
+fn a_config_that_saves_no_host_keys_is_refused() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.user_files.borrow_mut().clear();
+    let e = trust(&f, "Mini.local", "SHA256:abc").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("UserKnownHostsFile")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn undo_of_a_line_already_gone_changes_nothing_and_says_so() {
+    let f = Fake::new(ReachStep::HostKey);
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    f.write("ssh/known_hosts", "");
+    assert!(
+        look(&f, "Mini.local").unwrap().undo.is_empty(),
+        "nothing is offered"
+    );
+    let e = undo(&f, "Mini.local", "trust").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("no longer")),
+        "{e:?}"
+    );
+    assert!(!f.log_text().contains("undo trust"), "no undo is logged");
 }
 
 /// Runs a remote script as the worker's shell would, with `home` as its home folder.
@@ -608,11 +691,8 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
         fn fingerprint(&self, l: &str) -> Result<String> {
             self.0.fingerprint(l)
         }
-        fn known(&self, n: &str) -> Result<bool> {
-            self.0.known(n)
-        }
-        fn known_hosts(&self) -> PathBuf {
-            self.0.known_hosts()
+        fn known(&self, n: &str, files: &[PathBuf]) -> Result<bool> {
+            self.0.known(n, files)
         }
         fn public_key(&self) -> Result<(String, bool)> {
             self.0.public_key()
@@ -656,6 +736,25 @@ fn undo_goes_newest_first_so_the_key_there_can_still_be_removed() {
     assert_eq!(c.undo, vec!["trust"]);
     undo(&f, "Mini.local", "trust").unwrap();
     assert_eq!(f.hosts(), "");
+}
+
+#[test]
+fn after_a_key_install_the_trust_is_undone_from_the_file_ssh_config_named() {
+    let f = Fake::new(ReachStep::HostKey);
+    let mine = f.dir.path().join("elsewhere/hosts");
+    *f.user_files.borrow_mut() = vec![mine.clone()];
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    f.step.set(ReachStep::Login);
+    authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert!(
+        f.log_text().contains("authorized_keys"),
+        "the install names its file"
+    );
+    undo(&f, "Mini.local", "authorize").unwrap();
+    // The trust is still offered, though its line isn't in ~/.ssh/known_hosts.
+    assert_eq!(look(&f, "Mini.local").unwrap().undo, vec!["trust"]);
+    undo(&f, "Mini.local", "trust").unwrap();
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "");
 }
 
 #[test]

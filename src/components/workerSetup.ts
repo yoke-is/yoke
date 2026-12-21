@@ -1,7 +1,7 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerContact, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory } from "../workerSetupLogic";
 import { copyButton } from "./copyButton";
+import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerContact, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -17,13 +17,18 @@ let firstLook: (() => void) | null = null;
 export function workerSetupShown(): void { const run = firstLook; firstLook = null; run?.(); }
 export function workerSetup(): HTMLElement {
   if (built) return built;
-  const field = (name: string, placeholder: string) => {
-    const input = h("input", { placeholder, required: "", autocomplete: "off" }) as HTMLInputElement;
+  const field = (name: string, placeholder: string, required = true) => {
+    const input = h("input", { placeholder, ...(required ? { required: "" } : {}), autocomplete: "off" }) as HTMLInputElement;
     return { input, label: h("label", {}, name, input) };
   };
   const host = field("Mac address", "you@worker-mac.local");
   host.label.hidden = true;
-  const folder = field("Project folder on that Mac", "/Users/you/projects/app");
+  // Left empty, setup uses ~/Projects on that Mac and makes it when it isn't there.
+  const folder = field("Project folder on that Mac", "~/Projects", false);
+  const madeFolder = h("p", { class: "note worker-made-folder", "aria-live": "polite" });
+  /** The ~/Projects path setup filled in, so picking another Mac works it out again there. */
+  let autoFolder = "";
+  const forgetAutoFolder = () => { if (autoFolder && folder.input.value === autoFolder) folder.input.value = ""; autoFolder = ""; madeFolder.textContent = ""; };
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
   const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
@@ -39,13 +44,13 @@ export function workerSetup(): HTMLElement {
   let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
     picked = m;
-    if (host.input.value !== m.host) { reach = null; ownKey = false; }
-    if (host.input.value !== m.host) closeBrowser();
+    if (host.input.value !== m.host) { reach = null; ownKey = false; closeBrowser(); forgetAutoFolder(); }
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => { picked = null; reach = null; ownKey = false; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  folder.input.addEventListener("input", () => { autoFolder = ""; madeFolder.textContent = ""; });
+  host.input.addEventListener("input", () => { picked = null; reach = null; ownKey = false; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -63,7 +68,7 @@ export function workerSetup(): HTMLElement {
     macs.replaceChildren(...found.map(m => {
       const radio = h("input", { type: "radio", name: "worker-mac", value: m.host }) as HTMLInputElement;
       radio.addEventListener("change", () => choose(m));
-      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.host));
+      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.via === "tailscale" ? `${m.host}, over Tailscale` : m.host));
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;
@@ -92,7 +97,7 @@ export function workerSetup(): HTMLElement {
           ...got.folders.map(f => button(f, () => void openFolder(inside(f)), "worker-folder"))),
         ...(got.folders.length ? [] : [h("p", { class: "note" }, "No folders inside this one.")]),
         h("div", { class: "worker-browser-actions" },
-          button("Use this folder", () => { folder.input.value = got.path; closeBrowser(); }, "btn primary"),
+          button("Use this folder", () => { folder.input.value = got.path; autoFolder = ""; madeFolder.textContent = ""; closeBrowser(); }, "btn primary"),
           button("Close", closeBrowser, "link")));
     } catch {
       if (mine !== browsing) return;
@@ -108,10 +113,14 @@ export function workerSetup(): HTMLElement {
     }
   }
   const browse = button("Choose a folder", () => void openFolder(folder.input.value.trim()), "btn");
-  const form = h("form", { class: "worker-form" }, picker, folder.label, h("div", { class: "worker-browse" }, browse, browser), name.label);
+  const form = h("form", { class: "worker-form" }, picker, folder.label, madeFolder, h("div", { class: "worker-browse" }, browse, browser), name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
+  /** Asking the Mac for ~/Projects: nothing of setup's runs there yet, so there is nothing to cancel. */
+  let makingFolder = false;
+  /** A background check for the sign-in is waiting on the worker: other commands wait, the link and Copy don't. */
+  let checking = false;
   let generation = 0;
   let signing = false;
   let awaitingExchange = false;
@@ -125,6 +134,12 @@ export function workerSetup(): HTMLElement {
   const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; paint(); }, () => { noBrowser = true; paint(); });
   let mac = "";
   let attemptedStart = false;
+  // Made once, so a redraw while Yoke checks for the sign-in never swaps them out from under a click.
+  const reopen = button("Open the sign-in page again", () => { if (current?.url) void openSignin(current.url); }, "link");
+  const codeCopy = copyButton(() => current?.code ?? "", "Copy the sign-in code");
+  codeCopy.classList.add("worker-code-copy");
+  const macCopy = copyButton(() => target?.host ?? "", "Copy the Mac's address");
+  macCopy.classList.add("worker-mac-copy");
   const check = button("Check this Mac", () => void run("worker_check"), "btn");
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
   cancel.hidden = true;
@@ -200,7 +215,7 @@ export function workerSetup(): HTMLElement {
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
     lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
     if (busy || current) closeBrowser();
-    cancel.hidden = !busy && !signing && (!current || current.phase === "running");
+    cancel.hidden = makingFolder || (!busy && !signing && (!current || current.phase === "running"));
     if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
@@ -211,7 +226,9 @@ export function workerSetup(): HTMLElement {
     result.replaceChildren(h("div", {},
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
-      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), t.id))),
+      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), h("span", {}, t.id,
+        // Setup's own copy isn't on the Mac's PATH, so say where it is rather than leave it to be looked for.
+        t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
@@ -219,38 +236,74 @@ export function workerSetup(): HTMLElement {
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
       step ? h("div", { class: "worker-signin" },
-        step.stage === "start" ? null : h("h4", {}, step.title),
+        step.stage === "start" ? null : h("div", { class: "worker-signin-head" }, h("h4", {}, step.title), macCopy),
         h("p", {}, step.say),
         noBrowser && (step.stage === "waiting" || step.stage === "paste") ? h("p", { class: "worker-error", role: "alert" }, "Yoke couldn't open your browser. Use “Open the sign-in page again”.") : null,
-        step.stage === "waiting" && c.code ? h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code) : null,
+        step.stage === "waiting" && c.code ? h("div", { class: "worker-code-row" }, h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code), codeCopy) : null,
         step.stage === "start" || step.stage === "timedOut" ? button(step.title, () => void run("worker_login"), step.stage === "start" ? "btn primary" : "btn") : null,
         step.stage === "timedOut" ? button("Keep checking", () => { wait(); void run("worker_status"); }, "btn primary") : null,
         // A code corrected while the first one was being exchanged stays in reach.
         ...(step.stage === "paste" || (step.stage === "exchanging" && authCode.value) ? [h("label", {}, "Code from the Claude page", authCode), button("Complete Claude sign-in", submitCode, "btn primary")] : []),
-        step.stage === "waiting" || step.stage === "paste" ? button("Open the sign-in page again", () => void openSignin(c.url!), "link") : null) : null,
+        step.stage === "waiting" || step.stage === "paste" ? reopen : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
       !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; ownKey = false; result.replaceChildren(); paint(); }, "link") : null,
     ));
-    result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
+    // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
+    result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
     if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end); }
   };
   async function run(command: string, signinCode?: string) {
-    if (busy && command !== "worker_cancel") return;
+    if ((busy || checking) && command !== "worker_cancel") return;
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
-      const problem = workerProblem(target);
+      // An empty folder is ~/Projects, worked out on that Mac below.
+      const problem = workerProblem({ ...target, folder: target.folder || "/" });
       if (problem) { error.textContent = problem; return; }
       mac = macLabel(target.host, picked);
+      if (!target.folder) {
+        const mine = ++generation;
+        busy = makingFolder = true;
+        error.textContent = "";
+        paint();
+        error.textContent = `Getting ~/Projects ready on ${mac}…`;
+        try {
+          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
+          if (!(reach && (reach.step === "ready" || reach.step === "login"))) {
+            const seen = await call<WorkerContact>("worker_contact", { host: target.host });
+            if (mine !== generation) return;
+            reach = seen;
+            if (contactStep(seen, mac)) { busy = makingFolder = false; error.textContent = ""; paint(); return; }
+          }
+          const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
+          if (mine !== generation) return;
+          makingFolder = false;
+          folder.input.value = autoFolder = target.folder = got.path;
+          madeFolder.textContent = got.made ? `Yoke made ${got.path} on ${mac} for this swarm's projects.` : "";
+        } catch (e) {
+          if (mine !== generation) return;
+          busy = makingFolder = false;
+          // Not reaching the Mac is the same failure a check would have, and gets the same help.
+          const revealed = !refusal(e) && !host.input.value.includes("@");
+          if (!refusal(e)) showAddress();
+          error.textContent = refusal(e) ?? ("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""));
+          paint();
+          return;
+        }
+        busy = false;
+      }
     }
     if (command !== "worker_status") timedOut = false;
     if (command !== "worker_status") noBrowser = false;
     if (command === "worker_start") attemptedStart = true;
     if (command === "worker_cancel") authCode.value = "";
     const mine = ++generation;
-    busy = true;
+    // Checking for a sign-in runs every 2 s in the background: the step stays usable meanwhile.
+    const quiet = command === "worker_status" && signing;
+    busy = !quiet;
+    checking = quiet;
     error.textContent = "";
     paint();
     if (busy) error.textContent = command === "worker_install" ? "Setting up tools on your worker Mac…" : "Checking your worker Mac…";
@@ -275,7 +328,7 @@ export function workerSetup(): HTMLElement {
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       // A worker refusal is a complete sentence; the account hint belongs to the generic failure.
       error.textContent = refusal(e) ?? ("This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : "")); }
-    finally { if (mine === generation) { busy = false; paint(); } }
+    finally { if (mine === generation) { busy = false; checking = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
     if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";
