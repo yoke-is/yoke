@@ -403,6 +403,14 @@ impl Agents {
             .collect()
     }
 
+    /// Every agent starting or running.
+    pub fn live(&self) -> Vec<&Agent> {
+        self.by_id
+            .values()
+            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .collect()
+    }
+
     /// Every agent whose own process still runs. One found running when the node started again
     /// may have ended since and left a process behind, which works on nothing.
     pub fn working(&self) -> Vec<Agent> {
@@ -433,14 +441,6 @@ impl Agents {
             }
         }
         self.save()
-    }
-
-    /// Every agent starting or running.
-    pub fn live(&self) -> Vec<&Agent> {
-        self.by_id
-            .values()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
-            .collect()
     }
 
     pub fn output(&self, id: &str) -> PathBuf {
