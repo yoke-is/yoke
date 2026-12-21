@@ -170,8 +170,9 @@ describe("people", () => {
     time({ host: null, names: [], agents: [] });
     const nobody = time({ host: null, names: [], agents: [] });
     const named = time(hundred);
-    // Rebuilding the names' pattern for each text took about 50 times as long as the texts alone.
-    expect(named).toBeLessThan(3 * nobody + 500);
+    // Rebuilding the names' pattern for each text took about 50 times as long as the texts alone;
+    // the margin is for a busy runner, and the Rust tests check how often the names are built.
+    expect(named).toBeLessThan(5 * nobody + 1_000);
     expect(redact(texts[42], "full", hundred)).toBe(`${filler}\uE000n20\uE001 will check it.`);
   });
 
