@@ -2015,7 +2015,7 @@ describe("sockets", () => {
       for (let i = 0; i < 2 * DM_BACKLOG_MAX; i++) forward({ v: 1, from: "busy", type: "dm", body: String(i), to: "user_x" });
       return {
         quiet: [...state.storage.sql.exec("SELECT json_extract(frame, '$.body') body FROM frames WHERE sender != 'busy' ORDER BY seq")].map((r) => r.body),
-        busy: [...state.storage.sql.exec("SELECT yjs, count(*) n, min(json_extract(frame, '$.body')) + 0 lo FROM frames WHERE sender = 'busy' GROUP BY yjs ORDER BY yjs")],
+        busy: [...state.storage.sql.exec("SELECT yjs, count(*) n, min(CAST(json_extract(frame, '$.body') AS INTEGER)) lo FROM frames WHERE sender = 'busy' GROUP BY yjs ORDER BY yjs")],
       };
     });
     expect(kept.quiet).toEqual(["a0", "a1", "a2", "b0", "b1"]);
