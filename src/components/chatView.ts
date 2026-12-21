@@ -108,7 +108,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -125,6 +125,14 @@ const scrollers = new Map<string, Scroller>();
 const AT_END_PX = 1;
 /** How long the thread is still before the reader's place is read again after a scroll. */
 const SETTLED_MS = 150;
+/** How long after the reader's last wheel step, touch or scroll key the thread counts as theirs:
+ *  a trackpad glide keeps sending wheel steps, and a scroll key's animation runs about this long. */
+const READER_MS = 250;
+/** Whether the reader is scrolling the thread now. Nothing here writes the scroll position then: a
+ *  write would stop a glide, and after a long redraw it would put them back where the page last saw
+ *  them. The browser's own scroll anchoring stays off (`overflow-anchor: none` in styles.css):
+ *  WebKit's moves the reader by the height of what is added below them. */
+const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.now() - s.inputAt < READER_MS;
 
 /** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
@@ -331,7 +339,7 @@ export function chatView(p: Project): HTMLElement {
   chatShown(p.id, s.el.isConnected);
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
   const col = (s.col ??= h("div", { class: "col" }));
-  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
+  mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
   if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
@@ -416,9 +424,12 @@ export function chatView(p: Project): HTMLElement {
       // A thread kept on the page is still where the reader has it, and writing its scroll would
       // stop a scroll under way: what moved since the anchor was read is theirs, and only growth
       // above it is put right. One taken off the page lost its scroll, so it is put back.
+      // While the reader scrolls a kept thread nothing is written: growth above them then goes
+      // with their own movement, and their place is read again once they stop.
+      const scrolling = restore.kept && readerScrolling(s);
       const moved = restore.kept ? s.el.scrollTop - restore.at : 0;
       if (!restore.kept) s.el.scrollTop = s.top;
-      const place = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
+      const place = scrolling ? null : restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
       if (place) holdAnchor(s.el, place);
       s.top = s.el.scrollTop;
       s.anchor = place;
@@ -528,6 +539,22 @@ interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
  *  turn is kept without being drawn while it and its world are the same (agent pill colours are
  *  repainted); any other turn is drawn, and keeps its old nodes when it comes out the same. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+/** `nodes` with each new element that the column already shows drawn the same (the project's
+ *  details, a card) swapped for the one on the page, so a redraw replaces nothing it didn't change.
+ *  Messages are left to `chatMessages`, which keeps a turn's nodes together with its replays. */
+function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
+  const message = (e: Element) => e.hasAttribute("data-msg") || e.querySelector("[data-msg]") !== null;
+  const slot = (e: Element) => e.className;
+  const shown = new Map<string, Element[]>();
+  for (const c of col.children) if (!message(c)) shown.set(slot(c), [...(shown.get(slot(c)) ?? []), c]);
+  return nodes.map((n) => {
+    if (!(n instanceof Element) || n.parentNode === col || message(n)) return n;
+    const like = shown.get(slot(n));
+    const i = like?.findIndex((c) => c.isEqualNode(n)) ?? -1;
+    return i < 0 ? n : like!.splice(i, 1)[0];
+  });
+}
 
 /** Whether two draws of a turn made the same nodes. */
 function sameNodes(was: Node[], now: Node[]): boolean {
@@ -770,7 +797,7 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
 
 /** Keep the anchor in place through growth after a redraw, unless the reader has scrolled since. */
 function rehold(s: Scroller) {
-  if (!s.anchor || !s.el.isConnected || Math.abs(s.el.scrollTop - s.top) >= 1) return;
+  if (!s.anchor || !s.el.isConnected || readerScrolling(s) || Math.abs(s.el.scrollTop - s.top) >= 1) return;
   holdAnchor(s.el, s.anchor);
   s.top = s.el.scrollTop;
 }
@@ -833,6 +860,10 @@ function scroller(id: string): Scroller {
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
+    const reading = () => { made.inputAt = performance.now(); };
+    el.addEventListener("wheel", reading, { passive: true });
+    el.addEventListener("touchmove", reading, { passive: true });
+    el.addEventListener("keydown", (e) => { if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading(); });
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
