@@ -488,7 +488,7 @@ pub fn deploy_for_room_at(
         Err(e) => return refused(e),
     };
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
-        return refused("Yoke's relay address isn't one it can deploy through.");
+        return refused("Yoke's server address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
         return refused("Sign up or log in to Yoke to deploy.");
@@ -520,7 +520,7 @@ pub fn deploy_for_room_at(
                 a.path.as_deref(),
             ))
         }
-        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+        Err(_) => refused("Couldn't reach Yoke's server. Check the connection and try again."),
     }
 }
 
@@ -561,7 +561,7 @@ pub fn set_access_at(
         return Err("Choose Public or Permissioned.".into());
     }
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access"))
-        .map_err(|_| "Untrusted relay address.")?;
+        .map_err(|_| "Untrusted server address.")?;
     let mut body = serde_json::json!({ "access": access });
     if let Some(room) = room {
         body["room"] = room.into();
@@ -849,7 +849,7 @@ pub fn refuse_unlisted_take_down(store: &Store, id: &str, unlisted: bool) -> Opt
 /// Take project `id`'s preview down.
 pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
-        return refused("Yoke's relay address isn't one it can deploy through.");
+        return refused("Yoke's server address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
         return refused("Log in to Yoke to take the preview down.");
@@ -868,14 +868,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
             }
         }
         Err(ureq::Error::Status(code, _)) => refused(takedown_reason(code)),
-        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+        Err(_) => refused("Couldn't reach Yoke's server. Check the connection and try again."),
     }
 }
 
 /// Re-point project `id`'s preview to the upload before the one it shows now.
 pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
-        return refused("Yoke's relay address isn't one it can deploy through.");
+        return refused("Yoke's server address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
         return refused("Log in to Yoke to roll the preview back.");
@@ -893,7 +893,7 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
             code,
             read(r).error.as_deref().unwrap_or(""),
         )),
-        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+        Err(_) => refused("Couldn't reach Yoke's server. Check the connection and try again."),
     }
 }
 

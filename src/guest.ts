@@ -302,7 +302,7 @@ function joinForm(joined: () => void): HTMLElement {
       ? "Someone invited you to their project. It shows next to your own. What you write there goes to their agents, which run on their Mac."
       : "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
-    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its relay yet. It keeps checking, and you can try Join now."),
+    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );

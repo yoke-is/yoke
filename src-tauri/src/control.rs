@@ -1147,17 +1147,20 @@ pub mod api {
 
     fn why(e: ureq::Error) -> String {
         match e {
-            ureq::Error::Status(401, _) => "the relay didn't accept your sign-in".into(),
+            ureq::Error::Status(401, _) => "Yoke's server didn't accept your sign-in".into(),
             ureq::Error::Status(403, _) => {
-                "the relay refused: you're not in that organization".into()
+                "Yoke's server refused: you're not in that organization".into()
             }
             // The relay answered, but the phones' room on it failed: not a sign-in problem.
             ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
-                "the relay can't open your phone pairing right now. Try again in a minute.".into()
+                "Yoke's server can't open your phone pairing right now. Try again in a minute."
+                    .into()
             }
-            ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
-            ureq::Error::Status(c, _) => format!("the relay answered {c}"),
-            ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
+            ureq::Error::Status(503, _) => {
+                "Yoke's server can't reach Yoke's sign-in service".into()
+            }
+            ureq::Error::Status(c, _) => format!("Yoke's server answered {c}"),
+            ureq::Error::Transport(t) => format!("couldn't reach Yoke's server: {t}"),
         }
     }
 
@@ -2114,9 +2117,12 @@ mod tests {
         };
         assert_eq!(
             listed("x-yoke-error: room_unavailable\r\n"),
-            "the relay can't open your phone pairing right now. Try again in a minute."
+            "Yoke's server can't open your phone pairing right now. Try again in a minute."
         );
-        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
+        assert_eq!(
+            listed(""),
+            "Yoke's server can't reach Yoke's sign-in service"
+        );
     }
 
     #[test]

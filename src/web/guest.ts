@@ -43,7 +43,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   // r= is a role hint; only relay= names the original transport.
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
-  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted relay. Ask the host for a new link.');
+  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the host for a new link.');
   const invite = parseInvitePath('/' + path.replace(/\/+$/, ''));
   if (!invite) throw bad();
   const room = invite.room.toLowerCase();

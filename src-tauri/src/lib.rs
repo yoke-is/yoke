@@ -9424,7 +9424,7 @@ mod tests {
                 ("auth", message.as_str())
             );
         }
-        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        let other = super::from_room::<()>(Err("Yoke's server answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 

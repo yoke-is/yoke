@@ -181,7 +181,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -217,7 +217,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// The relay answered, but the project's room on it failed (`room_unavailable`): not a sign-in problem.
 pub const ROOM_UNAVAILABLE: &str =
-    "Yoke's relay can't reach this project right now. Try again in a minute.";
+    "Yoke's server can't reach this project right now. Try again in a minute.";
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
@@ -397,7 +397,7 @@ fn invite_answer(
     }
     match (r["id"].as_str(), r["secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-        _ => Err("the relay sent no invite".into()),
+        _ => Err("Yoke's server sent no invite".into()),
     }
 }
 
@@ -1222,7 +1222,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
             match ws.read() {
                 Ok(Message::Close(c)) => {
                     return Err(format!(
-                        "the relay closed the connection ({})",
+                        "the server closed the connection ({})",
                         c.map_or(0, |c| u16::from(c.code))
                     ))
                 }
@@ -1231,7 +1231,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
                     if let Ok(f) = serde_json::from_str::<Frame>(&t) {
                         if f.kind == "error" {
                             return Err(format!(
-                                "the relay refused a frame ({})",
+                                "the server refused a frame ({})",
                                 f.error.unwrap_or_default()
                             ));
                         }
@@ -1246,7 +1246,7 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Err("no answer from the relay".into())
+        Err("no answer from the server".into())
     };
     let hello = |m: &Message| match m {
         Message::Text(t) => serde_json::from_str::<Frame>(t).is_ok_and(|f| f.kind == "hello"),
@@ -1267,8 +1267,10 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
 }
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
-    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
-    let host = uri.host().ok_or("bad relay address")?;
+    let uri: tungstenite::http::Uri = url
+        .parse()
+        .map_err(|e| format!("bad server address: {e}"))?;
+    let host = uri.host().ok_or("bad server address")?;
     let port = uri
         .port_u16()
         .unwrap_or(if uri.scheme_str() == Some("wss") {
@@ -1276,7 +1278,7 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
         } else {
             80
         });
-    let mut last = String::from("the relay's address didn't resolve");
+    let mut last = String::from("the server's address didn't resolve");
     let mut tcp = None;
     for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {

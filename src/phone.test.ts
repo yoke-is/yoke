@@ -64,13 +64,13 @@ describe("Your phone", () => {
     // Unpaired, then the new code fails: nothing is shown as paired.
     state.failUnpair = false;
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
+      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach Yoke's server" };
       if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
       return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
     });
     pairButton(el).click();
     await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
+    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach Yoke's server"]);
   });
 
   it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
@@ -180,11 +180,11 @@ describe("Your phone", () => {
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
     expect(unpairAll(el)).toBeDefined();
-    state.listError = "couldn't reach the relay";
+    state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach Yoke's server");
     expect(unpairAll(el)).toBeDefined();
   });
 

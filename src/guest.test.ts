@@ -334,7 +334,7 @@ describe("an invite link Yoke was opened with", () => {
     await takeJoinLink();
     const waiting = welcome(() => {});
     expect(waiting.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
-    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its relay yet");
+    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its server yet");
     // The check's next try can be far off, so Join is open meanwhile: joining asks the relay itself.
     expect(waiting.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
     // Clearing the field to paste another link doesn't take the form away.
