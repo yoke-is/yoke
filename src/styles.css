@@ -755,6 +755,15 @@ input, select { font: inherit; color: inherit; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
 .toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
 .toast-lines, .notice-lines { white-space: pre-line; }
+/* Asked to take part: stays until Chat or Dismiss, under the app bar like a toast. */
+.task-asks { position: fixed; right: 16px; top: 64px; z-index: 50; display: flex; align-items: flex-start; gap: 6px; max-width: min(440px, 90vw); padding: 10px 8px 10px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
+.task-asks ul { flex: 1; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.task-ask { display: flex; align-items: center; gap: 10px; }
+.task-ask-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-ask-pill { display: inline-block; padding: 0 6px; border: 1px solid var(--rule); border-radius: 4px; background: var(--side); font: 12px/1.6 ui-monospace, "SF Mono", monospace; white-space: nowrap; }
+.task-ask-chat { flex: none; padding: 4px 10px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 12.5px; }
+.task-ask-dismiss { flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--muted, inherit); font-size: 16px; line-height: 1; }
+.task-ask-dismiss:hover { background: var(--side); }
 .speak-refusal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); color: var(--ink); font-size: 13px; }
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
@@ -827,6 +836,11 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
+.words-for { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); font-size: 13px; color: var(--ink); }
+.words-for-said { margin: 0 0 6px; }
+.words-for .words-for-channel { padding: 5px 10px; background: var(--white); color: var(--ink); border: 1px solid var(--rule); }
+.words-for .words-for-channel:hover { background: var(--side); }
+.words-for-channels { display: flex; flex-wrap: wrap; gap: 6px; max-height: 30vh; overflow-y: auto; }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
 .vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto; width: min(360px, calc(100% - 20px)); box-sizing: border-box; }
@@ -923,6 +937,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .agent b { font-weight: 600; }
 .agent .role { color: var(--faint); margin-left: 6px; }
 .agent .now { grid-column: 2; color: var(--muted); font-size: 12px; }
+.live-asks-row { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.live-asks-row .live-asks { color: var(--danger); font-size: inherit; }
 .agent.idle .who { color: var(--faint); font-style: italic; }
 .agent.idle .who b { font-weight: 500; }
 .note { color: var(--faint); font-size: 12px; margin: 0; }
@@ -931,6 +947,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board-tracker { display: flex; align-items: center; gap: 10px; padding: 8px 22px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .board-tracker .link, .linear-form .link { font-size: inherit; }
+.board-sync { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.board-sync-outcome { color: var(--muted); }
+.board-sync-outcome.failed { color: var(--danger); }
 .dialog .linear-form { display: grid; gap: 12px; margin-top: 14px; }
 .dialog .linear-form .help, .dialog .linear-form .hire-status { margin: 0; }
 .dialog .linear-form .hire-status:empty { display: none; }
@@ -1114,8 +1133,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }
 .limit-moved > span { min-width: 0; overflow-wrap: anywhere; }
+/* A move that worked is information: blue, even in a bar a pause or a failure colours. */
+.limit-bar:not(.limit-info) > .limit-moved { margin: 0 -10px; padding: 6px 10px; border-radius: 6px; }
 .limit-moved-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; white-space: nowrap; }
-.limit-move-details { color: inherit; font-weight: 600; text-decoration: underline; }
+.limit-move-details, .settings-link { color: inherit; font-weight: 600; text-decoration: underline; }
 .limit-move-dismiss { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-control); }
 .limit-move-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .limit-bar .limit-problem { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 12px; }

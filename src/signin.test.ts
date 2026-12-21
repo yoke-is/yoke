@@ -235,11 +235,8 @@ describe("sign-in", () => {
     expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
   });
 
-  it("joins under the email's name, then the account id, when the Clerk profile has no name", async () => {
-    for (const [as, name] of [
-      [{ ...ANA, name: " " }, "ana"],
-      [{ ...ANA, name: "", email: "" }, "user_1"],
-    ] as const) {
+  it("asks for a name before joining when the Clerk profile has none, never joining under the email", async () => {
+    for (const as of [{ ...ANA, name: " " }, { ...ANA, name: "", email: "" }, { ...ANA, name: ANA.email }]) {
       resetSignIn(); resetAccountMenu();
       backend(null, as);
       await loadPerson();
@@ -248,7 +245,9 @@ describe("sign-in", () => {
       form.dispatchEvent(new Event("submit", { cancelable: true }));
       await signInFromStep("Join this project");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
+      expect(document.querySelector("dialog.join-name")).not.toBeNull();
+      expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_join")).toBe(false);
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
     }
   });
 
