@@ -512,7 +512,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!owner) return false;
     if (this.meta("shares_closed")) {
       // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
-      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
       return true;
     }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
