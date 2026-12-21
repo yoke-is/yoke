@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+let failNext = 0;
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") {
+    if (failNext > 0) {
+      failNext--;
+      throw { kind: "failed", message: "The swarm didn't answer." };
+    }
+    return { type: "sent", id: a!.message, at: Date.now(), text: a!.text, to: "p", label: "AD" };
+  }
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+describe("sending again after a failed send", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    failNext = 0;
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it("sends the same words under the same message id, and new words under a new one", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const box = () => document.querySelector<TextBox>(".vc-text")!;
+    const send = async (words?: string) => {
+      if (words !== undefined) {
+        box().value = words;
+        box().dispatchEvent(new Event("input"));
+      }
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flush();
+    };
+    const ids = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as Record<string, unknown>).message);
+
+    failNext = 1;
+    await send("Is the build out?");
+    // The words came back with the failure; sending them again is a retry of that press.
+    expect(box().value).toBe("Is the build out?");
+    await send();
+    const [first, retry] = ids();
+    expect(first).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(retry).toBe(first);
+
+    // Once sent, the same words again are a new message.
+    await send("Is the build out?");
+    expect(ids()).toHaveLength(3);
+    expect(ids()[2]).not.toBe(first);
+  });
+});

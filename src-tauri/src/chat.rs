@@ -715,6 +715,9 @@ pub struct Threads {
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
+    /// The host's messages being sent now (thread, project and words), so the same words can't
+    /// go twice at once.
+    sending: Mutex<HashSet<String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -738,9 +741,54 @@ impl Threads {
             remote_activity: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),
         }
+    }
+
+    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet
+    /// (a retry of a send that went answers with it), and no message with the same words to the
+    /// same project is being sent or still waits for an answer there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_host_once(
+        &self,
+        thread: &str,
+        to: &str,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        id: Option<&str>,
+        send: impl FnOnce() -> Result<Event>,
+    ) -> Result<Event> {
+        let context = context.map(str::trim).unwrap_or_default();
+        let key = format!("{thread}\0{to}\0{}\0{context}", text.trim());
+        if !self
+            .sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(BridgeError::Refused(
+                "The same message is still being sent.".into(),
+            ));
+        }
+        let _sending = Sending(&self.sending, key);
+        let events = self.load(thread)?;
+        if let Some(sent) = id.and_then(|id| sent_with_id(&events, id)) {
+            return Ok(sent.clone());
+        }
+        let open: HashSet<String> = self
+            .open_messages(thread)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(earlier) = same_still_waiting(&events, &open, to, cook, text, context) {
+            return Err(BridgeError::Refused(format!(
+                "The same message is still waiting for an answer: msg-{earlier}. Cancel it to send it again."
+            )));
+        }
+        send()
     }
 
     /// The thread's messages still waiting for an answer, as `open_messages` finds them. Only
@@ -2389,6 +2437,66 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
     index.open(now)
 }
 
+/// Takes a message's words out of `Threads::sending` once its send is over, however it ended.
+struct Sending<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+/// The message sent as `id`, when there is one.
+fn sent_with_id<'a>(events: &'a [Event], id: &str) -> Option<&'a Event> {
+    events
+        .iter()
+        .find(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id))
+}
+
+/// The host's message to `to` (to `cook` there, when one is named) that says `text` about the
+/// same `context` and is still waiting for an answer: one of `open`, not cancelled.
+fn same_still_waiting<'a>(
+    events: &'a [Event],
+    open: &HashSet<String>,
+    to: &str,
+    cook: Option<&str>,
+    text: &str,
+    context: &str,
+) -> Option<&'a str> {
+    let cancelled: HashSet<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Cancelled { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    events.iter().rev().find_map(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            to: sent_to,
+            cook: sent_cook,
+            context: about,
+            author,
+            unwatched: false,
+            ..
+        } if author.role == Role::Host
+            && sent_to == to
+            && said.trim() == text.trim()
+            && about.as_deref().map(str::trim).unwrap_or_default() == context
+            && cook.is_none_or(|c| sent_cook.as_deref() == Some(c))
+            && open.contains(id)
+            && !cancelled.contains(id.as_str()) =>
+        {
+            Some(id.as_str())
+        }
+        _ => None,
+    })
+}
+
 /// What `open_messages` needs from a thread, kept up to date from the lines appended after
 /// byte `read`, so a poll reads only the new end of the file.
 #[derive(Default)]
@@ -2703,6 +2811,94 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    /// `send_host_once` over a thread holding `events`, with the send that would go out counted.
+    fn send_once(events: &[Event], text: &str, id: Option<&str>) -> (Result<Event>, u32) {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", events).unwrap();
+        let mut sends = 0;
+        let r = t.send_host_once("P", "P", None, text, None, id, || {
+            sends += 1;
+            Ok(sent("NEW", now_ms()))
+        });
+        (r, sends)
+    }
+
+    #[test]
+    fn a_retry_under_the_same_id_answers_with_the_message_it_already_sent() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], "hi", Some("FIRST"));
+        assert!(matches!(r, Ok(Event::Sent { id, .. }) if id == "FIRST"));
+        assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn the_same_words_are_not_sent_again_while_the_first_still_waits() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], " hi ", None);
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            "The same message is still waiting for an answer: msg-FIRST. Cancel it to send it again."
+        );
+        assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn the_same_words_go_again_once_the_first_is_answered_or_cancelled() {
+        let answered = Event::Reply {
+            id: "FIRST".into(),
+            at: now_ms(),
+            file: "FIRST.md".into(),
+            seq: None,
+            is_final: true,
+            text: "ok".into(),
+            from: None,
+        };
+        let cancelled = Event::Cancelled {
+            id: "FIRST".into(),
+            at: now_ms(),
+            deleted: false,
+        };
+        for end in [answered, cancelled] {
+            let (r, sends) = send_once(&[sent("FIRST", now_ms()), end], "hi", None);
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(sends, 1);
+        }
+        let (r, sends) = send_once(&[sent("FIRST", now_ms())], "something else", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
+        // The same words about something else (a reaction to another picture) are another message.
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[sent("FIRST", now_ms())]).unwrap();
+        let r = t.send_host_once("P", "P", None, "hi", Some("reply|other"), None, || {
+            Ok(sent("NEW", now_ms()))
+        });
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    #[test]
+    fn the_same_words_pressed_again_while_the_first_is_being_sent_send_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let mut inner = None;
+        let first = t.send_host_once("P", "P", None, "hi", None, None, || {
+            inner =
+                Some(t.send_host_once("P", "P", None, "hi", None, None, || panic!("sent twice")));
+            Ok(sent("FIRST", now_ms()))
+        });
+        assert!(first.is_ok());
+        assert_eq!(
+            inner.unwrap().unwrap_err().to_string(),
+            "The same message is still being sent."
+        );
+        // Once that send is over, the words can go again (it isn't recorded in this thread).
+        assert!(t
+            .send_host_once("P", "P", None, "hi", None, None, || Ok(sent(
+                "NEXT",
+                now_ms()
+            )))
+            .is_ok());
     }
 
     #[test]

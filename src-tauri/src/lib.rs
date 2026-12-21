@@ -2864,6 +2864,7 @@ async fn chat_send(
     sketches: Option<Vec<String>>,
     unwatched: Option<bool>,
     channel: Option<String>,
+    message: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2875,6 +2876,9 @@ async fn chat_send(
         return Err(invalid(why));
     }
     let unwatched = unwatched.unwrap_or(false);
+    if message.as_deref().is_some_and(|m| !is_message_id(m)) {
+        return Err(invalid("That message id isn't one Yoke makes."));
+    }
     if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
         return Err(invalid(
             "Yoke's setup message can go only from the host, to the Concierge.",
@@ -2918,7 +2922,7 @@ async fn chat_send(
             }
         }
         // Recorded in its channel before it goes out (`channels::send_placed`).
-        let sent = channels::send_placed(b.store().dir(), &id, channel.as_deref(), |message| {
+        let send = |message: Option<String>| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
                 return match message {
                     Some(m) => t.steer_cook_with_id(b, &id, &to, cook, &text, m),
@@ -2944,10 +2948,43 @@ async fn chat_send(
                 intake,
                 message,
             )
-        })?;
+        };
+        let dir = b.store().dir();
+        let placed = |message: Option<String>| match message {
+            Some(m) => {
+                if let Some(c) = channel.as_deref() {
+                    channels::place(dir, &id, &m, c)?;
+                }
+                send(Some(m))
+            }
+            None => channels::send_placed(dir, &id, channel.as_deref(), send),
+        };
+        // A press sends once: a retry under the same id, or the same words while the first
+        // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
+        let sent = if steer || unwatched {
+            placed(message)?
+        } else {
+            let to_id = to.id.clone();
+            t.send_host_once(
+                &id,
+                &to_id,
+                cook.as_deref(),
+                &text,
+                context.as_deref(),
+                message.as_deref(),
+                || placed(message.clone()),
+            )?
+        };
         Ok(Some(sent))
     })
     .await
+}
+
+/// A message id as Yoke makes one: a ULID, 26 Crockford base-32 characters.
+fn is_message_id(m: &str) -> bool {
+    m.len() == 26
+        && m.bytes()
+            .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
