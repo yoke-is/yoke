@@ -488,6 +488,12 @@ pub fn settle(
         Err(e) => return vec![e],
     };
     let here = here();
+    // A Stop ends this for good, though Resume is pressed right after it.
+    let stopped = std::cell::Cell::new(false);
+    let running = || {
+        stopped.set(stopped.get() || !running());
+        !stopped.get()
+    };
     let mut said = Vec::new();
     let mut left = false;
     for gone in &all {
@@ -501,11 +507,11 @@ pub fn settle(
             by: here.by.clone(),
             now: here.now,
         };
-        said.extend(account.open(still, running));
+        said.extend(account.open(still, &running));
         left |= account.unsettled();
     }
     // One not reached may be marked `nothing_there` with its bd still shut.
-    left |= !running();
+    left |= stopped.get();
     if !left {
         if let Err(e) = std::fs::remove_file(dir.join(DELETED)) {
             crate::applog::write(&format!("{DELETED}: {e}"));

@@ -1351,7 +1351,9 @@ fn a_stop_leaves_the_rest_of_a_deleted_accounts_projects_to_open_later() {
         };
         settle(rig.dir(), here, &no_moves().unwrap(), running)
     };
-    assert!(settle_while(&|| false).is_empty());
+    // Stop, and Resume right after it.
+    let pressed = Cell::new(true);
+    assert!(settle_while(&|| !pressed.replace(false)).is_empty());
     assert!(!rig.bd_takes_writes());
     assert!(to_settle(rig.dir()), "forgotten though its bd is shut");
 
