@@ -759,10 +759,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 }
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
-export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
-  const key = JSON.stringify(["waitingAsksAt", viewer.role, viewer.id ?? "", viewer.name, [...reachable].sort()]);
-  return kept(events, key, () => findWaitingAsks(events, viewer, reachable)).slice();
+export function waitingAsksAt(...args: Parameters<typeof findWaitingAsks>): { ask: ChatEvent; at: number }[] {
+  const [events, ...asked] = args;
+  return kept(events, askedKey("waitingAsksAt", asked), () => findWaitingAsks(...args)).slice();
 }
+
+/** What a kept answer was asked with: every argument after the thread, a set by its sorted contents,
+ *  so an argument added later (who is asking, the marks they made) is part of the key on its own. */
+const askedKey = (what: string, asked: unknown[]) =>
+  JSON.stringify([what, ...asked], (_, v: unknown) => (v instanceof Set ? [...(v as Set<string>)].sort() : v));
 
 function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];

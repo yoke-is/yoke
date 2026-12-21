@@ -130,6 +130,24 @@ it("a thread grown in place is worked out again", async () => {
   expect(thread.turns(list).map((t) => t.id)).toEqual(["o1", "m1"]);
 });
 
+it("a kept answer is asked again when who is asking, or what they can reach, changes", async () => {
+  const thread = await import("./thread");
+  // An agent's question, then a message of the host's to no agent: that closes it only for an
+  // agent the host can't write to any more.
+  const list: import("./thread").ChatEvent[] = [
+    { type: "agent_chat", id: "a1", at: 1, from: { name: "AP", project: "p" }, to: { name: "Me", project: "p" }, text: `${MARK}\nWhich branch?` },
+    { type: "sent", id: "m1", at: 2, text: "Thanks all.", to: "p", label: "AD" },
+  ];
+  const waiting = (reachable: Set<string>) => thread.waitingAsks(list, thread.HOST, reachable).map((e) => e.id);
+  expect(waiting(new Set())).toEqual([]);
+  expect(waiting(new Set(["AP"]))).toEqual(["a1"]);
+  expect(waiting(new Set())).toEqual([]);
+  // The same names in a new set are the same question.
+  expect(waiting(new Set(["AP"]))).toEqual(["a1"]);
+  // A guest asking of the same thread wrote nothing, so the question waits on them too.
+  expect(thread.waitingAsks(list, { name: "Sam", role: "guest", id: "u_sam" }, new Set()).map((e) => e.id)).toEqual(["a1"]);
+});
+
 it("logs a slow redraw once a minute, with the thread's size and none of its words", async () => {
   const { noteDraw } = await import("./chat");
   app.call.mockResolvedValue(null);
