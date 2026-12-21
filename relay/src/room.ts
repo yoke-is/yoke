@@ -731,17 +731,19 @@ export class Room extends DurableObject<RoomEnv> {
   /** The host or an admitted member posts a reply from a live share's page. The text is sealed with
    *  the link's key, which the relay never holds; the relay checks who sent it and passes it to the
    *  host's app as a stored frame from them, which the app opens and posts in the project's chat. A
+   *  moved project's chat is here instead, so its page sends the words, posted there as theirs. A
    *  Viewer may not post, here as in the room. */
   private async shareReply(request: Request, id: string): Promise<Response> {
     if (request.method !== "POST") return error("method_not_allowed", 405);
     if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
-    const read = await jsonWithin<{ id?: unknown; sealed?: unknown }>(request);
+    const read = await jsonWithin<{ id?: unknown; sealed?: unknown; text?: unknown }>(request);
     if (read instanceof Response) return read;
     const body = read.body;
     const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).length : 0;
-    const reply = body?.id, sealed = body?.sealed;
+    const reply = body?.id, sealed = body?.sealed, words = body?.text;
+    const within = (v: unknown): v is string => typeof v === "string" && v.length <= SHARE_REPLY_MAX;
     if (fields !== 2 || typeof reply !== "string" || !SHARE_REPLY_ID.test(reply) ||
-        typeof sealed !== "string" || sealed.length > SHARE_REPLY_MAX || !sealedItem(sealed)) {
+        !(within(sealed) ? sealedItem(sealed) : within(words) && words.trim())) {
       return error("bad_reply", 400);
     }
     const actor = await this.shareActor(request, false, true);
@@ -753,6 +755,19 @@ export class Room extends DurableObject<RoomEnv> {
       const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
       if (role === "viewer") return error("viewer", 403);
     }
+    if (this.meta("tasks_on_server")) {
+      if (!within(words)) return error("tasks_on_server", 409);
+      const author = { user: actor.user };
+      try {
+        this.log.once(author, reply, () => this.log.post(author, reply, { text: words }, () => false));
+      } catch (e) {
+        if (e instanceof Refused) return error(e.code, e.status);
+        throw e;
+      }
+      await this.schedule();
+      return json({ status: "posted" }, 201);
+    }
+    if (!within(sealed)) return error("tasks_not_here", 409);
     // A room only for a project's links, which the host's app never opens, would keep it unread.
     if (!this.meta("host_app")) return error("no_host_app", 409);
     this.forward({ v: 1, from: actor.user, type: SHARE_REPLY, body: JSON.stringify({ share: id, id: reply, sealed }) });
