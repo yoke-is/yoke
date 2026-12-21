@@ -28,7 +28,8 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
-import { noteSeen, watchBanners } from "./attention";
+import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
+import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
@@ -337,6 +338,7 @@ function start() {
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
+  openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
 }

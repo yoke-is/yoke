@@ -46,6 +46,7 @@ import { leadsList } from "./leadsView";
 import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { withHelpAsk } from "./helpAsk";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -158,7 +159,8 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p));
+  const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
+  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The

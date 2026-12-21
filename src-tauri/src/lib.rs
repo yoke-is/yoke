@@ -242,6 +242,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
     "worker_default_folder",
@@ -1863,6 +1864,7 @@ async fn site_deploy_state(
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
+        // one-shot: both reads end, and the scope joins them before the deploy goes on.
         let (pack, unlisted) = std::thread::scope(|scope| {
             let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
                 scope.spawn(|| {
@@ -2657,6 +2659,19 @@ async fn worker_trust(
     fingerprint: String,
 ) -> R<first_contact::Contact> {
     contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Let this Mac's SSH key log in to a worker Mac, with that account's password typed once.
+#[tauri::command]
+async fn worker_authorize(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    password: String,
+) -> R<first_contact::Contact> {
+    // Wiped from memory when the step ends, whichever way it ends.
+    let password = zeroize::Zeroizing::new(password);
+    contact(b, s, move |l| first_contact::authorize(l, &host, &password)).await
 }
 
 /// Take back the last first-contact step Yoke did for a worker Mac.
@@ -3535,12 +3550,14 @@ async fn chat_outbox(
         Ok(polled)
     })
     .await;
+    // one-shot: one check of the replies published since the last poll.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
             crate::report::record(&format!("checking published replies: {error}"));
         }
     });
     // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    // one-shot: one sweep, which does nothing while everything is stopped.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
             crate::report::record(&format!("sweeping reply review records: {error}"));
@@ -4453,6 +4470,7 @@ async fn set_allocation(
     let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
     let b = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    // one-shot: waits for the split to settle, then announces it once unless stopped.
     std::thread::spawn(move || {
         std::thread::sleep(SPLIT_SETTLE);
         // Stopped: nothing is told now; SplitNotices announces it on Resume.
@@ -9033,6 +9051,7 @@ pub fn run() {
             worker_setup,
             worker_contact,
             worker_trust,
+            worker_authorize,
             worker_contact_undo,
             nearby_macs,
             worker_folders,
