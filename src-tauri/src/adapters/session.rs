@@ -57,11 +57,11 @@ impl Session {
         Vec::new()
     }
 
-    /// The lines that bring it down to `to` now, or None when its runtime can't lower it in place.
-    /// An agent that can take no more has nothing to lower.
+    /// The lines that bring it down to `to` now, or None when it can't be lowered in place: its
+    /// runtime can't, or it takes no more lines, so the caller stops it.
     pub fn lower(&mut self, to: super::Access) -> Option<Vec<String>> {
         if self.broken {
-            return Some(Vec::new());
+            return None;
         }
         self.protocol.lower(to)
     }

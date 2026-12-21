@@ -378,7 +378,10 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
             }
         } else {
             drop(talks);
-            stop_agent(shared, id);
+            // A stop that didn't end it leaves it with its old access: said, not reported as a stop.
+            if stop_agent(shared, id).0 != State::Done {
+                return Err(format!("{} couldn't be stopped, so it still runs with its old access. Stop it, then start it again.", a.name));
+            }
             let why = format!("{} was stopped: its runtime can't drop to {} while it works. Start it again to go on at {}.", a.name, to.name(), to.name());
             let _ = shared.lock().record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "why": why}));
             return Ok(why);
