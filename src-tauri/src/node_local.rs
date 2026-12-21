@@ -1384,9 +1384,12 @@ mod tests {
         );
         stop.subscribe(move |stopped| f.set(stopped));
         stop.stop("key");
-        // The first try, then the one RETRY later: neither names the node, even for a moment.
+        // The first try, then one after each wait, for as long as the app is stopped: none names
+        // the node, even for a moment.
         until(|| told.lock().unwrap().len() >= 2);
-        assert_eq!(*told.lock().unwrap(), ["false", "false"]);
+        let told = told.lock().unwrap().clone();
+        assert!(told.len() >= 2, "{told:?}");
+        assert!(told.iter().all(|missed| missed == "false"), "{told:?}");
         assert!(!stop.state().node_unconfirmed);
         assert!(logged.lock().unwrap().is_empty());
     }
