@@ -1149,7 +1149,9 @@ class Board {
   openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
     const target = { id, kind, onMissing };
     this.sharedItem = target;
-    if (this.beads && !this.stale) this.landShared(this.beads);
+    // A list from before this board opened may lack a task made since, so only finding the item
+    // there is enough to open it; not finding it waits for bd's fresh read.
+    if (this.beads && (!this.stale || this.beads.some((b) => isShared(b, target)))) this.landShared(this.beads);
     else void this.refresh();
     // A host's list decides, however long a big project's first read takes. A guest's board can
     // wait on a host snapshot that never comes, so only that one gives up.
@@ -1167,10 +1169,10 @@ class Board {
   private landShared(beads: Bead[]) {
     // An empty guest list can mean the host's snapshot hasn't arrived yet.
     if (!this.sharedItem || (this.room && !beads.length)) return;
-    const { id, kind, onMissing } = this.sharedItem;
+    const target = this.sharedItem;
     this.sharedItem = null;
-    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
-    else onMissing();
+    if (beads.some((b) => isShared(b, target))) void this.open(target.id);
+    else target.onMissing();
   }
 
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
@@ -3077,6 +3079,11 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+/** The bead a shared link names: its id, and a task or an epic as the link says. */
+function isShared(b: Bead, target: { id: string; kind: "task" | "epic" }): boolean {
+  return b.id === target.id && (target.kind === "epic") === (b.issue_type === "epic");
 }
 
 export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {
