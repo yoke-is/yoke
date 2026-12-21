@@ -1340,7 +1340,7 @@ fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[derive(Default)]
-struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Link>>);
+struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Opened>>);
 
 /// Take an opened item link once and resolve it in this Mac's existing projects.
 #[tauri::command]
@@ -1349,8 +1349,11 @@ async fn take_shared_item_link(
     guest: GuestState<'_>,
     rooms: RoomsState<'_>,
 ) -> R<Option<shared_item_link::Destination>> {
-    let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return Ok(None);
+    let link = match pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        None => return Ok(None),
+        // The window opens it only in a project it has, as it does a shared item.
+        Some(shared_item_link::Opened::Message(to)) => return Ok(Some(to)),
+        Some(shared_item_link::Opened::Item(link)) => link,
     };
     let guest = Arc::clone(guest.inner());
     let rooms = Arc::clone(rooms.inner());
@@ -1383,7 +1386,7 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
         bring_forward(&window);
     }
     keep_join_link(app, urls);
-    if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
+    if let Some(link) = urls.iter().find_map(shared_item_link::Opened::parse) {
         *app.state::<SharedItemLink>()
             .0
             .lock()
