@@ -3,6 +3,7 @@
 use super::*;
 use crate::node_local::{resend, Sent};
 use crate::yoked::contract::CALL_NOT_RUNNING;
+use crate::yoked::done::State;
 use crate::yoked::{tree, uplink, work};
 
 /// A stand-in `claude` that leaves a background child, then sends its node each request a test
@@ -588,6 +589,54 @@ fn a_stop_that_cant_be_saved_still_keeps_its_agents_from_tasks() {
             s.hears(&a)["error"],
             "This agent was stopped, so it gets no task."
         );
+    }
+}
+
+#[test]
+fn an_agent_a_stop_couldnt_end_is_ended_again_and_gives_its_task_back() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    r.n.shared.lock().agents.set_listing(|| None);
+    let no = r.c.ask("x1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&no)["error"], agents::UNLISTED, "{no:?}");
+    s.find("a ping without it", &|f| f["type"] == "ping" && !held(f));
+    assert!(a.runs(), "nothing could end it yet");
+    r.n.shared.lock().agents.set_listing(tree::listed);
+    s.sees_end(&a);
+}
+
+#[test]
+fn an_agent_with_a_task_is_ended_after_a_global_stop_that_couldnt_list_what_runs() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    r.n.shared.lock().agents.set_listing(|| None);
+    let no = r.c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&no)["error"], agents::UNLISTED_ALL, "{no:?}");
+    r.n.shared.lock().agents.set_listing(tree::listed);
+    a.ends();
+}
+
+/// Processes that outlive a kill can't be made here, so this starts from what a Stop says of them.
+#[test]
+fn a_task_whose_agent_a_stop_left_running_says_the_node_ended_it() {
+    for (why, outcome) in [
+        (crate::yoked::contract::STILL_RUNNING, "cancelled"),
+        (agents::UNLISTED, "already_finished"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut w, id, a, ping) = waiting(d.path(), || 1);
+        renew(&mut w, &ping);
+        assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+        w.keep_ending("b1", why);
+        assert!(w.due_to_end(&|_| true).is_empty(), "another agent's Stop");
+        w.keep_ending("a1", why);
+        assert_eq!(w.due_to_end(&|_| true), [(id.clone(), "a1".to_string())]);
+        let said = w.ended(&id, (State::Done, "already_finished".into()));
+        assert_eq!(said.unwrap()["outcome"], outcome);
     }
 }
 
