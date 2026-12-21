@@ -92,6 +92,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -1392,7 +1393,7 @@ function activityProblem(p: Project): HTMLElement | null {
 
 function sendProblem(p: Project): HTMLElement | null {
   const e = chat.sendError.get(p.id);
-  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+  return e ? h("p", { class: "error" }, "Couldn't send: ", ...withSettingsLinks(e)) : null;
 }
 
 /** Keep every "working…" clock and auto-retire countdown current without a full render. */

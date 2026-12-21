@@ -7,6 +7,7 @@ import { closeControl, forgetBanner, isClosed } from "./bannerClose";
 import { codeRuns } from "./codeSnippet";
 import { reviewNotice } from "../chat";
 import { saidNews } from "../attention";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Messages held for reply review, in any project; shown apart from the last action's result. */
 export function reviewLine(): HTMLElement | null {
@@ -16,7 +17,7 @@ export function reviewLine(): HTMLElement | null {
 
 /** The last action's result; shown in whichever view is open. */
 export function noticeLine(): HTMLElement | null {
-  return state.notice ? h("p", { class: state.notice === saidNews() ? "notice notice-lines" : "notice" }, state.notice) : null;
+  return state.notice ? h("p", { class: state.notice === saidNews() ? "notice notice-lines" : "notice" }, ...withSettingsLinks(state.notice)) : null;
 }
 
 /** The project's kitchen error when it's "can't reach" (or a timeout). */

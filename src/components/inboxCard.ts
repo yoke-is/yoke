@@ -13,6 +13,7 @@ import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
+import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
 import { kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
@@ -352,7 +353,7 @@ function drawTalk(source: CardSource) {
     title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
-    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
+    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
     ...(moved ? [h("p", { class: "muted" }, "Taken to the main chat.")] : []),
     move,
   );

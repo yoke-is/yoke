@@ -3,6 +3,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { RemoteAccessHelp } from "../remoteStatus";
 import { codeBlock } from "./codeSnippet";
+import { withSettingsLinks } from "../settingsLink";
 
 // Retain native disclosure state and keyboard focus when status polling redraws its row.
 const guides = new Map<string, HTMLDetailsElement>();
@@ -54,7 +55,7 @@ export function remoteAccessHelp(p: Project, kind: RemoteAccessHelp): HTMLDetail
   } else {
     if (kind === "login") section("On the destination Mac", text(`Ask the administrator of ${destination} to check System Settings → General → Sharing → Remote Login, the intended account, and whether that account is allowed. A login rejection does not identify which key or account is wrong.`), text("Also check the sending side below: a saved username, SSH alias or signing agent can select a different account or key than intended."));
     else if (kind === "access") section("Start with both sides", text("The message does not establish whether access failed on this Mac or at the destination. Check the sending-side setup first; ask the destination administrator to check Remote Login and the intended account only if the connection reaches that Mac."));
-    section("On this Mac — the sender", text("Open Settings → Tool paths on this Mac and check the SSH executable Yoke uses. Confirm that the account running Yoke can execute it and read the SSH configuration and the named key file. Terminal may use a different executable or account."),
+    section("On this Mac — the sender", h("p", {}, ...withSettingsLinks("Open Settings → Tool paths on this Mac and check the SSH executable Yoke uses. Confirm that the account running Yoke can execute it and read the SSH configuration and the named key file. Terminal may use a different executable or account.", () => { guide.open = false; })),
       button("Open Settings", () => { guide.open = false; setMode({ kind: "settings" }); }, "link"),
       text("These optional Terminal checks inspect the current account, SSH file metadata and public fingerprints held by the signing agent. They do not change files or permissions. A missing config, known_hosts file or signing agent can be normal."),
       codeBlock("id -un"), codeBlock('ls -ld "$HOME/.ssh" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"'), codeBlock("ssh-add -l"),
