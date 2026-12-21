@@ -551,8 +551,8 @@ describe("laneSummary", () => {
   const epic = (id: string) => bead(id, { issue_type: "epic" });
   it("counts tasks, names epics apart with units, and caps tasks only", () => {
     expect(laneSummary([bead("a"), bead("b")])).toEqual({ shown: [bead("a"), bead("b")], hidden: 0, count: "2" });
-    expect(laneSummary([epic("e")]).count).toBe("0 tasks · 1 epic");
-    expect(laneSummary([epic("e"), epic("f"), bead("a")]).count).toBe("1 task · 2 epics");
+    expect(laneSummary([epic("e")]).count).toBe("1 epic, 0 tasks");
+    expect(laneSummary([epic("e"), epic("f"), bead("a")]).count).toBe("2 epics, 1 task");
     const capped = laneSummary([epic("e"), bead("a"), bead("b"), bead("c")], 2);
     expect(capped.shown.map((b) => b.id)).toEqual(["e", "a", "b"]);
     expect(capped.hidden).toBe(1);

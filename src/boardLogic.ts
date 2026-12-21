@@ -563,7 +563,7 @@ export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
     // buildBoard already puts epics first; this keeps them out of the cap.
     shown: [...epics, ...shownTasks],
     hidden: tasks.length - shownTasks.length,
-    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+    count: epics.length ? `${plural(epics.length, "epic")}, ${plural(tasks.length, "task")}` : String(tasks.length),
   };
 }
 

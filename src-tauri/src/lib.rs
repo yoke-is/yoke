@@ -8022,9 +8022,14 @@ async fn agent_paste_image(
     .await
 }
 
-/// The numbered choice each named cook's screen is stopped at, if any.
+/// The numbered choice each named cook's screen is stopped at, if any, and the cooks whose
+/// screens couldn't be read.
 #[tauri::command]
-async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
+async fn agent_prompts(
+    b: State<'_, Bridge>,
+    id: String,
+    cooks: Vec<String>,
+) -> R<agents::PromptRead> {
     blocking(&b, move |b| {
         Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
     })
