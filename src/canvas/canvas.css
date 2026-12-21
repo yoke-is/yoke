@@ -17,7 +17,7 @@
 .board-view .canvas-panel .canvas-tools { display: flex; flex: none; align-items: center; gap: 6px; margin-left: auto; }
 .board-view .canvas-panel .canvas-tools button { white-space: nowrap; }
 .board-view .canvas-panel .share-canvas, .board-view .canvas-panel .export-menu button {
-  font: 500 12.5px/1 system-ui, sans-serif; background: #fff; color: var(--ink); border: 1px solid var(--b-rule); border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  font: 500 12.5px/1 system-ui, sans-serif; background: var(--ink); color: var(--white); border-radius: 6px; padding: 5px 10px; cursor: pointer;
 }
 .board-view .canvas-panel .export-canvas { display: flex; align-items: center; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
 .board-view .canvas-panel .export-canvas:hover { background: var(--side); }
@@ -27,15 +27,15 @@
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; padding: 4px; box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12);
 }
 .board-view .canvas-panel .export-menu[hidden] { display: none; }
-.board-view .canvas-panel .export-menu button { border: 0; text-align: left; }
+.board-view .canvas-panel .export-menu button { background: none; color: var(--ink); text-align: left; }
 .board-view .canvas-panel .add-canvas, .board-view .canvas-panel .send-canvas {
   font: 500 12.5px/1 system-ui, sans-serif;
   background: var(--ink); color: #fff; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer;
 }
 .board-view .canvas-panel .add-canvas:disabled, .board-view .canvas-panel .send-canvas:disabled { opacity: 0.5; cursor: default; }
 .board-view .canvas-panel .discard {
-  padding: 2px 8px; font: 12px system-ui, sans-serif; color: var(--ink);
-  background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
+  padding: 2px 8px; font: 12px system-ui, sans-serif;
+  background: var(--ink); color: var(--white); border-radius: 6px; cursor: pointer;
 }
 
 /* Editor controls that can't work inside the app: Browse libraries opens excalidraw.com in a new
