@@ -1923,71 +1923,107 @@ async fn site_deploy(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _changes = preview_cleanup::changing();
-        let p = preview_project(b.store(), &id)?;
-        let write = b.preview_write(&p.id);
-        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
-            return Err(err);
-        }
-        let local = p.kitchen.host == "local";
-        let elsewhere = "Deploy works for projects on this Mac for now.";
-        let (id, product, source) = match product {
-            Some(picked) => {
-                let fail = |message| UiError {
-                    kind: "invalid".into(),
-                    message,
-                };
-                if !local {
-                    return Err(fail(elsewhere.into()));
-                }
-                let (id, product, source) =
-                    site_deploy::new_product(b.store(), &p, &picked).map_err(fail)?;
-                (id, Some(product), Ok(source))
-            }
-            None => {
-                let product = site_deploy::product_of(b.store(), &id);
-                let source = if local {
-                    site_deploy::source(&p, &id, product.as_ref())
-                } else {
-                    Err(elsewhere.into())
-                };
-                (id, product, source)
-            }
-        };
         let relay = relay::base();
         let account = site_deploy::DeployAccount::default();
-        let outcome = match source {
-            Ok(folder) => site_deploy::deploy_for_room_at(
-                &relay,
-                &account.token(),
-                &id,
-                &folder,
-                &|| stop.is_stopped(),
-                deploy_room(b.store(), &id)?.as_deref(),
-            ),
-            Err(reason) => site_deploy::Outcome::Refused { reason },
-        };
-        let who = site_deploy::Who {
-            by: deployer(),
-            commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
-            product,
-        };
-        let entry = site_deploy::log_on(
-            b.store(),
-            &id,
-            "deploy",
-            &outcome,
-            limit_move::now_secs(),
-            &who,
-            account.origin(&relay),
-        );
         let by = b.host_author().name;
-        keep_deployed_preview(b.store(), &p, &entry, &by);
-        screenshot(b.store(), &entry, &stop, by);
-        Ok(entry)
+        deploy_preview(b, &stop, &relay, &account, &id, product, |p, entry| {
+            keep_deployed_preview(b.store(), p, entry, &by);
+            screenshot(b.store(), entry, &stop, by.clone());
+        })
     })
     .await
+}
+
+/// Deploy a preview and log it. The site is read, and a Worker built, before the lock every
+/// preview change takes, so a build of minutes keeps no other project's Take down waiting.
+/// `logged` runs once the answer is logged, with that lock still held.
+fn deploy_preview(
+    b: &KitchenBridge,
+    stop: &stop::Stop,
+    relay: &str,
+    account: &site_deploy::DeployAccount,
+    id: &str,
+    product: Option<site_deploy::Named>,
+    logged: impl FnOnce(&Project, &site_deploy::Entry),
+) -> R<site_deploy::Entry> {
+    let p = preview_project(b.store(), id)?;
+    let build = b.preview_build(&p.id);
+    let _build = build.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
+        return Err(err);
+    }
+    let local = p.kitchen.host == "local";
+    let elsewhere = "Deploy works for projects on this Mac for now.";
+    let (id, product, source) = match product {
+        Some(picked) => {
+            let fail = |message| UiError {
+                kind: "invalid".into(),
+                message,
+            };
+            if !local {
+                return Err(fail(elsewhere.into()));
+            }
+            let (id, product, source) =
+                site_deploy::new_product(b.store(), &p, &picked).map_err(fail)?;
+            (id, Some(product), Ok(source))
+        }
+        None => {
+            let product = site_deploy::product_of(b.store(), id);
+            let source = if local {
+                site_deploy::source(&p, id, product.as_ref())
+            } else {
+                Err(elsewhere.into())
+            };
+            (id.to_string(), product, source)
+        }
+    };
+    let last_change = || site_deploy::history(b.store(), &id).into_iter().next();
+    let before = last_change();
+    let stopped = || stop.is_stopped();
+    let ready = match source {
+        Ok(folder) => {
+            // Said before a build that can take minutes, not after it.
+            deploy_room(b.store(), &id)?;
+            site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+        }
+        Err(reason) => Err(reason),
+    };
+    let _changes = preview_cleanup::changing();
+    let write = b.preview_write(&p.id);
+    let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+    // The build may have taken minutes, and the project can have been forgotten or the preview
+    // taken down meanwhile. `send` asks about Stop again.
+    let p = preview_project(b.store(), &id)?;
+    let taken_down =
+        last_change().is_some_and(|e| e.action == "take_down" && Some(&e) != before.as_ref());
+    let outcome = match ready {
+        Err(reason) => site_deploy::Outcome::Refused { reason },
+        Ok(_) if taken_down => {
+            site_deploy::Outcome::Refused {
+                reason: "This preview was taken down while its new version was being built, so nothing was deployed. Deploy again to put it back up.".into(),
+            }
+        }
+        Ok(ready) => {
+            let room = deploy_room(b.store(), &id)?;
+            site_deploy::send(relay, &account.token(), &id, ready, &stopped, room.as_deref())
+        }
+    };
+    let who = site_deploy::Who {
+        by: deployer(),
+        commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
+        product,
+    };
+    let entry = site_deploy::log_on(
+        b.store(),
+        &id,
+        "deploy",
+        &outcome,
+        limit_move::now_secs(),
+        &who,
+        account.origin(relay),
+    );
+    logged(&p, &entry);
+    Ok(entry)
 }
 
 #[tauri::command]
@@ -10091,6 +10127,195 @@ mod tests {
         }
         groups.retain(|g| !g.is_empty());
         groups
+    }
+
+    /// A Worker project whose build says it began (`started`), then waits for `go`, at most 20 s.
+    fn slow_worker(
+        rig: &crate::bridge::tests::Rig,
+        name: &str,
+    ) -> (crate::Project, tempfile::TempDir) {
+        use crate::site_deploy::tests::{worker_project, BUILDS, WORKER_CONFIG};
+        let wait = "echo x >> started; n=0; while [ ! -e go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done";
+        let folder = worker_project(WORKER_CONFIG, &format!("{wait}\n{BUILDS}"));
+        let project = rig.project(crate::store::LOCAL, name, &folder.path().to_string_lossy());
+        (project, folder)
+    }
+
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < by, "never happened: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Deploys a slow Worker, runs `during` while it builds, lets the build end, then runs
+    /// `before_upload` with the shared lock held, as another project's change would hold it.
+    /// The deploy's answer, and how many uploads reached the relay.
+    fn deploy_while(
+        during: impl FnOnce(
+            &crate::bridge::tests::Rig,
+            &crate::Project,
+            &std::sync::Arc<crate::stop::Stop>,
+        ),
+        before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let (project, folder) = slow_worker(&rig, "chef");
+        let (base, seen) = sites::relay(vec![
+            sites::HOSTS_WORKERS,
+            ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
+        ]);
+        let account = DeployAccount::holding("test-token");
+        let answer = std::thread::scope(|scope| {
+            let deploy = scope.spawn(|| {
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    None,
+                    |_, _| {},
+                )
+            });
+            eventually("the build began", || folder.path().join("started").exists());
+            during(&rig, &project, &stop);
+            let changes = crate::preview_cleanup::changing();
+            std::fs::write(folder.path().join("go"), "").unwrap();
+            let build = rig.bridge.preview_build(&project.id);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(build.try_lock().is_err(), "the deploy waits for the lock");
+            before_upload(&stop);
+            drop(changes);
+            deploy.join().unwrap()
+        });
+        let uploads = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(line, _)| line.starts_with("POST "))
+            .count();
+        (answer, uploads)
+    }
+
+    #[test]
+    fn a_worker_that_builds_keeps_no_other_preview_waiting() {
+        let (answer, uploads) = deploy_while(
+            |rig, project, _| {
+                // What Take down and Roll back hold, of this project or another.
+                let (got, held) = std::sync::mpsc::channel();
+                let write = rig.bridge.preview_write(&project.id);
+                std::thread::spawn(move || {
+                    let _changes = crate::preview_cleanup::changing();
+                    let _write = write.lock().unwrap();
+                    let _ = got.send(());
+                });
+                held.recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("a change to a preview waited for the build");
+            },
+            |_| {},
+        );
+        let entry = answer.unwrap();
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(entry.url.as_deref(), Some("https://chef.workers.dev"));
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn a_project_forgotten_while_its_worker_builds_is_not_deployed() {
+        let (answer, uploads) = deploy_while(
+            |rig, project, _| {
+                let store = rig.bridge.store();
+                store
+                    .remove_project_with_preview_cleanup(&project.id, "https://relay.test")
+                    .unwrap();
+            },
+            |_| {},
+        );
+        assert!(answer.is_err(), "{answer:?}");
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_preview_taken_down_while_its_worker_builds_stays_down() {
+        use crate::site_deploy::{log, Outcome};
+        let (answer, uploads) = deploy_while(
+            |rig, project, _| {
+                log(
+                    rig.bridge.store(),
+                    &project.id,
+                    "take_down",
+                    &Outcome::TakenDown,
+                    1,
+                );
+            },
+            |_| {},
+        );
+        let entry = answer.unwrap();
+        assert!(!entry.ok, "{entry:?}");
+        assert_eq!(
+            entry.reason.as_deref(),
+            Some("This preview was taken down while its new version was being built, so nothing was deployed. Deploy again to put it back up.")
+        );
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn stop_pressed_between_the_build_and_the_upload_sends_nothing() {
+        let (answer, uploads) = deploy_while(
+            |_, _, _| {},
+            |stop| {
+                stop.stop("Ada");
+            },
+        );
+        let entry = answer.unwrap();
+        assert!(!entry.ok, "{entry:?}");
+        assert_eq!(
+            entry.reason.as_deref(),
+            Some("Everything is stopped. Resume to deploy a preview.")
+        );
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn one_project_builds_one_deploy_at_a_time() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let (project, folder) = slow_worker(&rig, "chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, _seen) = sites::relay(vec![sites::HOSTS_WORKERS, up, sites::HOSTS_WORKERS, up]);
+        let account = DeployAccount::holding("test-token");
+        let builds = || {
+            std::fs::read_to_string(folder.path().join("started"))
+                .map_or(0, |text| text.lines().count())
+        };
+        std::thread::scope(|scope| {
+            let deploy = || {
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    None,
+                    |_, _| {},
+                )
+            };
+            let first = scope.spawn(deploy);
+            eventually("the first build began", || builds() == 1);
+            let second = scope.spawn(deploy);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let during_the_first = builds();
+            std::fs::write(folder.path().join("go"), "").unwrap();
+            assert!(first.join().unwrap().unwrap().ok);
+            assert!(second.join().unwrap().unwrap().ok);
+            assert_eq!(during_the_first, 1);
+            assert_eq!(builds(), 2);
+        });
     }
 
     #[test]
