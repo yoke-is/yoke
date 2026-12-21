@@ -1120,8 +1120,16 @@ fn with_chosen<T>(
 
 /// The sign-in this Mac uses now: the chosen server's, unless `YOKE_RELAY` names another.
 fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
-    match crate::server::active() {
-        Some(c) => with_chosen(&c, f),
+    with_for(crate::server::active().as_ref(), f)
+}
+
+/// The sign-in of `chosen`'s server, or Yoke's own for none.
+fn with_for<T>(
+    chosen: Option<&crate::server::Choice>,
+    f: impl FnOnce(&mut Auth) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    match chosen {
+        Some(c) => with_chosen(c, f),
         None => with_own(f),
     }
 }
@@ -1190,18 +1198,42 @@ pub fn configured() -> Result<(), AuthError> {
 /// fixes the token's grants; Clerk's own consent would return a token without one every time.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
 pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
-    if let Some(c) = crate::server::active() {
-        unchanged(&c, crate::server::announced(&c.address))?;
-    }
-    let grant = browser_grant(
-        || with(|a| Ok((a.cfg.clone(), a.pages))),
-        |u, relay| {
-            let hosted = relay.filter(|_| prepare_organization);
-            crate::links::open(&sign_in_page(hosted, u, log_in)).map_err(|e| e.to_string())
+    where_started(
+        crate::server::active,
+        |started| {
+            if let Some(c) = started {
+                unchanged(c, crate::server::announced(&c.address))?;
+            }
+            browser_grant(
+                || with_for(started, |a| Ok((a.cfg.clone(), a.pages))),
+                |u, relay| {
+                    let hosted = relay.filter(|_| prepare_organization);
+                    crate::links::open(&sign_in_page(hosted, u, log_in)).map_err(|e| e.to_string())
+                },
+                SIGN_IN_WAIT,
+            )
         },
-        SIGN_IN_WAIT,
-    )?;
-    with(|a| a.exchange(grant))
+        |started, grant| with_for(started, |a| a.exchange(grant)),
+    )
+}
+
+/// What a sign-in says when the server chosen in Settings changed while the browser was open.
+pub const SERVER_CHANGED: &str =
+    "The server Yoke uses changed while you were signing in. Sign in again.";
+
+/// A browser sign-in finishes with the sign-in it started with: the code and its verifier go
+/// only to the issuer that gave them, and not at all once the chosen server has changed.
+fn where_started<G, T>(
+    active: impl Fn() -> Option<crate::server::Choice>,
+    grant: impl FnOnce(Option<&crate::server::Choice>) -> Result<G, AuthError>,
+    exchange: impl FnOnce(Option<&crate::server::Choice>, G) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    let started = active();
+    let g = grant(started.as_ref())?;
+    if active() != started {
+        return Err(AuthError::Account(SERVER_CHANGED.into()));
+    }
+    exchange(started.as_ref(), g)
 }
 
 /// Where the browser goes to authorize at `authorize_url`: straight there, or through
@@ -1865,6 +1897,34 @@ pub(crate) mod tests {
             Err(AuthError::NotCovered("https://my.server".into()))
         );
         assert_eq!(seen.lock().unwrap().len(), asked, "Clerk was asked for it");
+    }
+
+    #[test]
+    fn a_browser_sign_in_finishes_only_with_the_server_it_started_with() {
+        let mine = crate::server::Choice {
+            address: "https://my.server".into(),
+            issuer: "https://clerk.my.server".into(),
+            client_id: "mac".into(),
+        };
+        // The choice changes (Undo, Use yoke.is) while the browser is open.
+        let now = Mutex::new(Some(mine.clone()));
+        let got = where_started(
+            || now.lock().unwrap().clone(),
+            |started| {
+                assert_eq!(started, Some(&mine));
+                *now.lock().unwrap() = None;
+                Ok("code")
+            },
+            |_, _: &str| -> Result<(), AuthError> { panic!("exchanged with another sign-in") },
+        );
+        assert_eq!(got, Err(AuthError::Account(SERVER_CHANGED.into())));
+        // Unchanged, the exchange gets the sign-in the browser started with.
+        let same = where_started(
+            || Some(mine.clone()),
+            |_| Ok("code"),
+            |started, code| Ok((started.cloned(), code)),
+        );
+        assert_eq!(same, Ok((Some(mine.clone()), "code")));
     }
 
     #[test]

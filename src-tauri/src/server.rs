@@ -62,25 +62,43 @@ fn announced_in(
     yokes_issuer: impl Fn(&str) -> bool,
 ) -> Result<Choice, String> {
     let sign_in = &health["sign_in"];
-    let issuer = sign_in["issuer"].as_str().filter(|i| secure(i));
-    let client_id = sign_in["client_id"].as_str().filter(|c| !c.is_empty());
-    let (true, Some(issuer), Some(client_id)) =
-        (health["service"] == "yoke-relay", issuer, client_id)
-    else {
+    let (true, Some(issuer), Some(client_id)) = (
+        health["service"] == "yoke-relay",
+        sign_in["issuer"].as_str(),
+        sign_in["client_id"].as_str(),
+    ) else {
         return Err(format!(
             "{address} doesn't say how to sign in to it, so Yoke can't use it."
         ));
     };
-    if yokes_issuer(issuer) {
+    let c = Choice {
+        address: address.into(),
+        issuer: issuer.trim_end_matches('/').into(),
+        client_id: client_id.into(),
+    };
+    check(&c, yokes_issuer)?;
+    Ok(c)
+}
+
+/// Whether `c` is a choice Yoke may use, by the rules a server is set up with: a secure bare
+/// address, a secure issuer that isn't Yoke's own and a client id. Every choice is checked
+/// with it: one being set up, one read back from `server.json` and one Undo puts back.
+fn check(c: &Choice, yokes_issuer: impl Fn(&str) -> bool) -> Result<(), String> {
+    let address = &c.address;
+    if self::address(address).as_ref() != Ok(address) {
+        return Err(NOT_SECURE.into());
+    }
+    if !secure(&c.issuer) || c.client_id.is_empty() {
+        return Err(format!(
+            "{address} doesn't say how to sign in to it, so Yoke can't use it."
+        ));
+    }
+    if yokes_issuer(&c.issuer) {
         return Err(format!(
             "{address} asks for Yoke's own sign-in, which Yoke sends only to yoke.is."
         ));
     }
-    Ok(Choice {
-        address: address.into(),
-        issuer: issuer.trim_end_matches('/').into(),
-        client_id: client_id.into(),
-    })
+    Ok(())
 }
 
 /// Asks the server at `s` (`GET /api/health`) how to sign in to it.
@@ -105,20 +123,47 @@ fn file(dir: &Path) -> PathBuf {
     dir.join("server.json")
 }
 
-/// The saved choice in `dir`; none means yoke.is. A file that can't be read is logged and read
-/// as none.
+/// The saved choice in `dir`, or why it can't be used: one that can't be read, or that fails
+/// the checks a server is set up with, is never used.
+pub fn saved_in(dir: &Path) -> Result<Option<Choice>, String> {
+    let c = read_json::<Choice>(&file(dir))
+        .map_err(|_| "Yoke's saved server setting can't be read".to_string())?;
+    match c {
+        Some(c) => check(&c, crate::auth::yokes_issuer)
+            .map(|_| Some(c))
+            .map_err(|e| format!("Yoke's saved server setting can't be used ({e})")),
+        None => Ok(None),
+    }
+}
+
+/// The saved choice in `dir`; none means yoke.is, as does one `saved_in` refuses, which
+/// Settings names (`problem`).
 pub fn chosen_in(dir: &Path) -> Option<Choice> {
-    read_json(&file(dir)).unwrap_or_else(|e| {
-        eprintln!("yoke: server.json unreadable ({e}); using yoke.is");
+    saved_in(dir).unwrap_or_else(|e| {
+        eprintln!("yoke: {e}; using yoke.is");
         None
     })
 }
 
-/// The server chosen in Settings, if any. Tests never read the app's own folder.
+/// What Settings says when the saved choice can't be used.
+pub fn problem(dir: &Path) -> Option<String> {
+    saved_in(dir)
+        .err()
+        .map(|e| format!("{e}, so Yoke is using yoke.is. Choose your server again."))
+}
+
+/// The server chosen in Settings, if any. Tests never read the app's own folder: a test
+/// chooses one for its own thread (`CHOSEN_HERE`).
 pub fn chosen() -> Option<Choice> {
-    (!cfg!(test))
-        .then(|| chosen_in(&crate::store::Store::default_dir()))
-        .flatten()
+    #[cfg(test)]
+    return CHOSEN_HERE.with(|c| c.borrow().clone());
+    #[cfg(not(test))]
+    chosen_in(&crate::store::Store::default_dir())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static CHOSEN_HERE: std::cell::RefCell<Option<Choice>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The chosen server, unless `YOKE_RELAY` names the one to use.
@@ -131,6 +176,9 @@ pub fn active() -> Option<Choice> {
 
 /// Saves `to` (`None` for yoke.is) and logs the change; gives back what was chosen before.
 pub fn choose(dir: &Path, to: Option<Choice>, at: u64) -> std::io::Result<Option<Choice>> {
+    if let Some(c) = &to {
+        check(c, crate::auth::yokes_issuer).map_err(std::io::Error::other)?;
+    }
     let from = chosen_in(dir);
     save(dir, to.as_ref())?;
     // A change that can't be logged is taken back, so the log, and Undo, match what is saved.
@@ -272,6 +320,45 @@ mod tests {
 
         let log = std::fs::read_to_string(d.path().join("server-changes.jsonl")).unwrap();
         assert_eq!(log.lines().count(), 5);
+    }
+
+    #[test]
+    fn a_saved_or_restored_choice_is_checked_as_one_being_set_up_is() {
+        let d = tempfile::tempdir().unwrap();
+        let plain = Choice {
+            address: "http://s1.example".into(),
+            ..mine(1)
+        };
+        let open_issuer = Choice {
+            issuer: "http://clerk.s1.example".into(),
+            ..mine(1)
+        };
+        for bad in [&plain, &open_issuer] {
+            write_json(&file(d.path()), bad).unwrap();
+            assert_eq!(chosen_in(d.path()), None, "{bad:?} was used");
+            assert!(problem(d.path()).unwrap().contains("can't be used"));
+        }
+        std::fs::write(file(d.path()), "{").unwrap();
+        assert!(problem(d.path()).unwrap().contains("can't be read"));
+        std::fs::remove_file(file(d.path())).unwrap();
+        assert_eq!(problem(d.path()), None);
+
+        assert!(choose(d.path(), Some(plain.clone()), 1).is_err());
+        assert!(!file(d.path()).exists());
+        // An Undo that would put back a choice that no longer passes is refused.
+        choose(d.path(), Some(mine(2)), 2).unwrap();
+        let change = Change {
+            at: 3,
+            from: Some(plain),
+            to: Some(mine(2)),
+        };
+        log(d.path(), &change).unwrap();
+        assert!(undo(d.path(), 4).is_err());
+        assert_eq!(chosen_in(d.path()), Some(mine(2)));
+        let yokes = |i: &str| i == "https://clerk.s1.example";
+        assert!(check(&mine(1), yokes)
+            .unwrap_err()
+            .contains("Yoke's own sign-in"));
     }
 
     #[test]

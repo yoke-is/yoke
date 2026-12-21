@@ -194,8 +194,9 @@ fn keyless_link(
 
 pub struct Rooms {
     dir: PathBuf,
-    /// The relay this app is configured for; saved rooms elsewhere get no sign-in.
-    relay: String,
+    /// Where new rooms go, when a test fixes it; otherwise `relay::base()` as it is at each use,
+    /// so a server chosen in Settings applies at once. Saved rooms keep their own.
+    relay: Option<String>,
     /// What signs the calls `with` makes: the signed-in session, or a stand-in in tests.
     token: relay::Token,
     bridge: Arc<KitchenBridge>,
@@ -262,10 +263,15 @@ pub struct OwnedRoomsView {
 }
 
 impl Rooms {
+    /// The relay this app uses now; saved rooms elsewhere get no sign-in.
+    fn relay(&self) -> String {
+        self.relay.clone().unwrap_or_else(relay::base)
+    }
+
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
         Rooms {
             dir,
-            relay: relay::base(),
+            relay: None,
             token: relay::clerk_token(),
             bridge,
             threads,
@@ -297,7 +303,7 @@ impl Rooms {
             Ok(Some(list)) => Some(list.iter().map(|p| p.id.clone()).collect()),
             _ => None,
         };
-        let (start, close) = saved(&self.dir, projects, &self.relay);
+        let (start, close) = saved(&self.dir, projects, &self.relay());
         // While stopped this waits for Resume, which runs it again.
         let entries = match self.halted.load(Ordering::SeqCst) {
             true => None,
@@ -311,7 +317,7 @@ impl Rooms {
             if known.as_ref().is_none_or(|k| k.contains(&project)) {
                 continue;
             }
-            let (dir, relay, token) = (self.dir.clone(), self.relay.clone(), self.token.clone());
+            let (dir, relay, token) = (self.dir.clone(), self.relay(), self.token.clone());
             // one-shot: finishes closing a removed project's item room
             std::thread::spawn(move || {
                 if let Err(e) = close_item_room(&dir, &relay, &token, &project) {
@@ -328,7 +334,7 @@ impl Rooms {
             }
         }
         for h in close {
-            let (dir, relay) = (self.dir.clone(), self.relay.clone());
+            let (dir, relay) = (self.dir.clone(), self.relay());
             // one-shot: finishes closing a removed project's room
             std::thread::spawn(move || {
                 if let Err(e) = shut_saved(&dir, &relay, h) {
@@ -352,7 +358,7 @@ impl Rooms {
             Api::new(&h.room),
             &self.dir,
             &project,
-            &self.relay,
+            &self.relay(),
             token.clone(),
             Arc::clone(&links_seen),
         );
@@ -439,7 +445,7 @@ impl Rooms {
         }
         let (dir, base, token, project) = (
             self.dir.clone(),
-            self.relay.clone(),
+            self.relay(),
             self.token.clone(),
             project.to_string(),
         );
@@ -486,15 +492,15 @@ impl Rooms {
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project has no room".into());
             }
-            if !movable(&h.room, &self.relay) {
+            if !movable(&h.room, &self.relay()) {
                 return Err(NOT_MOVABLE.into());
             }
             let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
             (h.room.clone(), me)
         };
         let picked = signed_in_org()?;
-        let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
+        let (id, org) = relay::share_project(&self.relay(), &self.token, picked.as_deref())?;
+        let moved = old.moved_to(&self.relay(), &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
         let retired = {
             let mut live = self.live.lock().unwrap();
@@ -508,7 +514,7 @@ impl Rooms {
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,
             Err(e) => {
-                if relay::delete_room(&self.relay, &self.token, &id).is_err() {
+                if relay::delete_room(&self.relay(), &self.token, &id).is_err() {
                     eprintln!("yoke: couldn't remove a new room that wasn't saved");
                 }
                 drop(retired);
@@ -541,7 +547,7 @@ impl Rooms {
         }
         // A saved room not running (the project list was unreadable at launch): resume it.
         match HostRoom::load(&self.dir, project) {
-            Ok(Some(h)) if !relay::trusted(&h.room.relay, &self.relay) => {
+            Ok(Some(h)) if !relay::trusted(&h.room.relay, &self.relay()) => {
                 return Err(UNTRUSTED.into())
             }
             Ok(Some(mut h)) => {
@@ -560,7 +566,7 @@ impl Rooms {
                 return Err(UNREADABLE.into());
             }
         }
-        let base = self.relay.clone();
+        let base = self.relay();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
         let picked = signed_in_org()?;
         let (id, org) = relay::share_project(&base, &relay::clerk_token(), picked.as_deref())?;
@@ -599,7 +605,7 @@ impl Rooms {
         } else {
             let project_room = if let Some((room, _, _)) = self.live(project) {
                 let h = room.lock().unwrap_or_else(|e| e.into_inner());
-                if (h.is_closed() || h.is_cut_off()) && same_relay(&h.room.relay, &self.relay) {
+                if (h.is_closed() || h.is_cut_off()) && same_relay(&h.room.relay, &self.relay()) {
                     return Err("This project’s sharing is unavailable.".into());
                 }
                 Some(h.room.clone())
@@ -609,7 +615,7 @@ impl Rooms {
                     .map(|h| h.room)
             };
             match project_room {
-                Some(room) if same_relay(&room.relay, &self.relay) => room,
+                Some(room) if same_relay(&room.relay, &self.relay()) => room,
                 None | Some(_) if !create => return Ok(None),
                 // The project's room is on another relay (one shared before Yoke moved to
                 // yoke.is): its links would name that relay. They get a room of their own here.
@@ -621,7 +627,7 @@ impl Rooms {
                 })?,
             }
         };
-        if !relay::trusted(&host.relay, &self.relay) {
+        if !relay::trusted(&host.relay, &self.relay()) {
             return Err(UNTRUSTED.into());
         }
         let api = Api::with_token(&host, self.token.clone());
@@ -644,11 +650,11 @@ impl Rooms {
         if !can_create() {
             return Err("Everything is stopped. Resume to share this item.".into());
         }
-        let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let mut room = room::new_room(project, &self.relay, &id, &org, 0);
+        let (id, org) = relay::share_project(&self.relay(), &self.token, picked.as_deref())?;
+        let mut room = room::new_room(project, &self.relay(), &id, &org, 0);
         room.item_shares_only = true;
         save(room).map_err(|error| {
-            if relay::delete_room(&self.relay, &self.token, &id).is_err() {
+            if relay::delete_room(&self.relay(), &self.token, &id).is_err() {
                 eprintln!("yoke: couldn't remove an item-sharing room that wasn't saved");
             }
             error.to_string()
@@ -681,7 +687,7 @@ impl Rooms {
             Some((room, _, _)) => room.lock().unwrap_or_else(|e| e.into_inner()).room.clone(),
             None => HostRoom::load(&self.dir, project).ok()??.room,
         };
-        if same_relay(&room.relay, &self.relay) || !relay::trusted(&room.relay, &self.relay) {
+        if same_relay(&room.relay, &self.relay()) || !relay::trusted(&room.relay, &self.relay()) {
             return None;
         }
         let api = Api::with_token(&room, self.token.clone());
@@ -706,13 +712,13 @@ impl Rooms {
                 .map_err(|_| UNREADABLE.to_string())?
                 .map(|h| h.room.relay),
         };
-        Ok(relay.is_some_and(|relay| !same_relay(&relay, &self.relay)))
+        Ok(relay.is_some_and(|relay| !same_relay(&relay, &self.relay())))
     }
 
     /// The signed-in person's project rooms on the relay (phone links aren't listed: they don't
     /// count against the limit), each with the project here it serves.
     pub fn owned(&self) -> Result<OwnedRoomsView, String> {
-        let list = relay::owned_rooms(&self.relay, &relay::clerk_token())?;
+        let list = relay::owned_rooms(&self.relay(), &relay::clerk_token())?;
         let here = self.here();
         let projects = self
             .bridge
@@ -748,7 +754,7 @@ impl Rooms {
     /// Delete one of the host's rooms on the relay for good (its guests are cut off and its
     /// links stop working), then forget it here: its project can open a new room.
     pub fn delete(&self, room: &str) -> Result<(), String> {
-        relay::delete_room(&self.relay, &relay::clerk_token(), room)?;
+        relay::delete_room(&self.relay(), &relay::clerk_token(), room)?;
         self.forget(room);
         Ok(())
     }
@@ -843,13 +849,13 @@ impl Rooms {
         let projects = self.bridge.store().load_projects().ok()??;
         let matches = |h: &HostRoom| {
             h.room.room == room
-                && relay::trusted(&h.room.relay, &self.relay)
+                && relay::trusted(&h.room.relay, &self.relay())
                 && !h.is_closed()
                 && !h.is_cut_off()
         };
         let item_room = |p: &str| {
             load_item_room(&self.dir, p).is_ok_and(|r| {
-                r.is_some_and(|r| r.room == room && relay::trusted(&r.relay, &self.relay))
+                r.is_some_and(|r| r.room == room && relay::trusted(&r.relay, &self.relay()))
             })
         };
         projects
@@ -896,7 +902,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
-            movable: movable(&h.room, &self.relay),
+            movable: movable(&h.room, &self.relay()),
             moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
@@ -1180,7 +1186,7 @@ impl Rooms {
             own.clone(),
             &self.dir,
             project,
-            &self.relay,
+            &self.relay(),
             self.token.clone(),
             seen,
         )
@@ -1249,7 +1255,7 @@ impl Rooms {
     /// The old room's relay routes, for a project moved from one of Yoke's relays.
     fn old_room(&self, project: &str) -> Result<Api, String> {
         let f = self.moved_from(project).ok_or(NOT_MOVED)?;
-        if !relay::trusted(&f.relay, &self.relay) {
+        if !relay::trusted(&f.relay, &self.relay()) {
             return Err(
                 "The room this project moved from is on a server Yoke doesn't know.".into(),
             );
@@ -1296,12 +1302,12 @@ impl Rooms {
         removed: bool,
         shares: &crate::item_shares::Shares,
     ) -> Result<(), String> {
-        let items = close_item_room(&self.dir, &self.relay, &self.token, project);
+        let items = close_item_room(&self.dir, &self.relay(), &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
         // be deleted, sharing stays and says so, and Stop sharing tries both again. A removed
         // project's connection stops anyway.
-        let old_gone = match moved_from.filter(|f| relay::trusted(&f.relay, &self.relay)) {
+        let old_gone = match moved_from.filter(|f| relay::trusted(&f.relay, &self.relay())) {
             Some(f) => relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
                 eprintln!("yoke: deleting the room {project} moved from: {e}");
                 OLD_ROOM_KEPT.to_string()
@@ -1335,7 +1341,7 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
+                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay(), h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved room couldn't be read: {e}"))
@@ -1349,7 +1355,7 @@ impl Rooms {
                                 // has already deleted: its relay's 404 no_room counts as gone.
                                 shares.forget_project(
                                     project,
-                                    &self.relay,
+                                    &self.relay(),
                                     &self.token,
                                     FORGOT_ROOM,
                                 )?;
@@ -1841,7 +1847,7 @@ mod tests {
             dir.to_path_buf(),
         )));
         let mut r = Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)));
-        r.relay = NOWHERE.into();
+        r.relay = Some(NOWHERE.into());
         r
     }
 
@@ -2038,6 +2044,58 @@ mod tests {
     }
 
     #[test]
+    fn a_new_share_goes_to_the_server_chosen_now_not_at_launch() {
+        use std::io::Write;
+        if std::env::var_os("YOKE_RELAY").is_some() {
+            return; // YOKE_RELAY names the server whatever Settings chose.
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let request = read_whole(&mut socket);
+                let room = r#"{"room":"fedcba9876543210fedcba9876543210","org":"org_1","guest_scope":"project"}"#;
+                let reply = if request.starts_with("POST /api/rooms ") {
+                    json_reply("200 OK", room)
+                } else {
+                    json_reply("204 No Content", "")
+                };
+                let _ = socket.write_all(reply.as_bytes());
+            }
+        });
+        let choose = |address: &str| {
+            crate::server::CHOSEN_HERE.with(|c| {
+                *c.borrow_mut() = Some(crate::server::Choice {
+                    address: address.into(),
+                    issuer: "https://clerk.example".into(),
+                    client_id: "mac".into(),
+                })
+            })
+        };
+        choose(NOWHERE);
+        let d = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+            d.path().to_path_buf(),
+        )));
+        let mut r = Rooms::new(
+            d.path().to_path_buf(),
+            bridge,
+            Arc::new(Threads::new(d.path())),
+        );
+        r.token = Arc::new(|_| Ok("host-token".into()));
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        // The person picks another server in Settings while the app runs.
+        choose(&base);
+        let (room, _) = r
+            .item_share_room_with("p", true, &|| true, || Ok(Some("org_1".into())))
+            .unwrap()
+            .unwrap();
+        crate::server::CHOSEN_HERE.with(|c| c.borrow_mut().take());
+        assert_eq!(room.relay, base);
+    }
+
+    #[test]
     fn item_links_of_a_project_shared_on_staging_name_this_apps_relay() {
         use crate::item_shares::{Kind, Shares, Snapshot, Target, Visibility};
         use std::io::Write;
@@ -2072,7 +2130,7 @@ mod tests {
 
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
-        r.relay = base.clone();
+        r.relay = Some(base.clone());
         r.token = Arc::new(|_| Ok("host-token".into()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         HostRoom::new(
@@ -2375,7 +2433,7 @@ mod tests {
         });
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
-        r.relay = base.clone();
+        r.relay = Some(base.clone());
         r.token = Arc::new(|_| Ok("host-token".into()));
         let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
         item.item_shares_only = true;
@@ -2418,7 +2476,7 @@ mod tests {
 
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
-        r.relay = base.clone();
+        r.relay = Some(base.clone());
         r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
@@ -2554,7 +2612,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(credentials).unwrap()).unwrap();
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
-        r.relay = relay::STAGING_RELAY.into();
+        r.relay = Some(relay::STAGING_RELAY.into());
         r.token = Arc::new(move |_| Ok(token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
@@ -2654,7 +2712,7 @@ mod tests {
             .build();
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
-        r.relay = base.into();
+        r.relay = Some(base.into());
         let host_token = host.token.clone();
         r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
@@ -2874,7 +2932,7 @@ mod tests {
     /// Rooms hosting project `p` on the relay at `base`, with no connection running.
     fn hosting(dir: &Path, base: &str) -> Rooms {
         let mut r = rooms(dir);
-        r.relay = base.into();
+        r.relay = Some(base.into());
         r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         r.halted.store(true, Ordering::SeqCst);
         HostRoom::new(dir, room::new_room("p", base, ROOM, "org_1", 0)).unwrap();
@@ -3307,7 +3365,7 @@ mod tests {
             }
         });
         let mut r = rooms(d.path());
-        r.relay = base.clone();
+        r.relay = Some(base.clone());
         r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         let room = room::new_room("P", &base, ROOM, "org_1", 0);
         let task = Target {
