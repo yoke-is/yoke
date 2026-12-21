@@ -1988,11 +1988,14 @@ fn deploy_preview(
         _ => err.into(),
     }
     };
+    let unread = |_: std::io::Error| {
+        failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
+    };
     let project = preview_project(b.store(), id)?.id;
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
-        site_deploy::log_position(b.store())
+        site_deploy::log_position(b.store()).map_err(unread)?
     };
     let build = b.preview_build(&project);
     let _build = build.lock().unwrap_or_else(|err| err.into_inner());
@@ -2041,7 +2044,8 @@ fn deploy_preview(
     // The build may have taken minutes, and the project can have been forgotten or the preview
     // taken down meanwhile. `send` asks about Stop again.
     let p = b.store().get_project(&p.id).map_err(removed)?;
-    let outcome = match (ready, site_deploy::undone_since(b.store(), pressed, &id).as_deref()) {
+    let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
+    let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
             reason: "This preview was taken down after you pressed Deploy, so nothing was deployed. Deploy again to put it back up.".into(),
@@ -10463,6 +10467,54 @@ mod tests {
         });
         let seen = seen.lock().unwrap();
         assert!(seen.iter().all(|(line, _)| line.starts_with("GET ")));
+    }
+
+    #[test]
+    fn a_preview_taken_down_or_rolled_back_earlier_deploys_again() {
+        use crate::site_deploy::{log, tests as sites, DeployAccount, Outcome};
+        let back = Outcome::RolledBack {
+            url: "https://chef.workers.dev".into(),
+        };
+        for (action, earlier) in [("take_down", Outcome::TakenDown), ("roll_back", back)] {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+            let (project, folder) = slow_worker(&rig, "chef");
+            std::fs::write(folder.path().join("go"), "").unwrap();
+            log(rig.bridge.store(), &project.id, action, &earlier, 1);
+            let (base, seen) = sites::relay(vec![
+                sites::HOSTS_WORKERS,
+                ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
+            ]);
+            let account = DeployAccount::holding("test-token");
+            let entry = super::deploy_preview(
+                &rig.bridge,
+                &stop,
+                &base,
+                &account,
+                &project.id,
+                Default::default(),
+                |_, _| {},
+            )
+            .unwrap();
+            assert!(entry.ok, "after {action}: {entry:?}");
+            assert_eq!(seen.lock().unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_deploy_log_that_cant_be_read_sends_nothing() {
+        let (answer, uploads) = deploy_while(
+            |rig, _, _| {
+                // A folder where the file goes: reading it fails, and not as a missing file.
+                std::fs::create_dir(rig.bridge.store().dir().join("deploys.jsonl")).unwrap();
+            },
+            |_| {},
+        );
+        assert_eq!(
+            answer.unwrap_err().message,
+            "Couldn't read this Mac's record of deploys, so nothing was deployed."
+        );
+        assert_eq!(uploads, 0);
     }
 
     #[test]

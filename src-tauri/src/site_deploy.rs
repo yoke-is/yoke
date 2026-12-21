@@ -1483,19 +1483,19 @@ pub fn history(store: &Store, project: &str) -> Vec<Entry> {
 }
 
 /// How far the deploy log goes now, for `undone_since`: it only grows.
-pub(crate) fn log_position(store: &Store) -> usize {
-    log_text(store).lines().count()
+pub(crate) fn log_position(store: &Store) -> io::Result<usize> {
+    Ok(read_log(store)?.lines().count())
 }
 
 /// The newest `take_down` or `roll_back` of preview `id` that went through since `position`.
-pub(crate) fn undone_since(store: &Store, position: usize, id: &str) -> Option<String> {
-    log_text(store)
+pub(crate) fn undone_since(store: &Store, position: usize, id: &str) -> io::Result<Option<String>> {
+    Ok(read_log(store)?
         .lines()
         .skip(position)
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| e.project == id && e.ok && e.action != "deploy")
         .last()
-        .map(|e| e.action)
+        .map(|e| e.action))
 }
 
 /// Whether the live preview has an earlier upload to go back to: two deploys since the last
