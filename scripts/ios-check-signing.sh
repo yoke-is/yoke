@@ -24,8 +24,11 @@ if [ "$want" = production ]; then
   # A signed app: the entitlements in its signature are what App Store Connect and the phone read.
   # One signed with a certificate, or whose signature holds entitlements: an unsigned build's
   # executable can still carry the linker's ad hoc signature, which has neither.
+  # The signature's details are read whole before grep: under pipefail, grep -q stopping at the
+  # first Authority line kills codesign with SIGPIPE on the next, and the pipeline reads as no match.
   ents=$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)
-  if [ -n "$ents" ] || codesign -dvv "$app" 2>&1 | grep -q '^Authority='; then
+  info=$(codesign -dvv "$app" 2>&1 || true)
+  if [ -n "$ents" ] || grep -q '^Authority=' <<<"$info"; then
     aps=$(plutil -extract aps-environment raw -o - - <<<"$ents" 2>/dev/null || true)
     if [ "$aps" != production ]; then
       echo "ios-check-signing: the entitlements in $app's signature:" >&2
