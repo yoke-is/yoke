@@ -11,7 +11,7 @@
 .sketch-snapshot:disabled { opacity: 0.45; cursor: default; }
 .inline-sketch .btn { white-space: nowrap; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
-.inline-sketch .sketch-header-actions { display: flex; align-items: center; gap: 6px; }
+.inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
 .inline-sketch .sketch-expand { display: inline-flex; align-items: center; justify-content: center; padding: 5px 7px; }
 /* Over the whole window: the editor takes every row the header, note and footer leave. */
 .inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
