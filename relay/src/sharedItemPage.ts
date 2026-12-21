@@ -26,6 +26,7 @@ article pre{margin:0 0 .75rem;padding:.75rem 1rem;border-radius:8px;background:#
 article pre code{padding:0;background:none}
 .redacted{display:inline-block;min-width:1em;border-radius:4px;background:rgba(33,32,28,.25);filter:blur(1.5px);white-space:pre;vertical-align:-.1em;line-height:1}
 article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
+@media (prefers-color-scheme:dark){.redacted{background:currentColor;opacity:.3}}
 article .markdown-table{max-width:100%;margin:0 0 .75rem;overflow-x:auto}
 article .markdown-table table{border-collapse:collapse;width:max-content;min-width:100%}
 article .markdown-table th,article .markdown-table td{padding:6px 10px;border:1px solid #e1ded6;text-align:left;vertical-align:top;max-width:36em;overflow-wrap:anywhere}
@@ -229,7 +230,7 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
   if (!policy || !token) return login;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const publishable = env.CLERK_PUBLISHABLE_KEY!;
-  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
+  const body = '<main><h1>Sign up or log in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
   const scripts = `<script nonce="${token}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
 <script type="module" nonce="${token}">const destinations = ${itemDestinations.toString()};
 const webApp = ${JSON.stringify(webApp).replace(/</g, "\\u003c")};
@@ -292,5 +293,5 @@ window.addEventListener('load', async () => {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }
 });</script>`;
-  return new Response(html("Sign in", body, scripts, token), { headers: headers(policy) });
+  return new Response(html("Sign up or log in", body, scripts, token), { headers: headers(policy) });
 }

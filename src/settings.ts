@@ -1,7 +1,8 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
-import { capacitySection } from "./capacity";
+import { scrollToShow } from "./settingsNavLogic";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -29,6 +30,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -59,6 +61,14 @@ interface SettingsData {
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
+  /** The Builder Index username; the API key itself never comes to the page. */
+  builder_index_username?: string | null;
+  /** Whether a Builder Index API key is saved in the Keychain. */
+  builder_index_has_key?: boolean;
+  /** While the switch is on, what still keeps reporting from starting. */
+  builder_index_waiting?: string | null;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -154,6 +164,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+    // A window too short for every section scrolls the list: keep the current one in it.
+    const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!current || nav.scrollHeight <= nav.clientHeight) return;
+    const row = current.getBoundingClientRect();
+    const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
+    if (to !== null) nav.scrollTop = to;
   };
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
@@ -230,6 +247,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
 
   // Inputs that keep their text across redraws.
+  const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
+  const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
+  let builderLoaded = false;
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
@@ -247,7 +267,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
-  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -262,7 +281,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
+  const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
@@ -307,6 +326,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     autonomyTitle.textContent = label;
     autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
     autonomySlider.setAttribute("aria-valuetext", label);
+    autonomySlider.style.setProperty("--at", String(index / (AUTONOMY_LEVELS.length - 1)));
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
@@ -353,8 +373,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
   }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
@@ -483,6 +506,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       instructions.value = instructionsShown = d.instructions;
       instructionsLoaded = true;
     }
+    if (d && !builderLoaded) {
+      builderUser.value = d.builder_index_username ?? "";
+      builderLoaded = true;
+    }
+    builderKey.placeholder = d?.builder_index_has_key ? "Saved in the Keychain" : "Paste your API key";
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
       homeLoaded = true;
@@ -568,6 +596,34 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke reports this Mac's token use about every two hours while this is on." : "Saved. Yoke won't report this Mac's token use.");
+    });
+
+    const builderReload = () => { builderLoaded = false; };
+    const builderSave = btn("Save account", () => {
+      const username = builderUser.value;
+      const key = builderKey.value;
+      void save(async () => {
+        await call("set_builder_index_account", { username, key });
+        builderKey.value = "";
+      }, "Saved your Builder Index account.", builderReload);
+    }, "builder-index-save");
+    builderSave.disabled = typeof d?.builder_index !== "boolean";
+    const builderKnown = !!(d?.builder_index || d?.builder_index_username || d?.builder_index_has_key);
+    const builderForget = builderKnown
+      ? btn("Turn off and forget", () => {
+          builderKey.value = "";
+          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
+        }, "builder-index-forget")
+      : null;
+    const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -629,7 +685,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,
@@ -655,6 +711,23 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         keyControl,
         momentNoise(call, ownProjects()),
         otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        builderWaiting,
+        h("label", { class: "field" }, "Username", builderUser),
+        h("label", { class: "field" }, "API key", builderKey),
+        h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
+        h("div", { class: "row" }, builderSave, builderForget),
+        settingsHelp(
+          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
+          "It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.",
+        ),
       ),
       knightwatch,
       onePassword,

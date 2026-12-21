@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { MESSAGE_LIMIT, messageMatches, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { MESSAGE_LIMIT, byKind, messageMatches, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import type { ChatEvent } from "./thread";
 const entries: PaletteEntry[] = [
   { id: "p", label: "Café", detail: "Project · iMac", target: { kind: "project", project: "p" } },
@@ -68,3 +68,11 @@ it("never cuts a snippet inside a character outside the BMP", () => {
   const head = snippet("🦊".repeat(80), "needle", 60).before;
   expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(head)).toBe(false);
 });
+
+it("groups ranked matches by kind, each kind where its best match ranks, keeping rank order inside a kind", () => {
+  const e = (id: string, kind: "task" | "project" | "agent"): PaletteEntry => ({ id, label: id, detail: "", target: kind === "task" ? { kind, project: "p", task: id } : kind === "project" ? { kind, project: id } : { kind, project: "p", agent: id } });
+  const ranked = [e("t1", "task"), e("p1", "project"), e("t2", "task"), e("a1", "agent"), e("t3", "task"), e("p2", "project")];
+  expect(byKind(ranked).map((x) => x.id)).toEqual(["t1", "t2", "t3", "p1", "p2", "a1"]);
+  expect(byKind([])).toEqual([]);
+});
+

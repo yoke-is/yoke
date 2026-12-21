@@ -9,7 +9,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -255,6 +255,23 @@ export type Target =
   /** `@grok…` with no such bot configured. */
   | { kind: "setup"; alias: string };
 
+/** A Concierge or an agent: who of a swarm a message reaches. */
+export type SwarmTarget = Extract<Target, { kind: "kitchen" | "cook" }>;
+/** A leading Plow alias, set up or not. */
+export type BotTarget = Extract<Target, { kind: "bot" | "setup" }>;
+/** Where a host message goes: one Plow bot alone, or only Concierges and agents, never both. */
+export type Routes = [BotTarget] | SwarmTarget[];
+
+/** Whether `r` goes to a Plow bot (or an alias not set up), and so to no one in a swarm. */
+export function isBotRoute(r: Routes): r is [BotTarget] {
+  return r.length === 1 && (r[0].kind === "bot" || r[0].kind === "setup");
+}
+
+/** `t` alone as a route. Both arms build `[t]`: the test narrows `t`, so each arm is typed as its own side of `Routes`. */
+export function routeOf(t: Target): Routes {
+  return t.kind === "bot" || t.kind === "setup" ? [t] : [t];
+}
+
 /** The project's Concierge, as the thread labels it. */
 export function chiefLabel(p: Project): string {
   return conciergeName(p);
@@ -442,7 +459,7 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
  *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
@@ -451,7 +468,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
     const bot = routeBot(text, bots);
     if (bot && (!first || bot.kind === "bot")) return [bot];
   }
-  const targets: Target[] = [];
+  const targets: SwarmTarget[] = [];
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
@@ -714,15 +731,31 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
  * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
- * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
+ * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
+ * back as a copy with the corrected words, that a mark naming either one settles. It is open when
+ * the viewer hasn't written since the reply or since the edit.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  const asks: ChatEvent[] = [];
+  return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
+}
+
+/** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
+export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+  const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
   const resolved = new Set<string>();
   const recipients = recipientsOf(events);
   const drawn = drawnReplies(events);
+  const places = drawnPlaces(events);
+  // Only the event a reply is drawn at can wait; the ids of the edits and copies drawn with it can
+  // settle it too.
+  const foldedIds = new Map<string, Set<string>>();
+  places.forEach((d, i) => {
+    if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
+  });
+  const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -743,10 +776,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
-    const asked = "text" in e && needsAnswer(e.text);
-    // Settled as settledAsks reads it: by the reply as drawn, a reviewer's edit as what it corrects.
-    const at = drawn[i];
-    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${at?.id ?? e.id}`))) asks.push(e);
+    const shown = drawn[i];
+    const { key, place, edit } = places[i];
+    if (place !== i && edit && open) openEdits.add(key);
+    // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
+    const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
+    const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
+    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+      asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
+    }
     if (asker !== undefined && "text" in e) {
       for (const line of markerLines(e.text)) {
         const id = RESOLVED.exec(line)?.[1];
@@ -840,6 +878,30 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   });
   drawnCache.set(events, drawn);
   return drawn;
+}
+
+/** For each event, the key of the reply the chat draws it as, else its own `eventKey`; `place`, the
+ *  index of the event drawn there (the reply's own first copy, else the first event with the key);
+ *  and `edit`, that it is a reviewer's edit drawn in place of another reply. */
+export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
+  const drawn = drawnReplies(events);
+  const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
+  // An event whose own key came before is the same file delivered again: a copy, which is neither
+  // another edit nor where its reply is drawn while the first of its file stands.
+  const firstOf = new Map<string, number>();
+  events.forEach((e, i) => {
+    if (!firstOf.has(eventKey(e))) firstOf.set(eventKey(e), i);
+  });
+  const copies = events.map((e, i) => firstOf.get(eventKey(e)) !== i);
+  const edits = events.map((e, i) => keys[i] !== eventKey(e) && !copies[i]);
+  const place = new Map<string, number>();
+  keys.forEach((k, i) => {
+    if (!edits[i] && !copies[i] && !place.has(k)) place.set(k, i);
+  });
+  keys.forEach((k, i) => {
+    if (!place.has(k)) place.set(k, i);
+  });
+  return keys.map((k, i) => ({ key: k, place: place.get(k)!, edit: edits[i] && place.get(k) !== i }));
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
@@ -1023,9 +1085,9 @@ const SNIPPET = 110;
 /** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
-  const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
-  );
+  const blockRuns = (b: Block): Inline[][] =>
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+  const runs: Inline[][] = parseMarkdown(text).flatMap(blockRuns);
   let space = true;
   const squash = (x: Inline): Inline | null => {
     if (x.kind === "text" || x.kind === "code") {

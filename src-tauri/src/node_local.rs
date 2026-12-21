@@ -158,7 +158,7 @@ enum Found {
     Missing,
     /// As new as the app's, or the app carries none to replace it with.
     Current,
-    /// Older, and no agent runs on it.
+    /// Older, and no agent runs on it. It takes no starts now, so it can be replaced.
     Older,
     /// Older, and an agent may run on it.
     OlderBusy,
@@ -182,6 +182,13 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
             let procs = crate::yoked::tree::snapshot();
             !agents.iter().any(|a| a.may_run(&procs))
         });
+    // The node has the last word, as a start from another Mac may have just come; it refuses
+    // them from here on. One too old to know `node.replace` goes by its list.
+    let idle = idle
+        && match ask(dir, "node.replace", json!({})) {
+            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+            Err(e) => e.starts_with(REFUSED),
+        };
     Ok(if idle { Found::Older } else { Found::OlderBusy })
 }
 
@@ -843,6 +850,7 @@ mod tests {
                 launchctl,
             };
             mac.set_agents(agents);
+            mac.set_replace(json!({"replacing": true}));
             // one-shot: a test's stand-in node, which ends with the test process.
             std::thread::spawn(move || {
                 for c in l.incoming().flatten() {
@@ -857,9 +865,15 @@ mod tests {
                             "agent.list" => {
                                 json!({"agents": serde_json::from_str::<Value>(&read("agents")).unwrap()})
                             }
+                            "node.replace" => serde_json::from_str(&read("replace")).unwrap(),
                             _ => json!({}),
                         };
-                        let _ = writeln!(out, "{}", Message::ok(&id, body).to_line());
+                        let m = if body.is_null() {
+                            Message::error(&id, "This Mac's Yoke node doesn't take that.")
+                        } else {
+                            Message::ok(&id, body)
+                        };
+                        let _ = writeln!(out, "{}", m.to_line());
                     }
                 }
             });
@@ -868,6 +882,11 @@ mod tests {
 
         fn set_agents(&self, agents: Value) {
             std::fs::write(self.home.path().join("agents"), agents.to_string()).unwrap();
+        }
+
+        /// What the node answers `node.replace`; null for one that doesn't know it.
+        fn set_replace(&self, answer: Value) {
+            std::fs::write(self.home.path().join("replace"), answer.to_string()).unwrap();
         }
 
         fn update(&self) -> bool {
@@ -906,6 +925,18 @@ mod tests {
 
         let mac = Mac::running("0.1.2", ended);
         mac.ensure().unwrap();
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn the_older_node_has_the_last_word_unless_it_doesnt_know_the_question() {
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!({"replacing": false}));
+        assert!(!mac.update());
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+        mac.set_replace(Value::Null);
+        assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
     }
 
@@ -1112,8 +1143,13 @@ mod tests {
     ) -> Seen {
         let seen: Seen = Default::default();
         let sock = dir.join(contract::CALL_SOCKET);
-        let _ = std::fs::remove_file(&sock);
-        let l = UnixListener::bind(sock).unwrap();
+        // Bound beside the socket and renamed over it, so a socket left by a node that ran here
+        // never goes missing: a follower that found no socket in between would take it that no
+        // node ever ran here, and drop the Stop it is retrying.
+        let fresh = dir.join(format!("{}.new", contract::CALL_SOCKET));
+        let _ = std::fs::remove_file(&fresh);
+        let l = UnixListener::bind(&fresh).unwrap();
+        std::fs::rename(&fresh, &sock).unwrap();
         let s = seen.clone();
         // one-shot: a test's stand-in node, which ends with the test process.
         std::thread::spawn(move || {
@@ -1165,7 +1201,7 @@ mod tests {
     fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let seen = recording(d.path());
-        let f = Follower::new(d.path().to_path_buf(), || true, |_| {});
+        let f = quick(d.path(), |_| {});
         f.set(true);
         until(|| seen.lock().unwrap().len() >= 2);
         assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
@@ -1216,19 +1252,33 @@ mod tests {
         assert_eq!(shown.lock().unwrap().last(), Some(&false));
     }
 
-    /// A follower wired to `stop` as the app wires it.
+    /// A follower wired to `stop` as the app wires it, retrying within milliseconds.
     fn wired(dir: &Path, stop: &std::sync::Arc<crate::stop::Stop>) {
         let told = std::sync::Arc::downgrade(stop);
-        let f = Follower::new(
-            dir.to_path_buf(),
-            || true,
-            move |missed| {
-                if let Some(stop) = told.upgrade() {
-                    stop.set_node_unconfirmed(missed);
-                }
-            },
-        );
+        let f = quick(dir, move |missed| {
+            if let Some(stop) = told.upgrade() {
+                stop.set_node_unconfirmed(missed);
+            }
+        });
         stop.subscribe(move |stopped| f.set(stopped));
+    }
+
+    /// A follower that retries a missed Stop after 40 ms rather than the app's 5 s, so a test
+    /// of a retry doesn't wait out real seconds and lean on its deadline on a loaded Mac.
+    fn quick(dir: &Path, missed: impl Fn(bool) + Send + 'static) -> Follower {
+        quick_logging(dir, missed, |_| {})
+    }
+
+    /// The test's retry waits: the first and the longest.
+    const QUICK: (Duration, Duration) = (Duration::from_millis(40), Duration::from_millis(160));
+
+    /// [`quick`], writing its log lines with `log`.
+    fn quick_logging(
+        dir: &Path,
+        missed: impl Fn(bool) + Send + 'static,
+        log: impl Fn(&str) + Send + 'static,
+    ) -> Follower {
+        Follower::retrying(dir.to_path_buf(), || true, missed, log, QUICK, UPDATE_EVERY)
     }
 
     #[test]
@@ -1277,9 +1327,8 @@ mod tests {
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
         let logged: Seen = Default::default();
         let (l, told) = (logged.clone(), std::sync::Arc::downgrade(&stop));
-        let f = Follower::logging(
-            d.path().to_path_buf(),
-            || true,
+        let f = quick_logging(
+            d.path(),
             move |missed| {
                 if let Some(stop) = told.upgrade() {
                     stop.set_node_unconfirmed(missed);
@@ -1300,10 +1349,15 @@ mod tests {
         assert_eq!(
             *logged.lock().unwrap(),
             [
-                stop_retry_line((RETRY, RETRY_CAP)),
-                "this Mac's node is back and took stop".to_string()
+                "this Mac's node isn't running; stop goes to it within 0 s of its coming back",
+                "this Mac's node is back and took stop"
             ],
             "one line while it retries, one when it is taken"
+        );
+        // The app's own wait, which this test shortens, is the one the line names there.
+        assert_eq!(
+            stop_retry_line((RETRY, RETRY_CAP)),
+            "this Mac's node isn't running; stop goes to it within 5 s of its coming back"
         );
     }
 
@@ -1318,9 +1372,8 @@ mod tests {
             logged.clone(),
             std::sync::Arc::downgrade(&stop),
         );
-        let f = Follower::logging(
-            d.path().to_path_buf(),
-            || true,
+        let f = quick_logging(
+            d.path(),
             move |missed| {
                 t.lock().unwrap().push(missed.to_string());
                 if let Some(stop) = s.upgrade() {

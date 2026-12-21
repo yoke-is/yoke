@@ -2,12 +2,12 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo } from "./heldLogic";
+import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -19,16 +19,19 @@ import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: it reads as
- *  its own role but has a Collaborator's powers for now, and isn't offered in the invite pickers
- *  yet. */
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => r === "lead" ? "Team lead" : ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+/** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
+ *  relay names it, never as another role. */
+export const roleLabel = (r: RoomRole | undefined) =>
+  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
 
 export interface Member {
   id: string;
@@ -48,6 +51,8 @@ export interface Held {
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
+  /** When the host's app held it (ms); absent for one an older Yoke held. */
+  held_at?: number;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -775,7 +780,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
+    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
   const root = h(
     "div",
@@ -832,6 +837,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
+        ...heldSinceParts(x),
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
@@ -878,7 +884,7 @@ async function peek(id: string) {
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
-    if ((e as UiError)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;
@@ -945,6 +951,12 @@ export interface HeldRequest {
   who: string;
   /** Approve can go: they're let in. Until then it also waits for Admit. */
   admitted: boolean;
+}
+
+/** How long a held message has waited, then a separator; nothing for one an older Yoke held. */
+function heldSinceParts(x: Held): (HTMLElement | string)[] {
+  const since = heldSince(x);
+  return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */

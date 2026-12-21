@@ -9,26 +9,28 @@ import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
 import { accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { showInChat } from "./chatView";
-import { focusMemory } from "./memoryView";
+import { memoryChip, showInChat } from "./chatView";
+import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { beadChip } from "./beadChip";
+import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
- *  drawer, such as an assignment, is read here first). */
+ *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
   const news = noteBeads(id, beads, read);
-  if (changed || (news && state.view === "chat")) render();
+  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -122,9 +124,61 @@ export function syncButton(p: Project) {
     document.body.append(dialog);
     dialog.showModal();
   };
-  const b = button(syncing.has(p.id) ? "Syncing…" : label, start, "btn");
+  const b = focusKeyed(button(syncing.has(p.id) ? "Syncing…" : label, start, "btn"), `board-sync:${p.id}`);
   b.disabled = syncing.has(p.id);
   return b;
+}
+
+/** This Mac's bd copy of each moved project, as its last pass left it, when the Board last heard
+ *  back, and which asks are still out. */
+const copies = new Map<string, BdCopy | null>();
+const copyHeard = new Map<string, number>();
+const copyAsking = new Set<string>();
+const answers = copyAnswers();
+
+/** A task, epic or memory the note names, as its pill; its id alone while this Mac can't tell which it is. */
+function copyRef(p: Project, ref: CopyRef): HTMLElement | string {
+  const isMemory = !!ref.either && savedMemory(p.id, ref.id)?.key === ref.id;
+  const kind = refKind(ref, !!chat.beadMarks.get(p.id)?.has(ref.id), isMemory);
+  if (kind === "unknown") return ref.id;
+  const pill = kind === "task" ? beadChip(ref.id, p.id) : memoryChip(ref.id, p.id);
+  focusKeyed(pill.querySelector<HTMLElement>(".pill-open") ?? pill, `bd-copy:${p.id}:${ref.id}`);
+  return pill;
+}
+
+/** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
+ *  the copy up to date first, then again 30 seconds after each answer, one ask at a time. */
+function copyNote(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id)) return null;
+  if (!copyAsking.has(p.id) && Date.now() - (copyHeard.get(p.id) ?? 0) > 30_000) {
+    copyAsking.add(p.id);
+    const current = answers.asked(p.id);
+    call<BdCopy | null>("bd_mirror_now", { id: p.id })
+      .then((c) => {
+        if (!current()) return;
+        copies.set(p.id, c);
+        if (state.selected === p.id) render();
+      })
+      // Refused while everything is stopped, or the project's server is out of reach: what the
+      // last pass found still shows.
+      .catch(() => {})
+      .finally(() => { copyAsking.delete(p.id); copyHeard.set(p.id, Date.now()); });
+  }
+  const copy = copies.get(p.id) ?? null;
+  const lines = copyLines(copy);
+  if (!lines.length) return null;
+  const shown = copy?.put_back ?? [];
+  const seen = shown.length
+    ? focusKeyed(button("Got it", async () => {
+        try {
+          copies.set(p.id, await answers.seen(p.id, call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown })));
+        } catch (e) {
+          showNotice((e as UiError).message);
+        }
+        render();
+      }, "btn bd-copy-seen"), `bd-copy-seen:${p.id}`)
+    : null;
+  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, ...l.map((part) => (typeof part === "string" ? part : copyRef(p, part))))), seen);
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
@@ -135,6 +189,6 @@ export function boardView(p: Project): HTMLElement {
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
-      p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, tracker, content(p));
+      p.task_tracker === "postgres" ? null : focusKeyed(button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`), syncButton(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
 }

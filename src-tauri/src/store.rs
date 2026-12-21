@@ -148,6 +148,22 @@ pub struct Config {
     /// Off by default: a move can start their queued tickets again, which may be stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_paused: bool,
+    /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
+    /// the person turns it on in Settings → Integrations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builder_index: bool,
+    /// The Builder Index username reports are filed under; its API key is in the Keychain
+    /// ([`crate::builder_index`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_username: Option<String>,
+    /// When the person consented to reporting: the moment the switch was on with both the
+    /// username and the key set by their own action. Cleared when the switch is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consented_at: Option<i64>,
+    /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
+    /// days it already reported keep merging; cleared with the username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_client_id: Option<String>,
 }
 
 impl Config {
