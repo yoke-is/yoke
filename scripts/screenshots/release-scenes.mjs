@@ -197,7 +197,7 @@ export const SCENES = {
       { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
@@ -298,7 +298,7 @@ export const SCENES = {
     alt: 'The chat box’s @ list, offering the project’s people and groups',
     query: 'members=3&photos&calm&relay=up',
     steps: [
-      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text(", person here")' },
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li.mention-row[data-kind="people"]' },
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
@@ -402,7 +402,7 @@ export const SCENES = {
       { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       return { selector: '.share-roles', pad: 60 };
@@ -708,7 +708,7 @@ export const SCENES = {
       { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
@@ -931,7 +931,7 @@ export const SCENES = {
     query: 'people=1',
     steps: [
       { text: 'Each person is listed with what they can do in each project.', at: 'main.directory .dir-roles li' },
-      { text: 'Their agents are under them. Click one to open it in its project.', at: 'main.directory .dir-agent-name' },
+      { text: 'Each has an inbox, and their agents are a click away on their page.', at: 'main.directory .dir-inbox' },
     ],
     run: async ({ page }) => {
       await hostNamed(page, 'Ana Lee');
@@ -1110,13 +1110,13 @@ export const SCENES = {
     alt: 'The Board’s In progress lane, each card saying when it last moved',
     steps: [
       { text: 'Each task in progress says when it was last updated.', at: 'main.board .lane-in_progress .card .card-age' },
-      { text: 'Choose how long, and the lane keeps only the tasks quiet that long.', at: 'main.board .board-stale select' },
+      { text: 'Choose how long, and the lane keeps only the tasks quiet that long.', at: 'main.board button[name="filter-stale"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane-in_progress .card .card-age').first().waitFor();
-      await page.locator('main.board .board-stale select').waitFor();
-      return { selector: 'main.board .lane-in_progress', pad: 40 };
+      await page.locator('main.board button[name="filter-stale"]').waitFor();
+      return { selector: 'main.board', pad: 0 };
     },
   },
   'join-requests': {
@@ -1127,7 +1127,7 @@ export const SCENES = {
       { text: 'Admit sends them an invite. Dismiss turns the request down. Each has Undo.', at: '.share-person.request button:text-is("Admit Lena Fischer")' },
     ],
     run: async ({ page }) => {
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
@@ -1204,7 +1204,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();
@@ -1242,15 +1242,15 @@ export const SCENES = {
     },
   },
   'board-kinds': {
-    alt: 'The Board’s Show row, with epics on dark cards among the tasks',
+    alt: 'The Board’s Show filter, with epics on dark cards among the tasks',
     steps: [
-      { text: 'Show epics, tasks or both.', at: 'main.board .board-kinds' },
+      { text: 'Show epics, tasks or both.', at: 'main.board button[name="filter-show"]' },
       { text: 'Epics are dark cards, so they stand apart from their tasks.', at: 'main.board .lane .card.epic-card' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane .card.epic-card').first().waitFor();
-      await page.locator('main.board .board-kinds').waitFor();
+      await page.locator('main.board button[name="filter-show"]').waitFor();
       return { selector: 'main.board', pad: 0 };
     },
   },
@@ -1481,15 +1481,16 @@ export const SCENES = {
     },
   },
   'board-facets': {
-    alt: 'The Board filtered to high-risk tasks, with the choice shown as a purple pill',
+    alt: 'The Board filtered to high-risk tasks, with the choice shown as a purple pill on its filter button',
     steps: [
-      { text: 'Filter by size, priority or risk.', at: '.board-facets select[name="facet-size"]' },
-      { text: 'Each choice is a pill. Press × to drop it.', at: '.board-facets .facet-chip[data-facet="risk"]' },
+      { text: 'Filter by size, priority or risk.', at: '.board-filters button[name="filter-size"]' },
+      { text: 'Each choice shows on its button. Press × to drop it.', at: '.filter-menu-wrap[data-filter="risk"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
-      await page.locator('.board-facets select[name="facet-risk"]').selectOption('high');
-      await page.locator('.board-facets .facet-chip[data-facet="risk"]').waitFor();
+      await page.locator('.board-filters button[name="filter-risk"]').click();
+      await page.locator('.board-filter-menu .filter-item[data-value="high"]').click();
+      await page.locator('.filter-menu-wrap[data-filter="risk"] .facet-clear').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },

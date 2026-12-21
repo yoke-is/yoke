@@ -6,7 +6,7 @@
 import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
-import { ARCI } from "./arciLogic";
+import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
@@ -28,10 +28,10 @@ import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
+import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { anyFacet, hiddenByFacetsText, keptByFacets, NO_FACETS, PRIORITY_VALUES, readBoardFacets, SIZE_CODES, type BoardFacets } from "./boardFacetsLogic";
-import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { Check, ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
 import { taskShipping } from "./shipStage";
 import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
@@ -70,7 +70,6 @@ import {
   epicStopTicket,
   epicWithdrawTicket,
   sameTasks,
-  assignTicket,
   startRefusal,
   moveTo,
   epicRankOrder,
@@ -123,7 +122,8 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
-import { NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
+import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
+import { termHelp } from "./components/termHelp";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -236,8 +236,24 @@ class Board {
   private staleFilter: StaleFilter = { key: "any" };
   /** Which kinds of card the lanes show: epics, tasks or both. */
   private kinds: BoardKinds = { epics: true, tasks: true };
-  /** The Filter row: one size, priority or risk the lanes are narrowed to. */
+  /** One size, priority or risk the lanes are narrowed to. */
   private facets: BoardFacets = { ...NO_FACETS };
+  /** The filter buttons, shown beside the Board tab (see `boardFilters`), and the menu open there. */
+  readonly filtersEl = h("div", { class: "board-filters", role: "group", "aria-label": "Filter" });
+  private filterOpen: string | null = null;
+  private readonly closeFilters = (ev: Event) => {
+    if (this.filterOpen && !this.filtersEl.contains(ev.target as Node)) this.openFilter(null);
+  };
+  /** Escape closes an open filter menu wherever the focus is; from inside it, focus goes back to its button. */
+  private readonly escapeFilters = (ev: KeyboardEvent) => {
+    if (!this.filterOpen || ev.key !== "Escape") return;
+    const inside = this.filtersEl.contains(ev.target as Node);
+    if (inside) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    this.openFilter(null, inside ? `filter-${this.filterOpen}` : undefined);
+  };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
@@ -395,6 +411,13 @@ class Board {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
+    document.addEventListener("click", this.closeFilters, true);
+    document.addEventListener("keydown", this.escapeFilters, true);
+    // Tabbing out of an open menu closes it; a redraw that drops the focused item names no new target.
+    this.filtersEl.addEventListener("focusout", (ev) => {
+      const to = ev.relatedTarget as Node | null;
+      if (this.filterOpen && to && !this.filtersEl.contains(to)) this.openFilter(null);
+    });
     this.el.addEventListener("keydown", (ev) => {
       if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
       ev.preventDefault();
@@ -423,6 +446,9 @@ class Board {
 
   stop() {
     this.stopped = true;
+    document.removeEventListener("click", this.closeFilters, true);
+    document.removeEventListener("keydown", this.escapeFilters, true);
+    this.filtersEl.remove();
     stopTaskPanelResize(this.el);
     this.stopPillOverflow();
     window.clearInterval(this.timer);
@@ -456,9 +482,6 @@ class Board {
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
-      // An asked start is answered once someone is Responsible (or the task closed), not by
-      // its status alone: in progress with nobody on it still waits in Backlog.
-      for (const b of beads) if (b.status === "closed" || b.assignee?.trim()) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
@@ -686,6 +709,8 @@ class Board {
   /** The people field whose name box was opened, by the box's key: by removing the one shown, or
    *  by +. One at a time, and only on the task that is open. */
   private peopleOpen: string | null = null;
+  /** The box + is opening on this draw, which lists who can be added as it takes focus. */
+  private peopleSuggest: string | null = null;
 
   /** The four ARCI rows of `b`'s panel, each with its letter: who is Accountable, who is
    *  Responsible, whom to Consult and whom to Inform. A row the window can't show (a guest's board
@@ -693,17 +718,21 @@ class Board {
   private peopleRows(b: Bead, byId: ReadonlyMap<string, Bead>, worker?: Worker): HTMLElement {
     const row = (letter: keyof typeof ARCI, field: string, label: string, key: string | null, ...value: (Node | string | null)[]) => {
       const l = letter.toLowerCase();
+      const help = termHelp(`arci ${letter} ${b.id}`, ARCI[letter], ARCI_HELP[letter]);
       return h("div", { class: `arci-row arci-row-${l} ${field}` },
         h("span", { class: `arci arci-${l}`, title: ARCI[letter], "aria-hidden": "true" }, letter),
         // A label names the box only while there is one; otherwise it labels the row's people.
         key && value.some((v) => v instanceof HTMLElement && v.querySelector(`input[id="${CSS.escape(key)}"]`))
           ? h("label", { for: key, class: "arci-row-label", id: `${field}-label:${b.id}` }, label)
           : h("span", { class: "arci-row-label", id: `${field}-label:${b.id}` }, label),
-        h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value));
+        h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value),
+        help.button, help.text);
     };
+    const about = termHelp(`arci ${b.id}`, "RACI", RACI_HELP);
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
     return h("div", { class: "task-assignee arci-rows" },
+      h("div", { class: "arci-head" }, h("h3", {}, "RACI"), about.button, about.text),
       a ? row("A", "accountable-label", "Accountable", a.readOnly ? null : `accountable-pick:${b.id}`, a.pick) : null,
       row("R", "assignee-label", "Responsible", this.room || this.server ? null : `assignee-pick:${b.id}`, this.assigneeRow(b, worker), this.startAvailability(b)),
       lists ? row("C", "arci-consulted", "Consult", `consulted-pick:${b.id}`, lists.consulted) : null,
@@ -1374,6 +1403,7 @@ class Board {
     const keyed = !keep && active instanceof HTMLElement && active.dataset.focusKey && this.el.contains(active) ? active : null;
     this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
+    this.drawFilters();
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
@@ -1431,8 +1461,6 @@ class Board {
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     if (!this.presentation && this.server?.write) nodes.push(newTask(this.newTask, (title) => this.create(title), () => this.render()));
-    if (!this.presentation) nodes.push(this.kindsBar(), this.facetsBar());
-    if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1681,98 +1709,129 @@ class Board {
     return el;
   }
 
-  /** Show: Epics and Tasks. The one left ticked can't be unticked, so a lane always has something to show. */
-  private kindsBar(): HTMLElement {
-    const box = (kind: BoardKind, label: string) => {
-      const input = h("input", { type: "checkbox", name: `show-${kind}` }) as HTMLInputElement;
-      input.checked = this.kinds[kind];
-      input.disabled = this.kinds[kind] && !(kind === "epics" ? this.kinds.tasks : this.kinds.epics);
-      input.addEventListener("change", () => {
-        this.kinds = toggleBoardKind(this.kinds, kind);
-        try {
-          localStorage.setItem(KINDS_KEY + this.project.id, JSON.stringify(this.kinds));
-        } catch {
-          // Not saved: it still holds for this board.
-        }
-        this.render();
-        this.el.querySelector<HTMLElement>(`.board-kinds [name="show-${kind}"]`)?.focus({ preventScroll: true });
-      });
-      return h("label", {}, input, label);
-    };
-    return h("div", { class: "board-kinds", role: "group", "aria-label": "Show" }, "Show", box("epics", "Epics"), box("tasks", "Tasks"));
+  /** Where a change to one filter saves itself; a failed save still holds for this board. */
+  private save(key: string, value: unknown) {
+    try {
+      localStorage.setItem(key + this.project.id, JSON.stringify(value));
+    } catch {
+      // Not saved: it still holds for this board.
+    }
   }
 
-  /** Filter: Size, Priority and Risk menus. Each one chosen shows as a pill whose × takes it off. */
-  private facetsBar(): HTMLElement {
-    const set = (next: BoardFacets, focus: string) => {
-      this.facets = next;
-      try {
-        localStorage.setItem(FACETS_KEY + this.project.id, JSON.stringify(next));
-      } catch {
-        // Not saved: it still holds for this board.
+  /** The board's filters, beside the Board tab: Show, Size, Priority, Risk and Not updated in,
+   *  each a button whose menu picks it. None is open until pressed. */
+  private drawFilters() {
+    const active = document.activeElement;
+    const inside = active instanceof HTMLElement && this.filtersEl.contains(active);
+    const focusKey = inside ? active.dataset.filterKey : undefined;
+    // A poll redraws the filters too: what is half typed in the custom amount stays, with the focus.
+    const typing = inside && active instanceof HTMLInputElement && active.name ? { name: active.name, value: active.value } : null;
+    this.filtersEl.replaceChildren(...(this.presentation ? [] : this.filterButtons()));
+    if (typing) {
+      const again = this.filtersEl.querySelector<HTMLInputElement>(`input[name="${typing.name}"]`);
+      if (again) {
+        again.value = typing.value;
+        again.focus({ preventScroll: true });
       }
+    } else if (focusKey) this.filtersEl.querySelector<HTMLElement>(`[data-filter-key="${focusKey}"]`)?.focus({ preventScroll: true });
+  }
+
+  private openFilter(name: string | null, focus?: string) {
+    this.filterOpen = name;
+    this.drawFilters();
+    if (focus) this.filtersEl.querySelector<HTMLElement>(`[data-filter-key="${focus}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** One filter: its button, the × that takes a chosen value off, and its menu while open. */
+  private filterMenu(name: string, label: string, shown: Node | string | null, items: HTMLElement[], clear?: () => void): HTMLElement {
+    const open = this.filterOpen === name;
+    const b = h("button", {
+      type: "button", class: "filter-btn", name: `filter-${name}`, "data-filter-key": `filter-${name}`,
+      "aria-expanded": String(open), ...(shown !== null ? { "data-chosen": "" } : {}),
+    }, label, shown !== null ? h("span", { class: "filter-sep", "aria-hidden": "true" }, ":") : null, shown, icon(ChevronDown, 12));
+    b.addEventListener("click", () => this.openFilter(open ? null : name, open ? undefined : items[0]?.dataset.filterKey));
+    const x = clear ? h("button", { type: "button", class: "facet-clear", "data-filter-key": `clear-${name}`, "aria-label": `Remove the ${label.toLowerCase()} filter`, title: `Remove the ${label.toLowerCase()} filter` }, icon(X, 12)) : null;
+    x?.addEventListener("click", () => {
+      this.filterOpen = null;
+      clear!();
+      this.filtersEl.querySelector<HTMLElement>(`[name="filter-${name}"]`)?.focus({ preventScroll: true });
+    });
+    const menu = open ? h("div", { class: "board-filter-menu", role: "group", "aria-label": label }, ...items) : null;
+    return h("span", { class: "filter-menu-wrap", "data-filter": name }, b, x, menu);
+  }
+
+  /** A menu entry: a choice (radio) closes the menu once picked; a box (checkbox) keeps it open. */
+  private filterItem(menu: string, value: string, text: Node | string, checked: boolean, pick: () => void, kind: "radio" | "checkbox" = "radio", disabled = false): HTMLElement {
+    const i = h("button", {
+      type: "button", class: "filter-item", "aria-pressed": String(checked), "data-value": value, "data-filter-key": `${menu}:${value}`, ...(disabled ? { disabled: "" } : {}),
+    }, h("span", { class: "filter-check", "aria-hidden": "true" }, checked ? icon(Check, 13) : null), text);
+    i.addEventListener("click", () => {
+      if (kind === "radio") this.filterOpen = null;
+      pick();
+      this.filtersEl.querySelector<HTMLElement>(kind === "radio" ? `[name="filter-${menu}"]` : `[data-filter-key="${menu}:${value}"]`)?.focus({ preventScroll: true });
+    });
+    return i;
+  }
+
+  private filterButtons(): HTMLElement[] {
+    const kinds = this.kinds;
+    const setKind = (kind: BoardKind) => {
+      this.kinds = toggleBoardKind(this.kinds, kind);
+      this.save(KINDS_KEY, this.kinds);
       this.render();
-      this.el.querySelector<HTMLElement>(`.board-facets ${focus}`)?.focus({ preventScroll: true });
     };
-    const menu = (name: keyof BoardFacets, label: string, options: [string, string][]) => {
-      const pick = h("select", { name: `facet-${name}`, "aria-label": label }, h("option", { value: "" }, `${label}: any`), ...options.map(([value, text]) => h("option", { value }, `${label}: ${text}`))) as HTMLSelectElement;
-      pick.value = this.facets[name] === null ? "" : String(this.facets[name]);
-      pick.addEventListener("change", () => {
-        const v = pick.value;
-        set({ ...this.facets, [name]: v === "" ? null : name === "priority" ? Number(v) : v }, `[name="facet-${name}"]`);
-      });
-      return pick;
-    };
-    const chip = (name: keyof BoardFacets, content: HTMLElement | string, what: string) => {
-      const x = h("button", { type: "button", class: "facet-clear", "aria-label": `Remove the ${what} filter`, title: `Remove the ${what} filter` }, icon(X, 12));
-      x.addEventListener("click", () => set({ ...this.facets, [name]: null }, `[name="facet-${name}"]`));
-      return h("span", { class: "facet-chip", "data-facet": name }, content, x);
-    };
+    // The one left ticked can't be unticked, so a lane always has something to show.
+    const kindItem = (kind: BoardKind, text: string) => this.filterItem("show", kind, text, kinds[kind], () => setKind(kind), "checkbox", kinds[kind] && !(kind === "epics" ? kinds.tasks : kinds.epics));
+    const show = this.filterMenu("show", "Show", kinds.epics && kinds.tasks ? null : kinds.epics ? "Epics" : "Tasks", [kindItem("epics", "Epics"), kindItem("tasks", "Tasks")]);
+
     const f = this.facets;
+    const setFacets = (next: BoardFacets) => {
+      this.facets = next;
+      this.save(FACETS_KEY, next);
+      this.render();
+    };
+    const facet = <K extends keyof BoardFacets>(name: K, label: string, options: [BoardFacets[K], Node | string][], shown: Node | string | null) =>
+      this.filterMenu(name, label, shown, [
+        this.filterItem(name, "", "Any", f[name] === null, () => setFacets({ ...f, [name]: null })),
+        ...options.map(([value, text]) => this.filterItem(name, String(value), text, f[name] === value, () => setFacets({ ...f, [name]: value }))),
+      ], f[name] === null ? undefined : () => setFacets({ ...f, [name]: null }));
     const risk = f.risk ? RISK_LEVELS.find((l) => l.code === f.risk) : null;
-    const chips = [
-      f.size ? chip("size", h("span", { class: "label-chip" }, `size:${f.size}`), "size") : null,
-      f.priority !== null ? chip("priority", h("span", { class: "label-chip" }, `P${f.priority}`), "priority") : null,
-      risk ? chip("risk", this.riskChip(risk), "risk") : null,
+    const nodes: HTMLElement[] = [
+      show,
+      facet("size", "Size", SIZE_CODES.map((c) => [c, c]), f.size),
+      facet("priority", "Priority", PRIORITY_VALUES.map((p) => [p, priorityLabel(p) ?? `P${p}`]), f.priority !== null ? `P${f.priority}` : null),
+      facet("risk", "Risk", RISK_LEVELS.map((l) => [l.code, l.name]), risk ? this.riskChip(risk) : null),
     ];
-    return h("div", { class: "board-facets", role: "group", "aria-label": "Filter" }, "Filter",
-      menu("size", "Size", SIZE_CODES.map((c) => [c, c])),
-      menu("priority", "Priority", PRIORITY_VALUES.map((p) => [String(p), priorityLabel(p) ?? `P${p}`])),
-      menu("risk", "Risk", RISK_LEVELS.map((l) => [l.code, l.name])),
-      ...chips,
-      anyFacet(f) ? (() => {
-        const clear = h("button", { type: "button", class: "clear", title: "Show every size, priority and risk" }, icon(X, 13), "Clear");
-        clear.addEventListener("click", () => set({ ...NO_FACETS }, `[name="facet-size"]`));
-        return clear;
-      })() : null,
-    );
+    if (!this.room || this.roomTimes()) nodes.push(this.staleMenu());
+    if (anyFacet(f)) {
+      const clear = h("button", { type: "button", class: "clear", "data-filter-key": "clear-all", title: "Show every size, priority and risk" }, icon(X, 13), "Clear");
+      clear.addEventListener("click", () => {
+        setFacets({ ...NO_FACETS });
+        this.filtersEl.querySelector<HTMLElement>('[name="filter-size"]')?.focus({ preventScroll: true });
+      });
+      nodes.push(clear);
+    }
+    if (this.readingAges()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
+    return nodes;
   }
 
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
-  private staleFilterBar(): HTMLElement {
+  private staleMenu(): HTMLElement {
     const f = this.staleFilter;
-    const set = (next: StaleFilter, from: string) => {
+    const set = (next: StaleFilter) => {
       this.staleFilter = next;
-      try {
-        localStorage.setItem(STALE_KEY + this.project.id, JSON.stringify(next));
-      } catch {
-        // Not saved: it still holds for this board.
-      }
+      this.save(STALE_KEY, next);
       this.render();
-      this.el.querySelector<HTMLElement>(`.board-stale [name="${from}"]`)?.focus({ preventScroll: true });
     };
-    const pick = h("select", { name: "stale", "aria-label": "In progress, not updated in" }, ...STALE_CHOICES.map((c) => h("option", { value: c.key }, c.label)));
-    pick.value = f.key;
-    pick.addEventListener("change", () => {
-      const key = pick.value as StaleKey;
-      set(key === "custom" ? { key, amount: f.amount ?? 2, unit: f.unit ?? "hours" } : { key }, "stale");
-    });
-    const custom: HTMLElement[] = [];
+    const items = STALE_CHOICES.map((c) => this.filterItem("stale", c.key, c.label, f.key === c.key, () => {
+      if (c.key === "custom") this.filterOpen = "stale";
+      set(c.key === "custom" ? { key: c.key, amount: f.amount ?? 2, unit: f.unit ?? "hours" } : { key: c.key });
+    }));
     if (f.key === "custom") {
-      const amount = h("input", { type: "number", name: "stale-amount", min: "1", step: "1", value: String(f.amount ?? 1), "aria-label": "How many" });
-      const unit = h("select", { name: "stale-unit", "aria-label": "Unit" }, ...STALE_UNITS.map((u) => h("option", { value: u.key }, u.key)));
+      const amount = h("input", { type: "number", name: "stale-amount", "data-filter-key": "stale-amount", min: "1", step: "1", value: String(f.amount ?? 1), "aria-label": "How many" });
+      const unit = h("select", { name: "stale-unit", "data-filter-key": "stale-unit", "aria-label": "Unit" }, ...STALE_UNITS.map((u) => h("option", { value: u.key }, u.key)));
       unit.value = f.unit ?? "hours";
-      const apply = (from: string) => {
+      const apply = () => {
         const n = Number(amount.value);
         // Not a whole number from 1 up isn't a time: the last one stands, and the fields say it again.
         if (!(Number.isInteger(n) && n >= 1)) {
@@ -1780,16 +1839,14 @@ class Board {
           unit.value = f.unit ?? "hours";
           return;
         }
-        set({ key: "custom", amount: n, unit: unit.value as StaleUnit }, from);
+        set({ key: "custom", amount: n, unit: unit.value as StaleUnit });
       };
-      amount.addEventListener("change", () => apply("stale-amount"));
-      unit.addEventListener("change", () => apply("stale-unit"));
-      custom.push(amount, unit);
+      amount.addEventListener("change", apply);
+      unit.addEventListener("change", apply);
+      items.push(h("span", { class: "filter-custom", role: "none" }, amount, unit));
     }
-    const reading = this.readingAges()
-      ? h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…")
-      : null;
-    return h("div", { class: "board-stale" }, "In progress, not updated in", pick, ...custom, reading);
+    const chosen = f.key === "any" ? null : f.key === "custom" ? `${f.amount ?? 1} ${f.unit ?? "hours"}` : STALE_CHOICES.find((c) => c.key === f.key)?.label ?? null;
+    return this.filterMenu("stale", "Not updated in", chosen, items, f.key === "any" ? undefined : () => set({ key: "any" }));
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
@@ -2406,6 +2463,7 @@ class Board {
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
 
+  /** Tasks whose Start now is moving them to In progress, so a second press waits for the first. */
   private readonly starting = new Set<string>();
 
   /** Who has the task, and for an unassigned one a way to start it. */
@@ -2416,7 +2474,7 @@ class Board {
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
       const pick = this.assigneePicker(b, worker);
-      if (b.assignee || b.issue_type === "epic" || this.onCards.get(b.id)?.length) return pick;
+      if (b.issue_type === "epic" || this.onCards.get(b.id)?.length || (b.assignee?.trim() && b.status !== "open")) return pick;
       const start = this.startRow(b);
       return h("div", { class: "assignee-row" }, pick, start);
     }
@@ -2428,23 +2486,13 @@ class Board {
     return this.startRow(b);
   }
 
-  /** A task nobody holds can't go In progress, so Start now asks the Concierge to assign an
-   *  agent; the task moves once someone is Responsible for it. */
+  /** Start now moves a task to In progress. A task can't go In progress until someone is
+   *  Responsible for it, so until then the button is greyed and says why. */
   private startRow(b: Bead): Node {
-    const asked = this.starting.has(b.id);
-    if (asked && !this.room) {
-      // The ask may go unanswered: asking again stays one press away.
-      const again = h("button", { type: "button", class: "ask-again" }, "Ask again");
-      again.addEventListener("click", async () => {
-        again.disabled = true;
-        if (!(await this.tell(assignTicket(b)))) this.toast("Couldn't ask the Concierge to assign an agent.");
-        else this.toast("Asked the Concierge again.");
-      });
-      return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
-    }
-    const why = this.room ? "Only the project owner can start this task." : "";
+    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
-    start.disabled = !!why;
+    start.disabled = !!why || this.starting.has(b.id);
+    if (why) start.title = why;
     start.addEventListener("click", async () => {
       if (this.starting.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
@@ -2455,13 +2503,14 @@ class Board {
       }
       this.starting.add(b.id);
       this.render();
-      if (!(await this.tell(assignTicket(b)))) {
+      try {
+        await this.move(b, "in_progress");
+      } finally {
         this.starting.delete(b.id);
-        this.toast("Couldn't ask the Concierge to assign an agent.");
+        this.render();
       }
-      this.render();
     });
-    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+    return h("span", { class: "start-now" }, start, why ? h("span", { class: "muted start-why" }, ` ${why}`) : null);
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
@@ -2683,8 +2732,14 @@ class Board {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
       const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
+      const help = termHelp(`needs-you ${b.id}`, NEEDS_YOU_TITLE, NEEDS_YOU_HELP);
+      help.text.classList.add(KEEP_SHOWN);
+      // Out of the heading, whose words are the section's toggle, and shown while it is closed.
+      help.button.classList.add(KEEP_SHOWN);
       return needsDisclosure("task", NEEDS_YOU_TITLE, { class: "unblock needs-you", "aria-label": "What it needs from you" },
         h("h3", {}, NEEDS_YOU_TITLE),
+        help.button,
+        help.text,
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
         h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
@@ -2746,6 +2801,9 @@ class Board {
       const left = everyone.filter((entry) => !selected.includes(entry));
       const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const key = `${which}-pick:${b.id}`;
+      // An open box needs someone left to add: a list changed elsewhere since the pick can empty it,
+      // and then it stays closed rather than reopening when someone is addable again.
+      if (this.peopleOpen === key && !left.length) this.peopleOpen = null;
       const open = this.peopleOpen === key;
       const shut = () => {
         this.peopleOpen = null;
@@ -2755,15 +2813,22 @@ class Board {
         key, label: title, inputClass: `${which}-pick`, names: labels, busy,
         faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
         choices: left.map((entry) => ({ name: label(entry), face: this.faceOf(entry, label(entry)), pick: () => {
-          this.peopleOpen = null;
+          // Like a recipients box, it stays open for the next name while anyone is left to add.
+          this.peopleOpen = left.length > 1 ? key : null;
           void this.setList(b, which, [...names, entry]);
           this.render();
         } })),
         remove: (_, index) => void this.setList(b, which, names.filter((_, i) => i !== index)),
         open,
+        suggest: this.peopleSuggest === key,
         add: left.length ? () => {
           this.peopleOpen = key;
-          this.render();
+          this.peopleSuggest = key;
+          try {
+            this.render();
+          } finally {
+            this.peopleSuggest = null;
+          }
         } : undefined,
         close: open ? shut : undefined,
       });
@@ -3258,6 +3323,11 @@ function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
     h("span", { "aria-hidden": "true" }, name));
 }
 
+
+/** The shown board's filter buttons for `project`, for the bar beside the Board tab. */
+export function boardFilters(project: string): HTMLElement | null {
+  return current && current.project.id === project && !current.presentation ? current.filtersEl : null;
+}
 
 /** Open the Board at a label selected in a task panel. */
 export function filterBoardLabel(label: string) {

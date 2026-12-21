@@ -99,6 +99,33 @@ describe("a relay that accepts two Clerk instances", () => {
     });
   });
 
+  it("asks a Permissioned preview's guest's own instance, also after that instance refused them once", async () => {
+    const there = ["user_next8"];
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: there });
+    const stub = settings.ROOMS.get(settings.ROOMS.idFromName("preview-alt"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "preview-alt", true);
+    await runInDurableObject(stub, async (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES ('user_next8', 0, 1)");
+      const room = relay as unknown as Pick<Room, "canViewDeploy"> & { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> };
+      room.env = settings;
+      // They joined the room signed in with the second instance; the preview session keeps only their id.
+      expect(await room.person("user_next8", ALT.CLERK_ALT_ISSUER)).toMatchObject({ name: "Sam" });
+      state.storage.sql.exec("UPDATE people SET checked = 0");
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(true);
+      state.storage.sql.exec("UPDATE people SET checked = 0");
+      there.pop();
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(false);
+      there.push("user_next8");
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(true);
+      expect(asked).toEqual([
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+      ]);
+    });
+  });
+
   it("checks the issuer of an admitted member before granting access to a shared item", async () => {
     const user = "user_shared";
     const stub = env.ROOMS.get(env.ROOMS.idFromName("shared-item-issuer"));
