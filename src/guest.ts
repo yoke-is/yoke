@@ -14,7 +14,7 @@ import { button, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
-import { channelTurns } from "./components/channelsPanel";
+import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
@@ -22,7 +22,9 @@ import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
+import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { needsName } from "./joinNameLogic";
+import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -243,8 +245,27 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
+/** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
+async function saveName(name: string): Promise<string | null> {
+  const owner = signedInPerson()?.user_id;
+  if (!owner) return "You're signed out now. Sign in again, then join.";
+  try {
+    const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
+    personEdited(after);
+    return needsName(after) ? "Your name couldn't be saved. Try another." : null;
+  } catch (e) {
+    return accountFailure(e);
+  }
+}
+
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
   if (busy) return;
+  // The host learns who joined from the account's name, so one without a name adds it first.
+  if (needsName(signedInPerson())) {
+    busy = true;
+    const named = await askJoinName(saveName).finally(() => (busy = false));
+    if (!named) return;
+  }
   busy = true;
   joinError = null;
   render();
@@ -314,7 +335,7 @@ function joinForm(joined: () => void): HTMLElement {
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
-  // The host sees the name from the guest's Clerk account; the guest doesn't type one.
+  // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
   const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
     if (retried || !signInAgain(error, "join this project", () => void submit(invite, true))) joinError = error.message;
@@ -348,7 +369,7 @@ export function welcome(start: () => void): HTMLElement {
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "A project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
+        listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       webStartView(enter, !!person),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
@@ -528,7 +549,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
       ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
-        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
+        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
     return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
@@ -662,7 +683,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
-  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
+  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn danger") : null;
   if (out) (out as HTMLButtonElement).disabled = leavePending;
   // Shut out, the notice is the way out, so it stays until they leave.
   return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
@@ -884,7 +905,7 @@ function ackLine(p: Pending, v: GuestView): string {
     case "waiting":
       return "Waiting for the host to let you in";
     case "held":
-      return "Waiting for the host's approval";
+      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the host's approval";
     case "refused":
       return `Not sent: ${p.ack.error ?? "the host refused it"}`;
     case "failed":
@@ -908,6 +929,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
   // One that didn't go shows in its channel, which the Channels panel marks.
   return channelTurns(p.id, v.outbox).map((m) => {
     const done = notSent(m);
+    // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
+    const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
     // Waiting for the host's Approve, it can still be taken back.
     const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
@@ -923,6 +946,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
       h(
         "div",
         { class: "working note" },
+        was,
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,

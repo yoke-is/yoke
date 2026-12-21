@@ -9,8 +9,9 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
-const dist = resolve('dist-web');
+const dist = webBuild();
 const out = process.argv[2] ?? 'evidence/web/arrival';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -109,6 +110,7 @@ async function check(name, browser, viewport) {
     const note = page.locator('.web-no-projects');
     await note.waitFor();
     assert.match(await note.innerText(), /signed in as Sam Rivera/i);
+    assert.match(await note.innerText(), /Coming: see and use the projects on your Mac right here\./);
     const box = await note.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
