@@ -388,7 +388,7 @@ pub fn update(home: &Path) -> bool {
 }
 
 /// [`update`] with the bundled binary, `launchctl` and the wait passed in. The caller holds
-/// [`NODE`].
+/// [`NODE`]. An install that failed, or left the older node answering, is tried again.
 fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> bool {
     let dir = contract::dir(home);
     match find(&dir, bundled) {
@@ -412,11 +412,19 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
                 Found::Current => Ok(()),
                 _ => Err("the older one still answers".into()),
             });
-            crate::applog::write(&match done {
+            let ok = done.is_ok();
+            let line = match done {
                 Ok(()) => format!("this Mac's node updated to {VERSION}"),
                 Err(e) => format!("this Mac's node wasn't updated to {VERSION}: {e}"),
-            });
-            true
+            };
+            // Tried every minute, so a failure the next try repeats is logged once.
+            static LAST: Mutex<Option<String>> = Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_deref() != Some(line.as_str()) {
+                crate::applog::write(&line);
+                *last = Some(line);
+            }
+            ok
         }
     }
 }
@@ -886,13 +894,15 @@ fn follow(
                 }
                 continue;
             }
-            // A missed Resume leaves the agents stopped. While an install may be bringing the node
-            // up, it goes again: the new node is told once it is.
+            // A node that ran here keeps a Stop it took in its folder, so it comes back stopped:
+            // the Resume goes again until it is back, as a Stop does. Where none ran there is no
+            // Stop to take back, and a node installed later starts unstopped.
             Err(e) if e == NOT_RUNNING && !stopped => {
                 missed(false);
-                if node_free().is_some() {
+                if !ran {
                     continue;
                 }
+                down = true;
             }
             // Until a node that ran here is back to take the Stop, its agents may run.
             Err(e) if e == NOT_RUNNING => {
@@ -1133,7 +1143,11 @@ mod tests {
                         };
                         let read = |f: &str| std::fs::read_to_string(h.join(f)).unwrap();
                         let body = match method.as_str() {
-                            "node.status" => json!({"node": read("version")}),
+                            // An empty version stands for a node that names none.
+                            "node.status" => match read("version") {
+                                v if v.is_empty() => json!({}),
+                                v => json!({"node": v}),
+                            },
                             "agent.list" => {
                                 json!({"agents": serde_json::from_str::<Value>(&read("agents")).unwrap()})
                             }
@@ -1339,6 +1353,41 @@ mod tests {
         assert!(e.starts_with("couldn't copy the node"), "{e}");
         assert_eq!(mac.asked(), "replace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn an_update_whose_install_failed_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::running("0.1.2", json!([]));
+        std::fs::set_permissions(&mac.bundled, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!mac.update(), "a copy that failed is tried again");
+        assert_eq!(mac.did(), (String::new(), false));
+        std::fs::set_permissions(&mac.bundled, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(mac.update());
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+
+        // launchd took the new node, yet the older one still answers.
+        let mac = Mac::running("0.1.2", json!([]));
+        std::fs::write(
+            &mac.launchctl,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{}/log'\nexit 0\n",
+                mac.home.path().display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            !mac.update(),
+            "an older node that still answers is tried again"
+        );
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn a_node_that_names_no_version_is_older() {
+        let mac = Mac::running("", json!([]));
+        assert!(mac.update());
+        assert_eq!(mac.did(), (REPLACED.into(), true));
     }
 
     #[test]
@@ -1994,6 +2043,20 @@ mod tests {
             stop_retry_line((RETRY, RETRY_CAP)),
             "this Mac's node isn't running; stop goes to it within 5 s of its coming back"
         );
+    }
+
+    #[test]
+    fn a_resume_reaches_a_node_that_crashed_when_it_is_back() {
+        let d = tempfile::tempdir().unwrap();
+        // A node that crashed: its socket is left, and nothing listens on it. It keeps a Stop it
+        // took in its folder, so it comes back stopped.
+        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        let f = quick_logging(d.path(), |_| {}, |_| {});
+        f.set(false);
+        std::thread::sleep(Duration::from_millis(200));
+        let seen = node(d.path(), |_, _| false, None);
+        until(|| !seen.lock().unwrap().is_empty());
+        assert_eq!(*seen.lock().unwrap(), ["resume"]);
     }
 
     #[test]
