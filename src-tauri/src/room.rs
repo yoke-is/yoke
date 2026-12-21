@@ -4757,12 +4757,13 @@ impl HostRoom {
             let stuck = m.role != RoomRole::Viewer && held_moved(&h, sous);
             if stuck {
                 frames.extend(self.refuse_moved(sous));
-                if !(self.room.held.iter()).any(|x| x.member == h.member && x.id == h.id) {
-                    if result.is_ok() {
-                        result = Err(HELD_MOVED.into());
-                    }
-                    continue;
+            }
+            // Refused just now, or with one before it.
+            if !(self.room.held.iter()).any(|x| x.member == h.member && x.id == h.id) {
+                if result.is_ok() {
+                    result = Err(HELD_MOVED.into());
                 }
+                continue;
             }
             if stuck || self.enter(&h, &approval).is_err() {
                 if result.is_ok() {
@@ -7080,11 +7081,11 @@ pub(crate) mod tests {
         assert_eq!(told.unwrap_err(), APPROVAL_NOT_LOGGED);
         assert_eq!(h.room.held.len(), 1);
         h.store_dir = real;
-        // Nor when the log can be written again by the time the approval would be.
+        // Closed as moved, not approved, once the log can be written again.
         let approved = Approval::ApprovedBy { name: "AD".into() };
         let (out, told) = h.release(|_| Some(approved.clone()), &sous);
-        assert!(out.is_empty() && told.is_err() && h.room.held.len() == 1);
-        assert_eq!(h.release_passing(&sous).len(), 1);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == CHAT_MOVED));
+        assert_eq!(told.unwrap_err(), HELD_MOVED);
         assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
         let kinds: Vec<_> = gate_entries(d.path()).into_iter().map(|e| e.0).collect();
         assert_eq!(kinds, ["request", "withdrawal"]);
