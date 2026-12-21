@@ -225,6 +225,55 @@ fn changing_a_channel_from_before_the_move_changes_the_servers() {
 }
 
 #[test]
+fn the_window_is_told_when_a_projects_channels_change_and_only_then() {
+    let rig = crate::bridge::tests::Rig::new();
+    let d = rig.dir.path();
+    let folder = d.join("project");
+    std::fs::create_dir_all(folder.join(".beads")).unwrap();
+    std::fs::write(
+        folder.join(".beads/config.yaml"),
+        crate::project_tasks::LOCK,
+    )
+    .unwrap();
+    let project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+    assert!(crate::bd_mirror::kept_here(&project));
+    struct Shared(std::rc::Rc<Log>);
+    impl Server for Shared {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            self.0.ask(m, p, b)
+        }
+    }
+    let log = std::rc::Rc::new(Log::new());
+    let threads = Threads::new(d);
+    let told = std::cell::RefCell::new(Vec::new());
+    let pass = || {
+        crate::project_chat::tick_with(
+            d,
+            &threads,
+            std::slice::from_ref(&project),
+            &|_| true,
+            &always,
+            &|_| Ok(Box::new(Shared(log.clone())) as Box<dyn Server>),
+            &|id| told.borrow_mut().push(id.to_string()),
+        );
+        told.take()
+    };
+    assert!(pass().is_empty());
+    log.ask("POST", "/channels", Some(json!({"name": "Plans"})))
+        .unwrap();
+    assert_eq!(pass(), [project.id.as_str()]);
+    assert!(pass().is_empty());
+    // A message placed in one moves out of General, so the window reads that too.
+    log.say(
+        "user_web",
+        None,
+        "c-0",
+        json!({"id": "01WEBMESSAGE00000000000001", "text": "hi"}),
+    );
+    assert_eq!(pass(), [project.id.as_str()]);
+}
+
+#[test]
 fn a_project_not_moved_keeps_its_channels_here() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

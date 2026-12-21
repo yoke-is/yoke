@@ -53,6 +53,7 @@ const names = () => [...document.querySelectorAll(".channel-row")].map((r) => [r
 
 beforeAll(async () => {
   panel = await import("./channelsPanel");
+  panel.watchChannels();
   panel.channelsOf("p");
   await flush();
 });

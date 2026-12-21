@@ -16,7 +16,6 @@ const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
 /** Projects whose channels changed during the read under way: read them once more. */
 const again = new Set<string>();
-let listening = false;
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -69,17 +68,18 @@ function known(project: string): ChannelsView | undefined {
   return mine ? { ...view, placed: { ...mine, ...view.placed } } : view;
 }
 
+/** Read a project's channels again when someone else changes them on its server, or a message from
+ *  there is in one. */
+export function watchChannels() {
+  void listen<string>("channels-changed", ({ payload }) => {
+    if (loading.has(payload)) again.add(payload);
+    else if (views.has(payload)) void loadChannels(payload);
+  });
+}
+
 /** The project's channels; General alone until they are read. */
 export function channelsOf(project: string): ChannelsView {
   if (isGuestIn(project)) return known(project)!;
-  if (!listening) {
-    listening = true;
-    // Someone else changed them on the project's server, or a message from there is in one.
-    void listen<string>("channels-changed", ({ payload }) => {
-      if (loading.has(payload)) again.add(payload);
-      else if (views.has(payload)) void loadChannels(payload);
-    });
-  }
   const view = views.get(project);
   if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
   return view ?? ONLY_GENERAL;
