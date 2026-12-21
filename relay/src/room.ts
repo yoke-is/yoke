@@ -274,8 +274,8 @@ export class Room extends DurableObject<RoomEnv> {
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
-  /** The room is being deleted: no project may finish moving here. */
-  private deleting = false;
+  /** The deletion under way, if any: no project may finish moving here meanwhile. */
+  private deleting?: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -1064,7 +1064,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     const room = request.headers.get("x-yoke-room");
     // The header could be anyone's; only this room's own name gives its id.
-    if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+    if (room && !this.deleting && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
       // room older than that list isn't in. Nothing is written if it can't be listed; a read still
       // goes ahead, unlisted, and the next call tries the list again.
@@ -1524,18 +1524,19 @@ export class Room extends DurableObject<RoomEnv> {
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
-    this.deleting = true;
-    try {
-      return await this.erase();
-    } finally {
-      this.deleting = false;
-    }
+    // A second request shares the first's end: on its own it could outlive a failed first, and erase
+    // a project that finished moving here in between.
+    this.deleting ??= this.erase().finally(() => { this.deleting = undefined; });
+    await this.deleting;
+    return new Response(null, { status: 204 });
   }
 
-  private async erase(): Promise<Response> {
+  private async erase(): Promise<void> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();
+    // If this fails part way, the next call to the project puts the room back on its creator's list.
+    this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
@@ -1547,7 +1548,6 @@ export class Room extends DurableObject<RoomEnv> {
     this.seq = 0;
     // Their nodes read again and are told the project is gone.
     this.pokeNodes(followers, room);
-    return new Response(null, { status: 204 });
   }
 
   private async redeem(request: Request): Promise<Response> {

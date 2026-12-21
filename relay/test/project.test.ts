@@ -130,35 +130,68 @@ describe("tasks on the server", () => {
     expect((await p.rooms("DELETE", "")).status).toBe(204);
   });
 
-  it("takes no move that would finish while its room is being deleted", async () => {
+  /** Has `release` answer for the directory when `p`'s room frees its owner's slot; `real` is the directory's own. */
+  const releasing = (p: Awaited<ReturnType<typeof project>>, release: (real: () => Promise<void>) => Promise<void>) => runInDurableObject(p.stub, (room) => {
+    const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
+    const all = it.env.DIRECTORY;
+    const get = (id: DurableObjectId) => {
+      const real = all.get(id) as unknown as Record<"accountDeleted" | "releaseRoom" | "noteRoom", (...a: unknown[]) => Promise<never>>;
+      return { accountDeleted: () => real.accountDeleted(), noteRoom: (...a: unknown[]) => real.noteRoom(...a), releaseRoom: (id: string) => release(() => real.releaseRoom(id)) };
+    };
+    it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => all.idFromName(n), get } as unknown as DurableObjectNamespace };
+  });
+  const staged = async () => {
     const p = await project({ moved: false });
     const held = (await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true })).body;
-    let finish: { status: number; body: unknown } | undefined;
-    const slow = (then: () => Promise<void>) => runInDurableObject(p.stub, (room) => {
-      const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
-      const real = it.env.DIRECTORY;
-      const get = (id: DurableObjectId) => {
-        const directory = real.get(id) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-        return { accountDeleted: () => directory.accountDeleted(), releaseRoom: async (room: string) => { await then(); it.env = { ...it.env, DIRECTORY: real }; return directory.releaseRoom(room); } };
-      };
-      it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => real.idFromName(n), get } as unknown as DurableObjectNamespace };
-    });
-    await slow(async () => { finish = await p.api(p.host, "POST", "/import/finish", held); });
+    return { p, finish: () => p.api(p.host, "POST", "/import/finish", held) };
+  };
+
+  it("takes no move that would finish while its room is being deleted", async () => {
+    const { p, finish } = await staged();
+    let said: unknown;
+    await releasing(p, async (real) => { said = await finish(); await real(); });
     expect((await p.rooms("DELETE", "")).status).toBe(204);
-    expect(finish).toMatchObject({ status: 409, body: { error: "room_deleting" } });
+    expect(said).toMatchObject({ status: 409, body: { error: "room_deleting" } });
   });
 
-  it("takes the move once a deletion that failed is over", async () => {
-    const p = await project({ moved: false });
-    await runInDurableObject(p.stub, (room) => {
-      const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
-      const real = it.env.DIRECTORY;
-      const get = () => ({ releaseRoom: async () => { it.env = { ...it.env, DIRECTORY: real }; throw new Error("directory down"); } });
-      it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => real.idFromName(n), get } as unknown as DurableObjectNamespace };
-      return expect((room as unknown as { destroy(): Promise<Response> }).destroy()).rejects.toThrow("directory down");
+  it("never erases a move that finished between two deletions, the first of which failed", async () => {
+    const { p, finish } = await staged();
+    let asked = 0;
+    let finished!: () => void;
+    const after = new Promise<void>((r) => (finished = r));
+    await releasing(p, async (real) => {
+      if (++asked === 1) {
+        // Long enough for the second to have come in.
+        await new Promise((r) => setTimeout(r, 200));
+        throw new Error("directory down");
+      }
+      await after;
+      await real();
     });
-    await p.move([{ id: "a", title: "A" }]);
+    const first = p.rooms("DELETE", "");
+    await vi.waitFor(() => expect(asked).toBe(1));
+    const second = p.rooms("DELETE", "");
+    expect((await first).status).toBe(503);
+    const said = await finish();
+    finished();
+    await second;
+    expect(said.status).toBe(200);
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+  });
+
+  it("takes the move once a deletion that failed is over, and lists the room for its creator again", async () => {
+    const { p, finish } = await staged();
+    let down = true;
+    await releasing(p, async (real) => {
+      await real();
+      if (down) throw new Error("the answer was lost");
+    });
+    expect((await p.rooms("DELETE", "")).status).toBe(503);
+    down = false;
+    expect((await finish()).status).toBe(200);
+    expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).toContain(p.room);
   });
 
   it("refuses a finish that names no import, an older one, or counts it didn't receive, and keeps the sealed copy", async () => {
