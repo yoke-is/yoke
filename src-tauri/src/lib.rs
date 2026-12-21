@@ -1135,6 +1135,18 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
         .await
 }
 
+/// What `server_move::settle` works with on this Mac.
+fn for_settling(b: &KitchenBridge) -> server_move::Here {
+    server_move::Here {
+        projects: (b.store().load_projects())
+            .map(Option::unwrap_or_default)
+            .map_err(|e| e.to_string()),
+        path: b.local_search_path().unwrap_or_default(),
+        by: audit::Actor::person(&b.host_author()),
+        now: chat::now_ms(),
+    }
+}
+
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
 /// cache here and sign out, and let bd take writes again for each project whose server copy went
 /// with the account. A failed deletion leaves everything as it was, to retry.
@@ -1150,6 +1162,12 @@ async fn auth_delete_account(
         let relay = relay::base();
         let still = server_move::no_moves().map_err(auth::AuthError::Account)?;
         server_move::with_account(
+            dir,
+            server_move::Erased {
+                user: expected_user.clone(),
+                relay: relay.clone(),
+                rooms: erases.clone(),
+            },
             |gone| {
                 auth::delete_account(
                     &expected_user,
@@ -1161,21 +1179,7 @@ async fn auth_delete_account(
                     |user| memory_store::clear_deleted(dir, user),
                 )
             },
-            || {
-                server_move::Deleted {
-                    dir,
-                    user: &expected_user,
-                    relay: &relay,
-                    rooms: &erases,
-                    projects: (b.store().load_projects())
-                        .map(Option::unwrap_or_default)
-                        .map_err(|e| e.to_string()),
-                    path: b.local_search_path().unwrap_or_default(),
-                    by: audit::Actor::person(&b.host_author()),
-                    now: chat::now_ms(),
-                }
-                .open(&still)
-            },
+            || server_move::settle(dir, || for_settling(&b), &still),
         )
     })
     .await
@@ -8404,6 +8408,12 @@ pub fn run() {
             let running = || !s.is_stopped();
             if !running() {
                 return;
+            }
+            // Of an account deleted before Yoke quit, or whose records couldn't be saved then.
+            if let Ok(still) = server_move::no_moves() {
+                for why in server_move::settle(b.store().dir(), || for_settling(&b), &still) {
+                    applog::write(&format!("after an account was deleted: {why}"));
+                }
             }
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("bd copies: {e}"));

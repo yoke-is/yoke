@@ -67,6 +67,8 @@ struct Rig {
     project: Project,
     threads: Threads,
     running: Cell<bool>,
+    /// The account signed in.
+    owner: Cell<&'static str>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -96,6 +98,7 @@ impl Rig {
             bd,
             project,
             running: Cell::new(true),
+            owner: Cell::new("user_ada"),
             _alone: MOVES.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
@@ -109,7 +112,7 @@ impl Rig {
             dir: self.dir(),
             project: &self.project,
             hold: &hold(self.dir(), ID).unwrap(),
-            owner: Some("user_ada".into()),
+            owner: Some(self.owner.get().into()),
             bd: &self.bd,
             server,
             room: &room(),
@@ -465,28 +468,39 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     rig.bd.folder = home;
     let gone = Says(Err(refusal(Some("not_found"), "gone")));
     assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
-    rig.unmoved_after(&config, "The project server holds nothing of the project");
+    rig.unmoved_after(&config, "The project isn't on its project server");
 }
 
 #[test]
-fn a_try_again_signed_in_as_someone_else_keeps_bd_shut() {
+fn a_try_again_signed_in_as_someone_else_keeps_bd_shut_and_whose_it_is() {
     let Some(rig) = Rig::new() else { return };
-    let binding = Binding {
-        relay: "https://yoke.is".into(),
-        room: "r1".into(),
-        by: "Ada".into(),
-        asked: 1,
-        moved: None,
-        owner: None,
-        nothing_there: false,
-    };
-    write(rig.dir(), ID, &binding).unwrap();
-    rig.bd.lock().unwrap();
-    let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
-    let why = rig.run(&not_theirs).unwrap_err();
-    assert_eq!(why, format!("{UNSURE} not yours"));
-    assert!(!rig.bd_takes_writes());
-    assert!(read(rig.dir(), ID).unwrap().is_some());
+    for owner in [Some("user_ada".to_string()), None] {
+        let binding = Binding {
+            relay: "https://yoke.is".into(),
+            room: "r1".into(),
+            by: "Ada".into(),
+            asked: 1,
+            moved: None,
+            owner: owner.clone(),
+            nothing_there: false,
+        };
+        write(rig.dir(), ID, &binding).unwrap();
+        rig.bd.lock().unwrap();
+        rig.owner.set("user_bo");
+        let not_theirs = Says(Err(refusal(Some("host_only"), "not yours")));
+        let why = rig.run(&not_theirs).unwrap_err();
+        assert_eq!(why, format!("{UNSURE} not yours"));
+        assert!(!rig.bd_takes_writes());
+        assert_eq!(read(rig.dir(), ID).unwrap().unwrap().owner, owner);
+        // What Ada moved doesn't go with Bo's account.
+        assert!(rig.deleted("user_bo", "https://yoke.is", &[]).is_empty());
+        assert!(!rig.bd_takes_writes());
+        assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), MAYBE_KEPT);
+    }
+    // Once the server lets Ada finish, it is Ada's.
+    rig.owner.set("user_ada");
+    let moved = rig.run(&Fake::default()).unwrap();
+    assert_eq!(moved.owner.as_deref(), Some("user_ada"));
 }
 
 #[test]
@@ -798,60 +812,108 @@ fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone()
     assert!(audit::read(app.path(), ID).unwrap().entries.is_empty());
 }
 
+fn ada() -> Erased {
+    Erased {
+        user: "user_ada".into(),
+        relay: "https://yoke.is".into(),
+        rooms: vec![],
+    }
+}
+
 #[test]
 fn bd_opens_only_after_the_account_is_gone_and_says_what_it_couldnt() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
     let account = |m: &str| Err(AuthError::Account(m.into()));
-    // Refused: nothing is opened.
-    let refused = with_account(|_| account("Try again."), || panic!("opened bd"));
+    let said = || vec!["bd stayed shut.".to_string()];
+    // Refused: nothing is opened, then or later.
+    let refused = with_account(
+        dir,
+        ada(),
+        |_| account("Try again."),
+        || panic!("opened bd"),
+    );
     assert_eq!(refused, account("Try again."));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
     // Gone, though the last local step failed.
-    let left = with_account(
-        |gone| {
+    let gone = |after: Result<(), AuthError>| {
+        move |gone: &dyn Fn()| {
             gone();
-            account("Your account was deleted. A file stayed.")
-        },
-        || vec!["bd stayed shut.".into()],
+            after
+        }
+    };
+    let left = with_account(
+        dir,
+        ada(),
+        gone(account("Your account was deleted. A file stayed.")),
+        said,
     );
     assert_eq!(
         left,
         account("Your account was deleted. A file stayed. bd stayed shut.")
     );
-    let left = with_account(
-        |gone| {
-            gone();
-            Ok(())
-        },
-        || vec!["bd stayed shut.".into()],
-    );
+    let left = with_account(dir, ada(), gone(Ok(())), said);
     assert_eq!(left, account("Your account was deleted. bd stayed shut."));
-    let opened = Cell::new(false);
-    let fine = with_account(
-        |gone| {
-            gone();
-            Ok(())
-        },
-        || {
-            opened.set(true);
-            Vec::new()
-        },
-    );
-    assert_eq!((fine, opened.get()), (Ok(()), true));
+    assert_eq!(with_account(dir, ada(), gone(Ok(())), Vec::new), Ok(()));
+    // Each is kept until `settle` is done with it.
+    assert_eq!(deleted(dir).unwrap().len(), 3);
 }
 
 #[test]
-fn bd_stays_shut_while_the_record_would_still_say_the_project_moved() {
+fn an_account_isnt_deleted_when_that_couldnt_be_finished_later() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::create_dir(app.path().join(DELETING)).unwrap();
+    let kept = with_account(
+        app.path(),
+        ada(),
+        |_| panic!("deleted the account"),
+        || panic!("opened bd"),
+    );
+    let why = kept.unwrap_err().to_string();
+    assert!(why.starts_with("Your account wasn't deleted"), "{why}");
+}
+
+#[test]
+fn a_deletion_yoke_couldnt_finish_is_finished_later() {
     use std::os::unix::fs::PermissionsExt;
     let Some(rig) = Rig::new() else { return };
     rig.run(&Fake::default()).unwrap();
+    let settled = || {
+        let here = || Here {
+            projects: Ok(vec![rig.project.clone()]),
+            path: rig.bd.path.clone(),
+            by: Actor::agent("Ada"),
+            now: 5,
+        };
+        settle(rig.dir(), here, &no_moves().unwrap())
+    };
+    // No account was deleted.
+    assert!(settled().is_empty());
+    assert!(!rig.bd_takes_writes());
+    // Yoke quits once the account is gone, before it opens anything.
+    let quit = with_account(
+        rig.dir(),
+        ada(),
+        |gone| {
+            gone();
+            Ok(())
+        },
+        Vec::new,
+    );
+    assert_eq!(quit, Ok(()));
+
     let records = rig.dir().join(DIR);
     let mode = |m| std::fs::set_permissions(&records, PermissionsExt::from_mode(m)).unwrap();
-    // A bd opened now would be shut again by the next pass over its copy.
+    // A bd opened while its record can't be changed would be shut by the next pass over its copy.
     mode(0o500);
-    let said = rig.deleted("user_ada", "https://yoke.is", &[]);
+    let said = settled();
     mode(0o700);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("still read-only"), "{said:?}");
     assert!(!rig.bd_takes_writes());
-    assert!(rig.deleted("user_ada", "https://yoke.is", &[]).is_empty());
+
+    assert!(settled().is_empty());
     assert!(rig.bd_takes_writes());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    assert!(deleted(rig.dir()).unwrap().is_empty());
 }
