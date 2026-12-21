@@ -585,13 +585,17 @@ A domain's role is fixed: adding it again at the same role answers 200 with it a
 `POST /api/projects/<room>/join` `{domain}` lets the caller in at once at the domain's role, with no Admit, when Clerk says
 one of their addresses there is verified by a code, a link or Google's sign-in, and the domain after its last `@` is exactly
 the stored one: `eng.ibm.com` is not `ibm.com`, and an address verified only by another OAuth provider (Microsoft's
-multi-tenant sign-in lets a tenant claim any address) doesn't count. Otherwise 403 `not_at_domain`, also for a banned
+multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-ins from an issuer named in
+`CLERK_DOMAIN_ISSUERS` count, which should name production Clerk instances only: unset or misspelled, no one joins through
+a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
 or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
 member already in keeps their role and how they joined, and gets 200 with `already: true`.
 
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
-`left: true` and `left_domain`. While Clerk can't be asked they stay. Removing the domain takes out everyone it let in
+`left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
+doesn't count for domains or isn't from the instance that knew them here; their Macs then stop following the project and
+their open sockets close with 4013. Removing the domain takes out everyone it let in
 (those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
 through the creator's Admit, even if the domain is added again.
 
