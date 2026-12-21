@@ -6,7 +6,7 @@ import {
   problemDetail,
   isUnreachable,
   isRemoteAgent,
-  kitchenLabel,
+  hostedOn, kitchenLabel,
   projectLabel,
   orderAgents,
   toUiError,
@@ -54,6 +54,15 @@ describe("kitchenLabel", () => {
     expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
     expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
     expect(kitchenLabel(p("imac", ""))).toBe("finding swarm on imac");
+  });
+});
+
+describe("hostedOn", () => {
+  const p = (host: string): Project => ({ id: "1", name: "x", folder: "/x", kitchen: { host, name: "x" } });
+  it("names this Mac, another Mac, or the server", () => {
+    expect(hostedOn(p("local"))).toBe("Hosted on this Mac");
+    expect(hostedOn(p("imac"))).toBe("Hosted on imac");
+    expect(hostedOn(p("local"), "yoke.is")).toBe("Hosted on yoke.is");
   });
 });
 

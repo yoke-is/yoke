@@ -86,6 +86,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
+//                       move it to the live server
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
@@ -102,6 +104,8 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
+//                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
@@ -293,6 +297,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
     { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
   ]]]));
 }
+if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
 if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
@@ -613,6 +618,8 @@ const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: stri
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
+// `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
+if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -726,6 +733,12 @@ const channelsForGuest = (project: string) => {
   const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
+/** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
+(window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
+  const saved = mockChannels(project);
+  saved.channels = saved.channels.flatMap((c) => (c.id !== channel ? [c] : people ? [{ ...c, people }] : []));
+  void emit("guest-changed", null);
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);
@@ -735,6 +748,7 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "Unblock:\nThe blocker: Yoke itself now makes production invites, but the project you share is still saved on the old staging server, so its invites open the staging site.\nProposed fix: Move the project to the live server, then send a fresh invite.\nWhat you can do: in Yoke, open the project's menu and choose Move to the live server, then share the project again.", created_at: "2026-12-18T17:43:00Z" }]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
@@ -955,7 +969,9 @@ let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
-let lastMove: Record<string, unknown> | null = null;
+let lastMove: Record<string, unknown> | null = params.has("moved")
+  ? { at: Math.floor(Date.now() / 1000) - 60, project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com", at_percent: 97 }
+  : null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
 const onLiveServer = { relay: "https://yoke.is", test_server: false };
@@ -1554,6 +1570,7 @@ mockIPC(async (cmd, args) => {
     held: movedBack || params.has("moveretry")
       ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
       : [],
+    failures: params.get("moved") === "handoff" ? [{ at: Math.floor(Date.now() / 1000) - 60, detail: "The new agent couldn't start.", project: "01SEEDLOCAL", cook: "app" }] : [],
     switch_at: switchAt(),
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
@@ -2604,7 +2621,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
-      if (!r) throw { kind: "failed", message: "this project has no room" };
+      if (!r) throw { kind: "failed", message: "this project isn't shared" };
       const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
@@ -3105,6 +3122,27 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    // As request_cap.rs keeps it: per project, no limit until the host sets one, each change
+    // logged for Undo.
+    case "request_cap":
+    case "request_cap_set":
+    case "request_cap_undo": {
+      const x = a as unknown as { project: string; perDay: number | null; expect: number };
+      // Set by dev/requestCap.check.mjs to show a read that fails, then recovers.
+      if (localStorage.getItem("yoke-mock-request-cap-broken")) throw { kind: "io", message: "request-cap/P.json can't be read" };
+      const store = `yoke-mock-request-cap-${x.project}`;
+      const log = JSON.parse(localStorage.getItem(store) ?? "[]") as { before: number | null; after: number | null }[];
+      const now = () => (log.length ? log[log.length - 1].after : null);
+      if (cmd !== "request_cap" && x.expect !== log.length) throw { kind: "refused", message: "The limit changed since you opened Project details. Its current value is shown now." };
+      if (cmd === "request_cap_set") log.push({ before: now(), after: x.perDay });
+      if (cmd === "request_cap_undo") {
+        const last = log[log.length - 1];
+        if (!last) throw { kind: "refused", message: "There's no change to undo" };
+        log.push({ before: now(), after: last.before });
+      }
+      localStorage.setItem(store, JSON.stringify(log));
+      return { per_day: now(), changes: log.length, can_undo: log.length > 0 };
+    }
     case "hands_list":
     case "hands_refresh": return hands();
     case "hands_set_done": {
