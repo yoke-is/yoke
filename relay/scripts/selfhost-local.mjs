@@ -109,6 +109,16 @@ async function check() {
   console.log("PASS refuses plain HTTP on an address other machines reach:");
   shown(open.stderr.trim());
 
+  const misaddressed = once({ NODE_SERVER_ORIGIN: "yoke.example.com" });
+  assert.equal(misaddressed.status, 2);
+  assert.match(misaddressed.stderr, /NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https:\/\/yoke\.example\.com, not yoke\.example\.com\./);
+  for (const bad of ["localhost:8787", "https://yoke.example.com/join", "ftp://yoke.example.com", "https://me@yoke.example.com", "https://yoke.example.com/?"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: bad }, ["--print-config"]).status, 2, `NODE_SERVER_ORIGIN=${bad} is refused`);
+  for (const good of ["https://Yoke.Example.com/", "https://yoke.example.com:443", "http://127.0.0.1:8787"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: good }, ["--print-config"]).status, 0, `NODE_SERVER_ORIGIN=${good} is taken`);
+  console.log("PASS refuses a NODE_SERVER_ORIGIN that isn't an address:");
+  shown(misaddressed.stderr.trim());
+
   const config = once({}, ["--print-config"]);
   assert.equal(config.status, 0, config.stderr);
   assert.match(config.stdout, /^# Requests come in on http:\/\/127\.0\.0\.1:8787 /);

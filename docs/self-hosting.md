@@ -14,14 +14,30 @@ on your Mac. A server is for sharing a project with other people and for signing
 
 ## Install
 
-Build the server tarball from a checkout of this repository. You need Rust with the
-`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), since the build compiles the
-redactor to WebAssembly first. In `relay/`, run `npm ci` once, then `npm run package:selfhost`. It writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`. Releases will
-carry the tarball as a download of its own later. Unpack it on the server, install its one dependency (workerd, the open-source Workers runtime),
-and copy the example settings:
+Each [release](https://github.com/yoke-is/yoke/releases) carries the server as
+`yoke-server-<version>.tar.gz`, with its SHA-256 in `yoke-server-<version>.tar.gz.sha256`. GitHub
+builds both from the release's tag a few minutes after the release is published. Download both and
+check the tarball (here for a release 0.1.31; use the version you want):
 
 ```sh
-tar -xzf yoke-server-*.tar.gz && cd yoke-server
+curl -fLO https://github.com/yoke-is/yoke/releases/download/v0.1.31/yoke-server-0.1.31.tar.gz
+curl -fLO https://github.com/yoke-is/yoke/releases/download/v0.1.31/yoke-server-0.1.31.tar.gz.sha256
+shasum -a 256 -c yoke-server-0.1.31.tar.gz.sha256
+```
+
+The last line prints `yoke-server-0.1.31.tar.gz: OK`. The checksum shows that the download arrived
+whole and matches what the release lists. It doesn't show who built it: both files come from the
+same release page.
+
+To build the tarball yourself instead, from a checkout of this repository: install Rust with the
+`wasm32-unknown-unknown` target, run `npm ci` once in `relay/`, then `npm run package:selfhost`. It
+writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`.
+
+Unpack it on the server, install its one dependency (workerd, the open-source Workers runtime), and
+copy the example settings:
+
+```sh
+tar -xzf yoke-server-0.1.31.tar.gz && cd yoke-server
 npm install
 cp yoke-server.env.example yoke-server.env && chmod 600 yoke-server.env
 ```
@@ -148,5 +164,5 @@ address.
 
 ## Updating
 
-Build or download the new tarball as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
+Download and check the new release's tarball, or build it, as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
 `npm install` again, and restart the server. Back up `data/` first.
