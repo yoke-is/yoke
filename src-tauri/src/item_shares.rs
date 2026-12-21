@@ -3002,18 +3002,18 @@ mod tests {
         let (message, snapshot) = item(Kind::Message, CONTENT);
         hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
         let store = Shares::new(dir.path().into());
-        let error = store
-            .replace(
-                PROJECT,
-                &message,
-                &snapshot,
-                Visibility::Anyone,
-                true,
-                &room,
-                &api,
-                &|| true,
-            )
-            .unwrap_err();
+        let Err(error) = store.replace(
+            PROJECT,
+            &message,
+            &snapshot,
+            Visibility::Anyone,
+            true,
+            &room,
+            &api,
+            &|| true,
+        ) else {
+            panic!("the old link's revoke failed, so the replace says so");
+        };
         assert_eq!(
             error,
             "The new link works, but the old one couldn't be revoked yet. Try again to revoke it."
