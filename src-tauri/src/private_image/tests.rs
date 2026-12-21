@@ -228,10 +228,24 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
 }
 
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
-/// nothing asks for a password; the Keychain is still the stand-in.
+/// nothing asks for a password; the Keychain is still the stand-in. These mount volumes, so they run
+/// only by hand on a Mac, never on CI:
+/// `YOKE_REAL_HDIUTIL=1 ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib -- private_image::tests::real --ignored`
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
+
+    const ASK: &str =
+        "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored";
+
+    /// Refuses to go on unless asked for by name, so `--include-ignored` alone mounts nothing.
+    fn asked() {
+        assert_eq!(
+            std::env::var("YOKE_REAL_HDIUTIL").as_deref(),
+            Ok("1"),
+            "{ASK}"
+        );
+    }
 
     /// Closes the image whatever the test did, so no test leaves a volume open on the Mac.
     struct Opened<'a>(&'a Place);
@@ -262,7 +276,9 @@ mod real {
     }
 
     #[test]
+    #[ignore = "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored"]
     fn hdiutil_makes_opens_and_closes_an_image_that_hides_its_text_and_refuses_a_wrong_key() {
+        asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
@@ -293,8 +309,10 @@ mod real {
     }
 
     #[test]
+    #[ignore = "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored"]
     fn hdiutil_cuts_off_a_writer_only_when_forced_and_cuts_at_most_its_last_line() {
         use std::io::Write;
+        asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
