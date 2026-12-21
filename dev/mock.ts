@@ -1582,7 +1582,6 @@ mockIPC(async (cmd, args) => {
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
         : keptPaused().some((k) => k.project === project && k.cook === x.name) ? "kept"
         : movedBack ? "held"
-        : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
         : "replaced";
       return { project, cook: x.name, account: x.account ?? `${backend}-default`, how };
     });
