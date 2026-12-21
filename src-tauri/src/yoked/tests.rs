@@ -268,7 +268,16 @@ fn a_reply_reaches_an_attached_client_within_a_second_and_moves_only_after_ack()
 
 #[test]
 fn a_reply_written_in_two_parts_is_one_event_with_the_whole_text() {
-    use std::io::Write;
+    // A file unchanged for SETTLE is done, as far as the node can tell. On a busy Mac this
+    // writer can pause that long, and then the node rightly takes the part: such a try shows
+    // nothing, so it is made again.
+    let kept_pace = (0..20).any(|_| a_reply_in_two_parts(super::server::SETTLE));
+    assert!(kept_pace, "every try paused too long between its writes");
+}
+
+/// Write a reply in two parts and check that it is one event. False, checking nothing, when
+/// the writer paused for `settle` or longer.
+fn a_reply_in_two_parts(settle: Duration) -> bool {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
@@ -277,18 +286,25 @@ fn a_reply_written_in_two_parts_is_one_event_with_the_whole_text() {
     c.ask("a1", "attach", json!({"since": 0}));
 
     // The file exists, empty and then half written, before its writer is done with it.
+    let created = Instant::now();
     let mut f = fs::File::create(y.join("replies/m2.1.md")).unwrap();
     std::thread::sleep(Duration::from_millis(100));
+    let half = Instant::now();
     f.write_all(b"done, ").unwrap();
     f.flush().unwrap();
+    let empty_for = created.elapsed();
     std::thread::sleep(Duration::from_millis(100));
     f.write_all(b"see PR").unwrap();
     drop(f);
+    if empty_for >= settle || half.elapsed() >= settle {
+        return false;
+    }
 
     let ev = body(&c.next(&event));
     assert_eq!(ev["text"].as_str(), Some("done, see PR"));
     assert!(c.next_within(&event, Duration::from_millis(600)).is_none());
     assert_eq!(n.shared.lock().last(), 1);
+    true
 }
 
 /// Mark `path` as written a while ago, as a file left before the node started would be.
@@ -544,8 +560,15 @@ fn only_lines_the_node_reads_are_limited() {
         Some(big.len())
     );
     let mut c = Client::connected(&n);
-    writeln!(c.out, "{big}").unwrap();
-    let r = c.next(&|m| matches!(m, Message::Response { ok: false, .. }));
+    // A line of exactly the limit is read, and refused only for what it says.
+    let refused = |m: &Message| matches!(m, Message::Response { ok: false, .. });
+    writeln!(c.out, "{}", &big[..super::contract::MAX_LINE]).unwrap();
+    let r = c.next(&refused);
+    assert!(!body(&r)["error"].as_str().unwrap().contains("1 MiB"));
+    // The node closes at the first byte past the limit, which can be before the rest is written:
+    // that write may fail, and the node's answer can still be read.
+    let _ = writeln!(c.out, "{big}");
+    let r = c.next(&refused);
     assert!(body(&r)["error"].as_str().unwrap().contains("1 MiB"));
 }
 
@@ -675,22 +698,18 @@ fn connect_settles_a_version_and_comes_first() {
 #[test]
 fn the_node_pings_and_drops_a_silent_client() {
     let d = tempfile::tempdir().unwrap();
-    let t = Timing {
-        ping: Duration::from_millis(200),
-        offline: Duration::from_millis(700),
-    };
+    let t = PATIENT;
     let n = node(d.path(), Arc::default(), t.clone());
-    // Before connecting: the node times silence from the connect it heard, which comes earlier
-    // than any instant taken after it.
+    // Before connecting: the node times pings and silence from a connect it heard after this.
     let start = Instant::now();
     let mut c = Client::connected(&n);
     let ping = |m: &Message| *m == Message::Ping;
     c.next(&ping);
     c.next(&ping);
     let two = start.elapsed();
-    assert!(two >= t.ping && two < t.ping * 4, "two pings took {two:?}");
+    assert!(two >= t.ping * 2, "two pings took {two:?}");
     // The client says nothing more: the node closes the connection.
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = start + t.offline * 4;
     let closed = loop {
         let mut line = String::new();
         if let Ok(0) = c.input.read_line(&mut line) {
@@ -699,13 +718,28 @@ fn the_node_pings_and_drops_a_silent_client() {
         assert!(Instant::now() < until, "the node kept a silent client");
     };
     assert!(closed >= t.offline, "closed after {closed:?}");
-    // A client that keeps talking stays connected.
+}
+
+/// Limits a slow Mac keeps to: a test's client can stall for longer than [`Client::next`]
+/// waits before the node takes it for a silent one.
+const PATIENT: Timing = Timing {
+    ping: Duration::from_millis(200),
+    offline: Duration::from_secs(6),
+};
+
+#[test]
+fn a_client_that_keeps_talking_outlasts_the_silence_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let n = node(d.path(), Arc::default(), PATIENT);
     let mut c = Client::connected(&n);
-    for i in 0..5 {
+    let start = Instant::now();
+    let mut i = 0;
+    while start.elapsed() < PATIENT.offline + Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(250));
         c.send(&Message::Ping);
         let r = c.ask(&format!("s{i}"), "node.status", json!({}));
         assert_eq!(body(&r)["ok"], true);
+        i += 1;
     }
 }
 
