@@ -130,13 +130,14 @@ describe("tasks on the server", () => {
     expect((await p.rooms("DELETE", "")).status).toBe(204);
   });
 
-  /** Has `release` answer for the directory when `p`'s room frees its owner's slot; `real` is the directory's own. */
-  const releasing = (p: Awaited<ReturnType<typeof project>>, release: (real: () => Promise<void>) => Promise<void>) => runInDurableObject(p.stub, (room) => {
+  /** Has `release` answer for the directory when `p`'s room frees its owner's slot; `real` is the directory's own.
+   *  `noted` holds back the directory's answer once it has listed the room. */
+  const releasing = (p: Awaited<ReturnType<typeof project>>, release: (real: () => Promise<void>) => Promise<void>, noted = async () => {}) => runInDurableObject(p.stub, (room) => {
     const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
     const all = it.env.DIRECTORY;
     const get = (id: DurableObjectId) => {
       const real = all.get(id) as unknown as Record<"accountDeleted" | "releaseRoom" | "noteRoom", (...a: unknown[]) => Promise<never>>;
-      return { accountDeleted: () => real.accountDeleted(), noteRoom: (...a: unknown[]) => real.noteRoom(...a), releaseRoom: (id: string) => release(() => real.releaseRoom(id)) };
+      return { accountDeleted: () => real.accountDeleted(), noteRoom: async (...a: unknown[]) => { await real.noteRoom(...a); await noted(); }, releaseRoom: (id: string) => release(() => real.releaseRoom(id)) };
     };
     it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => all.idFromName(n), get } as unknown as DurableObjectNamespace };
   });
@@ -158,13 +159,21 @@ describe("tasks on the server", () => {
     const { p, finish } = await staged();
     let asked = 0;
     let finished!: () => void;
+    let bothIn!: () => void;
     const after = new Promise<void>((r) => (finished = r));
+    const both = new Promise<void>((r) => (bothIn = r));
+    await runInDurableObject(p.stub, (room) => {
+      const it = room as unknown as { destroy(): Promise<Response> };
+      const destroy = it.destroy.bind(room);
+      let deletes = 0;
+      it.destroy = () => { if (++deletes === 2) bothIn(); return destroy(); };
+    });
     await releasing(p, async (real) => {
       if (++asked === 1) {
-        // Long enough for the second to have come in.
-        await new Promise((r) => setTimeout(r, 200));
+        await both;
         throw new Error("directory down");
       }
+      // Only a second deletion that runs on its own gets here.
       await after;
       await real();
     });
@@ -174,7 +183,7 @@ describe("tasks on the server", () => {
     expect((await first).status).toBe(503);
     const said = await finish();
     finished();
-    await second;
+    expect((await second).status).toBe(503);
     expect(said.status).toBe(200);
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
   });
@@ -190,6 +199,32 @@ describe("tasks on the server", () => {
     down = false;
     expect((await finish()).status).toBe(200);
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).toContain(p.room);
+  });
+
+  it("doesn't list a room again when it is read while being deleted", async () => {
+    const { p } = await staged();
+    await releasing(p, async (real) => { await real(); await p.api(p.host, "GET", "/tasks"); });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).not.toContain(p.room);
+  });
+
+  it("lists a room again when a deletion failed while it was being listed", async () => {
+    const { p } = await staged();
+    await runInDurableObject(p.stub, (_, ctx) => { ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'listed'"); });
+    let noting!: () => void;
+    let answer!: () => void;
+    const noted = new Promise<void>((r) => (noting = r));
+    const answered = new Promise<void>((r) => (answer = r));
+    await releasing(p, async (real) => { await real(); throw new Error("the answer was lost"); }, () => { noting(); return answered; });
+    const read = p.api(p.host, "GET", "/tasks");
+    await noted;
+    expect((await p.rooms("DELETE", "")).status).toBe(503);
+    answer();
+    await read;
+    await p.api(p.host, "GET", "/tasks");
     const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
     expect(listed.map((r) => r.room)).toContain(p.room);
   });

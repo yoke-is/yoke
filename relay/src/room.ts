@@ -276,6 +276,8 @@ export class Room extends DurableObject<RoomEnv> {
   private poking = false;
   /** The deletion under way, if any: no project may finish moving here meanwhile. */
   private deleting?: Promise<void>;
+  /** How many deletions have started, failed ones too. */
+  private deletions = 0;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -1068,9 +1070,11 @@ export class Room extends DurableObject<RoomEnv> {
       // Its creator is told what deleting their account erases from their list of rooms, which a
       // room older than that list isn't in. Nothing is written if it can't be listed; a read still
       // goes ahead, unlisted, and the next call tries the list again.
+      const deletions = this.deletions;
       try {
         await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
-        this.setMeta("listed", "1");
+        // A deletion that started meanwhile may have taken it off the list again.
+        if (deletions === this.deletions) this.setMeta("listed", "1");
       } catch (e) {
         if (method !== "GET") throw e;
         console.error("listing a room failed; its read went ahead unlisted:", e);
@@ -1526,6 +1530,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async destroy(): Promise<Response> {
     // A second request shares the first's end: on its own it could outlive a failed first, and erase
     // a project that finished moving here in between.
+    if (!this.deleting) this.deletions++;
     this.deleting ??= this.erase().finally(() => { this.deleting = undefined; });
     await this.deleting;
     return new Response(null, { status: 204 });
