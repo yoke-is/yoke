@@ -38,7 +38,9 @@ static CACHE: Mutex<Option<HashMap<PathBuf, Vec<Seen>>>> = Mutex::new(None);
 
 /// How far a Mac's boot time must move to count as a restart. `kern.boottime` is the clock less
 /// the time since boot, so setting the clock moves it too; a restart moves it by the whole time
-/// the Mac was up, longer than this.
+/// the Mac was up, longer than this. The limits: a Mac that restarts again within this of the
+/// boot Yoke recorded keeps that swarm down, and a clock set forward by more than this while a
+/// swarm is suspended in Terminal reopens it.
 const RESTART_GAP: u64 = 120;
 
 /// How long a boot time read while the kitchen runs is reused. One read when it is found down is
@@ -219,8 +221,17 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     if k.name.is_empty() {
         return;
     }
-    let booted = boot(b, &k.host);
     let dir = b.store().dir();
+    // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
+    // restart would make the next suspend look like one.
+    let settled = load(dir)
+        .iter()
+        .any(|s| s.is(k) && s.phase == Phase::Running && s.boot.is_some());
+    let booted = if settled {
+        boot(b, &k.host)
+    } else {
+        read_boot(b, &k.host)
+    };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(dir);
     let id = (!id.is_empty()).then(|| id.to_string());
@@ -293,6 +304,13 @@ pub fn on_down(
         return Down::Error(e);
     }
     if held {
+        // A swarm the stop suspended is Stop's and Resume's to bring back: a status read that
+        // raced the suspend may have remembered it again, and a restart while stopped must not
+        // make it Yoke's to reopen once Resume leaves it out.
+        if stop.suspended(k) {
+            seen.remove(i);
+            save(&dir, &seen);
+        }
         return Down::Error(e);
     }
     match seen[i].phase.clone() {
@@ -792,6 +810,59 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_read_that_raced_the_stops_suspend_doesnt_reopen_it_after_a_restart() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        f.stop.wait_for_reopens();
+        assert!(!f.path("up").exists(), "the stop suspended it");
+        // A status read begun before the suspend answers after it: running, as it was.
+        seen_running(&f.b, &k, "i1");
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+        // The Mac restarts while everything is stopped; Yoke reads its status meanwhile.
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert_eq!(
+            phase(&f.b, &k),
+            None,
+            "the stop holds it, so Yoke forgets it"
+        );
+        // Resume leaves it out (here: nothing is stopped any more, and the stop reopened none).
+        let resumed = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
+        let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
+        assert!(matches!(status(&f.b, &resumed, &p), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_swarm_reopened_after_a_restart_is_recorded_with_the_boot_it_came_back_on() {
+        // After the reopen, a suspend in Terminal is no restart since Yoke saw it running.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        // Yoke's own reopen: down, read as a restart.
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the kitchen is reopened", || f.path("up").exists());
+        read(&f, &k).unwrap();
+        assert_eq!(
+            load(f.b.store().dir())[0].boot,
+            Some(1766003600),
+            "recorded with the boot it came back on"
+        );
+        fs::remove_file(f.path("up")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
     }
 
     #[test]
