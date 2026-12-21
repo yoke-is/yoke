@@ -1,6 +1,6 @@
-// Headless check: beside the Agents panel, the chat's prompt rail keeps 34px from the panel's edge
-// (its marks end about 27px before the resize handle), so pressing a mark never lands on the handle. The rail's
-// line still meets the panel's shade (the panel reaches left under the gap).
+// Headless check: beside the Agents panel, the chat's prompt rail keeps 34px from the panel's
+// edge (its marks end about 27px before the resize handle), so pressing a mark never lands on the
+// handle. The rail's line still meets the panel's shade (the panel reaches left under the gap).
 //   python3 scripts/check-ui.py -- node dev/railPanelGap.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -20,10 +20,11 @@ try {
   await page.waitForTimeout(1500);
   const m = await page.evaluate(() => {
     const box = (el) => el.getBoundingClientRect();
-    const handle = box(document.querySelector('.pane-handle.for-panel'));
-    const line = box(document.querySelector('.rail-line:not(.rail-answers)'));
+    const q = (s) => document.querySelector(s) ?? (() => { throw new Error(`missing ${s}`); })();
+    const handle = box(q('.pane-handle.for-panel'));
+    const line = box(q('.rail-line:not(.rail-answers)'));
     const marks = [...document.querySelectorAll('.rail-answer, .rail-line i')].map(box).filter((b) => b.width > 0);
-    const panel = box(document.querySelector('aside.panel'));
+    const panel = box(q('aside.panel'));
     if (!marks.length) throw new Error('the rail drew no marks to measure');
     return { handleLeft: handle.left, lineRight: line.right, marksRight: Math.max(...marks.map((b) => b.right)), panelLeft: panel.left };
   });
