@@ -919,19 +919,16 @@ fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Rec
     })
 }
 fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
-    // Forgotten again once it answers, in case a status read saw it running meanwhile.
+    // One suspended on purpose stays down even if its Mac then restarts.
     crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
     let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
-    let done = b
-        .worker_script(
-            &target.host,
-            &script(target, &body),
-            Duration::from_secs(30),
-            &|| false,
-        )
-        .is_ok_and(|out| out.success());
-    crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
-    done
+    b.worker_script(
+        &target.host,
+        &script(target, &body),
+        Duration::from_secs(30),
+        &|| false,
+    )
+    .is_ok_and(|out| out.success())
 }
 /// Resolve this worker's unconfirmed opens from their receipts: an engine one of them made is
 /// remembered as Yoke's and suspended, like a failed start's. Engines listed before the open,

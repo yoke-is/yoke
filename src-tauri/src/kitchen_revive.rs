@@ -1,28 +1,29 @@
-//! Brings back a project's kitchen that went down on its own, as a Mac restart does: tmux ends,
-//! every kitchen's supervisor with it, and nothing starts them again.
+//! Brings back a project's kitchen that a Mac restart ended: tmux ends, every kitchen's
+//! supervisor with it, and nothing starts them again.
 //!
 //! Kitchen can't say how a kitchen went down: `kitchen status` on one the person suspended and on
 //! one whose tmux ended both fail with "is not open; run kitchen open --resume", and `kitchen ls`
 //! lists both as not running. Only a closed kitchen differs (its agents are gone, so the hint is a
-//! plain `kitchen open`). So Yoke remembers, in `kitchens-seen.json`, each kitchen it last saw
-//! running, and forgets one when Yoke itself suspends it or finds it closed. A kitchen it
-//! remembers that is then "not open" went down on its own, and is reopened once, with
-//! `kitchen open --resume` (`KitchenBridge::reopen_kitchen`, the path Resume takes), on whichever
-//! Mac runs it. A failed reopen stays failed, shown with a Try again, until it is seen running.
-//!
-//! What Yoke can't see stays a gap: a person who runs `kitchen suspend` in Terminal while Yoke
-//! remembers that kitchen running gets it reopened once, as after a restart. Stop in Yoke, and
-//! every suspend Yoke makes itself, are seen. The file is read once per run and kept in memory
-//! after, so an edit to it while Yoke runs is overwritten.
+//! plain `kitchen open`). So Yoke goes by restarts: it remembers, in `kitchens-seen.json`, each
+//! kitchen it saw running and when the Mac running it last booted (`kern.boottime`), and reopens
+//! a remembered kitchen it finds "not open" only when that Mac has booted since. It reopens it
+//! once, with `kitchen open --resume` (`KitchenBridge::reopen_kitchen`, the path Resume takes),
+//! on whichever Mac runs it. A kitchen that went down with no restart (a `kitchen suspend` in
+//! Terminal, a crash) stays down and is forgotten, so a later restart doesn't bring it back
+//! either; so does one when the boot time can't be read. A boot time that moved by less than
+//! `RESTART_GAP` is a clock change, not a restart. Yoke forgets a kitchen when it suspends one
+//! itself (Stop), so Stop, a restart, then a Resume that leaves that project unticked keeps it
+//! down. A failed reopen stays failed, shown with a Try again, until it is seen running. The
+//! file is read once per run and kept in memory after, so an edit to it while Yoke runs is
+//! overwritten.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use crate::store::KitchenRef;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const FILE: &str = "kitchens-seen.json";
 
@@ -35,15 +36,25 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// The file as last read or written, by app folder, so a status poll reads no file.
 static CACHE: Mutex<Option<HashMap<PathBuf, Vec<Seen>>>> = Mutex::new(None);
 
-/// Orders status reads and suspends: a read that began before a suspend can't mark that kitchen
-/// running again after it.
-static TICK: AtomicU64 = AtomicU64::new(1);
+/// How far a Mac's boot time must move to count as a restart. `kern.boottime` is the clock less
+/// the time since boot, so setting the clock moves it too; a restart moves it by the whole time
+/// the Mac was up, longer than this.
+const RESTART_GAP: u64 = 120;
 
-/// A kitchen by (app folder, host, kitchen id or name).
-type Key = (PathBuf, String, String);
+/// How long a boot time read while the kitchen runs is reused. One read when it is found down is
+/// always fresh.
+const BOOT_FRESH_FOR: Duration = Duration::from_secs(600);
 
-/// When each kitchen was last forgotten.
-static FORGOTTEN: Mutex<Option<HashMap<Key, u64>>> = Mutex::new(None);
+/// `sysctl` on a Mac, run on the Mac that runs the kitchen.
+const SYSCTL: &str = "/usr/sbin/sysctl";
+
+/// Each Mac's boot time as last read, by (app folder, host).
+type Boots = HashMap<(PathBuf, String), (u64, Instant)>;
+static BOOTS: Mutex<Option<Boots>> = Mutex::new(None);
+
+/// Tests' stand-in for `sysctl`, by app folder.
+#[cfg(test)]
+static SYSCTL_FOR: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
@@ -65,6 +76,10 @@ struct Seen {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// When the Mac running it had last booted while Yoke saw it running, in seconds since the
+    /// epoch; unknown when that couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<u64>,
     #[serde(flatten)]
     phase: Phase,
 }
@@ -146,63 +161,97 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A mark taken before a status read, for `seen_running`.
-pub fn read_starts() -> u64 {
-    TICK.fetch_add(1, Ordering::SeqCst)
+/// The seconds in `sysctl -n kern.boottime`'s `{ sec = 1766271234, usec = 5 } …`.
+fn parse_boot(out: &str) -> Option<u64> {
+    let after = out.split("sec =").nth(1)?.trim_start();
+    after
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
-/// `k` answered, as kitchen `id`, a status read begun at `started` (`read_starts`): it runs, and
-/// a later outage is one to reopen, unless Yoke suspended it since that read began.
-pub fn seen_running(dir: &Path, k: &KitchenRef, id: &str, started: u64) {
+/// When `host` last booted, read on that Mac now; None when it can't be read.
+fn read_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
+    #[cfg(test)]
+    let sysctl = SYSCTL_FOR
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(b.store().dir()).cloned())
+        .unwrap_or_else(|| SYSCTL.into());
+    #[cfg(not(test))]
+    let sysctl = SYSCTL.to_string();
+    let argv = [sysctl, "-n".into(), "kern.boottime".into()];
+    let out = b
+        .run(host, None, &argv, crate::bridge::CALL_TIMEOUT)
+        .ok()
+        .filter(|o| o.success())?;
+    let boot = parse_boot(&out.stdout)?;
+    BOOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            (b.store().dir().to_path_buf(), host.to_string()),
+            (boot, Instant::now()),
+        );
+    Some(boot)
+}
+
+/// `read_boot`, reusing a read from the last `BOOT_FRESH_FOR`.
+fn boot(b: &KitchenBridge, host: &str) -> Option<u64> {
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    let kept = BOOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key).copied());
+    match kept {
+        Some((at, read)) if read.elapsed() < BOOT_FRESH_FOR => Some(at),
+        _ => read_boot(b, host),
+    }
+}
+
+/// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
+/// one to reopen.
+pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     if k.name.is_empty() {
         return;
     }
+    let booted = boot(b, &k.host);
+    let dir = b.store().dir();
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let forgotten = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
-    let since = |name: &str| {
-        forgotten.as_ref().and_then(|f| {
-            f.get(&(dir.to_path_buf(), k.host.clone(), name.to_string()))
-                .copied()
-        })
-    };
-    if [since(&k.name), since(id)]
-        .into_iter()
-        .flatten()
-        .any(|at| at > started)
-    {
-        return;
-    }
-    drop(forgotten);
     let mut seen = load(dir);
     let id = (!id.is_empty()).then(|| id.to_string());
     match seen.iter_mut().find(|s| s.is(k)) {
-        Some(s) if s.phase == Phase::Running && s.id == id => return,
+        Some(s)
+            if s.phase == Phase::Running
+                && s.id == id
+                && (booted.is_none() || s.boot == booted) =>
+        {
+            return;
+        }
         Some(s) => {
             s.phase = Phase::Running;
             s.id = id.or(s.id.take());
+            s.boot = booted.or(s.boot);
         }
         None => seen.push(Seen {
             host: k.host.clone(),
             name: k.name.clone(),
             id,
+            boot: booted,
             phase: Phase::Running,
         }),
     }
     save(dir, &seen);
 }
 
-/// Yoke suspended kitchen `id` on `host` (Stop does): it went down on purpose, so it stays down
-/// until whoever stopped it brings it back.
+/// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays
+/// down even when its Mac restarts, until whoever stopped it brings it back.
 pub fn forget(dir: &Path, host: &str, id: &str) {
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    FORGOTTEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            (dir.to_path_buf(), host.to_string(), id.to_string()),
-            TICK.fetch_add(1, Ordering::SeqCst),
-        );
     let mut seen = load(dir);
     let before = seen.len();
     seen.retain(|s| !(s.host == host && (s.id.as_deref() == Some(id) || s.name == id)));
@@ -211,8 +260,9 @@ pub fn forget(dir: &Path, host: &str, id: &str) {
     }
 }
 
-/// `k`'s status failed with `e`. While the person keeps it down (everything stopped, or a swarm
-/// the stop suspended) it is never reopened.
+/// `k`'s status failed with `e`. It is reopened only when its Mac has booted since Yoke saw it
+/// running, and never while the person keeps it down (everything stopped, or a swarm the stop
+/// suspended).
 pub fn on_down(
     b: &Arc<KitchenBridge>,
     stop: &Arc<crate::stop::Stop>,
@@ -223,6 +273,13 @@ pub fn on_down(
     let dir = b.store().dir().to_path_buf();
     let Some(saved) = not_open(&e) else {
         return Down::Error(e);
+    };
+    // Read outside the lock (on another Mac it takes a while), and only for an outage that may be
+    // one to reopen.
+    let remembered = load(&dir).into_iter().find(|s| s.is(k));
+    let booted_now = match &remembered {
+        Some(s) if saved && !held && s.phase == Phase::Running => read_boot(b, &k.host),
+        _ => None,
     };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(&dir);
@@ -240,6 +297,18 @@ pub fn on_down(
     }
     match seen[i].phase.clone() {
         Phase::Running => {
+            let (Some(was), Some(now)) = (seen[i].boot, booted_now) else {
+                // Can't tell whether its Mac restarted: left down, and asked again next read.
+                return Down::Error(e);
+            };
+            if now <= was + RESTART_GAP {
+                // Down with no restart (a suspend in Terminal, a crash), or a clock change: it
+                // stays down, and a later restart doesn't bring it back either.
+                seen.remove(i);
+                save(&dir, &seen);
+                return Down::Error(e);
+            }
+            seen[i].boot = Some(now);
             seen[i].phase = Phase::Reopening { since: now_ms() };
             save(&dir, &seen);
             reopen_later(b, stop, &seen[i], Phase::Running);
@@ -270,7 +339,6 @@ pub fn status(
     stop: &Arc<crate::stop::Stop>,
     project: &crate::store::Project,
 ) -> Result<crate::bridge::KitchenStatus, Down> {
-    let started = read_starts();
     let read = b.status(project);
     // As saved once `status` has looked it up, so a kitchen not yet named is named here.
     let kitchen = b
@@ -279,7 +347,7 @@ pub fn status(
         .map_or_else(|_| project.kitchen.clone(), |p| p.kitchen);
     match read {
         Ok(st) => {
-            seen_running(b.store().dir(), &kitchen, &st.kitchen_id, started);
+            seen_running(b, &kitchen, &st.kitchen_id);
             Ok(st)
         }
         Err(e) => Err(on_down(b, stop, &kitchen, e)),
@@ -420,6 +488,22 @@ mod tests {
             self.calls().iter().filter(|c| c[0] == "open").count()
         }
 
+        /// The Mac restarts: tmux, and the kitchen with it, are gone, and it booted an hour later.
+        fn restart(&self) {
+            let _ = fs::remove_file(self.path("up"));
+            self.boot_moves(3600);
+        }
+
+        /// Its boot time moves by `by` seconds, as a restart or a clock change moves it.
+        fn boot_moves(&self, by: u64) {
+            let was: u64 = fs::read_to_string(self.path("boot"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            fs::write(self.path("boot"), (was + by).to_string()).unwrap();
+        }
+
         fn project(&self, host: &str) {
             self.b
                 .store()
@@ -454,7 +538,28 @@ mod tests {
     else echo '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":false}]}'; fi ;;"#,
         );
         let Rig { dir, bridge } = rig;
+        // `sysctl -n kern.boottime` as a Mac prints it, from the boot time in `boot`; it fails
+        // while `boot` is missing.
+        let sysctl = dir.path().join("sysctl");
+        fs::write(
+            &sysctl,
+            "#!/bin/sh\nroot=$(dirname \"$0\")\n[ \"$1 $2\" = \"-n kern.boottime\" ] || exit 2\nb=$(cat \"$root/boot\") || exit 1\necho \"{ sec = $b, usec = 250000 } Sun Dec 20 09:00:00 2026\"\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&sysctl, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(dir.path().join("boot"), "1766000000").unwrap();
         let b = Arc::new(bridge);
+        SYSCTL_FOR
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                b.store().dir().to_path_buf(),
+                sysctl.to_str().unwrap().to_string(),
+            );
         let stop = Arc::new(crate::stop::Stop::load(&dir.path().join("stop")));
         stop.set_kitchens(Arc::clone(&b) as Arc<dyn crate::stop::Kitchens>);
         Fake { dir, b, stop }
@@ -503,7 +608,7 @@ mod tests {
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
         // The Mac restarts: tmux, and the kitchen with it, are gone.
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         // Another read while it starts (another view, the lights) asks for no second reopen.
         let again = read(&f, &k);
@@ -543,7 +648,7 @@ mod tests {
         f.project("local");
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         let readers: Vec<_> = (0..4)
             .map(|_| {
                 let (b, stop) = (Arc::clone(&f.b), Arc::clone(&f.stop));
@@ -566,7 +671,7 @@ mod tests {
         f.project("local");
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         fs::write(f.path("already"), "").unwrap();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the kitchen runs", || f.path("up").exists());
@@ -626,7 +731,7 @@ mod tests {
         read(&f, &k).unwrap();
         let unreached = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
         unreached.stop("key");
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
         for _ in 0..3 {
             assert!(matches!(status(&f.b, &unreached, &p), Err(Down::Error(_))));
@@ -635,6 +740,84 @@ mod tests {
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
         // Once nothing is stopped, the outage is one to start again.
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
+    }
+
+    #[test]
+    fn suspends_in_terminal_stay_suspended_every_time() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        for _ in 0..2 {
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            // `kitchen suspend` in Terminal: down, and the Mac didn't restart.
+            fs::remove_file(f.path("up")).unwrap();
+            for _ in 0..3 {
+                assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+            }
+        }
+        // Nor does a restart afterwards bring back one that went down before it.
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_clock_change_is_not_a_restart() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::remove_file(f.path("up")).unwrap();
+        // The clock was set a minute and a half forward: the boot time moves by as much.
+        f.boot_moves(90);
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_boot_time_that_cant_be_read_reopens_nothing() {
+        let f = fake();
+        let k = kitchen("box");
+        f.project("box");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        fs::remove_file(f.path("boot")).unwrap();
+        for _ in 0..3 {
+            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_kitchen_yoke_suspended_stays_down_after_a_restart() {
+        // Stop suspends it (and forgets it), the Mac restarts, and Resume leaves it out: it
+        // stays down.
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        f.b.suspend_kitchen("local", "i1").unwrap();
+        f.restart();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn reads_the_seconds_of_kern_boottime() {
+        assert_eq!(
+            parse_boot("{ sec = 1766271234, usec = 123456 } Sun Dec 20 21:47:14 2026\n"),
+            Some(1766271234)
+        );
+        assert_eq!(parse_boot("sysctl: unknown oid 'kern.boottime'"), None);
+        assert_eq!(parse_boot(""), None);
     }
 
     #[test]
@@ -656,7 +839,7 @@ mod tests {
             f.project(host);
             fs::write(f.path("up"), "").unwrap();
             read(&f, &k).unwrap();
-            fs::remove_file(f.path("up")).unwrap();
+            f.restart();
             fs::write(f.path("open-fails"), "").unwrap();
             assert!(matches!(read(&f, &k), Err(Down::Starting)));
             until("the reopen fails", || {
@@ -707,7 +890,7 @@ mod tests {
         f.project("local");
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         fs::write(f.path("open-fails"), "").unwrap();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the reopen fails", || {
@@ -733,7 +916,7 @@ mod tests {
             f.project("local");
             fs::write(f.path("up"), "").unwrap();
             read(&f, &k).unwrap();
-            fs::remove_file(f.path("up")).unwrap();
+            f.restart();
             if try_again {
                 fs::write(f.path("open-fails"), "").unwrap();
                 assert!(matches!(read(&f, &k), Err(Down::Starting)));
@@ -776,7 +959,7 @@ mod tests {
         f.project("local");
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
-        fs::remove_file(f.path("up")).unwrap();
+        f.restart();
         fs::write(f.path("open-block"), "").unwrap();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the open is under way", || f.path("opening").exists());
@@ -818,23 +1001,6 @@ mod tests {
     }
 
     #[test]
-    fn a_read_begun_before_a_suspend_doesnt_bring_the_kitchen_back() {
-        let f = fake();
-        let k = kitchen("local");
-        f.project("local");
-        let dir = f.b.store().dir();
-        // The read starts, Yoke suspends the kitchen, then the read's answer (from before the
-        // suspend) comes back saying it runs.
-        let started = read_starts();
-        forget(dir, "local", "i1");
-        seen_running(dir, &k, "i1", started);
-        assert_eq!(phase(&f.b, &k), None);
-        // A read begun after it does count.
-        seen_running(dir, &k, "i1", read_starts());
-        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
-    }
-
-    #[test]
     fn a_kitchen_named_by_its_id_is_the_one_remembered_and_forgotten() {
         let f = fake();
         let dir = f.b.store().dir();
@@ -846,8 +1012,8 @@ mod tests {
             host: "local".into(),
             name: "docs".into(),
         };
-        seen_running(dir, &kitchen("local"), "i1", read_starts());
-        seen_running(dir, &other, "i2", read_starts());
+        seen_running(&f.b, &kitchen("local"), "i1");
+        seen_running(&f.b, &other, "i2");
         assert_eq!(phase(&f.b, &by_id), Some(Phase::Running));
         forget(dir, "local", "i1");
         assert_eq!(phase(&f.b, &by_id), None);

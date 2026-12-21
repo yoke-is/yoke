@@ -1299,18 +1299,15 @@ impl KitchenBridge {
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
     /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
-        // One suspended on purpose is never Yoke's to start again by itself. Forgotten again
-        // once it answers, in case a status read saw it running while it suspended.
-        let dir = self.store().dir();
-        crate::kitchen_revive::forget(dir, host, id);
-        let done = self.kitchen_call_within(
+        // One suspended on purpose stays down even if its Mac then restarts.
+        crate::kitchen_revive::forget(self.store().dir(), host, id);
+        self.kitchen_call_within(
             host,
             "",
             &["suspend", "--kitchen-id", id],
             crate::stop::SUSPEND_TIMEOUT,
-        );
-        crate::kitchen_revive::forget(dir, host, id);
-        done.map(drop)
+        )
+        .map(drop)
     }
 
     /// Bring back a kitchen `suspend_kitchen` stopped, with its sous in the kitchen's own host
