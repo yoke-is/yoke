@@ -2,6 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
+import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
@@ -343,7 +344,7 @@ export function welcome(start: () => void): HTMLElement {
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
-        : button("Sign in", startSignIn, "link"),
+        : button("Sign up or log in", startSignIn, "link"),
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
@@ -515,7 +516,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
-      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      ? "You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another."
       : v.not_let_in
       ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
@@ -597,7 +598,7 @@ export function guestFacts(p?: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
     ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),

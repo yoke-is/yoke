@@ -88,6 +88,18 @@ describe("PKCE", () => {
   });
 });
 
+describe("which way the sign-in page opens", () => {
+  it.each([[{ logIn: true }, "#log-in"], [{ logIn: false }, ""], [{}, ""]])("auth_sign_in with %j opens it at %j", async (args, hash) => {
+    const s = setup();
+    const to = await new Promise<string>((resolve) => {
+      s.env.navigate = resolve;
+      void s.auth.answer("auth_sign_in", args);
+    });
+    expect(new URL(to).hash).toBe(hash);
+    expect(new URL(new URL(to).searchParams.get("resume")!).hash, "the mark is the page's, not Clerk's").toBe("");
+  });
+});
+
 describe("callback", () => {
   it("signs in: the exchange sends the code and verifier, and auth_person names the person", async () => {
     const s = setup();

@@ -1,6 +1,8 @@
+import { Library } from "lucide";
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
+import { iconButton } from "./icons";
 import "./inlineSketch.css";
 
 export interface SketchDraft { scene: string; note: string }
@@ -8,6 +10,8 @@ export interface SketchIO {
   load(): Promise<SketchDraft | null>;
   save(draft: SketchDraft | null): Promise<unknown>;
   attach(draft: SketchDraft, png: Blob): Promise<void>;
+  /** Put a picture of `draft` in the project's Library; it says how that went itself. */
+  snapshot(draft: SketchDraft, png: () => Promise<Blob>): void;
   adapter(): Promise<CanvasAdapter>;
   changed(): void;
   running(): boolean;
@@ -20,6 +24,7 @@ class Sketch {
   readonly status = h("p", { role: "status" });
   readonly note = h("input", { "aria-label": "Sketch note", placeholder: "What should change?", maxlength: "1000" });
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
+  readonly snapshot = iconButton(Library, "Add snapshot to library", () => this.addSnapshot(), "sketch-snapshot");
   readonly root: HTMLElement;
   open = true;
   disposed = false;
@@ -42,8 +47,8 @@ class Sketch {
     }, "btn");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
       h("header", {}, h("strong", {}, "Sketch a change"), keep), this.host,
-      h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach));
-    this.attach.disabled = this.note.disabled = true;
+      h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)));
+    this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
     void this.start();
   }
@@ -60,11 +65,12 @@ class Sketch {
         this.empty = scene.empty;
         this.revision++;
         this.attach.disabled = this.busy || scene.empty;
+        this.snapshot.disabled = scene.empty;
         this.persist();
       });
       this.empty = !hasDrawing(saved);
       this.note.disabled = false;
-      this.attach.disabled = this.empty;
+      this.attach.disabled = this.snapshot.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
     } catch {
       if (this.disposed) return;
@@ -94,6 +100,14 @@ class Sketch {
       });
     };
     if (immediate) save(); else this.timer = setTimeout(save, 200);
+  }
+
+  /** The drawing as it is now, so strokes drawn while its picture is made aren't in it. */
+  private addSnapshot() {
+    const { adapter } = this;
+    if (!this.editor || !adapter || this.empty) return;
+    const draft = this.draft();
+    this.io.snapshot(draft, () => adapter.preview(draft.scene));
   }
 
   private async publish() {
