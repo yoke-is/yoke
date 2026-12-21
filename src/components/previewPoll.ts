@@ -14,6 +14,11 @@ export function startPoll(tick: () => void, ms: number) {
   page[KEY] = () => w.clearInterval(id);
 }
 
+/** A poll is running. */
+export function polling(): boolean {
+  return page[KEY] !== undefined;
+}
+
 /** Stops the running poll, if any. */
 export function stopPoll() {
   const stop = page[KEY];

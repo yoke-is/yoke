@@ -46,8 +46,8 @@ export function agentPreview(project: string, cook: string): HTMLElement {
   return el;
 }
 
-/** Stops the poll now, instead of at its next tick; the next row drawn starts it again. Code
- * that drops the page (a test's DOM teardown) calls this, since a tick after that finds no page. */
+/** Stops the poll now, instead of at its next tick; the next row drawn starts it again. The
+ * shared test setup (src/vitestSetup.ts) stops it after every test, before the DOM goes. */
 export function stopPreviews() {
   stopPoll();
 }
