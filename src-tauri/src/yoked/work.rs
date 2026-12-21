@@ -7,8 +7,10 @@
 //! process tree ends when a person stops the task, the server says another Mac has it, or no ping
 //! renewed it for nine tenths of the lease: by the time the server lets another Mac take the
 //! task, nothing here works on it, unless this Mac slept past the lease: then the tree ends as it
-//! wakes. No other agent here hears yes until it has. Only the lease and the task come from the
-//! server; what an agent may open or run stays what it was started with.
+//! wakes. Nor when a tree can't be ended: the lease isn't renewed, so another Mac may take the
+//! task while this node goes on trying. No other agent here hears yes until it has ended. Only the
+//! lease and the task come from the server; what an agent may open or run stays what it was
+//! started with.
 
 use super::agents::{Agent, Life, Outcome};
 use super::contract::{valid_id, IDS_KEPT_DAYS, STILL_RUNNING};
