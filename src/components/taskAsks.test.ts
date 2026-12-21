@@ -55,3 +55,23 @@ it("in the background, a banner for each says so and opens the task's chat", asy
   // The card waits for them too, for when they're back.
   expect(rows()).toEqual(["Dan is consulting you about task-ab1 Ship it"]);
 });
+
+it("Chat puts the cursor in the task's chat box once its card is open, unless they're typing elsewhere", async () => {
+  const { chatAboutTask } = await import("./taskAsks");
+  const drawer = Object.assign(document.createElement("div"), { className: "drawer" });
+  drawer.innerHTML = '<section class="card-discussion"><textarea></textarea></section>';
+  document.body.append(drawer);
+  const box = drawer.querySelector("textarea")!;
+  Object.assign(app.state, { selected: "room", view: "board" });
+  board.boardTask.mockReturnValue("yoke-ab1" as never);
+  chatAboutTask("room", "yoke-ab1");
+  expect(document.activeElement).toBe(box);
+  box.blur();
+  const other = document.createElement("input");
+  document.body.append(other);
+  other.focus();
+  chatAboutTask("room", "yoke-ab1");
+  expect(document.activeElement).toBe(other);
+  Object.assign(app.state, { selected: "other", view: "chat" });
+  board.boardTask.mockReturnValue(null as never);
+});

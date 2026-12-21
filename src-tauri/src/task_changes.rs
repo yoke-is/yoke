@@ -278,11 +278,14 @@ impl Changes {
                 listed.entry(id.clone()).or_insert_with(|| on.clone());
             }
         }
+        // News of a task missing from this look waits with its lists, under its last title.
         self.added.retain_mut(|a| {
-            let (Some(b), Some(on)) = (by_id.get(a.id.as_str()), listed.get(&a.id)) else {
+            let Some(on) = listed.get(&a.id) else {
                 return false;
             };
-            a.title.clone_from(&b.title);
+            if let Some(b) = by_id.get(a.id.as_str()) {
+                a.title.clone_from(&b.title);
+            }
             a.to.retain(|m| on.on(a.list).contains(m));
             !a.to.is_empty()
         });
@@ -987,7 +990,8 @@ mod tests {
             json!(host.changes.added[1]),
             json!({"at": 5_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]})
         );
-        // A task no longer listed takes its news with it.
+        // A task gone, its lists with it, takes its news with it.
+        host.picks.lists.clear();
         host.look(&json!([]));
         assert_eq!(json!(host.changes.added), json!([]));
     }
@@ -999,12 +1003,20 @@ mod tests {
         host.look(&tasks);
         put(&mut host, "t", &["Ana"], &[]);
         host.look(&tasks);
+        let told = json!([{"at": 3_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]}]);
+        assert_eq!(json!(host.changes.added), told);
+        // Not yet fetched by Ana's Yoke, the news waits out the look that missed its task.
         host.look(&json!([]));
+        assert_eq!(json!(host.changes.added), told);
+        host.look(&tasks);
+        assert_eq!(json!(host.changes.added), told, "not new on its return");
+        // Ben, put on while it was missing, is told when it's back.
+        host.look(&json!([]));
+        put(&mut host, "t", &["Ana", "Ben"], &[]);
         host.look(&tasks);
         assert_eq!(
-            json!(host.changes.added),
-            json!([]),
-            "its news left with it, and isn't new on its return"
+            json!(host.changes.added[1]),
+            json!({"at": 7_000, "id": "t", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m2"]})
         );
     }
 
