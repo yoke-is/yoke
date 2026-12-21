@@ -674,11 +674,27 @@ describe('asking someone with no name for one', () => {
     submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith(mac));
   });
 
-  it.each([['a first name', { firstName: 'Sam' }], ['a last name alone', { lastName: 'Sato' }], ['a username', { username: 'sam' }]])('never asks someone with %s', async (_, user) => {
+  it.each([['a first name', { firstName: 'Sam' }], ['a username when the name holds an address', { firstName: 'sam@example.com', username: 'sam' }], ['a last name alone', { lastName: 'Sato' }], ['a username', { username: 'sam' }]])('never asks someone with %s', async (_, user) => {
     const clerk = signedIn(user);
     await open(clerk);
     await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
     expect(input()).toBeNull();
+  });
+
+  it('asks when an email address in either name field hides the whole name', async () => {
+    const clerk = signedIn({ firstName: 'ada@example.com', lastName: 'Smith' });
+    await open(clerk);
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(personName('ada@example.com Smith')).toBe('');
+  });
+
+  it('takes a second press while the first is being saved as one', async () => {
+    let saved = () => {};
+    const clerk = signedIn({ update: vi.fn(() => new Promise<void>((done) => { saved = done; })) });
+    await open(clerk); await vi.waitFor(() => expect(input()).not.toBeNull());
+    input()!.value = 'Ada'; submit(); submit(); saved();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(clerk.user.update).toHaveBeenCalledTimes(1);
   });
 
   it('never stops an automatic continue to ask', async () => {

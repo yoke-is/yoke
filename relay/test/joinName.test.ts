@@ -143,18 +143,38 @@ describe("someone already in with no name", () => {
     expect((await people(p))[nora.user]).not.toHaveProperty("joined");
   });
 
-  it("says a way in only while the room still knows it", async () => {
+  it.each(Object.entries(ways))("is still said to have come in by %s after opening an older secret link", async (way, make) => {
+    const p = await project();
+    const nora = await nameless();
+    // One link of each kind made before they join: neither is how they first came in.
+    const older = [await link(true)(p), await link(false)(p)];
+    expect((await (await make(p, nora))(nora, {})).status).toBe(201);
+    const first = (await people(p))[nora.user].joined;
+    expect(first).toEqual({ ...HOW[way], at: expect.any(Number) });
+    for (const open of older) {
+      expect((await open(nora, {})).status).toBe(201);
+      expect((await people(p))[nora.user].joined).toEqual(first);
+    }
+  });
+
+  it("is said to have come in the new way after being removed and let back in", async () => {
+    const p = await project();
+    const nora = await nameless();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
+    expect((await p.rooms("DELETE", `/members/${nora.user}`)).status).toBe(204);
+    expect((await (await link(false)(p))(nora, {})).status).toBe(201);
+    expect((await people(p))[nora.user].joined).toMatchObject({ by: "link" });
+  });
+
+  it("only has a date when they joined before the room kept how", async () => {
     const p = await project();
     const nora = await nameless();
     await p.join(nora, "collaborator");
-    const sql = (q: string) => runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec(q));
-    const how = async () => (await people(p))[nora.user].joined;
-    expect(await how()).toEqual({ by: "link", at: expect.any(Number) });
-    // A link made after they joined isn't how they first came in.
-    await sql("UPDATE invites SET created = created + 60000");
-    expect(await how()).toEqual({ at: expect.any(Number) });
-    await sql("DELETE FROM invites");
-    expect(await how()).toEqual({ at: expect.any(Number) });
+    await runInDurableObject(p.stub, (room, ctx) => {
+      ctx.storage.sql.exec("ALTER TABLE members DROP COLUMN came");
+      (room as unknown as { upgrade(): void }).upgrade();
+    });
+    expect((await people(p))[nora.user].joined).toEqual({ at: expect.any(Number) });
   });
 });
 

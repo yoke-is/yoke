@@ -165,10 +165,8 @@ export interface Frame {
   joined?: Joined;
 }
 
-/** How and when someone first came in. `by` is absent when the room no longer knows. */
+/** How and when someone first came in. `by` is absent for someone who came in before the room kept it. */
 interface Joined { by?: Frame["by"]; domain?: string; at: number }
-/** Marks a member's stored invite as one to their address, which is itself deleted once used. */
-const BY_ADDRESS = "address:";
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
 type Role = "host" | "remote" | "guest";
@@ -305,7 +303,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` and `domain` columns and the invite index, the people's `photo`, `issuer` and
+   *  members' `invite`, `domain` and `came` columns and the invite index, the people's `photo`, `issuer` and
    *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
     // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
@@ -322,6 +320,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
       ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
       ["members", "domain", "TEXT"],
+      ["members", "came", "TEXT"],
     ];
     for (const [t, col, type] of added) {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
@@ -444,7 +443,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
@@ -503,19 +502,13 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** For the host alone, about a member with no name: how and when they came in. Empty for anyone
-   *  with a name. Only what the room holds of their joining anyway, never an address. */
+   *  with a name, and never an address. */
   private joinedNameless(member: string, name: string): { joined?: Joined } {
     if (personName(name)) return {};
-    const m = this.sql.exec<{ at: number; invite: string | null; domain: string | null; reusable: number | null }>(
-      // An invite made after they were in isn't how they came.
-      `SELECT m.created AS at, m.invite, m.domain, i.reusable FROM members m
-       LEFT JOIN invites i ON i.id = m.invite AND i.created <= m.created WHERE m.id = ?`, member,
-    ).toArray()[0];
+    const m = this.sql.exec<{ at: number; came: string | null }>("SELECT created AS at, came FROM members WHERE id = ?", member).toArray()[0];
     if (!m) return {};
-    const { at, domain } = m;
-    if (domain) return { joined: { by: "domain", domain, at } };
-    if (m.invite?.startsWith(BY_ADDRESS)) return { joined: { by: "address", at } };
-    return { joined: m.reusable === null ? { at } : { by: m.reusable ? "reusable" : "link", at } };
+    const [by, domain] = (m.came ?? "").split(":") as [Frame["by"] | "", string?];
+    return { joined: { ...(by && { by }), ...(domain && { domain }), at: m.at } };
   }
 
   /** Whether someone coming in must first give a name: Clerk has none for them, they aren't in the
@@ -1915,13 +1908,12 @@ export class Room extends DurableObject<RoomEnv> {
     // through a single-use link (meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it.
     const had = this.access(member);
-    // Someone in already first came another way, so only a new member's invite is marked as how they came.
-    const via = by === "address" && !was ? BY_ADDRESS + invite.id : invite.id;
     const raised = by === "link" && !!was && power(role) > power(was.role);
     const hold = raised || (removed && by !== "reusable");
     this.sql.exec(
-      "INSERT INTO members (id, created, role, invite, domain) VALUES (?1, ?2, ?3, ?4, ?6) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, via, hold ? 1 : 0, domain,
+      // `came` is how they first came in: another invite they open later doesn't change it.
+      "INSERT INTO members (id, created, role, invite, domain, came) VALUES (?1, ?2, ?3, ?4, ?6, ?7) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
+      member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     const { name, email, photo } = person;

@@ -602,7 +602,8 @@ hosted sign-in page also asks for a missing name when the person continues; if C
 
 Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
 frames is `{by?, domain?, at}`, where `by` is `link` (single use), `reusable`, `address` (an invite to an address, which is
-never named) or `domain`, and is left out when the room no longer knows.
+never named) or `domain`, and is left out for someone who came in before the room kept it. It is how they first
+came in, whatever invites they open later.
 
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with

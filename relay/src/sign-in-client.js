@@ -220,7 +220,7 @@ export function usableName(name) {
  *  never keeps them out: they go on without it. Says whether it asked. */
 function askName(clerk, root, proceed) {
   const { firstName, lastName, username } = clerk.user;
-  if ([firstName, lastName, username].some((n) => n && usableName(n))) return false;
+  if ([[firstName, lastName].filter(Boolean).join(' '), username ?? ''].some(usableName)) return false;
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   root.querySelector('h1').textContent = 'What should we call you?';
