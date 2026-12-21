@@ -728,6 +728,7 @@ impl KitchenBridge {
             builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         } else {
             next.builder_index_consented_at = None;
+            next.builder_index_consent_terms = None;
         }
         self.save_config(&next)?;
         *config = next;
@@ -812,6 +813,7 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_consent_terms = None;
         next.builder_index_client_id = None;
         next.builder_index_backfilled = None;
         self.save_config(&next)?;

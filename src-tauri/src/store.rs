@@ -165,6 +165,11 @@ pub struct Config {
     /// username and the key set by their own action. Cleared when the switch is turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_index_consented_at: Option<i64>,
+    /// Which disclosure that consent was given under ([`crate::builder_index::CONSENT_TERMS`]):
+    /// `None`, for consent saved before this was recorded, is the one that said each report
+    /// covers the last 7 days. Cleared with the consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consent_terms: Option<u32>,
     /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
     /// days it already reported keep merging; cleared with the username.
     #[serde(default, skip_serializing_if = "Option::is_none")]

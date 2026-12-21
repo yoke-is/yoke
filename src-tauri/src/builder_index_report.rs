@@ -237,7 +237,9 @@ pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entr
             }
         },
     };
-    let backfill = config.builder_index_backfilled.as_deref() != Some(client_id.as_str());
+    // Consent given while Settings said 7 days never widens to the 180.
+    let backfill = config.builder_index_consent_terms >= Some(crate::builder_index::CONSENT_TERMS)
+        && config.builder_index_backfilled.as_deref() != Some(client_id.as_str());
     let days = if backfill { BACKFILL_DAYS } else { REPORT_DAYS };
     let today = w.now.div_euclid(86_400);
     let since = today - i64::from(days) + 1;
@@ -554,6 +556,65 @@ mod tests {
                 .unwrap();
             assert_eq!(report(Ok(3)), backfill);
             assert_eq!(report(Ok(2)), week);
+        }
+
+        #[test]
+        fn consent_given_while_settings_said_7_days_never_sends_180() {
+            let keys = Fake::default();
+            let ready = ready_rig(&keys);
+            // config.json as a Yoke before the 180-day wording saved it: consent, no terms.
+            let mut old = ready.bridge.store().load_config().unwrap();
+            old.builder_index_consent_terms = None;
+            ready.bridge.store().save_config(&old).unwrap();
+            assert!(
+                !std::fs::read_to_string(ready.bridge.store().dir().join("config.json"))
+                    .unwrap()
+                    .contains("builder_index_consent_terms")
+            );
+            let config = ready.bridge.store().load_config().unwrap();
+            assert!(config.builder_index_consented_at.is_some());
+            let rig = Rig {
+                bridge: crate::bridge::KitchenBridge::with_config(
+                    crate::store::Store::new(ready.dir.path().join("support")),
+                    config,
+                    ready.dir.path().join("control"),
+                ),
+                dir: ready.dir,
+            };
+            let d = tempfile::tempdir().unwrap();
+            let mut homes = homes(d.path());
+            let earlier = d.path().join("claude-c");
+            write(
+                &earlier.join("projects/p/old.jsonl"),
+                &[
+                    r#"{"timestamp":"2026-09-10T09:00:00Z","type":"assistant","requestId":"o1","message":{"id":"o1","model":"claude-opus","usage":{"input_tokens":1,"output_tokens":2}}}"#,
+                ],
+            );
+            homes.push((Kind::Claude, earlier));
+            let report = || {
+                let sent = Sent(RefCell::new(vec![]), Default::default());
+                run(&rig, &keys, &homes, false, &sent, Ok(2)).unwrap();
+                let body = sent.0.into_inner().remove(0).1;
+                let dates: Vec<String> = body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["date"].as_str().unwrap().to_string())
+                    .collect();
+                (body["report_days"].clone(), dates)
+            };
+            let week = (json!(7), vec!["2026-12-19".to_string()]);
+            assert_eq!(report(), week);
+            assert_eq!(report(), week);
+            assert_eq!(rig.bridge.config().builder_index_backfilled, None);
+            // Turned off and on again, under the wording that names the 180 days: those go once.
+            rig.bridge.set_builder_index(false, &keys).unwrap();
+            rig.bridge.set_builder_index(true, &keys).unwrap();
+            assert_eq!(
+                report(),
+                (json!(180), vec!["2026-09-10".into(), "2026-12-19".into()])
+            );
+            assert_eq!(report(), week);
         }
 
         #[test]
