@@ -111,7 +111,7 @@ pub fn memories(server: &dyn Server) -> Result<String, String> {
 /// Saves `text` under `key`, or forgets the memory under `key` when `text` is none, as the person
 /// signed in.
 pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), String> {
-    super::remember(server, &crate::store::new_id(), None, key, text)
+    super::remember(server, &crate::store::new_id(), None, key, text).map_err(|r| r.why)
 }
 
 fn path(id: &str) -> String {

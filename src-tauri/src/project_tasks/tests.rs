@@ -962,6 +962,87 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(refused.contains("read-only"), "{refused}");
 }
 
+/// A server on loopback that answers each request with `status` and `body`, counting them.
+fn answering(
+    status: &str,
+    body: &'static str,
+) -> (Project, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let status = status.to_string();
+    // one-shot: a test's stand-in server, which ends with the test.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            // Read the whole request, so closing doesn't reset it before the answer is read.
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".to_string()));
+    (Project::new(&url, "r1", token), asked)
+}
+
+#[test]
+fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_in_is_not() {
+    let (server, asked) = answering("403 Forbidden", "");
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("http_403"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A sign-in it didn't take is like being signed out: not asked, so worth asking again.
+    let (server, asked) = answering("401 Unauthorized", "");
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let (server, _) = answering("404 Not Found", r#"{"error":"no_memory"}"#);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("no_memory"));
+
+    let (server, asked) = answering("429 Too Many Requests", r#"{"error":"slow_down"}"#);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,
@@ -1033,7 +1114,8 @@ fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
         None,
     )
     .unwrap_err();
-    assert_eq!(why, "No memory is saved under mem-gone.");
+    assert_eq!(why.why, "No memory is saved under mem-gone.");
+    assert_eq!(why.code.as_deref(), Some("no_memory"));
     assert_eq!(server.sent.take()[0].2["text"], Value::Null);
 }
 
