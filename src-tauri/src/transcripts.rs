@@ -1,5 +1,5 @@
 //! Agents' terminal sessions as Memory turns, for projects whose host allowed it
-//! (`Config::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
+//! (`KitchenBridge::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
 //! (`kitchen peek --full`) is cut down to the lines that are new since the last read, stripped
 //! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact`)
 //! before it is kept in `memory/transcripts-<project>.json`. Each chunk then goes once, as an

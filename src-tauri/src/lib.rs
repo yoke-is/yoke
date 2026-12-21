@@ -5589,7 +5589,15 @@ async fn memory_read(
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
         let now = chat::now_ms();
-        let allowed = || b.sparkle_transcripts_allowed(&id);
+        // The swarm's ids are asked of its Mac once, before any lock, and only when the host
+        // allowed sessions; each check compares them with the saved marks, so a mark saved
+        // during the read still holds.
+        let swarm = if config.sparkle_transcripts_chosen(&id) {
+            b.swarm_ids_of(&id)
+        } else {
+            Vec::new()
+        };
+        let allowed = || b.config().sparkle_transcripts_allowed(&id, &swarm);
         let events = memory_events(&id, events, &dir, now, &hold, &allowed, || {
             screens_of(b, &p, now, &|| stop.is_stopped())
         });
@@ -5648,10 +5656,11 @@ async fn memory_read(
 }
 
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them (`allowed`, read from the live config as `sparkle_transcripts_allowed`).
-/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
-/// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
-/// `allowed` still says so then; the log's chunks are added in time order.
+/// host allowed them and its swarm's lead was never handed the host's iMessage (`allowed`,
+/// `KitchenBridge::sparkle_transcripts_allowed`). Only then, and at most once a minute
+/// (`transcripts::due`), are the screens read (`screens`) and taken into the transcript log,
+/// while `hold` keeps the signed-in person steady and only if `allowed` still says so then; the
+/// log's chunks are added in time order, only if `allowed` still says so after that.
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -5685,6 +5694,10 @@ fn memory_events(
                 "Memory: agents' sessions for {id} weren't read: {e}"
             ));
         }
+    }
+    // A mark that landed during the read keeps the log, but none of it goes.
+    if !allowed() {
+        return events;
     }
     events.extend(transcripts::events(dir, id));
     events.sort_by_key(chat::Event::at);
@@ -9423,6 +9436,54 @@ mod tests {
 
     const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
+    /// The swarm runtime's ids for the swarm project `p1` is in.
+    fn swarm() -> Vec<String> {
+        vec!["i1".into()]
+    }
+
+    #[test]
+    fn a_session_log_kept_before_an_imessage_mark_landed_mid_read_isnt_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let config = std::cell::RefCell::new(config);
+        let allowed = || config.borrow().sparkle_transcripts_allowed("p1", &swarm());
+        let screen: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let first = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &allowed,
+            || Ok(vec![("eng1".into(), screen.clone())]),
+        );
+        assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
+        // The next read: the swarm's lead is handed the host's iMessage while screens are read.
+        let later = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &allowed,
+            || {
+                config.borrow_mut().hold_imessage_swarm(&swarm());
+                Ok(vec![(
+                    "eng1".into(),
+                    [screen.clone(), vec!["n1".into()]].concat(),
+                )])
+            },
+        );
+        assert!(later.is_empty(), "no chunk is replayed: {later:?}");
+        assert!(
+            d.path().join("memory/transcripts-p1.json").exists(),
+            "the log kept before is left as it was"
+        );
+    }
+
     /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
     /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
     fn read_memory(
@@ -9451,7 +9512,7 @@ mod tests {
             dir,
             now,
             &|change| change(),
-            &|| config.sparkle_transcripts_allowed("p1"),
+            &|| config.sparkle_transcripts_allowed("p1", &swarm()),
             || {
                 read.set(true);
                 Ok(vec![("eng1".into(), screen.to_vec())])
@@ -9497,7 +9558,7 @@ mod tests {
                 d.path(),
                 now,
                 &|c| c(),
-                &|| config.sparkle_transcripts_allowed("p1"),
+                &|| config.sparkle_transcripts_allowed("p1", &swarm()),
                 || {
                     tries.set(tries.get() + 1);
                     Err("ssh: timed out".into())
@@ -9543,7 +9604,7 @@ mod tests {
             d.path(),
             1_000,
             &|c| c(),
-            &|| config.sparkle_transcripts_allowed("p1"),
+            &|| config.sparkle_transcripts_allowed("p1", &swarm()),
             || {
                 read.set(true);
                 Ok(Vec::new())
