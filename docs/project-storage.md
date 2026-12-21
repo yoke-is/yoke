@@ -14,7 +14,7 @@ The host Mac makes provider connections. It keeps credentials in the login Keych
 
 ## Project environments
 
-Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). Change an existing label in **Project registry → Environment → Save environment**. The label appears in the directory and shared registry. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
 
 Use separate projects with distinct folders or worktrees for parallel environments. Choose separate Linear projects and provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
@@ -63,7 +63,7 @@ WHERE project_id = $1 ORDER BY byte_offset;
 
 ## Local web on the host Mac
 
-Keep the Mac app running. Enable local web with **Project registry → Local web → Open Yoke** or **Open Plow**. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
+Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** under **Project details** in a project's chat. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
 
 Bookmark [Yoke](http://127.0.0.1:1421/) and [Plow](http://127.0.0.1:1421/plow). Both addresses use the same connection. Localhost on port 1421 redirects to the numeric loopback address so the browser uses one origin. You can close the tab, reopen your browser or restart Yoke. The login for sharing projects is independent.
 

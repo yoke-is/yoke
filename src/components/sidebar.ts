@@ -7,8 +7,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { environments } from "../registryLogic";
-import { openRegistry } from "./projectRegistry";
-import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -19,7 +18,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn, onServer } from "../role";
+import { featuresIn, isGuestIn } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -167,10 +166,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     switcher?.needs ?? null,
     h("div", { class: "grow" }),
-    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
-      const project = selectedProject();
-      if (project) navigate(() => openRegistry(project));
-    }, "add") : null,
     ...(rail ? sections : []),
     accountMenu(),
   );

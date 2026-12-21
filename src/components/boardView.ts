@@ -23,6 +23,7 @@ import { pageDeployAccess } from "./pageDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
+import "./projectRegistry.css";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its

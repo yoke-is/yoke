@@ -691,6 +691,23 @@ it("folds project facts without dropping them and keeps them open across redraw"
   } finally { view.remove(); next?.remove(); }
 });
 
+it("shows the project's ID with a copy button and opens Local web from project facts", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "01PROJECTID" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
+  chat.threads.set(project.id, []);
+  app.call.mockClear();
+  const view = chatView(project as never);
+  const facts = view.querySelector(".facts")!;
+  expect(facts.querySelector(".project-id")?.textContent).toBe("01PROJECTID");
+  expect(facts.querySelector('button.copy[aria-label="Copy the project ID"]')).not.toBeNull();
+  facts.querySelector<HTMLButtonElement>("button.local-web-plow")!.click();
+  facts.querySelector<HTMLButtonElement>("button.local-web-yoke")!.click();
+  expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: true });
+  expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: false });
+});
+
 it("keeps missing task-database setup visible in project facts", async () => {
   const { chatView } = await import("./chatView");
   const { chat } = await import("../chat");
@@ -699,7 +716,7 @@ it("keeps missing task-database setup visible in project facts", async () => {
   chat.threads.set(project.id, []);
   const view = chatView(project as never);
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
-  expect(view.querySelector(".facts button")?.textContent).toBe("Run bd init");
+  expect([...view.querySelectorAll(".facts button")].some((b) => b.textContent === "Run bd init")).toBe(true);
 });
 
 it("keeps task-tracking errors visible instead of folding them", async () => {

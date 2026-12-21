@@ -24,7 +24,7 @@ import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
+import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -1358,6 +1358,16 @@ export function tickClocks() {
   }
 }
 
+/** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */
+function localWeb(p: Project): HTMLElement {
+  const status = h("span", { class: "error", role: "status" });
+  const open = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
+    status.textContent = "";
+    void call("open_local_web", { id: p.id, plow }).catch((e) => { status.textContent = ` ${(e as UiError).message}`; });
+  }, plow ? "link local-web-plow" : "link local-web-yoke");
+  return h("span", {}, open(false), " · ", open(true), status);
+}
+
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
   const linear = p.task_tracker === "linear";
@@ -1372,6 +1382,12 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
+      ...(isGuestIn(p.id) ? [] : [
+        h("dt", {}, "Project ID"),
+        h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
+        h("dt", {}, "Local web"),
+        h("dd", {}, localWeb(p)),
+      ]),
       h("dt", {}, "Tasks"),
       h(
         "dd",
