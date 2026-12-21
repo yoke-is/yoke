@@ -36,6 +36,10 @@ function browserFile(args: Record<string, unknown>) {
 }
 
 async function bootWeb() {
+  // Taken before anything that can fail or be left waiting, so an abandoned sign-in leaves nothing
+  // for whoever uses this tab next.
+  const invite = takeSignInInvite(sessionStorage);
+  const link = takeSignInLink(sessionStorage);
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
@@ -61,9 +65,6 @@ async function bootWeb() {
     location.replace("/");
   });
 
-  // Taken at every start, so an abandoned sign-in leaves nothing for whoever uses this tab next.
-  const invite = takeSignInInvite(env.session);
-  const link = takeSignInLink(env.session);
   // Only Back from the sign-in page is the same person returning to the link they had.
   const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
   const returned = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward" ? invite ?? link : null;

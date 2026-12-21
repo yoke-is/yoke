@@ -275,6 +275,34 @@ async function check(name, browser, viewport) {
       kept(seen, when);
       await done();
     }
+    // The next start fails: it still leaves nothing for whoever goes back to the app or the sign-in page.
+    for (const steps of [1, 2]) {
+      const when = `invite, a start that fails, Back ${steps}`;
+      const { open, seen, done, context } = await profile(browser, viewport, null);
+      const page = await open();
+      await page.goto(invite);
+      await holds(page, when);
+      await page.locator('.web-start-join form button[type=submit]').click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      await context.route(`${app}/web-config.json`, route => route.fulfill({ status: 503 }));
+      await page.goto(app);
+      await page.getByText("Yoke couldn't start in this browser.").waitFor();
+      assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
+      await context.unroute(`${app}/web-config.json`);
+      if (steps === 1) {
+        await page.goto(`${relay}/`);
+        await page.goBack();
+        await signedOut(page);
+      } else {
+        await page.goBack();
+        await pressContinue(page);
+        await signedIn(page);
+      }
+      await empty(page, `${when}: no invite shows`);
+      kept(seen, when);
+      await done();
+    }
   }
   console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
 }
