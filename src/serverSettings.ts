@@ -26,6 +26,8 @@ export function serverSection(call: Call): HTMLElement {
   const address = h("input", { name: "server_address", type: "url", "aria-label": "Server address", placeholder: "https://your.server", spellcheck: "false" });
   const shown = h("p", { role: "status" });
   const notice = h("div", {});
+  // What the latest check of the chosen server found, apart from the notice and its Undo.
+  const checked = h("div", {});
   let busy = false;
 
   // Asks the person to confirm `c`, then keeps it, with Undo.
@@ -90,6 +92,8 @@ export function serverSection(call: Call): HTMLElement {
       shown.textContent = `Yoke couldn't read which server it uses: ${msg(e)}`;
       return;
     }
+    if (mine !== draws) return;
+    checked.replaceChildren();
     const c = view?.chosen ?? null;
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
@@ -101,10 +105,10 @@ export function serverSection(call: Call): HTMLElement {
       if (mine !== draws) return;
       if (now.issuer !== c.issuer || now.client_id !== c.client_id) {
         const review = button("Review", () => confirm(now, review));
-        notice.replaceChildren(h("p", { class: "notice" }, `${c.address} now asks you to sign in at ${host(now.issuer)}. `, review));
+        checked.replaceChildren(h("p", { class: "notice" }, `${c.address} now asks you to sign in at ${host(now.issuer)}. `, review));
       }
     } catch (e) {
-      if (mine === draws) notice.replaceChildren(h("p", { class: "notice" }, `Couldn't check ${c.address}'s sign-in just now: ${msg(e)}`));
+      if (mine === draws) checked.replaceChildren(h("p", { class: "notice" }, `Couldn't check ${c.address}'s sign-in just now: ${msg(e)}`));
     }
   }
 
@@ -117,6 +121,7 @@ export function serverSection(call: Call): HTMLElement {
     shown,
     h("div", { class: "row" }, address, check, useYoke),
     notice,
+    checked,
   );
   void draw();
   return el;

@@ -87,6 +87,26 @@ describe("Settings → Server", () => {
     expect(down.textContent).toContain("Couldn't check https://my.server's sign-in just now");
   });
 
+  it("keeps Undo for a change just made when the check after it fails", async () => {
+    let chosen: Choice | null = null;
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "server_get") return { chosen, overridden_by: null };
+      if (cmd === "server_check" && chosen) throw { message: "offline" };
+      if (cmd === "server_check") return mine;
+      if (cmd === "server_set") chosen = a!.choice as Choice | null;
+      return null;
+    });
+    const el = serverSection(call as never);
+    document.body.append(el);
+    await flush();
+    press(el, "Use this server");
+    await flush();
+    press(document.querySelector("dialog")!, "Use this server");
+    await flush();
+    expect(el.textContent).toContain("Couldn't check https://my.server's sign-in just now");
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(true);
+  });
+
   it("drops a slow check of a server the person has already left", async () => {
     let chosen: Choice | null = mine;
     let answer: (c: Choice) => void = () => {};

@@ -132,26 +132,38 @@ pub fn active() -> Option<Choice> {
 /// Saves `to` (`None` for yoke.is) and logs the change; gives back what was chosen before.
 pub fn choose(dir: &Path, to: Option<Choice>, at: u64) -> std::io::Result<Option<Choice>> {
     let from = chosen_in(dir);
-    // The log line first, so a change that can't be logged isn't made.
-    let line = serde_json::to_string(&Change {
+    save(dir, to.as_ref())?;
+    // A change that can't be logged is taken back, so the log, and Undo, match what is saved.
+    let change = Change {
         at,
         from: from.clone(),
-        to: to.clone(),
-    })
-    .map_err(std::io::Error::other)?;
+        to,
+    };
+    if let Err(e) = log(dir, &change) {
+        let _ = save(dir, from.as_ref());
+        return Err(e);
+    }
+    Ok(from)
+}
+
+fn save(dir: &Path, choice: Option<&Choice>) -> std::io::Result<()> {
+    match choice {
+        Some(c) => write_json(&file(dir), c),
+        None => match std::fs::remove_file(file(dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+fn log(dir: &Path, change: &Change) -> std::io::Result<()> {
+    let line = serde_json::to_string(change).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(dir)?;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("server-changes.jsonl"))
-        .and_then(|mut f| writeln!(f, "{line}"))?;
-    match &to {
-        Some(c) => write_json(&file(dir), c)?,
-        None => match std::fs::remove_file(file(dir)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        },
-    }
-    Ok(from)
+        .and_then(|mut f| writeln!(f, "{line}"))
 }
 
 /// Puts back what the last change replaced, logged as a change of its own.
@@ -260,5 +272,18 @@ mod tests {
 
         let log = std::fs::read_to_string(d.path().join("server-changes.jsonl")).unwrap();
         assert_eq!(log.lines().count(), 5);
+    }
+
+    #[test]
+    fn a_change_that_cant_be_logged_isnt_made() {
+        let d = tempfile::tempdir().unwrap();
+        let fresh = d.path().join("not-yet");
+        assert_eq!(choose(&fresh, Some(mine(1)), 1).unwrap(), None);
+        std::fs::remove_file(fresh.join("server-changes.jsonl")).unwrap();
+        std::fs::create_dir(fresh.join("server-changes.jsonl")).unwrap();
+        assert!(choose(&fresh, Some(mine(2)), 2).is_err());
+        assert_eq!(chosen_in(&fresh), Some(mine(1)));
+        assert!(choose(&fresh, None, 3).is_err());
+        assert_eq!(chosen_in(&fresh), Some(mine(1)));
     }
 }
