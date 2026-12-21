@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openProjectMenu } from './projectMenu.mjs';
 
 // Screenshots go to OUT_DIR, or a new temporary folder: never into the checkout.
 const out = process.argv[2] ?? (await mkdtemp(join(tmpdir(), 'split-check-')));
@@ -31,6 +32,9 @@ try {
     }, [projects, shares]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&relay=up&one-mac`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    // From Board: at 760 px Chat's agents panel leaves the sidebar too narrow to show the shares.
+    await page.getByRole('group', { name: 'Build views' }).getByRole('button', { name: /^Board/ }).click();
+    await openProjectMenu(page);
     await page.locator('.alloc-badge').first().click();
     const dialog = page.locator('.dialog.alloc');
     await dialog.locator('.alloc-capacity', { hasText: '~18' }).waitFor();

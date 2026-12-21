@@ -118,6 +118,87 @@ describe("followAlong", () => {
     expect(scrolled.mock.contexts[0]).toBe(p3);
   });
 
+  it("stops following once the person scrolls up during a reading, though it is in view, until they scroll down", () => {
+    const root = reply("<p>One two.</p><p>Three four.</p><p>Five six.</p><p>Seven.</p><p>Eight.</p>");
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const wheel = (deltaY: number) => document.body.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+    // A scroll up before the reading began doesn't count against it.
+    wheel(-40);
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    wheel(-12);
+    follow(playing(root, 1, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    // A key typed in a text box moves its caret, so it doesn't count as scrolling back down.
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    follow(playing(root, 2, [0, 4]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    wheel(30);
+    follow(playing(root, 3, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    // A key up on the page counts as a scroll up.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    follow(playing(root, 4, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts only a scroll over the box the reading scrolls in, not one in a panel beside it", () => {
+    const box = (el: HTMLElement) => {
+      el.style.overflowY = "auto";
+      Object.defineProperty(el, "scrollHeight", { value: 5000 });
+      Object.defineProperty(el, "clientHeight", { value: 800 });
+      return el;
+    };
+    const thread = box(document.body.appendChild(document.createElement("div")));
+    const panel = box(document.body.appendChild(document.createElement("aside")));
+    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p><p>Four.</p>");
+    thread.append(root);
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const wheel = (el: Element, deltaY: number) => el.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    wheel(panel, -30);
+    follow(playing(root, 1, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    // Up in the thread, over something a redraw then takes away, then down and up in the panel:
+    // the thread's scroll up still stands.
+    const under = root.querySelector("p")!.appendChild(document.createElement("span"));
+    wheel(under, -30);
+    under.remove();
+    wheel(panel, 30);
+    follow(playing(root, 2, [0, 5]));
+    wheel(panel, -30);
+    follow(playing(root, 3, [0, 4]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
+  it("where the page itself scrolls, doesn't count a scroll in a box of its own", () => {
+    const panel = document.body.appendChild(document.createElement("aside"));
+    panel.style.overflowY = "auto";
+    Object.defineProperty(panel, "scrollHeight", { value: 5000 });
+    Object.defineProperty(panel, "clientHeight", { value: 800 });
+    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p>");
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    // A scroll in the panel, which a redraw then takes away before the next paragraph.
+    panel.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    panel.remove();
+    follow(playing(root, 1, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    root.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    // However many scrolls in other boxes come after, the page's own scroll up stands.
+    const other = document.body.appendChild(panel);
+    for (let i = 0; i < 150; i++) other.dispatchEvent(new WheelEvent("wheel", { deltaY: i % 2 ? 30 : -30, bubbles: true }));
+    follow(playing(root, 2, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
   it("follows the reply onto the page a chat redraw put up, and clears when reading ends", () => {
     const first = reply(HTML);
     const s = playing(first, 0, at(first, 0, "pass"));

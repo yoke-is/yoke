@@ -9,7 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -801,8 +801,8 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     // Each redraws the Library; the keys hand focus to the new buttons.
     i.file && i.opens && roleIn(p.id) === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
     i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
-    rights(p).edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
-    rights(p).remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
+    changes(p, i) ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
+    changes(p, i) ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
 }
 
@@ -825,6 +825,11 @@ function rights(p: Project) {
   // The web app only reads the Library.
   if (browserGuest) return { add: false, edit: false, remove: false };
   return libraryRights(roleIn(p.id), state.joined?.access);
+}
+
+/** Whether this window offers Edit and Remove on `i`. */
+function changes(p: Project, i: LibraryItem): boolean {
+  return !browserGuest && mayChange(roleIn(p.id), state.joined?.access, i);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -895,7 +900,9 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
-function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLElement {
+/** `now`: read the picture at once rather than when the card scrolls into view, for a view that
+ *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
+function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
   const key = thumbnailKey(p.id, i);
@@ -924,6 +931,10 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+    return box;
+  }
+  if (now) {
+    void show();
     return box;
   }
   if (typeof IntersectionObserver === "undefined") return box;
@@ -995,6 +1006,29 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   return li;
 }
 
+/** The project's Library items as last read, for a view other than the Library: "loading" until
+ *  read, or why they couldn't be. On the host's Mac they are read from its files, once, and again
+ *  when `fresh`. An invited person's Yoke asks the host's app only while the Library is open, so
+ *  there an unread list is "unread". */
+export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "loading" | "unread" | string {
+  const s = shelf(p.id);
+  if (roleIn(p.id) === "host") {
+    if (fresh && s.items !== "loading") void load(p, true);
+    else if (s.items === "loading") loadOnce(p);
+  } else if (s.items === "loading") return "unread";
+  return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
+}
+
+/** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
+ *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
+export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
+  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
+  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  tile.setAttribute("title", `Show ${i.title} in the Library`);
+  return tile;
+}
+
 export function libraryView(p: Project): HTMLElement {
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
@@ -1054,7 +1088,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
     ...status,
     libraryViews(views),
     body,

@@ -11,9 +11,10 @@ export interface LinkView {
   joined: number | null;
 }
 
-/** The three role cards, most access first. */
+/** The role cards, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
   { role: "owner", label: "Owner", can: "Full access" },
+  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
   { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
   { role: "viewer", label: "Viewer", can: "Can only view" },
 ];
@@ -28,6 +29,21 @@ export const linkOn = (url: string, bead?: string, canvas?: string) =>
 export function joinedText(joined: number | null): string {
   if (joined === null) return "";
   return joined === 0 ? "No one yet" : `${joined} joined`;
+}
+
+/** How many secret links and single-use invites Revoke all links closed. */
+export interface RevokedAll {
+  links: number;
+  invites: number;
+}
+
+/** What Revoke all links says once it closed `n`. */
+export function revokedAllNote(n: RevokedAll): string {
+  const count = (k: number, one: string) => (k === 1 ? `1 ${one}` : `${k} ${one}s`);
+  const parts = [n.links ? `${count(n.links, "secret link")} revoked` : "", n.invites ? `${count(n.invites, "invite")} withdrawn` : ""].filter(Boolean);
+  if (!parts.length) return "Nothing was open, so nothing was revoked.";
+  const them = n.links + n.invites === 1 ? "it" : "them";
+  return `${parts.join(" and ")}. No one else can join with ${them}. People already in the project stay until you remove them.`;
 }
 
 /** One invite in the Share dialog's history, as `room_invites` lists it. Never the link. */
@@ -53,7 +69,7 @@ export type Maker = "host" | { owner: string };
 export type NameOf = (member: string) => string | undefined;
 const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
 
-const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 
 /** "Owner secret link" or "Viewer single-use invite". */

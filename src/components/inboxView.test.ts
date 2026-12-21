@@ -89,6 +89,9 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const found = sections(el);
   expect(found["Needs you"]).toHaveLength(1);
   expect(found["Needs you"][0]).toContain("Deploy now?");
+  // Needs you starts open, and its heading can close it.
+  const needs = el.querySelector<HTMLElement>("section[aria-label='Needs you']")!;
+  expect([needs.classList.contains("collapsed"), needs.querySelector("h2 > .needs-toggle")?.getAttribute("aria-expanded")]).toEqual([false, "true"]);
   // Nothing new under Mentions or your threads, so neither section shows.
   expect(Object.keys(found)).toEqual(["Needs you", "Only you can do"]);
   // Until the host's name is read, mentions of them can't be found, and the Inbox says so.
@@ -520,6 +523,30 @@ it("skips a row's line that is only a greeting of you, and keeps the words' own 
   expect(inboxLine("@team, ship it?", ["DROdio", "@team"])).toBe("ship it?");
 });
 
+it("shows a row's words when they start on the line after the task the message is about", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("re: epic-ep1\n- check this", ["DROdio"])).toBe("check this");
+  expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio re: epic-ep1\n> Ship it?", ["DROdio"])).toBe("Ship it?");
+  // With no words on the next line, the task stays: alone, or before a paste or an attachment.
+  expect(inboxLine("re: epic-ep1", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1\n\n```pasted\nlog\n```", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1\n\nAttached:\n- /tmp/a.png", ["DROdio"])).toBe("re: epic-ep1");
+  expect(inboxLine("re: epic-ep1 what next?\nmore", ["DROdio"])).toBe("re: epic-ep1 what next?");
+});
+
+it("shows a row's words after many markers on one line", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine(`${"<!-- yoke:quiet -->".repeat(60)}\nplain words`, ["DROdio"])).toBe("plain words");
+});
+
+it("reads the same as the other previews after a review notice", async () => {
+  const { inboxLine } = await import("./inboxView");
+  const { firstLine } = await import("../attention");
+  const text = "_Shown before review._\nre: epic-ep1\n- check this";
+  expect(firstLine(text)).toBe("check this");
+  expect(inboxLine(text, ["DROdio"])).toBe("check this");
+});
+
 it("shows a row's first line as it was when nothing greets you, or there is nothing else", async () => {
   const { inboxLine } = await import("./inboxView");
   expect(inboxLine("**Ship it?**\nmore", ["DROdio"])).toBe("Ship it?");
@@ -635,13 +662,18 @@ it("a message from someone you invited waits under Requests to your agents, coun
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const before = [inboxBadge(), inboxUnreadCount()];
   const sam = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "@app please delete the old logs", cook: "app" }, who: "Sam", admitted: true };
-  const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi" }, who: "Wren", admitted: false };
+  const heldAt = Date.now() - 5 * 60_000;
+  const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi", held_at: heldAt }, who: "Wren", admitted: false };
   room.held = [sam, wren];
   expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 2, before[1] + 2]);
   const el = inboxView();
   const rows = [...el.querySelectorAll<HTMLElement>("section[aria-label='Requests to your agents'] .inbox-request")];
   expect(rows.map((r) => r.querySelector(".inbox-who")!.textContent)).toEqual(["Sam → @app", "Wren → the Concierge"]);
   expect(rows[0].textContent).toContain("@app please delete the old logs");
+  // How long it has waited, beside its buttons; none for one an older Yoke held.
+  expect(rows.map((r) => r.querySelector(".inbox-held-since")?.textContent ?? null)).toEqual([null, "held 5 min ago"]);
+  // The clock tick redraws it from this.
+  expect(rows[1].querySelector<HTMLElement>(".inbox-held-since")!.dataset.heldAt).toBe(String(heldAt));
   const press = (row: HTMLElement, label: string) => [...row.querySelectorAll("button")].find((b) => b.textContent === label)!;
   // Someone not let in yet can be denied, not approved.
   expect([press(rows[1], "Approve").disabled, press(rows[1], "Deny").disabled]).toEqual([true, false]);
