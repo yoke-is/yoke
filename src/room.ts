@@ -7,7 +7,7 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import { LOCAL, refusedWhilePreparing, type Project, type UiError } from "./logic";
+import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -697,9 +697,9 @@ function unconfirm(id: string) {
 }
 
 /** What a move leaves where it is: people took it for the whole project moving. Another Mac's
- *  project, or one with its tasks in Linear or Postgres, isn't all on this Mac. */
+ *  project, or one with its tasks or chat in another store, isn't all on this Mac. */
 function whatStays(p: Project): string {
-  const here = p.kitchen.host === LOCAL && (p.task_tracker ?? "beads") === "beads";
+  const here = !isRemote(p.kitchen.host) && (p.task_tracker ?? "beads") === "beads" && (p.storage?.chat ?? "jsonl") === "jsonl";
   return `The project's tasks and chat stay ${here ? "on this Mac" : "where they are"}.`;
 }
 

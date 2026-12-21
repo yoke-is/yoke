@@ -102,16 +102,24 @@ it("Share says that the move is of sharing, and that the project's tasks and cha
 it("says the tasks and chat stay on this Mac only when that is where they are", async () => {
   app.call.mockReset();
   app.call.mockResolvedValue({ online: true, members: [], held: [], movable: true });
-  const words = async (id: string, host: string, task_tracker: string) => {
-    const p = { id, name: "Yoke", kitchen: { host }, task_tracker } as any;
+  const project = (id: string, host: string, task_tracker: string, chat = "jsonl") => ({ id, name: "Yoke", kitchen: { host }, task_tracker, storage: { chat } }) as any;
+  const words = async (p: any) => {
     liveServerMove(p);
     await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("movable"));
     return liveServerMove(p)!.textContent;
   };
-  expect(await words("stays-here", "local", "beads")).toContain("The project's tasks and chat stay on this Mac.");
-  for (const [id, host, tracker] of [["on-imac", "imac", "beads"], ["in-linear", "local", "linear"], ["in-postgres", "local", "postgres"]]) {
-    expect(await words(id, host, tracker)).toBe("Move sharing to the live server The project's tasks and chat stay where they are.");
-  }
+  expect(await words(project("stays-here", "local", "beads"))).toContain("The project's tasks and chat stay on this Mac.");
+  const elsewhere = [project("on-imac", "imac", "beads"), project("in-linear", "local", "linear"), project("in-postgres", "local", "postgres"),
+    project("chat-postgres", "local", "beads", "postgres"), project("chat-webdav", "local", "beads", "webdav")];
+  for (const p of elsewhere) expect(await words(p)).toBe("Move sharing to the live server The project's tasks and chat stay where they are.");
+  // Share's note and the result say it the same way.
+  const note = [...roomFacts(elsewhere[0]).querySelectorAll(".room-note")].find((n) => n.textContent!.includes("test server"))!;
+  expect(note.textContent).toContain("The project's tasks and chat stay where they are.");
+  app.call.mockResolvedValue({ online: true, members: [], held: [], moved: true });
+  const moved = project("moved-imac", "imac", "beads");
+  liveServerMove(moved);
+  await vi.waitFor(() => expect(liveServerMoveKey(moved)).toBe("moved"));
+  expect(liveServerMove(moved)!.textContent).toBe("Sharing moved to Yoke's live server. The project's tasks and chat stay where they are.");
 });
 it("a task offers no move for a room that was never on the test server, or no room", async () => {
   app.call.mockReset();
