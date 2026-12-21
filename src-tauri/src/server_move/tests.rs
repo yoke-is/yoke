@@ -454,12 +454,10 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     assert!(keep_room(rig.dir(), ID).is_ok());
     assert!(read(rig.dir(), ID).unwrap().unwrap().nothing_there);
 
+    // The server isn't needed for that, and its room may be gone by then.
     rig.bd.folder = home;
-    let fails = Fake::default();
-    let server = Seen::new(&fails, |what, _| {
-        (what == "GET /import?after=0").then(|| Err(refusal(None, "offline")))
-    });
-    assert_eq!(rig.run(&server).unwrap_err(), "offline");
+    let gone = Says(Err(refusal(Some("not_found"), "gone")));
+    assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
     rig.unmoved(&config);
 }
 

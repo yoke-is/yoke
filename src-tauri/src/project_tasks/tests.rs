@@ -440,10 +440,7 @@ fn the_lock_never_overrides_a_setting_someone_made() {
     assert_eq!(locked_once, format!("actor: x\n{LOCK} (room r1)\n"));
     assert_eq!(locked(&locked_once, "r1").unwrap(), None);
     assert_eq!(locked(&locked_once, "r2").unwrap_err(), TAKEN);
-    assert_eq!(
-        locked("# readonly: false\nreadonly: true # mine\n", "r1").unwrap(),
-        None
-    );
+    assert!(locked("# readonly: false\nreadonly: true # mine\n", "r1").is_err());
     assert!(locked("readonly: false\n", "r1").is_err());
 }
 
