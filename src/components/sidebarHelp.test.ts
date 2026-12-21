@@ -46,7 +46,7 @@ it.each([
   expect(row.nextElementSibling?.className).toBe("account");
 });
 
-it("opens Help through the sidebar's own navigation, so a drawer closes and unsaved work is asked about", () => {
+it("opens Help through the sidebar's own navigation, which closes the narrow window's drawer", () => {
   const gone: (() => void)[] = [];
   helpRow(sidebar((go) => void gone.push(go)))[0].click();
   expect(help.openHelp).not.toHaveBeenCalled();

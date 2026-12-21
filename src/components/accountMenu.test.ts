@@ -114,6 +114,7 @@ describe("account menu", () => {
     expect(labels(draw())).toEqual([]);
     platform.browserGuest = true;
     expect(labels(draw())).toEqual(["Turn on notifications"]);
+    expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());

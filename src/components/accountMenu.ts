@@ -1,5 +1,5 @@
 // The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
-// Settings, Help, Sign out and Yoke's version and updates.
+// Settings, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
@@ -131,7 +131,7 @@ export function accountMenu(): HTMLElement {
     b.setAttribute("aria-expanded", String(open));
     row = b;
   } else {
-    const more = empty ? null : iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
+    const more = empty ? null : iconButton(ChevronDown, browserGuest ? "More" : "Settings and updates", () => setOpen(!open), "account-more");
     more?.setAttribute("aria-haspopup", "menu");
     more?.setAttribute("aria-expanded", String(open));
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
