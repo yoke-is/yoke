@@ -8955,6 +8955,10 @@ pub(crate) mod tests {
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert_eq!(state(&g), OfferState::Withdrawn);
         assert!(h.owner_agents().is_empty());
+        // The host's next round lists the agents without it, and Sam's window still says
+        // Withdrawn, not Removed.
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(state(&g), OfferState::Withdrawn);
 
         // Offered again and approved, then the host's Remove: Sam's window says so, and Offer
         // again is open to them.
