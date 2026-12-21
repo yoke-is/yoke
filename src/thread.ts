@@ -730,7 +730,8 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
- * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
+ * up, or the viewer writes to its agent again, and on what [`clearedNotes`] reads. Such notes on one
+ * message to several agents count once ([`oncePerMessage`]). An agent's question also closes once that agent's
  * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
@@ -755,6 +756,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
   places.forEach((d, i) => {
     if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
   });
+  const cleared = clearedNotes(events, places);
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
@@ -774,7 +776,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
-    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
+    const moot = () => about !== undefined && (cleared.has(i) || movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const shown = drawn[i];
     const { key, place, edit } = places[i];
@@ -794,7 +796,87 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
-  return asks;
+  return oncePerMessage(events, asks);
+}
+
+const NOT_PICKED_UP = "not-picked-up-";
+const NOT_DELIVERED = "not-delivered-";
+/** Yoke writes these only about a message that reached its agent's swarm or inbox. */
+const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, "cut-short-"];
+
+/** The agent a message went to, told apart from one of the same name in another project. */
+const agentSent = (e: ChatEvent): string | undefined =>
+  e.type === "sent" ? `${e.to}\0${e.cook ?? e.label}` : e.type === "agent_chat" && !e.reply_to ? `${e.to.project}\0${e.to.name}` : undefined;
+
+/** Where in `events` Yoke's notes stand that later events show are over: "not picked up", once its
+ *  agent gives a final reply to any message; "not delivered", once its agent says anything, or a
+ *  message sent to it after the note is known to have been delivered. A cut-short ticket isn't one:
+ *  its agent doesn't go back to it. */
+function clearedNotes(events: ChatEvent[], places: { place: number }[]): Set<number> {
+  const cleared = new Set<number>();
+  const isNote = (e: ChatEvent) => yokeLineOn(e) !== undefined && (e.id.startsWith(NOT_PICKED_UP) || e.id.startsWith(NOT_DELIVERED));
+  if (!events.some(isNote)) return cleared;
+  const recipient = new Map<string, string>();
+  for (const e of events) {
+    const to = agentSent(e);
+    if (to !== undefined && !recipient.has(e.id)) recipient.set(e.id, to);
+  }
+  const spoke = new Set<string>();
+  const finished = new Set<string>();
+  const delivered = new Set<string>();
+  const reached = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    const about = yokeLineOn(e);
+    if (about !== undefined) {
+      const agent = recipient.get(about);
+      if (agent !== undefined && isNote(e) && (e.id.startsWith(NOT_PICKED_UP) ? finished.has(agent) : spoke.has(agent) || reached.has(agent))) cleared.add(i);
+      if (AFTER_DELIVERY.some((p) => e.id.startsWith(p))) delivered.add(about);
+      continue;
+    }
+    if (delivered.has(e.id) && agentSent(e) !== undefined) reached.add(recipient.get(e.id)!);
+    // A reply with `from` is a front desk helper's, a receipt is Yoke's, and an edit or a second
+    // copy of a reply is nothing new from its agent.
+    if (e.type === "reply" && e.from === undefined && !e.text.startsWith(RECEIPT) && places[i].place === i) {
+      const agent = recipient.get(e.id);
+      if (agent === undefined) continue;
+      spoke.add(agent);
+      if (e.is_final) finished.add(agent);
+    } else if (e.type === "agent_chat" && e.file && !e.activity && !e.from.person) {
+      const agent = `${e.from.project}\0${e.from.name}`;
+      spoke.add(agent);
+      if (e.is_final) finished.add(agent);
+    }
+  }
+  return cleared;
+}
+
+/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
+ *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
+ *  shows a note's start. */
+function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+  const sends = new Map<string, { message: string; agent: string }>();
+  for (const e of events) {
+    if (sends.has(e.id)) continue;
+    if (e.type === "sent" && e.group_id) sends.set(e.id, { message: e.group_id, agent: e.label });
+    else if (e.type === "agent_chat" && e.thread) sends.set(e.id, { message: e.thread, agent: e.to.name });
+  }
+  const others = new Map<string, string[]>();
+  const kept = asks.filter(({ ask }) => {
+    const send = sends.get(yokeLineOn(ask) ?? "");
+    if (!send) return true;
+    const named = others.get(send.message);
+    if (named) named.push(send.agent);
+    else others.set(send.message, []);
+    return !named;
+  });
+  return kept.map((w) => {
+    const send = sends.get(yokeLineOn(w.ask) ?? "");
+    const named = others.get(send?.message ?? "");
+    if (!send || !named?.length || !("text" in w.ask)) return w;
+    const agents = [...named.reverse(), send.agent];
+    return { ...w, ask: { ...w.ask, text: `${NEEDS_ANSWER_MARKER}\n${agents.length} agents need checking: ${agents.join(", ")}. ${stripMarkers(w.ask.text)}` } };
+  });
 }
 
 /** Which agent each message went to: a sent message's cook (CONCIERGE when none), an agent chat

@@ -460,7 +460,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  holds nothing but who joined. `people`: how many others are let in. */
   async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
     if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
-    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    // The project's name doesn't count: the creator's app names a project still on a Mac, too.
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' AND NOT (kind = 'project' AND ref = 'name') LIMIT 1").toArray().length) return null;
     const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
@@ -499,6 +500,8 @@ export class Room extends DurableObject<RoomEnv> {
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
+      // Its name, which the creator's app keeps here for a project still on a Mac too.
+      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
@@ -510,7 +513,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async ownerDeleted(): Promise<boolean> {
     const owner = this.meta("owner");
     if (!owner) return false;
-    if (this.meta("shares_closed")) return true;
+    if (this.meta("shares_closed")) {
+      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
+      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      return true;
+    }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
       // Read again: a deletion that landed while the directory answered counts.
       return !!this.meta("shares_closed");

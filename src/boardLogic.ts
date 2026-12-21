@@ -90,15 +90,22 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task, carrying none of the labels above, under nothing held for one reading and not
- *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  open task, carrying none of the labels above, under nothing held for one reading, without an
+ *  open child (the work left is in its children) and not deferred past `now` (bd's ready list
+ *  hides such a task until then). A task in progress with
  *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
  *  read doesn't hide the task. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
     && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !hasOpenChild(b, byId)
     && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+function hasOpenChild(b: Bead, byId: Map<string, Bead>): boolean {
+  for (const c of byId.values()) if (c.parent === b.id && c.status !== "closed") return true;
+  return false;
 }
 
 /** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
@@ -757,15 +764,6 @@ export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
-}
-
-/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
-export function newestComments(comments: readonly Comment[]): Comment[] {
-  const time = (c: Comment) => {
-    const parsed = Date.parse(c.created_at ?? "");
-    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
-  };
-  return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
 /** A comment bd took from this window, with how many like it the task listed when it was

@@ -142,6 +142,11 @@ pub struct Config {
     /// list until the host allows it in Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_transcript_projects: Vec<String>,
+    /// Projects whose lead was handed the host's iMessage: its terminal session holds it, so
+    /// none of the project's sessions go to Sparkle, whatever the lists above say. Never cleared,
+    /// since nothing here tells when that session is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imessage_sessions: Vec<String>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
@@ -197,9 +202,10 @@ impl Config {
     }
 
     /// Whether a ticked project still waits for the host to allow its agents' terminal-session
-    /// transcripts.
+    /// transcripts: never one whose sessions can't go.
     pub fn sparkle_transcripts_pending(&self, project: &str) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
+            && !self.imessage_sessions.iter().any(|p| p == project)
             && !self
                 .sparkle_transcript_projects
                 .iter()
@@ -207,13 +213,25 @@ impl Config {
     }
 
     /// Whether a project's agents' terminal-session transcripts may go to Sparkle: ticked, and
-    /// allowed by ticking or by the host's yes in Memory.
+    /// allowed by ticking or by the host's yes in Memory, and no session of its agents was handed
+    /// the host's iMessage.
     pub fn sparkle_transcripts_allowed(&self, project: &str) -> bool {
         self.sparkle_projects.iter().any(|p| p == project)
             && self
                 .sparkle_transcript_projects
                 .iter()
                 .any(|p| p == project)
+            && !self.imessage_sessions.iter().any(|p| p == project)
+    }
+
+    /// Note that `project`'s lead is about to be handed the host's iMessage. False when it
+    /// already was.
+    pub fn hold_imessage_session(&mut self, project: &str) -> bool {
+        if self.imessage_sessions.iter().any(|p| p == project) {
+            return false;
+        }
+        self.imessage_sessions.push(project.to_string());
+        true
     }
 
     /// Whether a ticked project still waits for the host to allow its agents' conversations.
@@ -1391,6 +1409,35 @@ mod tests {
         c.set_sparkle("old", false);
         assert!(!c.sparkle_transcripts_allowed("old"));
         assert!(c.sparkle_transcript_projects.iter().all(|p| p != "old"));
+    }
+
+    #[test]
+    fn a_project_whose_lead_was_handed_an_imessage_sends_no_session_to_memory() {
+        let mut c = Config::default();
+        c.set_sparkle("p1", true);
+        c.set_sparkle("p2", true);
+        assert!(c.sparkle_transcripts_allowed("p1"));
+        assert!(c.hold_imessage_session("p1"));
+        assert!(!c.hold_imessage_session("p1"), "noted once");
+        assert!(!c.sparkle_transcripts_allowed("p1"));
+        assert!(
+            c.sparkle_transcripts_allowed("p2"),
+            "another project's still go"
+        );
+        // Memory doesn't ask for them, and neither ticking again nor its yes lets them go.
+        let mut old: Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p3"],"sparkle_agent_projects":["p3"]}"#)
+                .unwrap();
+        assert!(old.sparkle_transcripts_pending("p3"));
+        old.hold_imessage_session("p3");
+        assert!(!old.sparkle_transcripts_pending("p3"));
+        c.set_sparkle("p1", false);
+        c.set_sparkle("p1", true);
+        c.allow_sparkle_agents("p1");
+        assert!(!c.sparkle_transcripts_allowed("p1"));
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.imessage_sessions, ["p1"]);
+        assert!(!back.sparkle_transcripts_allowed("p1"));
     }
 
     #[test]
