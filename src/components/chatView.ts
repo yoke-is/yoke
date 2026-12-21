@@ -17,7 +17,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -28,7 +28,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -1052,6 +1052,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  // Shown above the wait it restarted, so the person sees their press took.
+  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1066,20 +1068,37 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
+      ...again,
       h(
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
+        // Asking again is the sender's, so only for their own messages.
+        mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
   }
   return f;
+}
+
+/** The press that asks `name` again for an answer to `t`; held while that is under way. */
+function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement {
+  const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
+  (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
+  return b;
+}
+
+/** That `t` was asked again, and when: what the person sees right after pressing Ask again. */
+function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] {
+  const who = grouped ? `${name}: ` : "";
+  if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
+  if (!t.askedAgain) return [];
+  const how = t.askedAgain.resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(t.askedAgain.at)}`)];
 }
 
 /** What the chat knows of a project's beads, for a one-reading card. */
@@ -1149,7 +1168,7 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
-  const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
+  const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }
 
@@ -1178,7 +1197,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
+    return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
@@ -1202,7 +1221,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
           ? `Waiting for ${name}, who is busy`
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
-  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+  return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {

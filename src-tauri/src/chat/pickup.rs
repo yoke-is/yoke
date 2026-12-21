@@ -249,6 +249,32 @@ impl Record {
     }
 }
 
+/// Whether the agent holding `ticket` in `project`'s swarm has it now: queued, being delivered
+/// or taken up. False when it failed, ended unanswered or is gone, its agent left, or the swarm
+/// can't be read or doesn't say.
+pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str) -> bool {
+    let record = match record(bridge, project, vec![ticket.to_string()]) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
+            return false;
+        }
+    };
+    held(&record.pickup(ticket))
+}
+
+fn held(pickup: &Pickup) -> bool {
+    match pickup {
+        Pickup::Taken | Pickup::Behind => true,
+        Pickup::Stuck { over: true, .. }
+        | Pickup::Stuck {
+            why: Why::Unclear | Why::Left | Why::Disconnected,
+            ..
+        } => false,
+        Pickup::Stuck { .. } => true,
+    }
+}
+
 /// Asks `project`'s Mac about `messages`, which all went to its swarm or all to its sessions.
 fn look_up(
     bridge: &KitchenBridge,
@@ -580,7 +606,7 @@ pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
@@ -589,16 +615,16 @@ mod tests {
 
     /// A thread whose project AP leads, in a swarm that answers `status` from a file the test
     /// rewrites. Like the real runtime, it refuses a read that names a ticket it doesn't have.
-    struct Swarm {
-        rig: Rig,
-        project: Project,
-        threads: Threads,
+    pub(crate) struct Swarm {
+        pub(crate) rig: Rig,
+        pub(crate) project: Project,
+        pub(crate) threads: Threads,
         /// When the first message was sent.
-        sent: u64,
+        pub(crate) sent: u64,
     }
 
     impl Swarm {
-        fn on(host: &str) -> Swarm {
+        pub(crate) fn on(host: &str) -> Swarm {
             let rig = Rig::new();
             let script = rig.dir.path().join("kitchen");
             let text = fs::read_to_string(&script).unwrap();
@@ -632,7 +658,11 @@ mod tests {
         }
 
         /// What `status` prints: each agent as (name, its fields), each ticket as (id, agent, status).
-        fn says(&self, agents: &[(&str, serde_json::Value)], tickets: &[(&str, &str, &str)]) {
+        pub(crate) fn says(
+            &self,
+            agents: &[(&str, serde_json::Value)],
+            tickets: &[(&str, &str, &str)],
+        ) {
             let agents: Vec<_> = agents
                 .iter()
                 .map(|(name, fields)| {
@@ -656,7 +686,7 @@ mod tests {
             fs::write(self.rig.dir.path().join("status.json"), status.to_string()).unwrap();
         }
 
-        fn unreadable(&self, yes: bool) {
+        pub(crate) fn unreadable(&self, yes: bool) {
             let path = self.rig.dir.path().join("status-fails");
             if yes {
                 fs::write(path, "supervisor did not answer").unwrap();
@@ -665,12 +695,12 @@ mod tests {
             }
         }
 
-        fn add(&self, event: Event) {
+        pub(crate) fn add(&self, event: Event) {
             self.threads.append(&self.project.id, &[event]).unwrap();
         }
 
         /// The person's message `id`, which the swarm holds as `ticket`.
-        fn message(&self, id: &str, ticket: &str) {
+        pub(crate) fn message(&self, id: &str, ticket: &str) {
             self.message_to(&self.project, id, ticket);
         }
 
@@ -790,7 +820,7 @@ mod tests {
         }
     }
 
-    fn idle() -> serde_json::Value {
+    pub(crate) fn idle() -> serde_json::Value {
         serde_json::json!({})
     }
     fn paused() -> serde_json::Value {

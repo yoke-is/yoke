@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
+mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
@@ -96,8 +97,10 @@ impl Author {
 /// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
 /// decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
-    matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
-        || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
+    matches!(
+        e,
+        Event::AgentChat { .. } | Event::Reaction { .. } | Event::AskedAgain { .. }
+    ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
 /// Longest display name, in characters.
@@ -284,6 +287,19 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// `author` asked again for an answer to their message `id`. `resent`: the message's
+    /// ticket had failed or couldn't be found, so its words went again under the same id and
+    /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
+    /// naming it. The message waits afresh from `at`.
+    AskedAgain {
+        id: String,
+        at: u64,
+        resent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+        #[serde(default)]
+        author: Author,
+    },
 }
 
 /// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),
@@ -416,7 +432,10 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
+        Event::Cancelled { .. }
+        | Event::Interrupted { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => Vec::new(),
     }
 }
 
@@ -513,7 +532,10 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
+        Event::Cancelled { .. }
+        | Event::Interrupted { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -2495,6 +2517,22 @@ impl OpenIndex {
                 reply_to: Some(id), ..
             } => {
                 self.settled.insert(id.clone());
+            }
+            // Asked again, the message waits afresh: polled for its reply and looked up for
+            // pickup from then, under the ticket its words went again with.
+            Event::AskedAgain {
+                id,
+                at,
+                resent,
+                ticket,
+                ..
+            } => {
+                if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
+                    m.at = m.at.max(*at);
+                    if *resent {
+                        m.ticket.clone_from(ticket);
+                    }
+                }
             }
             _ => {}
         }

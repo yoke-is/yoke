@@ -328,12 +328,13 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
-  it("asks the same cook again", async () => {
+  it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_ask_again", { id: "p", message: "m1", text: "@codex-1 fix it" }));
+    expect(call.mock.calls.some(([c]) => c === "chat_send")).toBe(false);
   });
 
   it("offers this project's cooks at the start and middle of a host draft", async () => {
