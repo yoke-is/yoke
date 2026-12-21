@@ -401,6 +401,9 @@ pub struct Joined {
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
+    /// This Mac's own agents offered to the host's project, and how each stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    offers: Vec<Offer>,
 }
 
 /// Where the host moved the project: room `room` on `relay`, joined through `secret`, the
@@ -461,6 +464,8 @@ pub struct GuestView {
     /// This Owner's new agents the host kept for their Approve, with how each went. Kept in
     /// memory only, so a quit forgets them.
     pub hires: Vec<HeldHire>,
+    /// This Mac's own agents offered to the project, and how each stands.
+    pub offers: Vec<OfferView>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -551,6 +556,65 @@ struct Asking {
     /// The new agent's name, for an Owner's ask to add one.
     hire: Option<String>,
 }
+
+/// One of this Mac's own agents offered to the host's project, kept in the joined room's file
+/// so a Withdraw holds, and a held offer's answer can still be opened, after Yoke restarts.
+#[derive(Clone, Serialize, Deserialize)]
+struct Offer {
+    name: String,
+    runtime: String,
+    state: OfferState,
+    /// The ask about it that the host hasn't answered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ask: Option<OfferAsk>,
+}
+
+/// An offer's or a Withdraw's ask, as sent: sent again as it is after a restart, so the host
+/// answers it from its own record of that ask rather than taking it as a new one.
+#[derive(Clone, Serialize, Deserialize)]
+struct OfferAsk {
+    id: String,
+    /// Its reply key, encoded: the host seals its answer with it.
+    reply: String,
+    frame: Frame,
+    withdraw: bool,
+}
+
+/// How an offered agent stands with the host's project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum OfferState {
+    /// Sent, and not answered yet.
+    Asking,
+    /// The host keeps it for their Approve of its first join.
+    Waiting,
+    /// The host approved it: it is one of the project's agents.
+    Approved,
+    /// The host's Deny. It isn't offered again until its person says so.
+    Declined,
+    /// The host's app turned it down, or a Withdraw didn't go through, for `error`.
+    Refused { error: String },
+    /// Its person took it out of the project. It isn't offered again until they say so.
+    Withdrawn,
+}
+
+/// An offered agent as the person's window shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OfferView {
+    pub name: String,
+    pub runtime: String,
+    #[serde(flatten)]
+    pub state: OfferState,
+}
+
+/// How often an admitted Owner's Yoke looks for agents of its own not yet offered.
+const OFFER_EVERY: Duration = Duration::from_secs(30);
+
+/// Why Withdraw and Offer again don't go while everything is stopped.
+pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.";
+
+/// Each offer, Withdraw and Offer again, beside the joined room's file.
+const OFFER_LOG: &str = "agent-offers.jsonl";
 
 /// What an Owner's ask to add an agent came to.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -760,6 +824,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            offers: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -788,7 +853,7 @@ impl GuestRoom {
             j.key_ask = None;
             j.key_token = None;
         }
-        Ok(GuestRoom {
+        let mut g = GuestRoom {
             j,
             key,
             key_ask,
@@ -820,7 +885,22 @@ impl GuestRoom {
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
             dm_relay: false,
-        })
+        };
+        // The asks about offered agents the host hadn't answered, so its answer can be opened.
+        g.asks = (g.j.offers.iter())
+            .filter_map(|o| o.ask.as_ref())
+            .filter_map(|a| {
+                Some(Asking {
+                    id: a.id.clone(),
+                    frame: a.frame.clone(),
+                    reply: RoomKey::decode(&a.reply)?,
+                    answer: None,
+                    held: false,
+                    hire: None,
+                })
+            })
+            .collect();
+        Ok(g)
     }
 
     pub fn load(dir: &Path) -> io::Result<Option<GuestRoom>> {
@@ -1051,8 +1131,225 @@ impl GuestRoom {
         self.asks.retain(|a| a.id != id);
     }
 
-    /// An ack for one of our asks: open the answer with that ask's reply key.
+    /// This Mac's own agents offered to the project, as the window shows them.
+    fn offers(&self) -> Vec<OfferView> {
+        (self.j.offers.iter())
+            .map(|o| OfferView {
+                name: o.name.clone(),
+                runtime: o.runtime.clone(),
+                state: o.state.clone(),
+            })
+            .collect()
+    }
+
+    /// Offered agents go only from an admitted Owner, as the host's app takes them only from one.
+    fn may_offer(&self) -> bool {
+        self.j.access == crate::room::RoomRole::Owner
+            && !self.j.removed
+            && !self.closed
+            && self.may_send().is_ok()
+    }
+
+    /// Offer each of `mine`, this Mac's own agents (name and kind), that hasn't been offered
+    /// yet: an admitted Owner's agents come into the project without a press, and the host
+    /// approves each one's first join. One withdrawn or declined isn't offered again here.
+    pub fn offer_mine(&mut self, mine: &[(String, String)]) -> bool {
+        if !self.may_offer() {
+            return false;
+        }
+        let mut changed = false;
+        for (name, runtime) in mine {
+            if (self.j.offers.iter()).any(|o| o.name.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            self.j.offers.push(Offer {
+                name: name.clone(),
+                runtime: runtime.clone(),
+                state: OfferState::Asking,
+                ask: None,
+            });
+            let at = self.j.offers.len() - 1;
+            match self.send_offer_ask(at, false) {
+                Ok(()) => self.log_offer("offer", name, runtime, true),
+                Err(_) => {
+                    self.j.offers.pop();
+                    continue;
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.persist();
+        }
+        changed
+    }
+
+    /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
+    /// dropped, an approved agent removed), and isn't offered again until they say so.
+    pub fn withdraw_offer(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
+        let at = self.offer_at(name)?;
+        if self.j.offers[at].state == OfferState::Withdrawn {
+            return Ok(self.offers());
+        }
+        // An unanswered offer is taken back: its answer no longer says how the agent stands.
+        if let Some(a) = self.j.offers[at].ask.take() {
+            self.forget_ask(&a.id);
+        }
+        // Not sent to a host that never had it: one declined, or one it refused.
+        let had = !matches!(
+            self.j.offers[at].state,
+            OfferState::Declined | OfferState::Refused { .. }
+        );
+        if had {
+            self.send_offer_ask(at, true)?;
+        }
+        self.j.offers[at].state = OfferState::Withdrawn;
+        let (n, r) = (
+            self.j.offers[at].name.clone(),
+            self.j.offers[at].runtime.clone(),
+        );
+        self.log_offer("withdraw", &n, &r, false);
+        self.persist();
+        Ok(self.offers())
+    }
+
+    /// The person's Offer again of their agent `name`, which Withdraw's undo is: it is offered
+    /// as at first, and the host approves it again unless it still has it.
+    pub fn offer_again(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
+        let at = self.offer_at(name)?;
+        if matches!(
+            self.j.offers[at].state,
+            OfferState::Asking | OfferState::Waiting | OfferState::Approved
+        ) {
+            return Ok(self.offers());
+        }
+        if !self.may_offer() {
+            return Err("Only an Owner who has been let in can bring their own agents.".into());
+        }
+        if let Some(a) = self.j.offers[at].ask.take() {
+            self.forget_ask(&a.id);
+        }
+        self.send_offer_ask(at, false)?;
+        self.j.offers[at].state = OfferState::Asking;
+        let (n, r) = (
+            self.j.offers[at].name.clone(),
+            self.j.offers[at].runtime.clone(),
+        );
+        self.log_offer("offer_again", &n, &r, false);
+        self.persist();
+        Ok(self.offers())
+    }
+
+    fn offer_at(&self, name: &str) -> Result<usize, String> {
+        (self.j.offers.iter())
+            .position(|o| o.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| "That agent isn't one you offered to this project.".into())
+    }
+
+    /// Ask the host to take the offer at `at`, or with `withdraw` to take it back; the ask is
+    /// kept with the offer until the host answers.
+    fn send_offer_ask(&mut self, at: usize, withdraw: bool) -> Result<(), String> {
+        let o = &self.j.offers[at];
+        let ask = if withdraw {
+            OwnerAsk::WithdrawAgent {
+                name: o.name.clone(),
+            }
+        } else {
+            OwnerAsk::OfferAgent {
+                name: o.name.clone(),
+                runtime: o.runtime.clone(),
+            }
+        };
+        let id = self.ask(ask)?;
+        let sent = (self.asks.iter()).find(|a| a.id == id).map(|a| OfferAsk {
+            id: id.clone(),
+            reply: a.reply.encode(),
+            frame: a.frame.clone(),
+            withdraw,
+        });
+        self.j.offers[at].ask = sent;
+        Ok(())
+    }
+
+    /// What the host's ack for ask `id` says of the agent it is about, if it is an offer's.
+    fn settle_offer(&mut self, id: &str) {
+        let Some(at) =
+            (self.j.offers.iter()).position(|o| o.ask.as_ref().is_some_and(|a| a.id == id))
+        else {
+            return;
+        };
+        let withdraw = self.j.offers[at].ask.as_ref().is_some_and(|a| a.withdraw);
+        if self.is_held(id) {
+            if !withdraw && self.j.offers[at].state != OfferState::Waiting {
+                self.j.offers[at].state = OfferState::Waiting;
+                self.persist();
+            }
+            return;
+        }
+        let Some(answer) = self.answer(id) else {
+            return;
+        };
+        self.j.offers[at].ask = None;
+        let declined = |e: &str| {
+            e.trim_end_matches('.')
+                .eq_ignore_ascii_case(crate::room::DECLINED)
+        };
+        let state = match (withdraw, answer) {
+            // Taken back, or the host no longer had it: either way it isn't in the project.
+            (true, Ok(_)) => OfferState::Withdrawn,
+            (true, Err(e)) if e.trim_end_matches('.') == crate::room::NO_OFFERED_AGENT => {
+                OfferState::Withdrawn
+            }
+            (true, Err(e)) => OfferState::Refused {
+                error: format!("Withdraw didn't go through: {e}"),
+            },
+            (false, Ok(_)) => OfferState::Approved,
+            (false, Err(e)) if declined(e.as_str()) => OfferState::Declined,
+            (false, Err(error)) => OfferState::Refused { error },
+        };
+        self.j.offers[at].state = state;
+        self.persist();
+    }
+
+    /// One line in `agent-offers.jsonl`, beside the joined room's file: what was done with which
+    /// agent, whether Yoke did it without a press, and its undo.
+    fn log_offer(&self, what: &str, name: &str, runtime: &str, auto: bool) {
+        let undo = if what == "withdraw" {
+            "Offer again"
+        } else {
+            "Withdraw"
+        };
+        let line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "room": self.j.room,
+            "project": self.j.project,
+            "do": what,
+            "agent": name,
+            "runtime": runtime,
+            "auto": auto,
+            "undo": undo,
+        });
+        let write = || -> io::Result<()> {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join(OFFER_LOG))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Err(e) = write() {
+            eprintln!("yoke: logging an offered agent: {e}");
+        }
+    }
+
+    /// An ack for one of our asks, and for an offered agent's, what it says of that agent.
     fn on_answer(&mut self, id: &str, ack: Ack) {
+        self.answer_ask(id, ack);
+        self.settle_offer(id);
+    }
+
+    /// An ack for one of our asks: open the answer with that ask's reply key.
+    fn answer_ask(&mut self, id: &str, ack: Ack) {
         let room = self.j.room.clone();
         // The first answer stands: a later ack for the same ask is a resend's echo.
         let Some(a) = self
@@ -2154,6 +2451,7 @@ impl GuestRoom {
                     })
                 })
                 .collect(),
+            offers: self.offers(),
         }
     }
 
@@ -2480,6 +2778,7 @@ fn session(
     // Sent on this connection; a new one sends every unacked message again.
     let mut sent: HashSet<String> = HashSet::new();
     let mut shown = false;
+    let mut offered: Option<Instant> = None;
     // While Library parts wait, a read waits only briefly, so the parts go out one per pass
     // without slowing to the idle read's pace.
     let mut brief = false;
@@ -2583,6 +2882,16 @@ fn session(
         {
             let _ = ws.close(None);
             return greeted;
+        }
+        // An admitted Owner's own agents come into the project without a press.
+        if greeted && offered.is_none_or(|t| t.elapsed() >= OFFER_EVERY) {
+            offered = Some(Instant::now());
+            if lock().may_offer() {
+                let mine = crate::node_local::own_agents(&crate::store::home());
+                if lock().offer_mine(&mine) {
+                    changed();
+                }
+            }
         }
         if greeted {
             let out = lock().outgoing(&sent);
@@ -3132,6 +3441,22 @@ impl Guest {
 
     /// A new `backend` agent called `name`, started by the host's app on the host's Mac for this
     /// Owner: the host checks their role and records them as who asked. Its name.
+    /// Take this Mac's agent `name` out of the joined project; the offers after it.
+    pub fn withdraw_agent(&self, room: &str, name: &str) -> Result<Vec<OfferView>, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(OFFERS_STOPPED.into());
+        }
+        self.with(room, |r| r.withdraw_offer(name))?
+    }
+
+    /// Offer this Mac's agent `name` to the joined project again; the offers after it.
+    pub fn offer_agent_again(&self, room: &str, name: &str) -> Result<Vec<OfferView>, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(OFFERS_STOPPED.into());
+        }
+        self.with(room, |r| r.offer_again(name))?
+    }
+
     /// While the host approves invited people's requests first, it waits for their Approve.
     pub fn hire(&self, room: &str, name: &str, backend: &str) -> Result<Hired, String> {
         self.hire_within(room, name, backend, HIRE_WAIT)
@@ -8346,6 +8671,134 @@ pub(crate) mod tests {
         assert_eq!(
             h.remove_agent("m1", "scout"),
             Err(crate::room::NOT_OWNER_AGENT.to_string())
+        );
+    }
+
+    /// What the guest has on its way, through the relay to the host, and the host's frames back.
+    fn trade(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        relay: &dyn crate::room::Members,
+        seq: &mut u64,
+        sous: &FakeSous,
+    ) {
+        let out: Vec<Frame> = (g.outgoing(&HashSet::new()).into_iter())
+            .map(|(_, f)| f)
+            .collect();
+        for f in relayed(out, "m1", seq) {
+            for back in relayed(h.on_frame(f, sous, relay), HOST, seq) {
+                g.on_frame(back, Instant::now());
+            }
+        }
+    }
+
+    #[test]
+    fn an_owners_yoke_offers_its_own_agents_once_and_withdraw_holds_until_offered_again() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        let mine = [
+            ("scout".to_string(), "claude".to_string()),
+            ("probe".to_string(), "codex".to_string()),
+        ];
+        // Nothing goes before the host lets Sam in.
+        assert!(!g.offer_mine(&mine));
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let states = |g: &GuestRoom| -> Vec<(String, OfferState)> {
+            (g.view(Instant::now()).offers.into_iter())
+                .map(|o| (o.name, o.state))
+                .collect()
+        };
+        let held_id = |h: &HostRoom, name: &str| {
+            (h.room.held.iter())
+                .find(|x| x.offer.as_ref().is_some_and(|o| o.name == name))
+                .map(|x| x.id.clone())
+                .unwrap()
+        };
+        // Both of Sam's agents are offered without a press, and wait for the host's Approve.
+        assert!(g.offer_mine(&mine));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(
+            states(&g),
+            [
+                ("scout".to_string(), OfferState::Waiting),
+                ("probe".to_string(), OfferState::Waiting)
+            ]
+        );
+        assert_eq!(h.room.held.len(), 2);
+        // Offered once: the next look sends nothing new.
+        assert!(!g.offer_mine(&mine));
+        // Approve and Deny reach Sam's window.
+        let (out, done) = h.approve("m1", &held_id(&h, "scout"), &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let (out, done) = h.discard("m1", &held_id(&h, "probe"), &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            states(&g),
+            [
+                ("scout".to_string(), OfferState::Approved),
+                ("probe".to_string(), OfferState::Declined)
+            ]
+        );
+        // A declined agent isn't offered again on its own.
+        assert!(!g.offer_mine(&mine));
+        assert!(h.room.held.is_empty());
+        // Withdraw takes the approved agent out of the project, and holds through a restart.
+        g.withdraw_offer("Scout").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert!(h.owner_agents().is_empty());
+        let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        g.hello(true, None, Some(Owner));
+        assert!(!g.offer_mine(&mine));
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Withdrawn));
+        // Offer again, Withdraw's undo, asks the host again.
+        g.offer_again("scout").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Waiting));
+        // The host's answer to an offer held across a restart of Sam's Yoke still reaches it.
+        let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        g.hello(true, None, Some(Owner));
+        let (out, done) = h.approve("m1", &held_id(&h, "scout"), &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Approved));
+        // Each is a line beside the joined room's file, with its undo.
+        let log = std::fs::read_to_string(d.path().join("guest/agent-offers.jsonl")).unwrap();
+        let lines: Vec<(String, String, bool, String)> = (log.lines())
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|v| {
+                (
+                    v["do"].as_str().unwrap().to_string(),
+                    v["agent"].as_str().unwrap().to_string(),
+                    v["auto"].as_bool().unwrap(),
+                    v["undo"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let line = |what: &str, agent: &str, auto: bool, undo: &str| {
+            (what.to_string(), agent.to_string(), auto, undo.to_string())
+        };
+        assert_eq!(
+            lines,
+            [
+                line("offer", "scout", true, "Withdraw"),
+                line("offer", "probe", true, "Withdraw"),
+                line("withdraw", "scout", false, "Offer again"),
+                line("offer_again", "scout", false, "Withdraw"),
+            ]
         );
     }
 

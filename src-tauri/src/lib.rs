@@ -539,6 +539,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_link_revoke",
     "guest_links",
     "guest_members",
+    // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_offer_agent",
+    "guest_withdraw_agent",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -1523,6 +1526,31 @@ async fn guest_hire(
 ) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
+}
+
+/// Take this Mac's own agent `name` out of a joined project: the offered agents after it.
+#[tauri::command]
+async fn guest_withdraw_agent(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+) -> R<Vec<crate::guest::OfferView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.withdraw_agent(&id, &name))).await
+}
+
+/// Offer this Mac's own agent `name` to a joined project again, Withdraw's undo: the offered
+/// agents after it.
+#[tauri::command]
+async fn guest_offer_agent(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+) -> R<Vec<crate::guest::OfferView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.offer_agent_again(&id, &name))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -9236,6 +9264,8 @@ pub fn run() {
             guest_invite,
             guest_members,
             guest_hire,
+            guest_offer_agent,
+            guest_withdraw_agent,
             guest_link,
             guest_links,
             guest_link_revoke,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownerAgentGroups, ownerAgentLine } from "./ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -19,5 +19,35 @@ describe("Owners' agents", () => {
   it("never say an agent is working or idle, and say which wait for the host's Approve", () => {
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "scout", runtime: "gemini" })).toBe("On Sam's Mac. Yoke can't see what it's doing yet.");
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "probe", runtime: "codex", waiting: true })).toBe("Waiting for your Approve in Share");
+  });
+});
+
+describe("This Mac's own offered agents", () => {
+  const o = (name: string, state: OwnerOffer["state"], error?: string): OwnerOffer => ({ name, runtime: "claude", state, error });
+
+  it("list those in the project or on their way first, each by name", () => {
+    expect(sortedOffers([o("zed", "withdrawn"), o("probe", "approved"), o("ada", "declined"), o("scout", "waiting")]).map((x) => x.name)).toEqual(["probe", "scout", "ada", "zed"]);
+  });
+
+  it("say where each stands, never that it is working or idle", () => {
+    expect([o("a", "asking"), o("a", "waiting"), o("a", "approved"), o("a", "declined"), o("a", "withdrawn")].map(offerLine)).toEqual([
+      "Offering it to the host…",
+      "Waiting for the host's Approve",
+      "In this project. Yoke can't see what it's doing yet.",
+      "The host declined it",
+      "You withdrew it from this project",
+    ]);
+    expect(offerLine(o("a", "refused", "The host's Yoke is stopped; offer the agent again after Resume."))).toBe("The host's Yoke is stopped; offer the agent again after Resume.");
+    expect(offerLine(o("a", "refused"))).toBe("The host's Yoke didn't take it");
+  });
+
+  it("offer Withdraw while it's in or on its way, and Offer again once it's out", () => {
+    const acts = (s: OwnerOffer["state"]) => offerActions(o("a", s));
+    expect(acts("waiting")).toEqual({ withdraw: true, offerAgain: false });
+    expect(acts("approved")).toEqual({ withdraw: true, offerAgain: false });
+    expect(acts("asking")).toEqual({ withdraw: true, offerAgain: false });
+    expect(acts("declined")).toEqual({ withdraw: false, offerAgain: true });
+    expect(acts("withdrawn")).toEqual({ withdraw: false, offerAgain: true });
+    expect(acts("refused")).toEqual({ withdraw: true, offerAgain: true });
   });
 });
