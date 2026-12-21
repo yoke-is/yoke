@@ -219,6 +219,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
 import roomTaskChanges from "../test-fixtures/room-task-changes.json";
+import roomTaskAdded from "../test-fixtures/room-task-added.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
@@ -809,6 +810,13 @@ const hostCursors: { from: string; name: string; cursor: { doc: string | null; x
 let hostChanges = 0;
 (window as unknown as { __hostFrame: (n: number) => void }).__hostFrame = (n) => {
   hostChanges = n;
+  void emit("guest-changed", null);
+};
+/** `window.__hostAdded(n)`: the same, with the first `n` of two tasks the host put the guest on the
+ *  Consulted or Informed list of. */
+let hostAdded = 0;
+(window as unknown as { __hostAdded: (n: number) => void }).__hostAdded = (n) => {
+  hostAdded = n;
   void emit("guest-changed", null);
 };
 let host: Promise<{ room: CanvasRoom }> | null = null;
@@ -2366,7 +2374,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_task_changes":
       // The host's app checks these against its own Change, so the mock can't drop a field the app reads.
-      return roomTaskChanges.slice(0, hostChanges);
+      return [...roomTaskChanges.slice(0, hostChanges), ...roomTaskAdded.slice(0, hostAdded)];
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
       return guestIn(a.id) ? {
