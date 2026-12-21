@@ -226,7 +226,7 @@ export function projectTask(p: Projection, task: Fields): Fields {
 /** A channel the stream can read, without who it is for. */
 export function projectChannel(p: Projection, c: { id: string; name: string; agents: string[] | null }): Fields {
   try {
-    return { id: known(isId)(p, c.id), name: p.text(c.name), agents: c.agents && c.agents.map((a) => p.text(a)) };
+    return { id: known(isId)(p, c.id), name: p.text(c.name), agents: c.agents && c.agents.map((a) => p.name(a)) };
   } catch (e) {
     failed("channel", e);
     return { id: isId(c.id) ? c.id : "", name: WITHHELD, agents: [], withheld: true };
@@ -261,11 +261,11 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
       id: known(REQUEST)(p, data.id),
       text: p.text(data.text),
       ...(data.re !== undefined && { re: known(REQUEST)(p, data.re) }),
-      ...(to && { to: { ...(member && { member }), agent: p.text(to.agent) } }),
+      ...(to && { to: { ...(member && { member }), agent: p.name(to.agent) } }),
     };
   },
   request: (p, { data }) => ({ id: known(REQUEST)(p, data.id), state: known(WORD)(p, data.state) }),
-  channel: (p, { data }) => ({ name: p.text(data.name), agents: data.agents === null ? null : (data.agents as unknown[]).map((a) => p.text(a)) }),
+  channel: (p, { data }) => ({ name: p.text(data.name), agents: data.agents === null ? null : (data.agents as unknown[]).map((a) => p.name(a)) }),
   project: (p, { data }) => ({ name: p.text(data.name) }),
   member: (p, { ref, data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.name(data.name, ref !== p.host) }) }),
   task: (p, { data }) => fields(p, data),
@@ -296,7 +296,7 @@ export function projectEvent(p: Projection, e: Event): StreamEvent | null {
     // A member event is about someone: their id is its ref.
     const ref = e.kind === "member" ? p.id(e.ref) : e.kind === "stream" ? undefined : known(isId)(p, e.ref) as string;
     const by = p.id(e.by);
-    return { seq: e.seq, at: e.at, kind: e.kind, ...(ref && { ref }), ...(by && { by }), ...(e.agent !== undefined && { agent: p.text(e.agent) }), data };
+    return { seq: e.seq, at: e.at, kind: e.kind, ...(ref && { ref }), ...(by && { by }), ...(e.agent !== undefined && { agent: p.name(e.agent) }), data };
   } catch (err) {
     failed(`event ${e.kind}`, err);
     return withheld();
@@ -312,7 +312,7 @@ function failed(what: string, e: unknown) {
  *  per stream while its level and people stay as they are. */
 export class StreamView {
   readonly user: string;
-  private named = { seq: 0, people: new Set<string>(), agents: new Set<string>() };
+  private named = { seq: 0, people: new Set<string>(), imported: new Set<string>(), agents: new Set<string>() };
   private key = "";
   private projection: Projection | null = null;
   private events = new Map<number, StreamEvent | null>();
@@ -328,10 +328,14 @@ export class StreamView {
     const more = this.log.named(this.named.seq);
     this.named.seq = more.seq;
     more.people.forEach((n) => this.named.people.add(n));
+    more.imported.forEach((n) => this.named.imported.add(n));
     more.agents.forEach((a) => this.named.agents.add(a));
     // Kept once seen, so a name someone has since changed stays hidden.
     for (const m of ctx.members) if (m.id !== ctx.host.id) this.named.people.add(m.name);
-    const others = new Set(this.named.people);
+    // An import's names don't say which are agents. One the creator named is, so the words of its
+    // name stay in view.
+    const agents = new Set([...this.named.agents].map(bare));
+    const others = new Set([...this.named.people, ...[...this.named.imported].filter((n) => !agents.has(bare(n)))]);
     others.delete(ctx.host.name);
     const people: People = { host: ctx.host.name, names: [...others].sort(), agents: [...this.named.agents].sort() };
     const rooms = this.log.channels(ctx.host.id).map((c) => [c.id, c.people]);

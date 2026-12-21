@@ -168,19 +168,17 @@ it("takes agents' names only from the creator's own writes, so a member can't un
     expect(said).toEqual(["Ready.", "\uE000n12\uE001's phone is new.", "Done.", "\uE000n12\uE001?"]);
   }));
 
-/** A task and a comment on it as an import writes them, by the creator. */
-function imported(log: ProjectLog, sql: SqlStorage, task: Record<string, unknown>, author: string) {
-  const { id } = log.createTask({ user: HOST }, { title: task.title }).body as { id: string };
-  sql.exec("UPDATE tasks SET task = json_patch(task, ?) WHERE id = ?", JSON.stringify(task), id);
-  sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (2, ?, 'task', ?, ?)", HOST, id, JSON.stringify(task));
-  sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (3, ?, 'comment', ?, ?)", HOST, id, JSON.stringify({ text: "Done.", author, imported: true }));
+/** Brings `task` in from a tracker, with a comment by `author`. */
+function imported(log: ProjectLog, task: Record<string, unknown>, author: string) {
+  const { import: run, ...held } = log.stageImport({ tasks: [{ ...task, comments: [{ author, text: "Done.", created_at: "2026-12-01T00:00:00Z" }] }] }).body as Record<string, unknown>;
+  log.finishImport({ user: HOST }, { import: run, ...held });
 }
 
 it("hides the people an imported tracker names, in their fields and in text, and never the host or a known agent", () =>
-  withLog((log, sql) => {
+  withLog((log) => {
     people(log);
-    imported(log, sql, { title: "Ask Priya Natarajan, then Tomas Reyes, then Wen Li", created_by: "Priya Natarajan", assignee: "Tomas Reyes" }, "Wen Li");
-    imported(log, sql, { title: "Second", created_by: "Hollis Quent", assignee: "maple" }, "maple");
+    imported(log, { id: "old-1", title: "Ask Priya Natarajan, then Tomas Reyes, then Wen Li", created_by: "Priya Natarajan", assignee: "Tomas Reyes" }, "Wen Li");
+    imported(log, { id: "old-2", title: "Second", created_by: "Hollis Quent", assignee: "maple" }, "maple");
     const view = new StreamView(log, "s1");
     expect(everything(view, ctx("full"))).not.toMatch(/Priya|Natarajan|Tomas|Reyes|Wen|\bLi\b/);
     const [first, second] = view.tasks(ctx("full")).tasks;
@@ -254,6 +252,45 @@ it("keeps an older page it was just asked for, however many newer events it hold
     const again = view.since(ctx("full"), 0).events;
     expect(old.length).toBeGreaterThan(100);
     expect(again.every((e, i) => e === old[i])).toBe(true);
+  }));
+
+it("shows the creator's agent and the words of its name when it creates, claims or once had a task", () =>
+  withLog((log) => {
+    people(log);
+    const lead = { user: HOST, agent: "yoke-lead" };
+    imported(log, { id: "old-1", title: "yoke: old", created_by: "yoke-lead", assignee: "yoke-lead" }, "yoke-lead");
+    log.createTask(lead, { title: "yoke: fix", assignee: "yoke-lead" });
+    log.createTask({ user: HOST, agent: "Code Reviewer" }, { title: "Read the code" });
+    log.post({ user: HOST }, rid(), { text: "@yoke-lead: the yoke code is at yoke-26fvy" }, () => true);
+    const view = new StreamView(log, "s1");
+    expect(view.tasks(ctx("full")).tasks).toMatchObject([
+      { title: "yoke: old", created_by: "yoke-lead", assignee: "yoke-lead" },
+      { title: "yoke: fix", created_by: "yoke-lead", assignee: "yoke-lead" },
+      { title: "Read the code", created_by: "Code Reviewer" },
+    ]);
+    expect(view.messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text).toBe("@yoke-lead: the yoke code is at yoke-26fvy");
+  }));
+
+it("doesn't let a member blur ordinary words by assigning a task to them, and hides such an assignee whole", () =>
+  withLog((log) => {
+    people(log);
+    const { id } = log.createTask({ user: "user_dana" }, { title: "Fix the board", assignee: "the" }).body as { id: string };
+    log.changeTask({ user: "user_dana" }, id, { assignee: "board" });
+    log.changeTask({ user: "user_dana" }, id, { assignee: "\u{1F984}" });
+    const [task] = new StreamView(log, "s1").tasks(ctx("full")).tasks;
+    expect(task).toMatchObject({ title: "Fix the board", assignee: "\uE000n4\uE001" });
+  }));
+
+it("hides an agent's name whole wherever it is a field, unless the creator named that agent", () =>
+  withLog((log) => {
+    people(log);
+    const rowan = { user: "user_rowan", agent: "Priya Natarajan" };
+    log.setChannel(rowan, null, { name: "Ops", agents: ["Priya Natarajan", "maple"] }, roster.map((m) => m.id));
+    log.post(rowan, rid(), { text: "Hi", to: { member: HOST, agent: "Priya Natarajan" } }, () => true);
+    const view = new StreamView(log, "s1");
+    expect(everything(view, ctx("full"))).not.toMatch(/Priya|Natarajan/);
+    expect(view.channels(ctx("full")).channels.at(-1)!.agents).toEqual(["\uE000n16\uE001", "maple"]);
+    expect(everything(view, ctx("floor"))).toContain("Priya Natarajan");
   }));
 
 it("sends whom a message asked only when that is the host, under Hide", () =>

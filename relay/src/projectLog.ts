@@ -422,24 +422,29 @@ export class ProjectLog {
     });
   }
 
-  /** Who the events after `after` name: people, from each `member` event and each task's or comment's
-   *  author and assignee, which an import takes from its tracker; and each agent the creator's own
-   *  writes came from, asked or put in a channel. Anyone can give a write an agent's name, so only
-   *  the creator's say which names are agents, and one already in a channel they changed doesn't
-   *  count. `seq` is the newest event read. */
-  named(after: number): { seq: number; people: string[]; agents: string[] } {
-    const found = { seq: after, people: [] as string[], agents: [] as string[] };
-    const rows = this.sql.exec<{ seq: number; agent: string | null; person: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
-      `SELECT seq, CASE by WHEN ?2 THEN agent END AS agent,
-         CASE kind WHEN 'member' THEN json_extract(data, '$.name') WHEN 'task' THEN json_extract(data, '$.created_by') WHEN 'comment' THEN json_extract(data, '$.author') END AS person,
+  /** Who the events after `after` name: people, from each `member` event; whoever an import's tasks and
+   *  comments name, who may be a person or an agent; and each agent the creator's own writes came
+   *  from, asked or put in a channel. A task's creator and assignee count only from an import, whose
+   *  tasks keep their tracker's ids and creators: elsewhere any member could make a word a name.
+   *  Anyone can give a write an agent's name, so only the creator's say which names are agents, and
+   *  one already in a channel they changed doesn't count. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[] } {
+    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[] };
+    const rows = this.sql.exec<{ seq: number; ref: string; writer: string | null; made: number; agent: string | null; person: string | null; author: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
+      `SELECT seq, ref, agent AS writer, kind = 'task' AND json_extract(data, '$.created_at') IS NOT NULL AS made, CASE by WHEN ?2 THEN agent END AS agent,
+         CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
+         CASE kind WHEN 'task' THEN json_extract(data, '$.created_by') WHEN 'comment' THEN json_extract(data, '$.author') END AS author,
          CASE kind WHEN 'task' THEN json_extract(data, '$.assignee') END AS assignee,
          CASE WHEN by = ?2 AND kind = 'message' THEN json_extract(data, '$.to.agent') END AS asked,
          CASE WHEN by = ?2 AND kind = 'channel' THEN json_extract(data, '$.agents') END AS held,
          CASE WHEN by = ?2 AND kind = 'channel' THEN (SELECT json_extract(p.data, '$.agents') FROM events p WHERE p.kind = 'channel' AND p.ref = events.ref AND p.seq < events.seq ORDER BY p.seq DESC LIMIT 1) END AS before
-       FROM events WHERE seq > ?1 AND (kind IN ('member', 'task', 'comment') OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('message', 'channel')))) ORDER BY seq`, after, this.host);
+       FROM events WHERE seq > ?1 AND (kind = 'member' OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('task', 'comment', 'message', 'channel')))) ORDER BY seq`, after, this.host);
     for (const r of rows) {
       found.seq = r.seq;
-      for (const p of [r.person, r.assignee]) if (typeof p === "string" && !/^user_\w+$/.test(p)) found.people.push(p);
+      if (typeof r.person === "string") found.people.push(r.person);
+      // A task made here has the id the server gave it, and its writer as its creator.
+      const here = r.made && /^t-[0-9a-f]{10}$/.test(r.ref) && r.author === (r.writer ?? this.host);
+      if (!here) for (const n of [r.author, r.made && r.assignee]) if (typeof n === "string") found.imported.push(n);
       const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
       const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];
       for (const a of [r.agent, r.asked, ...added]) if (typeof a === "string") found.agents.push(a);
