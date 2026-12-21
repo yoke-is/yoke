@@ -267,25 +267,55 @@ pub struct Bundle {
     pub skipped: Vec<String>,
 }
 
-/// Why `dir` can't be published, when its `.assetsignore` names files wrangler would keep back.
-/// Yoke doesn't read its patterns, and publishing those files would show what the project meant
-/// to hold back, such as a Worker's own code built into its assets folder.
-fn keeps_files_back(dir: &Path) -> Option<String> {
-    let text = match std::fs::read(dir.join(".assetsignore")) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("Couldn't read the site's .assetsignore file.".into()),
-    };
-    text.lines()
-        .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .then(|| {
-            "The site's .assetsignore file keeps some files from being published, and Yoke can't follow it yet.".into()
-        })
+/// Why `site` can't be published, when an `.assetsignore` in it names files wrangler would keep
+/// back. Yoke doesn't read its patterns, and publishing those files would show what the project
+/// meant to hold back, such as a Worker's own code built into its assets folder. Wrangler reads the
+/// one at the top of the assets folder, which can be any folder below `site`: a config's assets
+/// folder with no front page, or one inside a folder picked for a named product.
+fn keeps_files_back(site: &Path) -> Option<String> {
+    let mut stack = vec![site.to_path_buf()];
+    let mut files = 0;
+    while let Some(dir) = stack.pop() {
+        let file = dir.join(".assetsignore");
+        let shown = file.strip_prefix(site).unwrap_or(&file).display();
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                if text
+                    .lines()
+                    .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                {
+                    return Some(format!("The site's {shown} file keeps some files from being published, and Yoke can't follow it yet."));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Some(format!("Couldn't read the site's {shown} file.")),
+        }
+        // Only the folders `bundle` publishes from, which says itself when one can't be read.
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(kind) = e.file_type() else { continue };
+            if is_private(&name) || is_unlisted(&name) {
+                continue;
+            }
+            if kind.is_dir() {
+                stack.push(e.path());
+            } else if kind.is_file() && !secret(&name) {
+                files += 1;
+            }
+        }
+        // `bundle`, which counts the same files, refuses a site this large: no need to look on.
+        if files > MAX_FILES {
+            return None;
+        }
+    }
+    None
 }
 
-/// Every file under `dir`, which is refused when `keeps_files_back` says so. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
-/// `node_modules`, links, files named as keys or secrets and folders named in `PRIVATE_DIRS` are
-/// left out; a file the relay couldn't take is named in the error.
+/// Every file under `dir`, which is refused when `keeps_files_back` says so. Hidden files and
+/// folders (`.git`, `.env`) other than `.well-known`, `node_modules`, links, files named as keys or
+/// secrets and folders named in `PRIVATE_DIRS` are left out; a file the relay couldn't take is
+/// named in the error.
 pub fn bundle(dir: &Path) -> Result<Bundle, String> {
     if let Some(why) = keeps_files_back(dir) {
         return Err(why);
@@ -2301,6 +2331,65 @@ pub(crate) mod tests {
             Plan::Static(d.path().join("dist"))
         );
         assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 1);
+    }
+
+    #[test]
+    fn refuses_a_site_with_an_assetsignore_in_a_folder_below_its_top() {
+        const WHY: &str = "The site's client/.assetsignore file keeps some files from being published, and Yoke can't follow it yet.";
+        let config = "[assets]\ndirectory = \"./dist/client\"\n";
+        let files = |config: &str, ignore: &str| {
+            site(&[
+                ("package.json", "{}"),
+                ("wrangler.toml", config),
+                ("dist/index.html", "x"),
+                ("dist/client/_worker.js", "SERVER CODE"),
+                ("dist/client/.assetsignore", ignore),
+            ])
+        };
+        // The assets folder has no front page, so the folder above it is the site.
+        let d = files(config, "_worker.js\n");
+        assert_eq!(
+            plan("01P", d.path(), &|| None),
+            Plan::WorkerRefused(WHY.into())
+        );
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &token(), "01P", d.path(), &|| false),
+            refused(WHY)
+        );
+        assert_eq!(bundle(&d.path().join("dist")).unwrap_err(), WHY);
+        // The same with a Worker the relay can't host.
+        let d = files(
+            &format!("main = \"w.ts\"\ncompatibility_date = \"2026-10-01\"\n{config}"),
+            "_worker.js\n",
+        );
+        assert_eq!(
+            plan("01P", d.path(), &|| Some(false)),
+            Plan::WorkerRefused(WHY.into())
+        );
+        // That folder above, picked as a named product.
+        assert_eq!(
+            plan("01P.docs", &d.path().join("dist"), &|| None),
+            Plan::WorkerRefused(WHY.into())
+        );
+        // Links aren't published, so any number of them doesn't end the search early.
+        #[cfg(unix)]
+        for n in 0..=MAX_FILES {
+            let link = d.path().join(format!("dist/link-{n}"));
+            std::os::unix::fs::symlink("index.html", link).unwrap();
+        }
+        assert_eq!(bundle(&d.path().join("dist")).unwrap_err(), WHY);
+        // One that names nothing, or in a folder that is never published, stops nothing.
+        let d = files(config, "# none\n");
+        for left_out in ["node_modules/pkg", ".cache", "secrets"] {
+            let dir = d.path().join("dist").join(left_out);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".assetsignore"), "x\n").unwrap();
+        }
+        assert_eq!(
+            plan("01P", d.path(), &|| None),
+            Plan::Static(d.path().join("dist"))
+        );
+        assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 2);
     }
 
     #[test]
