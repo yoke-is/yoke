@@ -270,8 +270,9 @@ export function workerSetup(): HTMLElement {
         paint();
         error.textContent = `Getting ~/Projects ready on ${mac}…`;
         try {
-          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
-          if (!(reach && (reach.step === "ready" || reach.step === "login"))) {
+          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses. One
+          // whose key the person sets up themselves isn't asked again, as the main check isn't.
+          if (!ownKey && !(reach && (reach.step === "ready" || reach.step === "login"))) {
             const seen = await call<WorkerContact>("worker_contact", { host: target.host });
             if (mine !== generation) return;
             reach = seen;
