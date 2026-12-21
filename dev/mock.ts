@@ -169,6 +169,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -182,6 +183,7 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
@@ -965,6 +967,8 @@ let lastMove: Record<string, unknown> | null = null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
 const onLiveServer = { relay: "https://yoke.is", test_server: false };
+/** How often `room_owned` was asked, for `?sharedlist=once`. */
+let ownedReads = 0;
 let ownedRooms = [
   { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
@@ -2623,8 +2627,11 @@ mockIPC(async (cmd, args) => {
       return null;
     // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
+      if (params.get("sharedlist") === "down" || (params.get("sharedlist") === "once" && ownedReads++ > 0))
+        throw { kind: "failed", message: "Projects shared on Yoke's server aren't listed: Yoke can't reach the sharing service. Check your connection, then try again." };
       return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
+      if (params.get("stopsharing") === "lost") throw { kind: "failed", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
     case "room_invite_email":
