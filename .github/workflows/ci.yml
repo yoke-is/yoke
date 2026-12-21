@@ -239,9 +239,12 @@ jobs:
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
-      - run: bash scripts/screenshots/install-chromium.sh
+      - run: bash scripts/screenshots/install-chromium.sh webkit
       - name: Standard scenes capture
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
+      # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.
+      - name: Chat keeps a reader's place through redraws
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4

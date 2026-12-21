@@ -1,3 +1,4 @@
+import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
@@ -198,7 +199,7 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else main = chatView(p);
+  else markNarrowChat(main = chatView(p));
   withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {

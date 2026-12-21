@@ -458,8 +458,8 @@ input, select { font: inherit; color: inherit; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 /* A chat too narrow for the channels list and a 400px thread side by side (the Agents panel or a
    direct message open in a 900px window): the list runs above the thread, full width and at most
-   30vh tall (it scrolls past that), so the thread keeps a readable column. chatView.ts marks the
-   chat .narrow under NARROW_CHAT (568px: --channels-w, 168px, plus 400px): change both together.
+   30vh tall (it scrolls past that), so the thread keeps a readable column. src/chatNarrow.ts marks
+   the chat .narrow under NARROW_CHAT (568px: --channels-w, 168px, plus 400px): change both together.
    Not a container query: in WebKit a size container around the thread throws the reader to the
    top whenever a redraw replaces the messages. */
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }

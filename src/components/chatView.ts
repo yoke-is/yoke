@@ -108,7 +108,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; narrow?: boolean; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -436,26 +436,10 @@ export function chatView(p: Project): HTMLElement {
   const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
   mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el, s.pill]);
-  const main = (s.main ??= chatMain(s));
+  const main = (s.main ??= h("main", {}));
   for (const name of main.getAttributeNames()) main.removeAttribute(name);
-  main.className = s.narrow ? "chat narrow" : "chat";
+  main.className = "chat";
   mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
-  return main;
-}
-
-/** Under this width (the channels list's 168px plus a 400px thread) the list runs above the thread
- *  (`main.chat.narrow` in styles.css). A class, not a container query: in WebKit a size container
- *  around the thread throws the reader to the top whenever a redraw replaces the messages. */
-export const NARROW_CHAT = 568;
-
-function chatMain(s: Scroller): HTMLElement {
-  const main = h("main", {});
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
-    const narrow = main.clientWidth < NARROW_CHAT;
-    if (narrow === !!s.narrow) return;
-    s.narrow = narrow;
-    main.classList.toggle("narrow", narrow);
-  }).observe(main);
   return main;
 }
 

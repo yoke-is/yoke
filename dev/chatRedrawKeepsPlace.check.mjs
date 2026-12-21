@@ -2,8 +2,9 @@
 // A reader scrolled up in a long chat, gliding with the wheel while messages arrive below. Every
 // arrival redraws the thread. The message they were reading must move exactly as far as their
 // wheel moved it, never more, in Chromium and WebKit, and no frame may throw the view to the top.
-// In WebKit a size container around the thread (a container query on main.chat) reset the
-// thread's scroll position to 0 whenever a redraw replaced its messages.
+// In WebKit a query container around the thread (main.chat's, for the narrow layout) reset the
+// thread's scroll position to 0 whenever a redraw replaced its messages, so the check also
+// replaces the thread's column itself and looks for a container among the thread's ancestors.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -50,6 +51,26 @@ async function run(engine) {
     await page.waitForTimeout(1500);
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - 4000; });
     await page.waitForTimeout(600);
+    // No ancestor of the thread is a query container.
+    const containers = await page.evaluate(() => {
+      const out = [];
+      for (let e = document.querySelector('.thread').parentElement; e; e = e.parentElement) {
+        const type = getComputedStyle(e).containerType;
+        if (type && type !== 'normal') out.push(`${e.tagName.toLowerCase()}${[...e.classList].map((c) => `.${c}`).join('')} (${type})`);
+      }
+      return out;
+    });
+    assert.deepEqual(containers, [], `${engine.name()}: no ancestor of the thread is a container`);
+    // Replacing the thread's column, as a redraw does, keeps the scroll position.
+    const swapped = await page.evaluate(() => new Promise((done) => {
+      const t = document.querySelector('.thread');
+      const before = t.scrollTop;
+      t.replaceChildren(t.firstElementChild.cloneNode(true));
+      requestAnimationFrame(() => requestAnimationFrame(() => done({ before, after: t.scrollTop })));
+    }));
+    console.log(`${engine.name()}: swapping the thread's column, scrollTop ${swapped.before} -> ${swapped.after}`);
+    assert.ok(Math.abs(swapped.after - swapped.before) <= 1, `${engine.name()}: swapping the thread's column moved scrollTop ${swapped.before} -> ${swapped.after}`);
+    await page.waitForTimeout(300);
     const box = await page.locator('.thread').boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const start = await page.evaluate(reading);
