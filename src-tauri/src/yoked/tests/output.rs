@@ -292,10 +292,17 @@ fn only_what_is_written_since_the_node_began_to_follow_goes() {
     let _ = fs::remove_file(d.n.dir.join(super::super::data::SENT_FILE));
     d.write("b", "new");
     d.quit.store(true, Ordering::SeqCst);
-    let s = d.n.shared.lock();
-    let b = s.agents.get("b").unwrap();
+    let mut s = d.n.shared.lock();
+    let b = s.agents.get("b").unwrap().clone();
     let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
-    assert_eq!(s.sends(&p, b), Some((a, 0)));
+    let on = |paired: &super::super::pairing::Paired| Some((paired.clone(), [a.clone()].into()));
+    s.live = on(&p);
+    assert_eq!(s.sends(&p, &b), Some((a.clone(), 0)));
+    // What the server said on another pairing's connection counts for nothing on this one's.
+    let mut other = p.clone();
+    other.user = "user_other".into();
+    s.live = on(&other);
+    assert_eq!(s.sends(&p, &b), None);
 }
 
 #[test]
@@ -355,9 +362,14 @@ fn nothing_goes_once_the_server_takes_the_project_away_or_cant_be_asked() {
     wait_for("the node to stop following", &|| {
         !d.n.shared.lock().follow.projects.contains_key(&a)
     });
-    d.write("b", "three");
+    d.write("b", "three,");
+    d.looked();
+    // Let in again, and followed again as at the next launch.
+    d.follow(&[("01APP", &a)]);
     d.looked();
     assert_eq!(d.relay.of("b").len(), 2);
+    d.write("b", "four");
+    d.arrives("b", &a, 14, "four");
 }
 
 #[test]
