@@ -150,7 +150,9 @@ impl Client {
     }
 
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
-        self.next_within(want, Duration::from_secs(5))
+        // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
+        // a busy Mac has held those up for over 5 s.
+        self.next_within(want, Duration::from_secs(20))
             .expect("no matching message")
     }
 

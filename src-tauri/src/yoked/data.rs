@@ -271,7 +271,7 @@ struct Part {
 
 /// The first agent, in a project the node follows, with output the server hasn't had: up to
 /// `part` bytes of it. What `sent` holds of an agent that is gone, or of an earlier one with its
-/// id, is dropped from it. The node's lock is held only to list the agents, not to read.
+/// id, is dropped from it. The node's lock is never held while reading.
 fn next_part(
     shared: &Shared,
     dir: &Path,
