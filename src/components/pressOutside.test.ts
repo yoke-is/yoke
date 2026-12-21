@@ -87,3 +87,13 @@ it("stops listening once its signal aborts", async () => {
   await tick();
   expect(close).not.toHaveBeenCalled();
 });
+
+it("still closes after a Shift-click outside: a key pressed during the press leaves it be", async () => {
+  start();
+  down(outside);
+  fire(outside, new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+  up(outside);
+  fire(outside, new MouseEvent("click", { bubbles: true, detail: 1, shiftKey: true }));
+  await tick();
+  expect(close).toHaveBeenCalledTimes(1);
+});
