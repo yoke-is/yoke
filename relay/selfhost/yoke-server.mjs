@@ -13,6 +13,7 @@ import { isIP } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serveFront } from "./front.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const say = (line) => console.log(`yoke-server: ${line}`);
@@ -74,28 +75,26 @@ const manifest = JSON.parse(readFileSync(join(here, "worker", "manifest.json"), 
 const settings = [...Object.keys(REQUIRED), ...OPTIONAL].filter((k) => env[k]?.trim());
 const text = JSON.stringify;
 const modules = readdirSync(join(here, "worker")).filter((f) => f !== "index.js" && f !== "manifest.json" && f !== "ratelimit.js");
-// The forwarded-for address counts only from a proxy you run: from anyone else it would let one client
-// pose as many and escape the per-address limits, so it is dropped.
-const headers = proxied ? "" : `injectRequestHeaders = [(name = "cf-connecting-ip")]`;
-const http = `(${[headers, proxied && `forwardedProtoHeader = "x-forwarded-proto"`].filter(Boolean).join(", ")})`;
-// --print-config shows the config without running it, the TLS private key left out.
+// --print-config shows the config without running it.
 const printOnly = process.argv.includes("--print-config");
-const socket = tls
-  ? `https = (options = ${http}, tlsOptions = (keypair = (privateKey = ${printOnly ? `"<YOKE_TLS_KEY>"` : text(readFileSync(keyFile, "utf8"))}, certificateChain = ${text(readFileSync(certFile, "utf8"))})))`
-  : `http = ${http}`;
+// workerd listens only on a socket in a folder private to this run; front.mjs takes the requests on
+// YOKE_LISTEN and passes them on with the client's address and protocol, which workerd can't see itself.
+const run = printOnly ? "<run>" : mkdtempSync(join(tmpdir(), "yoke-server-"));
+const socketPath = join(run, "workerd.sock");
 // Outbound requests reach public addresses only. YOKE_ALLOW_LOCAL_FETCH=1 opens this machine and its network
 // too, for a stand-in Clerk in tests; a server others use never needs it.
 const localFetch = env.YOKE_ALLOW_LOCAL_FETCH === "1";
 const outbound = localFetch ? `["public", "private", "local"]` : `["public"]`;
 
-const config = `using Workerd = import "/workerd/workerd.capnp";
+const config = `# Requests come in on ${tls ? "https" : "http"}://${listen} (front.mjs).
+using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "main", worker = .server),
     (name = "data", disk = (path = ${text(data)}, writable = true)),
     (name = "internet", network = (allow = ${outbound}, tlsOptions = (trustBrowserCas = true))),
   ],
-  sockets = [(name = "http", address = ${text(listen)}, ${socket}, service = "main")],
+  sockets = [(name = "http", address = ${text(`unix:${socketPath}`)}, http = (forwardedProtoHeader = "x-forwarded-proto"), service = "main")],
   extensions = [(modules = [(name = "yoke-internal:ratelimit", esModule = embed "/ratelimit.js", internal = true)])],
 );
 const server :Workerd.Worker = (
@@ -123,8 +122,6 @@ if (!existsSync(workerd)) fail(`workerd is not installed: run \`npm install\` in
 // A folder this makes is private to you; one you made yourself keeps its own permissions.
 if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
 else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
-// The config can hold the TLS private key, so it lives only in a private folder for this run.
-const run = mkdtempSync(join(tmpdir(), "yoke-server-"));
 writeFileSync(join(run, "config.capnp"), config, { mode: 0o600 });
 const clean = () => rmSync(run, { recursive: true, force: true });
 
@@ -138,7 +135,14 @@ child.on("error", (e) => {
   clean();
   fail(`could not run workerd: ${e.message}`);
 });
+const front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, ...(tls && { cert: readFileSync(certFile), key: readFileSync(keyFile) }) });
+front.on("error", (e) => {
+  child.kill("SIGTERM");
+  clean();
+  fail(`could not listen on ${listen}: ${e.message}`);
+});
 child.on("exit", (code, signal) => {
+  front.close();
   clean();
   // Stopped by a signal sent to this launcher is a clean stop; any other (a crash, an out-of-memory kill) is a
   // failure, so a supervisor restarts it.
@@ -151,4 +155,3 @@ if (localFetch) say("YOKE_ALLOW_LOCAL_FETCH=1: the server can reach this machine
 if (!tls) say(loopback
   ? "only this machine can reach it. To let others in, serve it over HTTPS: a reverse proxy with a certificate, or YOKE_TLS_CERT and YOKE_TLS_KEY. Yoke apps and invite links need an https:// address."
   : "plain HTTP behind the proxy you trust (YOKE_TRUST_PROXY=1): that proxy must serve HTTPS and overwrite CF-Connecting-IP and X-Forwarded-Proto with its own values, never pass a client's through.");
-else if (!proxied) say("no proxy sets client addresses, so the limits per address are one coarse limit for all clients; limits per person apply as usual.");

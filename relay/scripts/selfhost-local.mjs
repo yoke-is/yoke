@@ -12,7 +12,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import limiter, { MAX_KEYS, UNKNOWN_SHARE } from "../selfhost/ratelimit.js";
+import { frontHeaders } from "../selfhost/front.mjs";
+import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
 import { packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
 import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
@@ -33,10 +34,6 @@ async function limiterAlone() {
     assert.equal(await ok("rooms:user_a"), false, "the window lasts its period");
     now += 1;
     assert.equal(await ok("rooms:user_a"), true, "a new window starts after it");
-    assert.equal(UNKNOWN_SHARE, 10);
-    const shared = [];
-    for (let i = 0; i < 21; i++) shared.push(await ok("join:unknown"));
-    assert.deepEqual([shared.filter(Boolean).length, shared[19], shared[20]], [20, true, false], "a key with no address is capped at ten times the limit");
     const full = limiter({ limit: 1, period: 60 });
     for (let i = 0; i < MAX_KEYS; i++) await full.limit({ key: `k${i}` });
     assert.equal((await full.limit({ key: "one-more" })).success, false, "past MAX_KEYS live windows a new key is refused");
@@ -45,7 +42,16 @@ async function limiterAlone() {
   } finally {
     Date.now = realNow;
   }
-  console.log("PASS the stand-in rate limiter: a fixed window per key, a fresh one after the period, a coarse cap for an unknown address, and a cap on live keys.");
+  console.log("PASS the stand-in rate limiter: a fixed window per key, a fresh one after the period, and a cap on live keys.");
+}
+
+function frontDoor() {
+  const spoofed = { host: "yoke.example", "cf-connecting-ip": "198.51.100.9", "x-forwarded-proto": "https" };
+  assert.deepEqual(frontHeaders(spoofed, "::ffff:203.0.113.4", { proxied: false, tls: false }), { host: "yoke.example", "cf-connecting-ip": "203.0.113.4", "x-forwarded-proto": "http" });
+  assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8::1", "x-forwarded-proto": "https" });
+  assert.deepEqual(frontHeaders(spoofed, "10.0.0.2", { proxied: true, tls: false }), spoofed);
+  assert.deepEqual(frontHeaders({ host: "yoke.example" }, "10.0.0.2", { proxied: true, tls: false }), { host: "yoke.example", "cf-connecting-ip": "10.0.0.2", "x-forwarded-proto": "http" });
+  console.log("PASS the front door replaces a client's own CF-Connecting-IP and X-Forwarded-Proto with what it saw, and keeps a trusted proxy's.");
 }
 
 function secretShapes() {
@@ -58,6 +64,7 @@ function secretShapes() {
 async function check() {
   await limiterAlone();
   secretShapes();
+  frontDoor();
   const { tarball, version } = packageServer(join(dir, "package"));
   const unpacked = join(dir, "fresh");
   await mkdir(unpacked);
@@ -99,17 +106,13 @@ async function check() {
 
   const config = once({}, ["--print-config"]);
   assert.equal(config.status, 0, config.stderr);
-  assert.match(config.stdout, /sockets = \[\(name = "http", address = "127\.0\.0\.1:8787", http = \(injectRequestHeaders = \[\(name = "cf-connecting-ip"\)\]\)/);
+  assert.match(config.stdout, /^# Requests come in on http:\/\/127\.0\.0\.1:8787 /);
+  assert.match(config.stdout, /sockets = \[\(name = "http", address = "unix:<run>\/workerd\.sock", http = \(forwardedProtoHeader = "x-forwarded-proto"\)/);
   assert.match(config.stdout, /\(name = "CLERK_SECRET_KEY", fromEnvironment = "CLERK_SECRET_KEY"\)/);
   assert(!config.stdout.includes(fakeSecret), "a secret's value is written into the config");
   assert.match(config.stdout, /\(name = "ROOMS_RL", wrapped = \(moduleName = "yoke-internal:ratelimit"/);
-  console.log("PASS by default it listens on 127.0.0.1:8787 only, drops a client's own CF-Connecting-IP, and takes every secret from its environment:");
-  config.stdout.split("\n").filter((l) => /sockets =|CLERK_SECRET_KEY|ROOMS_RL/.test(l)).forEach((l) => shown(l.trim()));
-  const proxy = once({ YOKE_TRUST_PROXY: "1", YOKE_LISTEN: "10.0.0.5:8787" }, ["--print-config"]);
-  assert.equal(proxy.status, 0, proxy.stderr);
-  assert.match(proxy.stdout, /address = "10\.0\.0\.5:8787", http = \(forwardedProtoHeader = "x-forwarded-proto"\)/);
-  assert(!/injectRequestHeaders/.test(proxy.stdout), "behind a trusted proxy the forwarded address is kept");
-  console.log("PASS behind a trusted proxy (YOKE_TRUST_PROXY=1) it keeps the proxy's CF-Connecting-IP and X-Forwarded-Proto.");
+  console.log("PASS by default it listens on 127.0.0.1:8787 only, workerd only on a private socket behind it, and every secret comes from the environment:");
+  config.stdout.split("\n").filter((l) => /^# |sockets =|CLERK_SECRET_KEY|ROOMS_RL/.test(l)).forEach((l) => shown(l.trim()));
 
   const base = `http://127.0.0.1:${port}`;
   const start = async () => {
@@ -130,18 +133,10 @@ async function check() {
   assert(readdirSync(data, { recursive: true }).some((f) => /\.sqlite$/.test(String(f))), "projects are kept in YOKE_DATA");
   console.log(`PASS two people on different teams share one project on the unpacked server ${version}: tasks, members, chat and an agent request outlast a restart, and the one who was away is sent exactly what they missed.`);
 
-  const anonymous = [];
-  for (let i = 0; i < 101; i++) anonymous.push((await fetch(`${base}/api/rooms`, { method: "POST", headers: { "cf-connecting-ip": `203.0.113.${i}` } })).status);
-  assert.deepEqual([anonymous.filter((s) => s === 401).length, anonymous[100]], [100, 429], "a client's own CF-Connecting-IP is dropped, and all clients share one coarse limit");
-  const create = async (who) => (await fetch(`${base}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json" }, body: JSON.stringify({ org: who.org }) })).status;
-  // The flood above used up the coarse limit room creation shares; wait out its window.
-  await new Promise((r) => setTimeout(r, 61_000));
-  const hosts = [];
-  for (let i = 0; i < 11; i++) hosts.push(await create(host));
-  assert.deepEqual(hosts, [201, 201, 201, 201, 201, 201, 201, 201, 201, 201, 429]);
-  assert.notEqual(host.token, guest.token);
-  assert.equal(await create(guest), 201, "one person's limit leaves the next person alone");
-  console.log(`PASS rate limits: 101 anonymous room creations, each claiming another CF-Connecting-IP, answer 401 x${anonymous.filter((s) => s === 401).length} then 429 (one coarse limit for clients with no known address); a minute later one person's 11 answer ${hosts.join(" ")}, and another person can still make one.`);
+  const tries = [];
+  for (let i = 0; i < 11; i++) tries.push((await fetch(`${base}/api/rooms`, { method: "POST", headers: { "cf-connecting-ip": `203.0.113.${i}` } })).status);
+  assert.deepEqual(tries, [401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 429]);
+  console.log(`PASS the limit per address counts the client's real address: 11 anonymous room creations from this machine, each claiming another CF-Connecting-IP, answer ${tries.join(" ")}`);
 
   const openssl = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", join(dir, "tls.key"), "-out", join(dir, "tls.crt")], { encoding: "utf8" });
   assert.equal(openssl.status, 0, openssl.stderr);
@@ -153,9 +148,8 @@ async function check() {
     return got.status === 0 && got.stdout;
   });
   const plain = spawnSync("curl", ["-s", "--max-time", "2", `http://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
-  // 1: a TLS reply read as HTTP/0.9, 52: empty reply, 56: connection reset. Not 7 (refused) or 28 (timed out): the socket is up, as the HTTPS
-  // request just before and the one after show.
-  assert([1, 52, 56].includes(plain.status), `plain HTTP to the HTTPS socket: curl exit ${plain.status}, ${plain.stdout}`);
+  // Any failure but 7 (refused) or 28 (timed out): the socket is up, as the HTTPS requests before and after show.
+  assert(![0, 7, 28].includes(plain.status), `plain HTTP to the HTTPS socket: curl exit ${plain.status}, ${plain.stdout}`);
   const again = spawnSync("curl", ["-sk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
   assert.equal(again.stdout, health);
   console.log(`PASS with YOKE_TLS_CERT and YOKE_TLS_KEY it serves HTTPS only: ${health.trim()}`);

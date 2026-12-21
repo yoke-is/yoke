@@ -1,12 +1,7 @@
 // The rate limits on a self-hosted server: Cloudflare's rate-limiting binding's `limit({ key })`, as a
 // fixed window of `period` seconds per key, counted in this process's memory. A restart forgets the counts.
-// A key the relay builds from a client address it wasn't given (`unknown`, `join:unknown`) is shared by
-// every client without a trusted proxy, so it gets a coarse cap, UNKNOWN_SHARE times the limit: it still
-// bounds anonymous load, and one client needs that many tries to lock the others out. Limits keyed by
-// person are counted as they are.
+// front.mjs gives every request its client's address, so per-address keys are real addresses.
 export const MAX_KEYS = 50000;
-export const UNKNOWN_SHARE = 10;
-const NO_ADDRESS = /(?:^|:)unknown$/;
 
 export default function ({ limit, period }) {
   const windows = new Map();
@@ -23,7 +18,7 @@ export default function ({ limit, period }) {
         windows.set(key, w);
       }
       w.count += 1;
-      return { success: w.count <= (NO_ADDRESS.test(key) ? limit * UNKNOWN_SHARE : limit) };
+      return { success: w.count <= limit };
     },
   };
 }
