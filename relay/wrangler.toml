@@ -142,6 +142,7 @@ routes = [
   # A person's Macs: the reads and changes take no query, but /connect names the person in one.
   { pattern = "yoke.is/api/nodes*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/m/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },

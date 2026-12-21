@@ -1279,9 +1279,45 @@ fn a_start_is_refused_while_the_node_is_replaced_and_taken_after() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
 
     // Never replaced after all: the first node takes starts again once its time is up.
-    n.shared.lock().replacing = Some(Instant::now());
+    n.shared.lock().replacing = Some(
+        Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("a second after boot"),
+    );
     let r = start(&mut c, "a2", &work);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
+fn an_install_given_up_on_takes_starts_again_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
+    let r = c.ask("u2", "node.replace", json!({"cancel": true}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
+    let r = start(&mut Client::connected(&n), "a1", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
+fn a_request_a_crashed_node_left_running_doesnt_keep_it_from_being_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("yoked");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("done.jsonl"),
+        "{\"id\":\"a0\",\"state\":\"running\",\"at\":1}\n",
+    )
+    .unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
 }
 
 #[test]
@@ -4172,4 +4208,48 @@ fn an_agent_whose_escaped_process_still_runs_may_still_run() {
     let escaped = super::tree::Proc::tagged(999_991, 1, 999_991, 0, Some("a-escaped"));
     assert!(agent.may_run(std::slice::from_ref(&escaped)));
     assert!(!agent.may_run(&[]));
+}
+
+#[test]
+fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let room = "d".repeat(32);
+    fs::write(
+        app.join("rooms").join("p1.json"),
+        json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+    )
+    .unwrap();
+
+    // Unpaired, the node is told nothing.
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(
+        n.shared.lock().follow.projects.keys().collect::<Vec<_>>(),
+        vec![&room]
+    );
+    assert!(n.shared.lock().refollow, "the connection attaches it");
+
+    // A dev build, or a copy with its own YOKE_DATA_DIR, shares this node but not its projects.
+    let dev = app.with_file_name("is.yoke.app.dev");
+    fs::create_dir_all(dev.join("rooms")).unwrap();
+    crate::node_server::follow(&dev, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
+
+    // A room closed: the node stops following it.
+    fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
 }

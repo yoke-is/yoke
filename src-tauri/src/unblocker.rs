@@ -173,7 +173,9 @@ implementation agents that are idle with no active ticket, queue, pause or block
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
 and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
-agent with bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
+agent with bd --actor <cook> update <id> --claim.
+Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
+Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
 queueing is conclusively rejected, release only your still-unmodified claim. If delivery is
 ambiguous, check live state before retrying or releasing. Stop if authorization, project
@@ -1029,7 +1031,11 @@ mod tests {
         step(&port, &mut state, &p, 100 + SWEEP_INTERVAL - 1).unwrap();
         assert_eq!(port.assignment_checks.get(), 1);
         step(&port, &mut state, &p, 100 + SWEEP_INTERVAL).unwrap();
-        assert!(port.sent.borrow()[0].1.contains("Claim atomically"));
+        let text = port.sent.borrow()[0].1.clone();
+        assert!(text.contains("Claim atomically"));
+        assert!(text.contains(
+            "Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing."
+        ));
 
         port.sweep.set(false);
         step(&port, &mut state, &p, 101 + SWEEP_INTERVAL).unwrap();

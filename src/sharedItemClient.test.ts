@@ -457,6 +457,41 @@ it("a reply edited while signing in again waits for Post instead of going by its
   expect(replyBox().value).toBe("Second thoughts");
 });
 
+it("a reply in a project on the server goes in words once the relay says so, under the same id", async () => {
+  await signedInMember();
+  replyBox().value = "Looks good";
+  const moved = () => new Response(JSON.stringify({ error: "tasks_on_server" }), { status: 409 });
+  const before = requests.length;
+  answers = [moved, () => { throw new Error("offline"); }];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Your reply didn't send. Try again."));
+  answers = [moved, () => new Response(JSON.stringify({ status: "posted" }), { status: 201 })];
+  postButton().click();
+  await vi.waitFor(() => expect(sent()).toEqual(["Looks good"]));
+  expect(replyStatus()).toBe("Posted in the project's chat.");
+  const posts = requests.slice(before).map((r) => JSON.parse(r.body!));
+  expect(posts.map((b) => Object.keys(b))).toEqual([["id", "sealed"], ["id", "text"], ["id", "sealed"], ["id", "text"]]);
+  expect(new Set(posts.map((b) => b.id)).size).toBe(1);
+  expect(posts[3].text).toBe("Reply on the shared task fixture-2.5\n\nLooks good");
+  expect(replyBox().value).toBe("");
+});
+
+it("a reply already posted from another account used on the page isn't offered to post again", async () => {
+  await signedInMember();
+  replyBox().value = "Only once";
+  const refused = (error: string, status = 409) => () => new Response(JSON.stringify({ error }), { status });
+  answers = [refused("tasks_on_server"), refused("id_used")];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Already in the project's chat, from the account you used here before."));
+  expect(replyBox().value).toBe("");
+  expect(sent()).toEqual(["Only once"]);
+  // Refused in words for another reason, the page says that one.
+  replyBox().value = "Again";
+  answers = [refused("tasks_on_server"), refused("viewer", 403)];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Viewers can't post in this project. Your draft is kept here to copy."));
+});
+
 it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open the item in Yoke", async () => {
   await signedInMember();
   replyBox().value = "Only for links";
