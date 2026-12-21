@@ -104,6 +104,28 @@ pub fn from_server(id: &str) -> bool {
     id.starts_with(FROM_SERVER)
 }
 
+/// Where the server's chat starts when a pass here has to choose: at the line that tells the host so,
+/// which an earlier pass that couldn't save its place may have left. A thread with nothing in it
+/// starts there, untold.
+fn chosen_start(threads: &Threads, project: &str) -> Result<usize, String> {
+    let line = |events: &[Event]| {
+        events.iter().rposition(|e| {
+            matches!(e, Event::Sent { text, author, .. }
+                if author.role == Role::Notice && text == CHOSE_START)
+        })
+    };
+    let events = threads.load(project).map_err(|e| e.to_string())?;
+    if events.is_empty() {
+        return Ok(0);
+    }
+    if let Some(at) = line(&events) {
+        return Ok(at);
+    }
+    tell(threads, project, CHOSE_START)?;
+    let events = threads.load(project).map_err(|e| e.to_string())?;
+    Ok(line(&events).unwrap_or(events.len()))
+}
+
 /// One pass over `project`'s chat against `server`: post what the thread has that the server
 /// hasn't, then read what the server has that the thread hasn't. Stops between messages once
 /// `running` says so, and the next pass goes on from there.
@@ -123,13 +145,7 @@ pub fn sync(
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {
-            let events = threads.load(project).map_err(|e| e.to_string())?;
-            let held = events.len();
-            // Already said by a pass that then couldn't save its place.
-            let said = |e: &Event| matches!(e, Event::Sent { text, .. } if text == CHOSE_START);
-            if held > 0 && !events.iter().any(said) {
-                tell(threads, project, CHOSE_START)?;
-            }
+            let held = chosen_start(threads, project)?;
             Place {
                 posted: held,
                 start: held,

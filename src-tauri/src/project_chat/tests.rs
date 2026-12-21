@@ -1395,9 +1395,17 @@ fn a_start_the_chat_had_to_choose_itself_is_said_to_the_host() {
     assert_eq!(notices(&threads), [CHOSE_START]);
 
     // A pass that said it and then couldn't save its place doesn't say it again.
+    // What was said below that line goes to the server, as it says.
     std::fs::remove_file(path(dir.path(), PROJECT)).unwrap();
+    threads
+        .add_from_server(
+            PROJECT,
+            &[host_message("01HOSTMESSAGE0000000000002", "Below it", None)],
+        )
+        .unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(notices(&threads), [CHOSE_START]);
+    assert_eq!(posted_texts(&log), [json!("Below it")]);
 
     // With nothing said, there is nothing to tell.
     let dir = tempfile::tempdir().unwrap();
@@ -1451,5 +1459,6 @@ fn an_answer_to_a_guest_stays_out_of_what_they_deleted_and_of_other_channels() {
     let place = sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     // The server has no Design channel here, so its answer isn't put anywhere else.
     assert_eq!(posted_texts(&log), [json!("Answer to a guest:\n\nSomeone")]);
-    assert_eq!(place.not_posted.len(), 1);
+    let set_aside: Vec<&str> = place.not_posted.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(set_aside, [reply_id(design, "r2.md", Some(0))]);
 }
