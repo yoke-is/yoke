@@ -47,9 +47,12 @@ failure as a caught mutation.
 
 To mutate the working tree itself (uncommitted work, with its warm build), use
 `scripts/mutate.py FILE OLD NEW -- COMMAND`, for example
-`../scripts/mutate.py src/stop.rs '!held' 'true' -- ../scripts/cargo-slot.sh test -- stop::`
-run from `src-tauri`. It refuses unless OLD occurs exactly once in FILE, restores the
-file when the command ends or the helper is interrupted, keeps a copy of the original
+`scripts/mutate.py src/agoLogic.ts 'm < 1)' 'm < 0)' -- npx vitest run src/heldLogic.test.ts`
+from the checkout's root, which ends with
+`mutate: CAUGHT by: src/heldLogic.test.ts > heldSince > says how long ago it was held (src/heldLogic.test.ts:8:64)`.
+It refuses unless OLD occurs exactly once in FILE (overlapping matches count), restores the
+file when the command ends or the helper is interrupted (a command that ignores the
+interrupt is ended after 2 seconds), keeps a copy of the original
 in a temp folder until the restore is confirmed, and ends by naming the tests that went
 red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
 the mutation survived, or that the command failed without naming a test, as a build error

@@ -3,8 +3,9 @@
 
 usage: scripts/mutate.py FILE OLD NEW -- COMMAND [ARGS...]
 
-OLD must occur exactly once in FILE, or nothing is changed and nothing runs. The file is
-restored byte for byte when the command ends, fails, or this helper is interrupted, and a
+OLD must occur exactly once in FILE, overlapping matches counted, or nothing is changed and
+nothing runs. The file is restored byte for byte when the command ends, fails, or this helper
+is interrupted (a command that ignores the interrupt is killed after INTERRUPT_GRACE), and a
 copy of the original is kept in a temp folder until the restore is confirmed, so a
 SIGKILL still leaves a way back (the path is printed before the command starts).
 
@@ -26,6 +27,8 @@ import sys
 import tempfile
 import threading
 import time
+
+INTERRUPT_GRACE = 2.0
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
@@ -72,6 +75,15 @@ def red_tests(output):
     return lines + others
 
 
+def occurrences(text, part):
+    """How many times `part` starts in `text`, overlaps included ("aa" twice in "aaa")."""
+    count, at = 0, text.find(part)
+    while at >= 0:
+        count += 1
+        at = text.find(part, at + 1)
+    return count
+
+
 def stop_group(pid):
     """End whatever the command left running in its process group: TERM, then KILL after a grace period."""
     for sig, grace in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 0)):
@@ -106,7 +118,7 @@ def main(argv):
         print(f"Cannot read {path}: {e.strerror}", file=sys.stderr)
         return 2
     old_b, new_b = old.encode(), new.encode()
-    count = original.count(old_b)
+    count = occurrences(original, old_b)
     if count != 1:
         print(f"OLD occurs {count} times in {path}; it must occur exactly once. Nothing was changed.", file=sys.stderr)
         return 2
@@ -148,7 +160,18 @@ def main(argv):
 
         reader = threading.Thread(target=stream, daemon=True)
         reader.start()
-        status = child.wait()
+        # After an interrupt the command gets INTERRUPT_GRACE seconds to end on its own; one that
+        # ignores the signal is then ended with the rest of its group below, so the restore still runs.
+        interrupted_at = None
+        while True:
+            try:
+                status = child.wait(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                if interrupted is not None:
+                    interrupted_at = interrupted_at or time.monotonic()
+                    if time.monotonic() - interrupted_at > INTERRUPT_GRACE:
+                        break
         # A process the command left behind would hold the output open and keep the file mutated.
         stop_group(child.pid)
         reader.join(5)

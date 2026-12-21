@@ -132,6 +132,14 @@ class MutateTest(unittest.TestCase):
             self.assertFalse(self.seen.exists(), "the command must not run")
             self.assert_restored()
 
+    def test_refuses_overlapping_matches(self):
+        self.file.write_text("aaa\n")
+        out = self.run_helper("aa", "b", "true")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("OLD occurs 2 times", out.stderr)
+        self.assertFalse(self.seen.exists(), "the command must not run")
+        self.assertEqual(self.file.read_text(), "aaa\n")
+
     def test_refuses_a_no_op_or_empty_old(self):
         for old, new, says in (("!stopped()", "!stopped()", "that is no mutation"), ("", "x", "OLD is empty")):
             out = self.run_helper(old, new, "true")
@@ -160,6 +168,21 @@ class MutateTest(unittest.TestCase):
         proc.stderr.close()
         self.assertEqual(proc.returncode, 143)
         self.assertEqual(marker.read_text(), "term\n")
+        self.assertNotIn("CAUGHT", out)
+        self.assert_restored()
+
+    def test_sigterm_restores_even_when_the_command_ignores_it(self):
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--",
+                                 "sh", "-c", "trap '' TERM; echo started; sleep 30"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.assertEqual(proc.stdout.readline(), "started\n")
+        self.assertIn("true", self.file.read_text())
+        started = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=15)
+        proc.stderr.close()
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(proc.returncode, 143)
         self.assertNotIn("CAUGHT", out)
         self.assert_restored()
 
