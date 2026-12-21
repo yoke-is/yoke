@@ -59,13 +59,11 @@ it.each(["open", "in_progress"])("does not imply an agent is missing when a work
   expect(el.querySelector(".start-task")).toBeNull();
 });
 
-it("keeps the Concierge request path available even when no agent is free now", async () => {
+it("keeps the availability note beside the greyed Start now of a task nobody holds", async () => {
   const { el, tell } = await setup();
   const start = el.querySelector<HTMLButtonElement>(".start-task")!;
   expect(start.textContent).toBe("Start now");
-  expect(start.disabled).toBe(false);
-  start.click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith(expect.stringContaining("assign an agent to it")));
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Asked the Concierge to assign an agent"));
+  expect(start.disabled).toBe(true);
   expect(el.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
+  expect(tell).not.toHaveBeenCalled();
 });

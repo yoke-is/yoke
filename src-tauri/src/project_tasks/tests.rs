@@ -1261,7 +1261,7 @@ fn a_mirror_told_to_stop_writes_nothing_to_bd() {
     );
     let before = bd.tasks().unwrap();
     let stopped = mirror_while(&bd, &server, moved.seq, &|| false).unwrap_err();
-    assert_eq!(stopped, STOPPED);
+    assert_eq!(stopped, NotMirrored::Stopped);
     assert_eq!(bd.tasks().unwrap(), before);
     // Going on, the change reaches bd.
     mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
@@ -1286,7 +1286,7 @@ fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
         asked.get() <= 4
     };
     let stopped = mirror_while(&bd, &server, moved.seq, &go_on).unwrap_err();
-    assert_eq!((stopped.as_str(), asked.get()), (STOPPED, 5));
+    assert_eq!((stopped, asked.get()), (NotMirrored::Stopped, 5));
     assert_eq!(
         bd.tasks().unwrap()["tt-2"].labels(),
         before["tt-2"].labels()
@@ -1296,4 +1296,22 @@ fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
     let done = mirror(&bd, &server, moved.seq).unwrap();
     assert!(done.put_back.is_empty(), "{done:?}");
     assert_eq!(bd.title("tt-2"), "Renamed");
+}
+
+#[test]
+fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    // bd keeps no empty memory.
+    server.remember("empty", Some(""));
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(done.put_back, ["tt-3"]);
+    assert_eq!(bd.title("tt-3"), "Other");
+    assert_eq!(
+        done.error.as_deref(),
+        Some("bd didn't take the project server's version of empty.")
+    );
 }
