@@ -912,18 +912,16 @@ pub fn configured() -> Result<(), AuthError> {
 }
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
-/// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
-/// which gives an account without a project organization its first one before OAuth consent
-/// fixes the token's grants; Clerk's own consent would return a token without one every time.
+/// Browser sign-in, always through the relay's sign-in page: it gives an account without a
+/// project organization its first one, and asks a person in several teams which one to use, before
+/// resuming the authorization. Clerk's own authorize URL would skip both for someone already
+/// signed in there once a client's consent screen is off.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
-pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
-    let hosted = prepare_organization.then(crate::relay::base);
+pub fn sign_in(log_in: bool) -> Result<Person, AuthError> {
+    let relay = crate::relay::base();
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| {
-            crate::links::open(&sign_in_page(hosted.as_deref(), u, log_in))
-                .map_err(|e| e.to_string())
-        },
+        |u| crate::links::open(&sign_in_page(&relay, u, log_in)).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
@@ -935,15 +933,12 @@ pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthE
 /// own authorize URL before the page renders, which skips the organization step.
 /// The page opens on Log in when its address ends in `#log-in`, which a browser keeps through
 /// Clerk's redirect to it.
-fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> String {
-    let page = match relay {
-        Some(relay) => format!(
-            "{}/sign-in?resume={}",
-            relay.trim_end_matches('/'),
-            enc(authorize_url)
-        ),
-        None => authorize_url.to_string(),
-    };
+fn sign_in_page(relay: &str, authorize_url: &str, log_in: bool) -> String {
+    let page = format!(
+        "{}/sign-in?resume={}",
+        relay.trim_end_matches('/'),
+        enc(authorize_url)
+    );
     page + if log_in { "#log-in" } else { "" }
 }
 
@@ -1078,15 +1073,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
+    fn every_sign_in_resumes_through_the_relays_sign_in_page() {
         let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
-        assert_eq!(sign_in_page(None, authorize, false), authorize);
-        let relay = Some("https://relay-staging.yoke.is/");
+        let relay = "https://relay-staging.yoke.is/";
         let page = sign_in_page(relay, authorize, false);
-        assert_eq!(
-            sign_in_page(None, authorize, true),
-            format!("{authorize}#log-in")
-        );
         assert_eq!(
             sign_in_page(relay, authorize, true),
             format!("{page}#log-in")

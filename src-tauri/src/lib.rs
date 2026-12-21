@@ -1115,15 +1115,11 @@ async fn auth_sign_in(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
-    prepare_organization: Option<bool>,
     log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(
-            prepare_organization.unwrap_or(false),
-            log_in.unwrap_or(false),
-        )?;
+        let person = auth::sign_in(log_in.unwrap_or(false))?;
         g.signed_in();
         Ok(person)
     })

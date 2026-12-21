@@ -126,13 +126,13 @@ export const itemSharePublisher = {
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;
-        if (fromClick && signInAgain(e, "share this item", () => void load(false), true)) return false;
+        if (fromClick && signInAgain(e, "share this item", () => void load(false))) return false;
         showNotice("Couldn't read this item's shared link. Try again.");
         return false;
       }
     }
 
-    signedIn("share this item", () => void load(true), true);
+    signedIn("share this item", () => void load(true));
     return clip?.copied ?? Promise.resolve(false);
   },
 };
