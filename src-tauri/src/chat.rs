@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+/// The handle that reaches a project's Concierge from another project: its name as a slug.
+pub(crate) use agent::slug as project_handle;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -1460,7 +1462,12 @@ impl Threads {
                     id: crate::store::new_id(),
                     at: now_ms(),
                     file: unconfirmed_file(&id),
-                    text: unconfirmed_note(&label),
+                    // It notifies: only the person can check before sending it again.
+                    text: format!(
+                        "{}{}",
+                        crate::reply_review::URGENT_MARKER,
+                        unconfirmed_note(&label)
+                    ),
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -2129,10 +2136,13 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
+            // Once a memory request waits, the ones after it wait too: sent later, an older write
+            // would land over a newer one for the same key.
+            let mut memory_waits = false;
             for post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
-                    if !deliver() {
+                    if !deliver() || memory_waits {
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2141,13 +2151,15 @@ impl Threads {
                     };
                     let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
                         let brief = crate::storage::brief(bridge.store(), project)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
                         crate::project_tasks::remember(&server, id, agent, key, text)
+                            .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
+                            memory_waits = true;
                             failed.get_or_insert(error);
                         }
                     }
@@ -3668,7 +3680,7 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.contains("couldn't confirm")
+                    && text.starts_with("<!-- yoke:urgent -->\nYoke couldn't confirm")
                     && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"
