@@ -467,15 +467,21 @@ input, select { font: inherit; color: inherit; }
   .window:not(.compact-guest) .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
   .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
   .window:not(.compact-guest) .thread-box:has(> .channels) .col { width: min(680px, 100% - 24px); }
-  /* While sketching, the thread keeps its 64px floor below the list, which would otherwise take it and
-     push the thread down over the sketch: the box is at least the list's height plus 64px. The
-     thread's messages don't count toward that (`contain: size`); it scrolls them as before. The
-     sketch keeps its full height first: the list gets what a window taller than 810px has beyond
-     that, at most 30vh, and scrolls; below 810px it has no height (nor padding or rule) until the
-     sketch closes. */
-  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
+  /* While sketching, the thread keeps a floor below the list, which would otherwise take it and push
+     the thread down over the sketch: the box is at least the list's height plus that floor. The
+     thread's messages don't count toward that (`contain: size`); it scrolls them as before. The floor
+     is 64px, and gives up to 24px of it in a window under 544px tall, so the sketch's header and Keep
+     draft still fit above the message box. The list becomes one row of a fixed height at every window
+     size, as an invited person's narrow list is, and scrolls sideways (and down, to a note under a
+     row), so the counts of what waits on the person stay in view. */
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(clamp(40px, 100vh - 480px, 64px), 1fr); }
   .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
-  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { box-sizing: border-box; max-height: clamp(0px, 100vh - 810px, 30vh); padding-block: clamp(0px, (100vh - 810px) / 4, 10px); border-bottom-width: clamp(0px, 100vh - 810px, 1px); }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { box-sizing: border-box; height: 32px; max-height: none; padding-block: 2px; display: flex; gap: 4px; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > * { flex: none; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .channels-head { display: none; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .dm-list { margin: 0; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels ul { display: flex; gap: 4px; }
+  .window:not(.compact-guest) main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; }
 }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }

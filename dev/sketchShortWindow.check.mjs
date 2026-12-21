@@ -1,7 +1,8 @@
 // Headless check that an inline sketch stays usable in a short window, in Chromium and WebKit: the
 // thread never covers the sketch's header, the canvas gives up height first, a window too short even
 // for the smallest canvas scrolls the sketch in its slot, and the mention list above the message box
-// still opens whole while a sketch is open.
+// still opens whole while a sketch is open. In a chat too narrow for the channels list beside the
+// thread, the list stays in view above it, one row that scrolls, at every window height.
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/sketchShortWindow.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -14,11 +15,12 @@ const reaches = (locator) => locator.evaluate((el) => { const r = el.getBounding
 
 async function run(name, browser) {
   // quote: Annotate on an image, which opens the sketch above a reply quote of it.
+  // A narrow chat gets five channels, more than its list's row holds, so the row has to scroll.
   const open = async (width, height, { quote = true } = {}) => {
     const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?media${width < 1000 ? '&demochannels&channelagents' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
@@ -43,10 +45,38 @@ async function run(name, browser) {
     return { keep, sketch };
   };
 
+  // The channels list above the thread keeps a row in view and scrolls to its last channel, which
+  // takes a click; the sketch's Keep draft still does too.
+  const channels = async (page, label) => {
+    const list = page.locator('main.chat .thread-box > .channels');
+    const shown = await box(page, 'main.chat .thread-box > .channels');
+    assert.ok(shown.height >= 30, `${label}: the channels list stays in view while sketching, got ${shown.height}px`);
+    assert.ok(shown.bottom <= (await box(page, '.thread')).top + 0.5, `${label}: the channels list runs above the thread`);
+    const rows = list.locator('.channel-row');
+    assert.equal(await rows.count(), 5, `${label}: every channel is listed`);
+    assert.ok(await reaches(rows.first()), `${label}: the first channel takes a click`);
+    const sizes = await list.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    assert.ok(sizes.scroll > sizes.client, `${label}: the channels overflow the row (${sizes.scroll} > ${sizes.client}), so it has to scroll`);
+    assert.equal(await reaches(rows.last()), false, `${label}: the last channel starts out of view`);
+    // Wheel steps, as a person scrolls: WebKit hit-tests a script's scrollLeft only a frame later.
+    const wheel = async (dx) => {
+      const at = await list.boundingBox();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      for (let i = 0; i < 10; i++) await page.mouse.wheel(dx, 0);
+    };
+    const settles = async (locator) => { for (let i = 0; i < 20; i++) { if (await reaches(locator)) return true; await page.waitForTimeout(50); } return false; };
+    await wheel(100);
+    assert.ok(await settles(rows.last()), `${label}: the list scrolls to its last channel, which takes a click`);
+    await wheel(-100);
+    assert.ok(await settles(rows.first()), `${label}: the list scrolls back to its first channel`);
+    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' })), `${label}: Keep draft takes a click`);
+  };
+
   for (const [width, height] of [[1280, 860], [1280, 1000], [760, 860]]) {
     const label = `${name} ${width}x${height}`;
     const { page, errors } = await open(width, height);
     const { keep } = await common(page, label, height);
+    if (width === 760) await channels(page, label);
     const thread = await box(page, '.thread');
     assert.ok(thread.height >= 60, `${label}: the thread keeps a few lines, got ${thread.height}px`);
     const editor = await box(page, '.inline-sketch-editor');
@@ -91,6 +121,23 @@ async function run(name, browser) {
   }
 
   {
+    // Between the two: the canvas is at its floor, the sketch scrolls in its slot, and the list is still in view.
+    const label = `${name} 760x700`;
+    const { page, errors } = await open(760, 700);
+    assert.ok((await box(page, '.thread')).height >= 64, `${label}: the thread keeps 64px`);
+    assert.ok((await box(page, '.thread')).bottom <= (await box(page, '.sketch-slot')).top + 0.5, `${label}: the thread stays above the sketch`);
+    assert.ok((await box(page, '.vc-box')).bottom <= 700, `${label}: the message box is in view`);
+    const scroller = page.locator('.sketch-slot');
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await channels(page, label);
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Attach sketch' })), `${label}: Attach sketch takes a click at the bottom of the slot`);
+    await page.screenshot({ path: `${out}/${name}-sketch-760x700.png` });
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  {
     // The app's smallest window: the sketch scrolls in its slot and every part of it is still reached.
     const label = `${name} 760x520`;
     const { page, errors } = await open(760, 520);
@@ -100,9 +147,10 @@ async function run(name, browser) {
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
     assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);
-    assert.ok((await box(page, '.thread')).height >= 64, `${label}: the thread keeps 64px`);
+    assert.ok((await box(page, '.thread')).height >= 40, `${label}: the thread keeps 40px`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await channels(page, label);
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
     assert.ok(await reaches(keep), `${label}: Keep draft takes a click at the top of the slot`);
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
