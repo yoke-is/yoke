@@ -21,7 +21,7 @@
   background: var(--side); border-radius: var(--radius-control);
 }
 .board-view .epics h3, .board-view .lane h3 { margin: 6px 0; font: 600 12.5px/1 system-ui, sans-serif; color: var(--ink); }
-.board-view .epics h3 span, .board-view .lane h3 span { color: var(--ink); font-weight: 500; margin-left: 6px; }
+.board-view .epics h3 span, .board-view .lane h3 span { color: var(--ink); font-weight: 400; margin-left: 6px; }
 /* An epic reads as a stack of cards: a second card edge peeks out below-right. */
 .board-view .epic {
   flex: none; text-align: left; cursor: pointer; margin: 0 4px 4px 0;
