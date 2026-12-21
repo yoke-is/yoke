@@ -2466,10 +2466,18 @@ pub(crate) mod tests {
         };
         assert_eq!(config, d.path().join("wrangler.jsonc"));
         assert_eq!(assets.as_deref(), Some("./static/"));
-        // No word from the relay: nothing to send, and it says to try again.
+        // No word from the relay: nothing to send, and the Deploy tab says to try again.
+        const TRY_AGAIN: &str = "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.";
         assert_eq!(
             plan("01P", d.path(), &hosts(None)),
-            Plan::WorkerRefused(UNCHECKED.into())
+            Plan::WorkerRefused(TRY_AGAIN.into())
+        );
+        assert_eq!(
+            shown(plan("01P", d.path(), &hosts(None)), d.path(), d.path()),
+            Shown {
+                refused: Some(TRY_AGAIN.into()),
+                ..Shown::default()
+            }
         );
         assert_eq!(
             plan("01P", d.path(), &hosts(Some(false))),
@@ -2486,14 +2494,14 @@ pub(crate) mod tests {
                 config: d.path().join("wrangler.jsonc")
             }
         );
-        assert_eq!(asked.get(), 4);
+        assert_eq!(asked.get(), 5);
         // A static site with no wrangler config never asks the relay.
         let plain = site(&[("dist/index.html", "x")]);
         assert_eq!(
             plan("01P", plain.path(), &hosts(Some(true))),
             Plan::Static(plain.path().join("dist"))
         );
-        assert_eq!(asked.get(), 4);
+        assert_eq!(asked.get(), 5);
         std::fs::write(plain.path().join("wrangler.toml"), "main = [").unwrap();
         assert_eq!(
             plan("01P", plain.path(), &hosts(Some(true))),
