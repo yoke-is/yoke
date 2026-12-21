@@ -6519,19 +6519,22 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
     on_rooms(r, |r| r.owned()).await
 }
 
-/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+/// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
+/// two rooms together), and forget it here.
 #[tauri::command]
 async fn room_delete(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     room: String,
+    relay: String,
 ) -> R<()> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        r.delete(&room)?;
-        // The relay deleted the room's streams with it; ending them here forgets their keys.
-        end_streams(&streams, &stop, streams.end_in_room(&room));
+        for room in r.delete(&room, &relay)? {
+            // The relay deleted the room's streams with it; ending them here forgets their keys.
+            end_streams(&streams, &stop, streams.end_in_room(&room));
+        }
         Ok(())
     })
     .await
