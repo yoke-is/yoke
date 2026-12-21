@@ -21,12 +21,17 @@ export function openSharedItem({ project, kind, id }: SharedItemDestination): bo
   return true;
 }
 
+/** What to say when a link names a project this Mac's Yoke doesn't have open. */
+export function notHere({ kind }: SharedItemDestination): string {
+  return kind === "message" ? "That message is in a project that isn't in Yoke on this Mac." : "Open this project before opening the shared item.";
+}
+
 /** Listen before taking the launch link so an opening during startup is picked up too. */
 export async function watchSharedItemLinks(ready: Promise<unknown>) {
   const take = async () => {
     await ready;
     const destination = await call<SharedItemDestination | null>("take_shared_item_link").catch(() => null);
-    if (destination && !openSharedItem(destination)) toast("Open this project before opening the shared item.");
+    if (destination && !openSharedItem(destination)) toast(notHere(destination));
   };
   await listen("shared-item-link", () => void take());
   await take();

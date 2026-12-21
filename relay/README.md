@@ -32,7 +32,7 @@ npm run test:workerd   # the project server on plain workerd, with its data in a
 npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -190,6 +190,15 @@ reads no body; the error itself goes only to the Worker's log.
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+### Message links
+
+`GET /m/<project id>/<message id>` names one message by its two ids (Yoke's 26-character ULIDs) and
+nothing else: no room key, invite secret or token. The page reads nothing about either id and stores
+nothing, so it is the same whether or not the project or message exists and whoever opens it. On a
+phone or tablet it says to open the link on a Mac; elsewhere its button opens
+`yoke://message?project=<id>&id=<id>`, and Yoke opens the message when that Mac holds the project
+(`src/messageLinkPage.ts`). An id of any other shape gets a bare 404.
 
 ### Shared items
 
