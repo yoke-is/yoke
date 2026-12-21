@@ -15,6 +15,7 @@ it("never calls a request done that may not have run", () => {
 it("names who invited the person, to what, and as what", () => {
   expect(invitationWords({ project: "p", name: "Garden", role: "owner", host: "Hana" })).toBe("Hana invited you to Garden as an Owner.");
   expect(invitationWords({ project: "p", name: null, role: "viewer", host: "" })).toBe("Someone invited you to a project as a Viewer.");
+  expect(invitationWords({ project: "p", name: "Garden", role: "owner", host: "Hana", domain: "ibm.com" })).toBe("Hana opened Garden to everyone at ibm.com. Join as an Owner.");
 });
 
 it("says what to do about an invite to an address that can't use one, never that one waits", () => {

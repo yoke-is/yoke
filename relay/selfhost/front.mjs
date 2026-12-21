@@ -8,12 +8,32 @@ import { createServer as createHttps } from "node:https";
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade"]);
 
+/**
+ * The address the relay's per-address limits count a client by: an IPv4 address as itself, an IPv6 one by its
+ * /64 (`2001:db8:aa:1::`), since one client usually holds a whole /64 and could take a new address per request.
+ * An IPv4-mapped IPv6 address (`::ffff:203.0.113.4`, `::ffff:cb00:7104`, any spelling) is its IPv4 client.
+ */
+export function clientKey(address) {
+  const plain = String(address ?? "").trim();
+  const v6 = plain.replace(/%.*$/, "");
+  if (isIP(v6) !== 6) return plain;
+  // Eight 16-bit groups, an embedded dotted IPv4 address (`64:ff9b::198.51.100.7`) taken as its last two.
+  const dotted = v6.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  const hex = dotted ? `${dotted[1]}${((+dotted[2] << 8) | +dotted[3]).toString(16)}:${((+dotted[4] << 8) | +dotted[5]).toString(16)}` : v6;
+  const [head, tail] = hex.split("::");
+  const parts = (part) => (part ? part.split(":") : []);
+  const named = tail === undefined ? parts(head) : [...parts(head), ...Array(8 - parts(head).length - parts(tail).length).fill("0"), ...parts(tail)];
+  const g = named.map((x) => parseInt(x, 16));
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join(".");
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(":")}::`;
+}
+
 /** The headers workerd gets for a request from `remote`: a client's own address and protocol claims replaced. */
 export function frontHeaders(headers, remote, { proxied, tls }) {
   const out = { ...headers };
-  const address = String(remote ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const claimed = String(out["cf-connecting-ip"] ?? "").trim();
   // A proxy's address counts only as one IP literal: a list or any other text would be a fresh bucket each time.
-  if (!proxied || !isIP(String(out["cf-connecting-ip"] ?? "").trim())) out["cf-connecting-ip"] = address;
+  out["cf-connecting-ip"] = clientKey(proxied && isIP(claimed) ? claimed : remote);
   if (!proxied || !out["x-forwarded-proto"]) out["x-forwarded-proto"] = tls ? "https" : "http";
   return out;
 }

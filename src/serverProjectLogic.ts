@@ -3,7 +3,8 @@
 import type { RoomRole } from "./room";
 
 export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
-export interface Invitation { project: string; name: string | null; role: string; host: string }
+/** `domain`: the project is open to everyone with a verified email there, not invited by address. */
+export interface Invitation { project: string; name: string | null; role: string; host: string; domain?: string }
 
 /** Where a request to an agent stands, or null once its answer says so. The server keeps a request for
  *  the agent's owner, so "waiting" is for their Mac, and one that may have run is never called done. */
@@ -30,5 +31,12 @@ export const uncountedWords = (addresses: string[]): string | null => addresses.
   : null;
 
 /** An invite as the person invited reads it. */
-export const invitationWords = (i: Invitation) =>
-  `${i.host || "Someone"} invited you to ${i.name ?? "a project"} as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${i.role[0].toUpperCase()}${i.role.slice(1)}.`;
+export const invitationWords = (i: Invitation) => {
+  const as = `as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${i.role[0].toUpperCase()}${i.role.slice(1)}`;
+  return i.domain
+    ? `${i.host || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
+    : `${i.host || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
+};
+
+/** Why joining through a domain was refused, naming the domain, as the server's code can't. */
+export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Sign in with your ${domain} email.`;

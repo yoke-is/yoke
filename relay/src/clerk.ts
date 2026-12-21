@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
 import { provesMailbox } from "./mailboxProof";
@@ -79,6 +80,22 @@ export interface Person {
    *  the invites waiting for them when they leave or are removed. A false primary address can end
    *  someone else's invite this way. Only `profile` gives these. */
   addresses?: string[];
+  /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
+   *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
+  domains?: string[];
+}
+
+type ClerkAddress = { id: string; email_address: string; verification?: { status?: string; strategy?: string } | null };
+
+/** The domains, in the form `emailDomain.ts` stores, of a user's addresses verified by a mailbox proof. */
+export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[] {
+  const out = new Set<string>();
+  for (const a of addresses ?? []) {
+    if (!provesMailbox(a)) continue;
+    const d = addressDomain(inviteAddress(a.email_address) ?? "");
+    if (d) out.add(d);
+  }
+  return [...out];
 }
 
 /** An address as invites keep and compare it, or null when it can't be invited. Plain ASCII only:
@@ -99,6 +116,11 @@ export function photoOf(user: { has_image?: unknown; image_url?: unknown }): str
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
 export class ClerkUnavailable extends Error {}
+
+/** The instance asked answered, but its word doesn't settle this: it doesn't count for domains, or it
+ *  isn't the one that knew the member here. Nobody is taken out for it, and nobody keeps access by it:
+ *  whoever carries on through an outage must stop here. */
+export class NotItsWord extends ClerkUnavailable {}
 
 /** Preview grants and shared-item reads can use a primary Clerk browser session with its
  * authorized party pinned to the relay. Mutations use desktop OAuth credentials. */
@@ -256,7 +278,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string; verification?: { status?: string } | null }[]; has_image?: boolean; image_url?: string;
+    email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
@@ -269,7 +291,13 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   }
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
   const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed) };
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
+}
+
+/** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox
+ *  proof. A banned or locked user, or one Clerk doesn't know, never is. Throws ClerkUnavailable. */
+export async function verifiedAt(settings: ClerkEnv, user: string, issuer: string | undefined, domain: string): Promise<boolean> {
+  return (await profile(settings, user, issuer))?.domains?.includes(domain) ?? false;
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
