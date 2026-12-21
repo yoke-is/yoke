@@ -396,7 +396,12 @@ impl KitchenBridge {
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
-            tailscale: Mutex::new(crate::nearby::TAILSCALE.iter().map(PathBuf::from).collect()),
+            // A test that wants Tailscale gives it a stand-in (`set_tailscale`); none runs the real one.
+            tailscale: Mutex::new(if cfg!(test) {
+                vec![]
+            } else {
+                crate::nearby::TAILSCALE.iter().map(PathBuf::from).collect()
+            }),
             tailnet_routes: Mutex::new(HashMap::new()),
         }
     }
@@ -1075,7 +1080,12 @@ impl KitchenBridge {
         };
         let remembered = self.tailnet_routes.lock().unwrap().get(host).cloned();
         if let Some((tailnet, key)) = remembered {
-            let out = attempt(&tailnet, Some(&key), timeout)?;
+            let tried = attempt(&tailnet, Some(&key), timeout);
+            if !matches!(&tried, Ok(out) if out.code != Some(SSH_UNREACHABLE)) {
+                // Any failure there drops the route, so the next call starts from the Mac's name.
+                self.tailnet_routes.lock().unwrap().remove(host);
+            }
+            let out = tried?;
             if out.code != Some(SSH_UNREACHABLE) {
                 return Ok((out, tailnet));
             }
@@ -1083,7 +1093,6 @@ impl KitchenBridge {
                 let why = host_key_unconfirmed(host, &tailnet, Some(&key));
                 return Err(BridgeError::Unreachable(format!("{host}: {why}")));
             }
-            self.tailnet_routes.lock().unwrap().remove(host);
         }
         let mut alias = self.ssh_key_alias(host);
         let mut out = attempt(host, alias.as_deref(), remaining()?)?;
@@ -1132,7 +1141,12 @@ impl KitchenBridge {
                 host_key_unconfirmed(host, &address, alias.as_deref())
             } else {
                 match &lost {
-                    Some(advice) => format!("{}. {advice}", out.stderr.trim()),
+                    Some(advice) => {
+                        format!(
+                            "{}. {advice}",
+                            out.stderr.trim().trim_end_matches(['.', ':'])
+                        )
+                    }
                     None => out.stderr.trim().to_string(),
                 }
             };
@@ -4568,6 +4582,19 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
             "can't reach mini.example.com: ssh: Could not resolve hostname mini.example.com: nodename nor servname provided, or not known"
         );
         assert_eq!(dialled(&rig).len(), 1);
+    }
+
+    #[test]
+    fn tailnet_route_is_dropped_when_another_key_answers_there() {
+        let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+        assert!(rig.bridge.list_kitchens("mini").is_ok());
+        fs::write(rig.dir.path().join("impostor"), "").unwrap();
+        fs::write(rig.dir.path().join("home"), "").unwrap();
+        let err = rig.bridge.list_kitchens("mini").unwrap_err();
+        assert!(host_key_unconfirmed_error(&err), "{err}");
+        let n = dialled(&rig).len();
+        assert!(rig.bridge.list_kitchens("mini").is_ok());
+        assert_eq!(dialled(&rig)[n].0, "mini");
     }
 
     #[test]
