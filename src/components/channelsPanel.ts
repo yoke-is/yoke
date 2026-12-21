@@ -122,9 +122,10 @@ function rebase(pick: Pick, opened: string[] | null, there: string[] | null): st
   if (same(there, opened)) return opened;
   const mine = chosenOf(pick);
   if (same(mine, opened)) Object.assign(pick, pickOf(there ?? undefined));
-  else if (mine !== null && opened !== null && there !== null) {
-    const added = mine.filter((x) => !opened.includes(x));
-    const kept = there.filter((x) => mine.includes(x) || !opened.includes(x));
+  else if (opened !== null && there !== null) {
+    // Behind "Every agent" the boxes keep their ticks, which follow the same way.
+    const added = pick.picked.filter((x) => !opened.includes(x));
+    const kept = there.filter((x) => pick.picked.includes(x) || !opened.includes(x));
     pick.picked = [...kept, ...added.filter((x) => !kept.includes(x))];
   }
   return there;

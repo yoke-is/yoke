@@ -886,6 +886,22 @@ describe("a channel's settings panel", () => {
     await settle();
   });
 
+  it("doesn't bring back an agent someone else took out while Every agent was ticked here", async () => {
+    await openPlans();
+    await elsewhere({ agents: ["ana", "eng1"] });
+    drawBoth(trio);
+    tick(".channel-settings-panel .channel-every", true);
+    await elsewhere({ agents: ["ana"] });
+    drawBoth(trio);
+    tick(".channel-settings-panel .channel-every", false);
+    expect(document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-agent[value="eng1"]')!.checked).toBe(false);
+    app.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_agents")).toEqual([]);
+    await settle();
+  });
+
   it("gives the channel row's People form someone else's change too", async () => {
     await openPlans();
     panel.closeChannelSettings();
