@@ -1683,10 +1683,18 @@ fn error_line(out: &crate::exec::Output) -> Option<String> {
     tidy(line)
 }
 
-/// The `error` text of a JSON answer, when stdout is one JSON value (pretty-printed or not).
-fn json_error(stdout: &str) -> Option<String> {
+/// bd's JSON error answer, when stdout is that one value (pretty-printed or not): Some with its
+/// text, or Some(None) when its `error` has no text to show. A record about one issue (it names
+/// an `id`) isn't an answer about the sync.
+fn json_error(stdout: &str) -> Option<Option<String>> {
     let v = serde_json::from_str::<serde_json::Value>(stdout.trim()).ok()?;
-    tidy(v.get("error")?.as_str()?)
+    if v.get("id").is_some() {
+        return None;
+    }
+    match v.get("error")? {
+        serde_json::Value::Null => None,
+        e => Some(e.as_str().and_then(tidy)),
+    }
 }
 
 /// One trimmed line of at most 200 characters, or None for an empty one.
@@ -1747,9 +1755,9 @@ fn github_sync(
     // A run that exits 0 stops only on an error bd answers as JSON: an `Error:` line about one
     // issue doesn't undo what the rest of the sync moved, and is told beside its counts.
     let stop = if out.success() {
-        json_error(&out.stdout).map(Some)
+        json_error(&out.stdout)
     } else {
-        Some(error_line(&out).or_else(|| json_error(&out.stdout)))
+        Some(error_line(&out).or_else(|| json_error(&out.stdout).flatten()))
     };
     if let Some(reason) = stop {
         return Err(BridgeError::Refused(match reason {
@@ -3516,12 +3524,19 @@ mod tests {
             "echo '{\"id\":\"t-9\",\"error\":\"skipped\"}'\necho '✓ Pushed 1 issue'\nexit 0\n",
         );
         assert_eq!(sync(long).unwrap().github.map(|g| g.pushed), Some(1));
-        for body in ["{\"error\":\"\"}", "{\"error\":{\"code\":7}}"] {
-            answer_with(&format!("echo '{body}'\nexit 1\n"));
+        answer_with("echo '{\"id\":\"t-9\",\"error\":\"skipped\"}'\nexit 0\n");
+        assert_eq!(sync(long).unwrap().github, None);
+        for (body, exit) in [
+            ("{\"error\":\"\"}", 0),
+            ("{\"error\":{\"code\":7}}", 0),
+            ("{\"error\":\"\"}", 1),
+            ("{\"error\":{\"code\":7}}", 1),
+        ] {
+            answer_with(&format!("echo '{body}'\nexit {exit}\n"));
             let plain = sync(long).unwrap_err().to_string();
             assert!(
                 plain.contains("GitHub sync stopped before it finished. Check bd github status."),
-                "{body}: {plain}"
+                "{body} exit {exit}: {plain}"
             );
         }
 

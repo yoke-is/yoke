@@ -112,6 +112,8 @@ export function syncButton(p: Project) {
     render();
     try {
       const outcome = await call<SyncOutcome>("sync_project_tasks", { id:p.id, tracker });
+      // A sync that finished keeps the finished style even when Beads noted an error: what moved
+      // did move, and the words say what Beads reported.
       keepLastSync(p.id, { at: Date.now(), words: syncDoneWords(label, outcome), failed: false });
       if (state.selected === p.id) stopBoard();
     } catch (e) {
