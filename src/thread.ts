@@ -926,7 +926,7 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
 /** Whether `e` is Yoke's own note that it holds the agents' thread until the host writes. It is stored
  *  as a post, like the Concierge's, under a file name only Yoke gives (`agent_outbox_with_transport`
  *  in src-tauri/src/chat/agent.rs). */
-const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && e.file.startsWith("agent-thread-paused-");
+const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && !!e.file?.startsWith("agent-thread-paused-");
 
 /** Whether Yoke holds the project's agents' thread until the host writes, by its note in the chat. */
 export function agentsPaused(events: ChatEvent[], reachable: ReadonlySet<string>): boolean {

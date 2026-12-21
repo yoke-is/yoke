@@ -16,14 +16,14 @@ try {
   const line = page.getByText('Agents paused, waiting for you.');
   await line.waitFor();
   assert.ok(await line.isVisible(), 'the paused line shows in the chat');
-  const row = page.locator('.agent', { has: page.locator('.name', { hasText: 'Concierge' }) });
+  const row = page.locator('.agent:not(.remote-cook)', { has: page.locator('[title="Agent name: sous"]') });
   assert.match(await row.getAttribute('class'), /\bmark-gray\b/, 'an idle Concierge stays gray');
   const paused = row.getByText("Agents' thread paused. Write in this chat to resume it.");
   await paused.waitFor();
   const [words, panel] = [await paused.boundingBox(), await row.boundingBox()];
   assert.ok(words.x >= panel.x && words.x + words.width <= panel.x + panel.width + 1, 'the words fit the row');
   await page.screenshot({ path: `${out}/agent-thread-paused.png` });
-  await page.locator('.composer textarea').first().fill('Go on.');
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill('Go on.');
   await page.keyboard.press('Enter');
   await paused.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
