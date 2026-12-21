@@ -1692,6 +1692,22 @@ mod tests {
                 "set_name",
                 Box::new(|| api.set_name("Launch plan").is_err()),
             ),
+            (
+                "put_rows",
+                Box::new(|| crate::room::KeyRelay::put_rows(&api, &[], "signer").is_err()),
+            ),
+            (
+                "put_epoch",
+                Box::new(|| {
+                    let announcement: crate::device::epochs::Announcement =
+                        serde_json::from_value(serde_json::json!({
+                            "body": {"room": "r1", "epoch": 2, "fingerprint": "f", "last_seq": 0, "host": "h"},
+                            "sig": "s",
+                        }))
+                        .unwrap();
+                    crate::room::KeyRelay::put_epoch(&api, 2, &announcement).is_err()
+                }),
+            ),
         ];
         for (what, call) in calls {
             let before = asked.lock().unwrap().len();

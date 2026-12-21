@@ -671,15 +671,20 @@ pub fn deploy_for_room_at(
     let (Bundle { files, skipped }, worker) = match plan(id, folder, &hosts) {
         Plan::Refused(why) | Plan::WorkerRefused(why) => return refused(why),
         // The build takes a while, so a signed-out person hears it first.
-        Plan::Worker { .. } if token(base).is_err() => {
-            return refused("Sign up or log in to Yoke to deploy.")
-        }
         Plan::Worker {
             config, settings, ..
-        } => match crate::worker_deploy::prepare(folder, &config, &settings, stopped) {
-            Ok(built) => (built.assets, Some(built.worker)),
-            Err(e) => return refused(e),
-        },
+        } => {
+            if let Err(e) = token(base) {
+                return refused(crate::relay::token_refusal(
+                    e,
+                    "Sign up or log in to Yoke to deploy.",
+                ));
+            }
+            match crate::worker_deploy::prepare(folder, &config, &settings, stopped) {
+                Ok(built) => (built.assets, Some(built.worker)),
+                Err(e) => return refused(e),
+            }
+        }
         Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => match bundle(&dir) {
             Ok(b) => (b, None),
             Err(e) => return refused(e),
@@ -2364,6 +2369,14 @@ pub(crate) mod tests {
                 false
             }),
             words
+        );
+        assert!(!d.path().join("built").exists());
+        // Signed in, but not for this server: it is named, and nothing is built.
+        let elsewhere: Token =
+            Arc::new(|server| Err(format!("{}{server}.", crate::auth::NOT_COVERED)));
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &elsewhere, "01P", d.path(), &|| false),
+            refused("This Mac's sign-in isn't for http://127.0.0.1:9.")
         );
         assert!(!d.path().join("built").exists());
         let plain = site(&[("dist/index.html", "x")]);
