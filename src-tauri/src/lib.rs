@@ -88,6 +88,7 @@ pub mod preamble;
 pub mod presence;
 mod presence_media;
 mod preview_cleanup;
+pub mod private_image;
 pub mod product_links;
 pub mod products;
 pub mod project_channels;
