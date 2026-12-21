@@ -181,4 +181,13 @@ it("opens on a change of who can watch the server never confirmed, and either ch
   await vi.waitFor(() => expect(calls.find((c) => c.cmd === "stream_set_visibility")?.args).toEqual({ id: "p", stream: "s1", visibility: "members" }));
   await vi.waitFor(() => expect(select.value).toBe("members"));
   expect(dialog.textContent).not.toMatch(/unconfirmed|Choose who can watch/);
+  // The stream's link is the same one, and still opens.
+  await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("Link updated."));
+});
+
+it("still says a stream is paused, and when it ends, while who can watch is unconfirmed", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: true, hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM.");
 });

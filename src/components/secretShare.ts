@@ -287,8 +287,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
             : "Viewers see only this item.";
     // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
     if (item.stream) {
-      const ends = link && !pending && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
-      opens.textContent = link?.paused && !pending
+      const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
+      opens.textContent = link?.paused && pending !== "revoke"
         ? `Paused: viewers get nothing new. Yoke sets it live again once everything is resumed${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
@@ -365,7 +365,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       hide = link.hide ?? nextHide;
       rememberVisibility(visibility, version);
       if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
-      if (link.url !== current.url && dialog.open) {
+      // A stream keeps its link, which an unconfirmed one was only shown without.
+      if (!item.stream && link.url !== current.url && dialog.open) {
         status.textContent = "Made a new link for this. The old one no longer opens.";
         throw new Settled();
       }

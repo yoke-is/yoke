@@ -59,8 +59,7 @@ export function openingStream(streams: readonly StreamView[]): StreamView | unde
 
 /** A stream as the secret-link dialog shows a link. */
 export function streamLink(stream: StreamView): SecretShareLink {
-  if (stream.url && stream.visibility_unconfirmed) return { url: "", visibility: stream.visibility, hide: stream.hide, pending: "visibility" };
   return stream.url
-    ? { url: stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }) }
+    ? { url: stream.visibility_unconfirmed ? "" : stream.url, visibility: stream.visibility, hide: stream.hide, ...(stream.ends_at !== null && { ends_at: stream.ends_at }), ...(stream.state === "paused" && { paused: true }), ...(stream.visibility_unconfirmed && { pending: "visibility" as const }) }
     : { url: "", visibility: stream.visibility, hide: stream.hide, pending: "revoke" };
 }
