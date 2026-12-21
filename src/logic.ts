@@ -79,11 +79,12 @@ export interface NewProjectForm {
 
 export const LOCAL = "local";
 
-/** Problems that stop a project from being added; empty when it can be. */
+/** Problems that stop a project from being added; empty when it can be. A project on this Mac
+ *  with no folder gets a new one under ~/Projects; another Mac's needs its folder named. */
 export function validateNewProject(f: NewProjectForm): string[] {
   const errs: string[] = [];
   if (!f.name.trim()) errs.push("Give the project a name.");
-  if (!f.folder.trim()) errs.push("Pick the project's folder.");
+  if (!f.folder.trim() && isRemote(f.host)) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
   if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
   return errs;

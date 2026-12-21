@@ -1,6 +1,12 @@
 //! A node's own key: an Ed25519 pair made the first time it is needed and kept as its PKCS#8
 //! document in that Mac's login Keychain. Only the public half and signatures leave the node,
 //! in `Connected`, as the `owner` in another Mac's `machine.json`, and to the project server.
+//!
+//! The key is this Mac's identity, not the install's: it stays in the Keychain when the node is
+//! removed (its launchd agent unloaded, `~/.yoke/yoked` deleted), so a reinstall is still the
+//! `owner` the Macs it paired with over SSH know. Only [`NodeKey::replace`], on unpairing,
+//! changes it; nothing in Yoke deletes it. Its item is `SERVICE` / `ACCOUNT`: `is.yoke.node` /
+//! `node`, or `is.yoke.node.dev` for a development build.
 
 use crate::keychain;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
