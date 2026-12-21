@@ -9,7 +9,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -255,6 +255,23 @@ export type Target =
   /** `@grok…` with no such bot configured. */
   | { kind: "setup"; alias: string };
 
+/** A Concierge or an agent: who of a swarm a message reaches. */
+export type SwarmTarget = Extract<Target, { kind: "kitchen" | "cook" }>;
+/** A leading Plow alias, set up or not. */
+export type BotTarget = Extract<Target, { kind: "bot" | "setup" }>;
+/** Where a host message goes: one Plow bot alone, or only Concierges and agents, never both. */
+export type Routes = [BotTarget] | SwarmTarget[];
+
+/** Whether `r` goes to a Plow bot (or an alias not set up), and so to no one in a swarm. */
+export function isBotRoute(r: Routes): r is [BotTarget] {
+  return r.length === 1 && (r[0].kind === "bot" || r[0].kind === "setup");
+}
+
+/** `t` alone as a route. Both arms build `[t]`: the test narrows `t`, so each arm is typed as its own side of `Routes`. */
+export function routeOf(t: Target): Routes {
+  return t.kind === "bot" || t.kind === "setup" ? [t] : [t];
+}
+
 /** The project's Concierge, as the thread labels it. */
 export function chiefLabel(p: Project): string {
   return conciergeName(p);
@@ -442,7 +459,7 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
  *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
@@ -451,7 +468,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
     const bot = routeBot(text, bots);
     if (bot && (!first || bot.kind === "bot")) return [bot];
   }
-  const targets: Target[] = [];
+  const targets: SwarmTarget[] = [];
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
@@ -1068,9 +1085,9 @@ const SNIPPET = 110;
 /** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
-  const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
-  );
+  const blockRuns = (b: Block): Inline[][] =>
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+  const runs: Inline[][] = parseMarkdown(text).flatMap(blockRuns);
   let space = true;
   const squash = (x: Inline): Inline | null => {
     if (x.kind === "text" || x.kind === "code") {

@@ -3,6 +3,7 @@
 // reach it the way they reach the chat.
 import type { AgentChat } from "./agentChatLogic";
 import { beadLabel } from "./boardLogic";
+import { afterPrefix } from "./markdown";
 import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Turn } from "./thread";
 
 export interface DiscussionLine {
@@ -29,7 +30,7 @@ export const AGENT_LINE = "agent_chat|";
 export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = []): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
   const names = [id, beadLabel(id, true)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const ownRef = new RegExp(`^(@\\S+ )?re: (?:${names}) `);
+  const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
   const agents = agentLines
     .filter((e) => namesBead(stripMarkers(e.text), id))
     .map((e): DiscussionLine => ({ key: `${AGENT_LINE}${e.id}`, turn: e.id, who: e.from.name, at: e.at, text: stripMarkers(e.text), reply: false, agent: true }))
@@ -40,7 +41,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
     if (!about.has(t.id)) continue;
     while (next < agents.length && agents[next].at < t.at) out.push(agents[next++]);
     // Inside the epic, the "re: <epic>" a post carries to the chat says nothing new.
-    const text = t.text.replace(ownRef, "$1");
+    const text = t.text.replace(ownRef, (_, lead?: string, gap = "") => (lead ? lead + gap : ""));
     if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
@@ -68,5 +69,5 @@ export function discussionMessage(id: string, words: string, cooks: readonly { n
   const split = lead && cooks.some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const rest = text.slice(split).trim();
   if (split && !rest) return { message: text, recipient: text };
-  return { message: [text.slice(0, split).trim(), `re: ${beadLabel(id, true)}`, rest].filter(Boolean).join(" "), recipient: text };
+  return { message: afterPrefix([text.slice(0, split).trim(), `re: ${beadLabel(id, true)}`].filter(Boolean).join(" "), rest), recipient: text };
 }

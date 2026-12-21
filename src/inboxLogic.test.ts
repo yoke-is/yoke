@@ -29,6 +29,21 @@ describe("inboxOf", () => {
     expect(inboxCount(inbox)).toBe(4);
   });
 
+  it("leaves out answers to a question asked about a selection, read in its Ask window, but not a question they ask you", () => {
+    const sel = "[Selected in Yoke]\nSettings: the user dragged a box\n[End of selection]";
+    const asked: ChatEvent[] = [
+      { type: "sent", id: "k0", at: 1, text: "Earlier", to: "p", label: "AD" },
+      { type: "sent", id: "k1", at: 10, text: "Tell me about this.", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k1", at: 20, file: "f", seq: 1, is_final: true, text: "It sets how freely @DROdio's agents act." },
+      { type: "sent", id: "k2", at: 30, text: "And this?", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k2", at: 40, file: "g", seq: 1, is_final: true, text: ask("Want me to change it?") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", asked]]), HOST, ["DROdio"], { p: { k: eventKey(asked[0]), n: 0 } });
+    expect(inbox.replies).toEqual([]);
+    expect(inbox.mentions).toEqual([]);
+    expect(inbox.answer.map((i) => i.key)).toEqual(["k2"]);
+  });
+
   it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
     const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
     expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
