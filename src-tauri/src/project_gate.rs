@@ -257,13 +257,16 @@ pub const FINDS: &[&str] = &[
     "take_shared_item_link",
 ];
 
-/// Never refused: stopping work, ending a live stream, and signing in.
+/// Never refused: stopping work, ending a live stream, signing in, and keeping unsent text.
 pub const ALWAYS: &[&str] = &[
     "auth_available",
     "auth_cancel_sign_in",
     "auth_person",
     "auth_sign_in",
     "auth_sign_out",
+    "closed_projects",
+    "drafts_keep",
+    "drafts_take",
     "resume_all",
     "stop_all",
     "stop_retry_reopen",
@@ -383,6 +386,7 @@ pub const NOTHING: &[&str] = &[
     "terminal_close",
     "terminal_open",
     "terminal_resize",
+    "terminal_still_open",
     "terminal_write",
     "tts_charge",
     "tts_natural",

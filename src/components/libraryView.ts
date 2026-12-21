@@ -5,6 +5,7 @@ import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
+import { carry } from "../carry";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { browserGuest } from "../platform";
@@ -558,6 +559,32 @@ async function startRecording(p: Project) {
   }
   render();
 }
+
+/** Ends a recording under way and waits until what it recorded is the take waiting for Save. */
+async function finishRecording(): Promise<void> {
+  const r = recording;
+  if (!r || r.recorder.state !== "recording") return;
+  const ended = new Promise<void>((done) => r.recorder.addEventListener("stop", () => done(), { once: true }));
+  r.recorder.stop();
+  await ended;
+}
+
+// A recording goes across a reload: one under way is finished first, and it comes back waiting for
+// Save or Discard, in its own project.
+carry("library-recording", async () => {
+  await finishRecording();
+  const t = take;
+  if (!t) return [];
+  const data = await blobToBase64(t.blob);
+  return [{ project: t.project, place: "library-recording", key: t.project, text: JSON.stringify({ mime: t.blob.type, data, length: t.length, at: t.at.getTime() }) }];
+}, (items) => {
+  const c = items[0];
+  if (!c?.project || take) return;
+  const kept = JSON.parse(c.text) as { mime: string; data: string; length: number; at: number };
+  const blob = new Blob([fromBase64(kept.data) as Uint8Array<ArrayBuffer>], { type: kept.mime });
+  take = { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) };
+  render();
+});
 
 function stopRecording() {
   if (recording?.recorder.state === "recording") recording.recorder.stop();

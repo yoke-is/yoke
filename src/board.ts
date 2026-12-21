@@ -124,6 +124,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { carry, type Carried } from "./carry";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -342,6 +343,8 @@ class Board {
   private draft = "";
   /** Each epic's half-typed discussion post, kept across re-renders. */
   private discussionDrafts = new Map<string, string>();
+  /** Half-typed comments a reload carried, by task, put in its box when its panel opens. */
+  private carriedComments = new Map<string, string>();
   private discussing = false;
   /** Why the last post to an epic's discussion didn't go, by epic. */
   private discussionErrors = new Map<string, string>();
@@ -3084,6 +3087,25 @@ class Board {
       h("h3", {}, `Discussion (${lines.length})`), empty, lines.length ? list : null, this.discussionBox(id));
   }
 
+  /** The unsent words this Board holds: the open task's comment and each epic's discussion post. */
+  unsent(): Carried[] {
+    const project = this.project.id;
+    const out: Carried[] = [...this.discussionDrafts].map(([id, text]) => ({ project, place: "board", key: `discussion:${id}`, text }));
+    for (const [id, text] of this.carriedComments) out.push({ project, place: "board", key: `comment:${id}`, text });
+    if (this.detail && this.draft.trim()) out.push({ project, place: "board", key: `comment:${this.detail.id}`, text: this.draft });
+    return out;
+  }
+
+  /** Puts back the unsent words a reload carried for this Board's project. */
+  takeUnsent(items: Carried[]) {
+    for (const c of items) {
+      const [kind, id] = [c.key.slice(0, c.key.indexOf(":")), c.key.slice(c.key.indexOf(":") + 1)];
+      const into = kind === "discussion" ? this.discussionDrafts : this.carriedComments;
+      const before = into.get(id);
+      into.set(id, before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text);
+    }
+  }
+
   /** Posts to the project chat about the epic: a person or an agent answers as in the chat. */
   private discussionBox(id: string): HTMLElement | null {
     const discuss = this.links.discuss;
@@ -3133,6 +3155,11 @@ class Board {
   /** Details and comments alike are bead comments; each is also sent to the Concierge. */
   private commentBox(b: Bead): HTMLElement {
     const text = h("textarea", { name: "comment", rows: "3", placeholder: "Comment…", "aria-label": "Comment" });
+    const carried = this.carriedComments.get(b.id);
+    if (carried !== undefined) {
+      this.draft = this.draft.trim() && this.draft !== carried ? `${this.draft}\n${carried}` : carried;
+      this.carriedComments.delete(b.id);
+    }
     text.value = this.draft;
     text.addEventListener("input", () => (this.draft = text.value));
     const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.posting ? "Posting…" : "Post");
@@ -3224,6 +3251,15 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** What a reload carried for a project whose Board isn't drawn yet. */
+const carriedBoards = new Map<string, Carried[]>();
+carry("board", () => [...(current?.unsent() ?? []), ...[...carriedBoards.values()].flat()], (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    if (current?.project.id === c.project) current.takeUnsent([c]);
+    else carriedBoards.set(c.project, [...(carriedBoards.get(c.project) ?? []), c]);
+  }
+});
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
@@ -3274,6 +3310,8 @@ export function boardView(
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
+    current.takeUnsent(carriedBoards.get(project.id) ?? []);
+    carriedBoards.delete(project.id);
     current.start();
   } else current.chatChanged();
   return current.el;

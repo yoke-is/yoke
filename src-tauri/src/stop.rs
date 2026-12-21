@@ -1479,6 +1479,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "terminal_close",
     "terminal_open",
     "terminal_resize",
+    "terminal_still_open",
     "terminal_write",
     "voice_forget",
     "voice_log",
@@ -1501,6 +1502,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Unsent text a window keeps across a reload, and the projects closed to it.
+    "closed_projects",
+    "drafts_keep",
+    "drafts_take",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:

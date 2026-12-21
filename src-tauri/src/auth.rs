@@ -218,6 +218,18 @@ pub struct Auth {
     publish: Box<dyn Fn(Option<crate::project_access::Account>) + Send>,
 }
 
+/// Tells project access who is signed in. In tests it tells nobody: project access keeps one state
+/// for the whole process, and each test's sign-ins would change it for the others.
+fn publisher() -> Box<dyn Fn(Option<crate::project_access::Account>) + Send> {
+    if cfg!(test) {
+        return Box::new(|_| {});
+    }
+    Box::new(|who| match who {
+        Some(account) => crate::project_access::signed_in(account),
+        None => crate::project_access::signed_out(),
+    })
+}
+
 impl Auth {
     pub fn new(cfg: Config, vault: Box<dyn Vault>) -> Auth {
         let http = ureq::AgentBuilder::new()
@@ -234,10 +246,7 @@ impl Auth {
             relay: (!cfg!(test)).then(crate::relay::base),
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
-            publish: Box::new(|who| match who {
-                Some(account) => crate::project_access::signed_in(account),
-                None => crate::project_access::signed_out(),
-            }),
+            publish: publisher(),
         }
     }
 
@@ -1754,6 +1763,26 @@ pub(crate) mod tests {
         let told = told(&mut auth);
         auth.sign_out().unwrap();
         assert_eq!(*told.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn a_sign_in_outage_tells_project_access_nothing() {
+        let (cfg, _) = fake_clerk(|_, _| (503, "{}".into()));
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.pause = Box::new(|_| {});
+        let told = told(&mut auth);
+        assert!(auth.access_token().is_err());
+        assert_ne!(auth.access_token(), Err(AuthError::SignedOut));
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "an outage isn't a sign-out"
+        );
+        assert!(
+            vault.get().unwrap().is_some(),
+            "and the saved sign-in stays"
+        );
     }
 
     #[test]

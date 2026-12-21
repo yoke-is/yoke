@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
@@ -58,6 +59,7 @@ import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
+import { watchClosing } from "./carry";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
 import type { BrowserSharedItem } from "./web/sharedItemLink";
@@ -392,6 +394,9 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchClosing();
+  // A project closed to whoever is signed in opened again: it is listed by name once more.
+  void listen("project-opened", () => void loadProjects());
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

@@ -46,6 +46,7 @@ pub mod first_contact;
 pub mod fleet;
 pub mod guest;
 pub mod hands;
+mod held_drafts;
 pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
@@ -413,6 +414,7 @@ const HOST_ONLY: &[&str] = &[
     "terminal_close",
     "terminal_open",
     "terminal_resize",
+    "terminal_still_open",
     "terminal_write",
     "undo_project_action",
     // Opening or downloading a Library file acts on the host's Mac.
@@ -596,6 +598,10 @@ const GUEST_SAFE: &[&str] = &[
     "whats_new_seen",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
+    // Unsent text a window keeps across a reload, and the projects closed to it.
+    "closed_projects",
+    "drafts_keep",
+    "drafts_take",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -644,6 +650,35 @@ fn closed_refusal(
         message: CLOSED.into(),
     })
 }
+
+/// Hands over the window's unsent text before it reloads, every piece of it; a closed project's is
+/// kept where the window can't reach it.
+#[tauri::command]
+fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
+    let dir = b.store().dir();
+    let writer = project_access::writer(dir);
+    held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
+    RELOAD_READY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The unsent text the window may show now, handed over before a reload.
+#[tauri::command]
+fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Vec<held_drafts::Draft> {
+    let dir = b.store().dir();
+    let now = project_access::account(dir);
+    held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory))
+}
+
+/// Counts the window's `drafts_keep` calls, so a reload asked of it can tell whether it answered.
+static RELOAD_READY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Told to the window when a project it may be showing closes. It finishes any recording, hands
+/// over its unsent text and reloads itself; an older page reloads itself, and one that doesn't
+/// answer is reloaded after `RELOAD_WAIT`.
+const PROJECT_CLOSING: &str = "project-closing";
+/// Told to the window when a project closed to it opens again, so it lists it and takes back what it kept.
+const PROJECT_OPENED: &str = "project-opened";
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
 const SIGN_IN_AGAIN: [&str; 4] = [
@@ -748,7 +783,32 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
         task_tracker: None,
         storage: None,
     }));
+    // A project closed to whoever is signed in is listed apart, by `closed_projects`, without its name.
+    let closed = project_access::closed(b.store().dir());
+    all.retain(|l| !closed.contains_key(&l.project.id));
     Ok(all)
+}
+
+/// A project closed to whoever is signed in here, as its row shows it: never by name.
+#[derive(serde::Serialize)]
+struct ClosedProject {
+    id: String,
+    why: project_access::Why,
+    /// How many unsent pieces this Mac keeps for it, until Yoke quits.
+    unsent: usize,
+}
+
+#[tauri::command]
+fn closed_projects(b: State<'_, Bridge>) -> Vec<ClosedProject> {
+    let held = |id: &str| held_drafts::with(|h| h.sealed_in(id));
+    project_access::closed(b.store().dir())
+        .into_iter()
+        .map(|(id, why)| ClosedProject {
+            unsent: held(&id),
+            id,
+            why,
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -836,6 +896,7 @@ async fn ensure_project_swarms(
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let report = team::prepare_host_swarms(b, &|| !s.is_stopped(), host.as_deref())?;
+        let report = without_closed(b.store().dir(), report);
         // A pass cut short by Stop left the rest unchecked, not failed.
         match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
             Some(stopped) => Err(stopped),
@@ -844,6 +905,28 @@ async fn ensure_project_swarms(
     })
     .await
 }
+
+/// `report` without the projects closed to whoever is signed in here. Its message can name a
+/// project, so one about a closed project says only that a project couldn't be got ready.
+fn without_closed(dir: &std::path::Path, mut report: team::SwarmReport) -> team::SwarmReport {
+    let closed = project_access::closed(dir);
+    if closed.is_empty() {
+        return report;
+    }
+    let open = |id: &String| !closed.contains_key(id);
+    report.projects.retain(|p| open(&p.id));
+    report.ready.retain(|p| open(&p.id));
+    let unready = report.failed.len() + report.blocked.len();
+    report.failed.retain(open);
+    report.blocked.retain(open);
+    if report.failed.len() + report.blocked.len() != unready {
+        report.message = Some(SWARM_NOT_READY.into());
+    }
+    report
+}
+
+const SWARM_NOT_READY: &str =
+    "Yoke couldn't get every project's agents ready. It tries again shortly.";
 
 /// What this copy of Yoke is, and the room it joined, if any.
 #[derive(Serialize)]
@@ -8621,6 +8704,25 @@ pub fn run() {
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
+            let closing = app.handle().clone();
+            project_access::on_change(move |_, why| {
+                if why.is_none() {
+                    let _ = closing.emit(PROJECT_OPENED, ());
+                    return;
+                }
+                let asked = RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst);
+                if closing.emit(PROJECT_CLOSING, ()).is_err() {
+                    return;
+                }
+                std::thread::sleep(RELOAD_WAIT);
+                if RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst) != asked {
+                    return;
+                }
+                if let Some(w) = closing.get_webview_window("main") {
+                    applog::write("A project closed and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
+                    let _ = w.eval("location.reload()");
+                }
+            });
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 keep_opened_links(app.handle(), &urls);
@@ -9121,6 +9223,10 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            terminal::terminal_still_open,
+            drafts_keep,
+            drafts_take,
+            closed_projects,
             chat_attach,
             pdf_pages,
             reveal_file,

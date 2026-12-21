@@ -25,6 +25,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { openDialog } from "./dialogs";
 import { inviteOffer } from "./inviteOffer";
+import { CLOSED_TITLE, closedUnsent, closedWhy } from "../closedProjectLogic";
 
 type Navigate = (go: () => void) => void;
 
@@ -233,6 +234,15 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   trigger.setAttribute("aria-expanded", String(open));
   trigger.setAttribute("title", [p ? `${p.name}: switch project or make a new one` : "Switch project or make a new one", hiddenWhy].filter(Boolean).join(". "));
   if (light) trigger.querySelector(".mono")!.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
+  // A project closed to whoever is signed in: listed so it doesn't seem lost, never by name.
+  for (const c of state.closedProjects ?? []) {
+    const unsent = closedUnsent(c);
+    list.append(h("li", { class: "closed-project" }, h("div", { class: "proj closed", role: "note", "aria-label": [CLOSED_TITLE, closedWhy(c), unsent].filter(Boolean).join(". ") },
+      h("span", { class: "mono", "aria-hidden": "true" }, "?"),
+      h("span", { class: "name" }, h("span", { class: "name-text" }, CLOSED_TITLE)),
+      h("span", { class: "sub" }, closedWhy(c)),
+      unsent ? h("span", { class: "sub" }, unsent) : null)));
+  }
   const make = withContext(
     withShortcut(button([icon(Plus), h("span", {}, "New project")], () => navigate(() => {
       setProjectMenu(false);

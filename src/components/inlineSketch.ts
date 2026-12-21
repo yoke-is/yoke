@@ -4,6 +4,7 @@ import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
+import { carry } from "../carry";
 
 export interface SketchDraft { scene: string; note: string }
 export interface SketchIO {
@@ -57,7 +58,9 @@ class Sketch {
     this.status.textContent = "Opening your sketch…";
     this.starting = true;
     try {
-      const saved = await this.io.load();
+      const brought = carriedSketches.get(this.id);
+      carriedSketches.delete(this.id);
+      const saved = brought ?? await this.io.load();
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
@@ -72,6 +75,7 @@ class Sketch {
       this.note.disabled = false;
       this.attach.disabled = this.snapshot.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
+      if (brought) this.persist(true);
     } catch {
       if (this.disposed) return;
       this.status.replaceChildren("Couldn't open the saved sketch. ", button("Retry", () => void this.start(), "btn"));
@@ -79,6 +83,9 @@ class Sketch {
       this.starting = false;
     }
   }
+
+  /** The drawing and note as they are now, or null before its canvas opened. */
+  unsent(): SketchDraft | null { return this.editor ? this.draft() : null; }
 
   private draft(): SketchDraft { return { scene: this.editor!.toScene(), note: this.note.value }; }
 
@@ -164,6 +171,19 @@ export function hasDrawing(draft: SketchDraft | null): boolean {
 }
 
 const sketches = new Map<string, Sketch>();
+/** Sketches a reload carried, by project, opened in place of the saved draft: a project closed when
+ *  it was drawn couldn't save its latest strokes. */
+const carriedSketches = new Map<string, SketchDraft>();
+carry("sketch", () => {
+  const out = [...carriedSketches].map(([id, d]) => ({ project: id, place: "sketch", key: id, text: JSON.stringify(d) }));
+  for (const [id, sketch] of sketches) {
+    const d = sketch.unsent();
+    if (d && draftInProgress(d)) out.push({ project: id, place: "sketch", key: id, text: JSON.stringify(d) });
+  }
+  return out;
+}, (items) => {
+  for (const c of items) if (c.project && !sketches.has(c.project)) carriedSketches.set(c.project, JSON.parse(c.text) as SketchDraft);
+});
 /** Whether a saved draft holds work to keep: strokes or a note. */
 export function draftInProgress(draft: SketchDraft | null): boolean {
   return hasDrawing(draft) || !!draft?.note?.trim();

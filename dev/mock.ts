@@ -68,6 +68,7 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   closed[=signed_out|not_a_member|not_confirmed|record_unreadable]  one project closed to the person, never by name; hides nothing
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -1662,6 +1663,14 @@ mockIPC(async (cmd, args) => {
       return person;
     case "person_photo":
       return mockFace(Number(String(a.photo).match(/mock-(\d+)$/)?.[1] ?? 0));
+    // `?closed`: one project moved to its server is closed to whoever is signed in, with unsent text kept.
+    case "closed_projects":
+      return params.has("closed") ? [{ id: "moved-1", why: params.get("closed") || "signed_out", unsent: 2 }] : [];
+    case "drafts_keep":
+      return null;
+    case "drafts_take":
+    case "terminal_still_open":
+      return [];
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
       return mockStop;

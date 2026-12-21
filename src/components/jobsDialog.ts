@@ -5,18 +5,36 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { admittedOwner, isGuestIn } from "../role";
 import { browserGuest } from "../platform";
+import { carry } from "../carry";
 import { JOB_KEYS, JOB_NAMES, canEditJobs, choices, emptyJob, emptyRule, readJobs, ruleLine, splitNames, type Job, type JobKey, type JobsView, type Rule } from "../jobsLogic";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 /** The dialog's body for project `p`. It keeps its own drafts, so a window render doesn't lose
  *  what is typed. */
+/** Each open form's unsaved jobs, by project, and those a reload carried for a form not open yet. */
+const unsaved = new Map<string, Map<JobKey, Job>>();
+const carried = new Map<string, Map<JobKey, Job>>();
+carry("jobs", () => {
+  const out = [];
+  for (const from of [unsaved, carried]) for (const [project, jobs] of from) for (const [k, job] of jobs) out.push({ project, place: "jobs", key: k, text: JSON.stringify(job) });
+  return out;
+}, (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const into = unsaved.get(c.project) ?? carried.get(c.project) ?? new Map<JobKey, Job>();
+    if (!unsaved.has(c.project)) carried.set(c.project, into);
+    into.set(c.key as JobKey, JSON.parse(c.text) as Job);
+  }
+});
+
 export function jobsForm(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const edits = canEditJobs(guest, !browserGuest && !!admittedOwner(p.id));
   const root = h("div", { class: "jobs-form" }, h("p", { class: "help" }, "Loading…"));
   let view: JobsView = { jobs: {}, changes: {} };
   const drafts = new Map<JobKey, Job>();
+  unsaved.set(p.id, drafts);
   const notes = new Map<JobKey, string>();
   const undoable = new Set<JobKey>();
 
@@ -29,6 +47,8 @@ export function jobsForm(p: Project): HTMLElement {
     try {
       view = readJobs(await call("jobs_list", { id: p.id }));
       drafts.clear();
+      for (const [k, job] of carried.get(p.id) ?? []) drafts.set(k, job);
+      carried.delete(p.id);
       draw();
     } catch (e) {
       const why = message(e);

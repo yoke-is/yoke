@@ -145,6 +145,12 @@ pub fn account(dir: &Path) -> Option<Account> {
     }
 }
 
+/// Who wrote what the window holds now: whoever is signed in, or after a sign-out or an ended
+/// session, whoever was last.
+pub fn writer(dir: &Path) -> Option<Account> {
+    account(dir).or(saved(dir).account)
+}
+
 /// Whether the account signed in here may open `project` now.
 pub fn may_open(dir: &Path, project: &str) -> Access {
     let answers = saved(dir).answers;
@@ -206,9 +212,7 @@ pub fn start(dir: &Path, stop: Arc<crate::stop::Stop>) {
     settle(dir);
     let dir = dir.to_path_buf();
     crate::stop::spawn("project-access", move || loop {
-        if !stopped() {
-            confirm(&dir, &ask_server);
-        }
+        check(&dir, stopped(), &ask_server);
         std::thread::sleep(CONFIRM_EVERY);
     });
 }
@@ -283,11 +287,7 @@ pub fn signed_in(account: Account) {
         // here, and the ask needs it for the sign-in.
         let dir = dir.clone();
         // one-shot: one check of the moved projects for the account that just signed in
-        std::thread::spawn(move || {
-            if !stopped() {
-                confirm(&dir, &ask_server);
-            }
-        });
+        std::thread::spawn(move || check(&dir, stopped(), &ask_server));
     }
     changed();
 }
@@ -321,6 +321,13 @@ pub fn confirm(dir: &Path, ask: &dyn Fn(&Binding) -> Result<bool, String>) {
         if let Ok(member) = ask(&b) {
             heard(dir, &b.relay, &b.room, &who, member);
         }
+    }
+}
+
+/// One of the app's checks: none while everything is stopped.
+fn check(dir: &Path, stopped: bool, ask: &dyn Fn(&Binding) -> Result<bool, String>) {
+    if !stopped {
+        confirm(dir, ask);
     }
 }
 
@@ -536,6 +543,65 @@ mod tests {
         });
         confirm(d.path(), &|_| panic!("asked while signed out"));
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::SignedOut));
+    }
+
+    #[test]
+    fn being_offline_or_a_sign_in_outage_never_closes_a_project_to_a_member() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        heard(d.path(), "https://relay.example", "r1", &ada(), true);
+        // Launched with Clerk out of reach: auth hasn't said who is signed in, so the account
+        // saved at the last sign-in counts.
+        save(d.path(), |s| s.account = Some(ada()));
+        assert_eq!(account(d.path()), Some(ada()));
+        assert_eq!(may_open(d.path(), "p"), Access::Open);
+        // Offline: the server can't be asked, and nothing it said before is forgotten.
+        confirm(d.path(), &|_| {
+            Err("Yoke can't reach the project server.".into())
+        });
+        assert_eq!(may_open(d.path(), "p"), Access::Open);
+    }
+
+    #[test]
+    fn another_account_on_this_mac_isnt_let_in_by_the_first_ones_answer() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        heard(d.path(), "https://relay.example", "r1", &ada(), true);
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        save(d.path(), |s| s.account = Some(bea.clone()));
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
+        save(d.path(), |s| s.account = Some(ada()));
+        assert_eq!(may_open(d.path(), "p"), Access::Open);
+    }
+
+    #[test]
+    fn a_project_that_lives_on_this_mac_is_never_closed() {
+        let d = tempfile::tempdir().unwrap();
+        // No move record at all: signed out, or signed in as anyone.
+        assert_eq!(may_open(d.path(), "local"), Access::Open);
+        assert!(closed(d.path()).is_empty());
+        save(d.path(), |s| {
+            s.account = Some(ada());
+            s.ended = true;
+        });
+        assert_eq!(may_open(d.path(), "local"), Access::Open);
+    }
+
+    #[test]
+    fn no_server_is_asked_while_everything_is_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        save(d.path(), |s| s.account = Some(ada()));
+        check(d.path(), true, &|_| panic!("asked while stopped"));
+        let asked = std::cell::Cell::new(0);
+        check(d.path(), false, &|_| {
+            asked.set(asked.get() + 1);
+            Ok(true)
+        });
+        assert_eq!(asked.get(), 1, "asked once Resume is pressed");
     }
 
     fn moved_to(room: &str) -> Binding {

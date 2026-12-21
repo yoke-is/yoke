@@ -32,6 +32,7 @@ import { knownMentions, mentionWorld, showInChat } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
+import { carry, type Carried } from "../carry";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
@@ -231,6 +232,28 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+// Each project's unsent words and long pastes go across a reload; the words in the box are the
+// shown project's draft.
+carry("composer", () => {
+  const words = new Map(drafts);
+  if (built && current) words.set(current.id, built.text.value);
+  const out: Carried[] = [...words].map(([id, text]) => ({ project: id, place: "composer", key: id, text }));
+  for (const [id, list] of pastes) list.forEach((x, i) => out.push({ project: id, place: "composer", key: `${id}#paste${i}`, text: x.text }));
+  return out;
+}, (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    if (c.key !== c.project) {
+      pastes.set(c.project, [...(pastes.get(c.project) ?? []), { text: c.text }]);
+      continue;
+    }
+    const before = built && current?.id === c.project ? built.text.value : drafts.get(c.project);
+    const words = before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text;
+    drafts.set(c.project, words);
+    if (built && current?.id === c.project) setDraft(built, words);
+  }
+  if (built) showPastes(built);
+});
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;

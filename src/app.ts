@@ -2,6 +2,7 @@
 // actions; every action ends by asking for a render.
 
 import { holdForPress } from "./pressHold";
+import type { ClosedProject } from "./closedProjectLogic";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
@@ -91,6 +92,8 @@ export const state = {
   /** The room relay answered its last check; until then, Invite and Join stay hidden. */
   relayUp: false,
   projects: [] as Project[],
+  /** Projects that moved to their project server and are closed to whoever is signed in, by id only. */
+  closedProjects: [] as ClosedProject[],
   /** False until the first project list (or its error) arrives. */
   loaded: false,
   preparingSwarms: false,
@@ -215,8 +218,10 @@ export async function loadProjects() {
   const generation = ++projectLoad;
   try {
     let projects = await call<Project[]>("list_projects");
+    const closed = await call<ClosedProject[]>("closed_projects").catch(() => state.closedProjects);
     if (generation !== projectLoad) return;
     state.projects = projects;
+    state.closedProjects = closed;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
     // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the

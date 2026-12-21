@@ -2,6 +2,7 @@ import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
+import { carry } from "../carry";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
@@ -143,6 +144,11 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
 
 type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };
 const drafts = new Map<string, Draft>();
+// A product's name and folder, not yet deployed, go across a reload.
+carry("deploy-product", () => [...drafts].filter(([, d]) => d.name.trim() || d.folder).map(([project, d]) => ({ project, place: "deploy-product", key: project, text: JSON.stringify({ name: d.name, folder: d.folder }) })), (items) => {
+  for (const c of items) if (c.project && !drafts.has(c.project)) drafts.set(c.project, JSON.parse(c.text) as Draft);
+  render();
+});
 
 async function deployProduct(p: Project, state: Preview, draft: Draft) {
   if (draft.busy || draft.choosing || !draft.name.trim() || !draft.folder) return;

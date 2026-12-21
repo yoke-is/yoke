@@ -1,0 +1,265 @@
+//! Unsent text the window hands over before it reloads, so a reload never drops it. The window
+//! takes back what it may show at once. A project closed to whoever is signed in keeps its drafts
+//! sealed to the account that wrote them, and gives them back only once that account can open it
+//! again. Nothing here is written to disk, so drafts are kept until Yoke quits.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use crate::project_access::{self, Account};
+
+/// One unsent piece of text, as the window keeps it: which of its stores (`place`), under which
+/// key there, and the text itself, which the window alone reads. `project` is none for text no
+/// project owns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub project: Option<String>,
+    pub place: String,
+    pub key: String,
+    pub text: String,
+}
+
+/// Seals a closed project's drafts to one account. ph-50's will keep them on disk, readable only
+/// with that account's sign-in; `InMemory` keeps them as they are, in memory only.
+pub trait Seal: Send + Sync {
+    fn seal(&self, account: Option<&Account>, bytes: Vec<u8>) -> Result<Vec<u8>, String>;
+    /// Only while `account` is signed in.
+    fn open(&self, account: Option<&Account>, bytes: Vec<u8>) -> Result<Vec<u8>, String>;
+}
+
+pub struct InMemory;
+
+impl Seal for InMemory {
+    fn seal(&self, _: Option<&Account>, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        Ok(bytes)
+    }
+    fn open(&self, _: Option<&Account>, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        Ok(bytes)
+    }
+}
+
+struct Sealed {
+    project: String,
+    place: String,
+    key: String,
+    /// Whoever was signed in when it was written, none if nobody was.
+    account: Option<Account>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Held {
+    /// For the next window: drafts of projects it may show.
+    open: Vec<Draft>,
+    sealed: Vec<Sealed>,
+}
+
+impl Held {
+    /// Keeps every draft the window holds, replacing what it handed over before. `writer` is the
+    /// account signed in when they were written; a project closed now seals its drafts to it.
+    pub fn keep(
+        &mut self,
+        dir: &Path,
+        writer: Option<&Account>,
+        drafts: Vec<Draft>,
+        seal: &dyn Seal,
+    ) {
+        let closed = project_access::closed(dir);
+        self.open.clear();
+        for d in drafts.into_iter().filter(|d| !d.text.trim().is_empty()) {
+            let Some(project) = d.project.clone().filter(|p| closed.contains_key(p)) else {
+                self.open.push(d);
+                continue;
+            };
+            let bytes = serde_json::to_vec(&d).unwrap_or_default();
+            match seal.seal(writer, bytes) {
+                Ok(bytes) => {
+                    self.sealed.retain(|s| {
+                        !(s.project == project && s.place == d.place && s.key == d.key)
+                    });
+                    self.sealed.push(Sealed {
+                        project,
+                        place: d.place,
+                        key: d.key,
+                        account: writer.cloned(),
+                        bytes,
+                    });
+                }
+                Err(e) => {
+                    // Kept as it is, still out of the window's reach until the project opens.
+                    crate::applog::write(&format!("a draft couldn't be sealed: {e}"));
+                    self.sealed.push(Sealed {
+                        project,
+                        place: d.place.clone(),
+                        key: d.key.clone(),
+                        account: writer.cloned(),
+                        bytes: serde_json::to_vec(&d).unwrap_or_default(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// What the window may show now: every draft of a project open to it, and the sealed ones of
+    /// projects open again to the account that wrote them.
+    pub fn take(&mut self, dir: &Path, now: Option<&Account>, seal: &dyn Seal) -> Vec<Draft> {
+        let closed = project_access::closed(dir);
+        let mut out = std::mem::take(&mut self.open);
+        let mut kept = Vec::new();
+        for s in std::mem::take(&mut self.sealed) {
+            let ready = !closed.contains_key(&s.project) && s.account.as_ref() == now;
+            let opened = ready
+                .then(|| seal.open(now, s.bytes.clone()).ok())
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<Draft>(&b).ok());
+            match opened {
+                Some(d) => out.push(d),
+                None => kept.push(s),
+            }
+        }
+        self.sealed = kept;
+        out
+    }
+
+    /// How many drafts each closed project holds, by project id.
+    pub fn sealed_in(&self, project: &str) -> usize {
+        self.sealed.iter().filter(|s| s.project == project).count()
+    }
+}
+
+/// The app's held drafts.
+pub static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+pub fn with<T>(f: impl FnOnce(&mut Held) -> T) -> T {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    f(held.get_or_insert_with(Held::default))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_move::Binding;
+
+    fn ada() -> Account {
+        Account {
+            issuer: "https://clerk.example".into(),
+            id: "user_ada".into(),
+        }
+    }
+
+    fn draft(project: Option<&str>, text: &str) -> Draft {
+        Draft {
+            project: project.map(str::to_string),
+            place: "composer".into(),
+            key: project.unwrap_or("none").into(),
+            text: text.into(),
+        }
+    }
+
+    fn moved(dir: &Path, project: &str) {
+        let b = Binding {
+            relay: "https://relay.example".into(),
+            room: format!("room-{project}"),
+            by: "Ada".into(),
+            asked: 1,
+            moved: Some(2),
+            nothing_there: false,
+            chat_from: None,
+        };
+        let path = dir.join("project-server").join(format!("{project}.json"));
+        crate::store::write_json(&path, &b).unwrap();
+    }
+
+    /// `who` signed in on this Mac, as a launch that hasn't reached Clerk reads it, and a member
+    /// of `project`.
+    fn member_here(dir: &Path, project: &str, who: &Account) {
+        project_access::heard(
+            dir,
+            "https://relay.example",
+            &format!("room-{project}"),
+            who,
+            true,
+        );
+        let path = dir.join("project-access.json");
+        let mut v: serde_json::Value = crate::store::read_json(&path).unwrap().unwrap();
+        v["account"] = serde_json::to_value(who).unwrap();
+        v["ended"] = false.into();
+        crate::store::write_json(&path, &v).unwrap();
+    }
+
+    #[test]
+    fn a_reload_gives_back_every_draft_of_a_project_still_open() {
+        let d = tempfile::tempdir().unwrap();
+        let mut held = Held::default();
+        let drafts = vec![
+            draft(Some("here"), "half a thought"),
+            draft(None, "no project"),
+        ];
+        held.keep(d.path(), None, drafts.clone(), &InMemory);
+        assert_eq!(held.take(d.path(), None, &InMemory), drafts);
+        assert!(
+            held.take(d.path(), None, &InMemory).is_empty(),
+            "taken once"
+        );
+    }
+
+    #[test]
+    fn a_closed_projects_draft_waits_for_the_account_that_wrote_it() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let mut held = Held::default();
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![draft(Some("p"), "unsent")],
+            &InMemory,
+        );
+        assert_eq!(held.sealed_in("p"), 1);
+        assert!(
+            held.take(d.path(), None, &InMemory).is_empty(),
+            "closed: nothing shown"
+        );
+        // Open again to a member, but another account: still not shown.
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        member_here(d.path(), "p", &bea);
+        assert!(project_access::closed(d.path()).is_empty(), "open to bea");
+        assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
+        assert_eq!(held.sealed_in("p"), 1, "still held");
+        // The account that wrote it signs in, and it comes back.
+        member_here(d.path(), "p", &ada());
+        assert_eq!(
+            held.take(d.path(), Some(&ada()), &InMemory),
+            [draft(Some("p"), "unsent")]
+        );
+        assert_eq!(held.sealed_in("p"), 0);
+    }
+
+    #[test]
+    fn a_draft_that_cant_be_sealed_is_still_held_not_dropped() {
+        struct Broken;
+        impl Seal for Broken {
+            fn seal(&self, _: Option<&Account>, _: Vec<u8>) -> Result<Vec<u8>, String> {
+                Err("no key".into())
+            }
+            fn open(&self, _: Option<&Account>, b: Vec<u8>) -> Result<Vec<u8>, String> {
+                Ok(b)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let mut held = Held::default();
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![draft(Some("p"), "unsent")],
+            &Broken,
+        );
+        assert_eq!(held.sealed_in("p"), 1);
+        assert!(held.take(d.path(), None, &Broken).is_empty());
+    }
+}

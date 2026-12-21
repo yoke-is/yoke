@@ -66,8 +66,35 @@ pub fn account_shell() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// How much of a session's latest output is kept, so a reloaded window can draw it again.
+const KEPT: usize = 256 * 1024;
+
+/// A session still open, as a reloaded window picks it up again.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Open {
+    pub id: u32,
+    pub folder: PathBuf,
+    /// Its latest output, at most `KEPT` bytes, cut at the start of a line where it can be.
+    pub seen: String,
+}
+
+/// Adds `data` to `seen`, dropping its oldest output past `KEPT` bytes.
+fn keep(seen: &mut String, data: &str) {
+    seen.push_str(data);
+    if seen.len() > KEPT {
+        let mut cut = seen.len() - KEPT;
+        while !seen.is_char_boundary(cut) {
+            cut += 1;
+        }
+        let line = seen[cut..].find('\n').map_or(cut, |n| cut + n + 1);
+        seen.drain(..line.min(seen.len()));
+    }
+}
+
 struct Session {
     window: String,
+    folder: PathBuf,
+    seen: Arc<Mutex<String>>,
     pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -136,6 +163,8 @@ impl Terminals {
         let reaped = Arc::clone(&exited);
         let (read_done, read_ended) = std::sync::mpsc::channel::<()>();
         let out = Arc::clone(&sink);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let saw = Arc::clone(&seen);
         // one-shot: reads the person's own terminal, which keeps running while stopped
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
@@ -146,6 +175,7 @@ impl Terminals {
                     Ok(n) => {
                         let data = decode(&mut pending, &buf[..n]);
                         if !data.is_empty() {
+                            keep(&mut saw.lock().unwrap_or_else(|e| e.into_inner()), &data);
                             out(Event::Output { id, data });
                         }
                     }
@@ -179,6 +209,8 @@ impl Terminals {
             id,
             Session {
                 window: window.to_string(),
+                folder: start_folder(cwd),
+                seen,
                 pid,
                 master: pair.master,
                 writer,
@@ -242,6 +274,22 @@ impl Terminals {
     /// The shell's process id, while the session is open.
     pub fn pid(&self, id: u32) -> Option<u32> {
         self.sessions.lock().unwrap().get(&id).and_then(|s| s.pid)
+    }
+
+    /// The sessions `window` opened that are still open, oldest first: a reloaded window takes
+    /// them up again, since only closing the window ends them.
+    pub fn still_open(&self, window: &str) -> Vec<Open> {
+        let sessions = self.sessions.lock().unwrap();
+        let mut open: Vec<Open> = (sessions.iter())
+            .filter(|(_, s)| s.window == window)
+            .map(|(id, s)| Open {
+                id: *id,
+                folder: s.folder.clone(),
+                seen: s.seen.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            })
+            .collect();
+        open.sort_by_key(|o| o.id);
+        open
     }
 
     pub fn open_ids(&self) -> Vec<u32> {
@@ -439,6 +487,12 @@ pub fn terminal_resize(t: TerminalsState<'_>, id: u32, cols: u16, rows: u16) -> 
     t.resize(id, cols, rows).map_err(ui)
 }
 
+/// The calling window's terminals still open, with what each printed last.
+#[tauri::command]
+pub fn terminal_still_open(t: TerminalsState<'_>, window: WebviewWindow) -> Vec<Open> {
+    t.still_open(window.label())
+}
+
 #[tauri::command]
 pub fn terminal_close(t: TerminalsState<'_>, id: u32) {
     t.close(id);
@@ -537,6 +591,36 @@ mod tests {
             seen.text
         );
         t.close(id);
+    }
+
+    #[test]
+    fn a_reloaded_window_finds_its_open_terminals_with_what_they_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", &folder);
+        let (other, _) = open(&t, "other", &folder);
+        t.write(id, "echo kept-$((40+2))\n").unwrap();
+        assert!(seen.until(|s| s.text.contains("kept-42")));
+        let open = t.still_open("main");
+        assert_eq!(open.len(), 1, "only the window's own");
+        assert_eq!((open[0].id, &open[0].folder), (id, &folder));
+        assert!(open[0].seen.contains("kept-42"), "{:?}", open[0].seen);
+        t.close(id);
+        t.close(other);
+        assert!(t.still_open("main").is_empty());
+    }
+
+    #[test]
+    fn a_terminal_keeps_only_its_latest_output_from_a_line_start() {
+        let mut seen = String::new();
+        keep(&mut seen, &"é".repeat(KEPT));
+        keep(&mut seen, "\nnewest line\n");
+        assert!(seen.len() <= KEPT);
+        assert_eq!(seen, "newest line\n");
+        let mut one_line = String::new();
+        keep(&mut one_line, &"a".repeat(KEPT + 10));
+        assert_eq!(one_line.len(), KEPT);
     }
 
     #[test]
