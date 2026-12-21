@@ -32,6 +32,7 @@ export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
 export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
+  project_erased: 'This project was erased from the server when the person who made it deleted their account.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
   owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
@@ -344,7 +345,7 @@ export class ServerProject {
 
   view(): GuestView {
     const { role, admitted } = this.listed;
-    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
     const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,

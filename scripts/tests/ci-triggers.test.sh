@@ -55,7 +55,9 @@ git() {
   case "$1" in
     fetch) echo "$*" >> "$fetched" ;;
     diff)
-      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] || { echo "unexpected git $*" >&2; return 2; }
+      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] ||
+        { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$*" = "diff --name-only --no-renames prbase...prhead" ]; } || { echo "unexpected git $*" >&2; return 2; }
+      [ "$CHANGED" != fail ] || { echo "fatal: no merge base" >&2; return 128; }
       [ -n "$CHANGED" ] && tr ' ' '\n' <<<"$CHANGED"
       return 0
       ;;
@@ -63,6 +65,7 @@ git() {
   esac
 }
 export -f git
+export PR_BASE=prbase PR_HEAD=prhead
 # gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
 # runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
 # fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
@@ -188,6 +191,47 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+web_job=$(awk '
+  /^  web-project:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+app_checks=$(awk '
+  /^      - / { step = 0 }
+  /^      - name: Web app checks$/ { step = 1; next }
+  step && /^        (if|continue-on-error):/ { print "exit 3" }
+  step && /^          / { sub(/^          /, ""); print }
+' <<<"$web_job")
+# Run the step with one check failing (or none): every check still runs, and the step fails with it.
+app_checks_case() { # the check that fails, or none; then the status the step should have
+  : > "$output"
+  (
+    record() { grep -oE 'web[A-Za-z]+\.check' <<<"$*" >> "$output"; ! grep -q "$BROKEN" <<<"$*"; }
+    node() { record "$@"; }
+    python3() { record "$@"; }
+    export -f record node python3
+    export output BROKEN="$1" RUNNER_TEMP=/nowhere
+    bash -e -c "$app_checks"
+  ) > /dev/null
+  local got=$? ran
+  ran=$(sort "$output" | paste -sd' ' -)
+  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  else
+    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    fail=1
+  fi
+}
+app_checks_case none 0
+for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
+if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
+  echo "ok   web-project leaves the web project check to the merge queue"
+else
+  echo "FAIL web-project must skip the web project check on a pull request"
+  fail=1
+fi
+
 # The web project check (the web app against the relay under wrangler dev) runs in a merge group
 # that touches the web app, the relay or the check, and ci-gate requires it then.
 web_project_case() { # event, changed paths, want web_project
@@ -200,14 +244,40 @@ web_project_case() { # event, changed paths, want web_project
     fail=1
   fi
 }
-web_project_case pull_request relay/src/projectLog.ts false
+# A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
+# app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
+for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
+  dev/webArrival.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  web_project_case pull_request "$changed" true
+  web_project_case merge_group "$changed" true
+done
+for changed in src/logic.ts src/guestLogic.ts relay/src/projectLog.ts dev/webGuest.check.mjs dev/mock.ts docs/ci.md package-lock.json; do
+  web_project_case pull_request "$changed" false
+done
+if grep -qF 'PR_BASE: ${{ github.event.pull_request.base.sha }}' .github/workflows/ci.yml &&
+    grep -qF 'PR_HEAD: ${{ github.event.pull_request.head.sha }}' .github/workflows/ci.yml; then
+  echo "ok   the change check knows the PR's two commits"
+else
+  echo "FAIL the change check must be given PR_BASE and PR_HEAD"
+  fail=1
+fi
+# A PR whose files can't be read runs it.
+web_project_case pull_request fail true
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
   dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
   scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
   package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true
 done
-for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
+# webPhoneTaps also reads the mock page, through check-ui: anything in dev/ but the other checks, and
+# what the page and the web build take from outside src/ and dev/.
+for changed in dev/mock.ts dev/mock.html dev/visualWorkEntry.ts dev/memoryFixture.ts dev/voice-events.json \
+  test-fixtures/audit-gate.json src-tauri/agent-names.txt scripts/check-ui.py scripts/slot.sh scripts/vitest-slot.mjs .nvmrc \
+  "dev/arci.check.mjs dev/mock.ts"; do
+  web_project_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs dev/arci.check.mjs scripts/screenshots/capture.mjs; do
   web_project_case merge_group "$changed" false
 done
 web_project_case workflow_dispatch "" true

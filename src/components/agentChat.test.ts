@@ -190,6 +190,9 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
 });
 
+/** The commands called, but for the request limit's read, which drawing the chat makes itself. */
+const callsButReads = () => (app.call.mock.calls as unknown[][]).filter(([command]) => command !== "request_cap");
+
 it("marks a waiting question answered without sending anything, and Undo brings it back", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
@@ -217,7 +220,7 @@ it("marks a waiting question answered without sending anything, and Undo brings 
   expect(view.querySelector(".agent-needs-you")).toBeNull();
   const log = agentChatLogPanel(p as never);
   expect(log.querySelector('details[data-msg="ask"] .marked-answered')?.textContent).toBe("Marked answered, nothing sent · Undo");
-  expect(app.call).not.toHaveBeenCalled();
+  expect(callsButReads()).toEqual([]);
   // Kept in the window's storage, by the keys the chat draws them as.
   expect(JSON.parse(localStorage.getItem("yoke.answered")!)).toEqual({ host: { p: ["posted|paused", "agent_chat|ask"] } });
   press(log.querySelector('details[data-msg="ask"]')!, ".mark-answered-undo");
@@ -243,7 +246,7 @@ it("offers Mark answered again when a reviewer's edit rewords a question the vie
   marked.querySelector<HTMLButtonElement>(".mark-answered-undo")!.click();
   expect(JSON.parse(localStorage.getItem("yoke.answered")!)).toEqual({ host: { p: ["posted|t"] } });
   expect(chatView(p as never).querySelector(".mark-answered-row .mark-answered")?.textContent).toBe("Mark answered");
-  expect(app.call).not.toHaveBeenCalled();
+  expect(callsButReads()).toEqual([]);
 });
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
