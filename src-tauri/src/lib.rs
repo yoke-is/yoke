@@ -148,6 +148,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
+pub mod waiting;
 pub mod whatsnew;
 pub mod worker;
 pub mod worker_deploy;
