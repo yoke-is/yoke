@@ -39,6 +39,20 @@ static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const REFUSED: &str = "refused";
 /// The `detail` of a refused line whose account's sign-in couldn't be checked.
 const UNCHECKED: &str = "unchecked";
+/// The swarm's Concierge was told what a handover left: logged under the agent the handover
+/// was from. Neither holds an agent nor lets one go.
+const CONCIERGE_TOLD: &str = "concierge_told";
+/// What a handover left couldn't reach the Concierge: logged under the agent the handover was
+/// to (the old one's, for a handover cut off by a restart), the one line the person sees of it.
+const CONCIERGE_UNREACHED: &str = "concierge_unreached";
+/// The person's one line when the Concierge couldn't be told: no ticket ids, nothing to resend.
+const UNREACHED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check.";
+/// The person's line for a failed handover logged before the Concierge took these over.
+const UNCONFIRMED_BEFORE: &str =
+    "Yoke couldn't confirm that all of this agent's work reached the new agent.";
+/// How long a handover may sit started before the watcher counts it as cut off (Yoke quit or
+/// stopped mid-way) and tells the Concierge.
+const STALLED_AFTER: i64 = 10 * 60;
 /// How long the watcher leaves an agent whose move couldn't start before trying it again.
 const RETRY_AFTER: i64 = 60 * 60;
 /// The new agent each move in flight is hiring, by project and the agent it replaces, for
@@ -873,6 +887,9 @@ fn log_move_line(
         if let Some(detail) = detail {
             line["detail"] = detail.into();
         }
+        if let Some(Some(name)) = retry {
+            line["replacement"] = name.into();
+        }
     } else if how == REFUSED && detail == Some(UNCHECKED) {
         line["outcome"] = format!(
             "{} stayed on {}: Yoke couldn't check {}'s Claude sign-in. It tries again in a minute.",
@@ -978,6 +995,8 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
                     "failed"
                         | REFUSED
                         | HANDOFF_PENDING
+                        | CONCIERGE_TOLD
+                        | CONCIERGE_UNREACHED
                         | LEAD_PENDING
                         | LEAD_BUTTON_PENDING
                         | LEAD_UNDO_PENDING
@@ -1174,6 +1193,128 @@ pub fn move_state(store: &Store, switch_at: u8, move_paused: bool, now: i64) -> 
     })
 }
 
+/// A failure's words as the person sees them. A handover's failure logged before the Concierge
+/// took these over asked the person to check and resend tickets by id: it is said plainly.
+fn plain_detail(detail: &str) -> String {
+    let old_handover = detail.starts_with(OLD_RETIRED)
+        || detail.starts_with("Check the handover")
+        || detail.to_lowercase().contains("ticket");
+    if old_handover {
+        UNCONFIRMED_BEFORE.into()
+    } else {
+        detail.into()
+    }
+}
+
+/// Append that the Concierge couldn't be told what the handover from `from` to `cook` left.
+fn log_unreached(store: &Store, project: &str, cook: &str, from: &str, at: i64) -> Result<()> {
+    append(
+        store,
+        &serde_json::json!({
+            "at": at, "how": CONCIERGE_UNREACHED, "project": project, "cook": cook,
+            "replaced": from, "detail": UNREACHED,
+        }),
+    )
+}
+
+/// Ticket `project`'s Concierge `text` from Yoke ([`Hands::tell_concierge`]).
+fn tell_concierge(
+    b: &KitchenBridge,
+    project: &crate::store::Project,
+    text: &str,
+    ask: bool,
+) -> Result<()> {
+    let lead = b
+        .status(project)?
+        .sous()
+        .map(|a| a.name.clone())
+        .ok_or_else(|| failed("the swarm has no Concierge"))?;
+    let sent = if ask {
+        b.send_yoke_ask(project, &lead, text)
+    } else {
+        b.send_notice(project, &lead, text)
+    };
+    match sent {
+        // It may have been queued: sent again, the Concierge would get it twice.
+        Ok(_) | Err(BridgeError::Unconfirmed(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The handovers that started at least [`STALLED_AFTER`] before `now` and never finished: Yoke
+/// quit or stopped part way. Each is its started line; one the Concierge was already told of,
+/// or couldn't be, isn't listed again.
+fn stalled_handovers(log: &str, now: i64) -> Vec<serde_json::Value> {
+    let mut latest: BTreeMap<(String, String), serde_json::Value> = BTreeMap::new();
+    for v in log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["how"] != REFUSED)
+    {
+        if let (Some(p), Some(c)) = (v["project"].as_str(), v["cook"].as_str()) {
+            latest.insert((p.to_string(), c.to_string()), v);
+        }
+    }
+    latest
+        .into_values()
+        .filter(|v| v["how"] == HANDOFF_PENDING)
+        .filter(|v| v["at"].as_i64().is_some_and(|at| now - at >= STALLED_AFTER))
+        .collect()
+}
+
+/// The Concierge's ticket about a handover cut off part way ([`stalled_handovers`]).
+fn stalled_note(line: &serde_json::Value) -> String {
+    let old = line["cook"].as_str().unwrap_or("an agent");
+    let new = line["replacement"].as_str().unwrap_or("its replacement");
+    let ids = line["detail"]
+        .as_str()
+        .and_then(|d| d.split("Tickets seen before retirement: ").nth(1))
+        .map(|ids| format!(" (tickets {})", ids.trim_end_matches('.')))
+        .unwrap_or_default();
+    format!(
+        "Yoke was replacing {old} with {new}, because {old}'s Claude login was at its usage limit, when Yoke stopped part way. It can't tell how much of {old}'s work reached {new}{ids}. Check whether {old} still runs, and what {new} has, against each ticket's PR and the Board; retire {old} if it still runs, then hand {new} what still needs doing. Tell the person only what needs them."
+    )
+}
+
+/// Tell each swarm's Concierge, once, of a handover Yoke started and never finished, so neither
+/// the person nor a stale ticket is left to sort it out. A move under way in this run holds
+/// [`MOVE`], and is left to finish.
+pub fn tell_of_stalled_handovers(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    now: i64,
+) -> Result<()> {
+    let Ok(_move) = MOVE.try_lock() else {
+        return Ok(());
+    };
+    let store = b.store();
+    for line in stalled_handovers(&move_log(store)?, now) {
+        if stop.is_stopped() {
+            return Ok(());
+        }
+        let (Some(project), Some(cook)) = (line["project"].as_str(), line["cook"].as_str()) else {
+            continue;
+        };
+        let told = store
+            .get_project(project)
+            .map_err(BridgeError::from)
+            .and_then(|p| tell_concierge(b, &p, &stalled_note(&line), true));
+        match told {
+            Ok(()) => append(
+                store,
+                &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
+            )?,
+            Err(e) => {
+                crate::applog::write(&format!(
+                    "Telling the Concierge of {cook}'s cut-off handover failed: {e}"
+                ));
+                log_unreached(store, project, cook, cook, now)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
     let text = move_log(store)?;
     let mut latest = BTreeMap::new();
@@ -1188,12 +1329,12 @@ fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
             continue;
         }
         let key = (project.to_string(), cook.to_string());
-        let pending = line["how"] == HANDOFF_PENDING;
-        if line["how"] == "failed" || pending {
-            if let Ok(failure) = serde_json::from_value::<HandoffFailure>(line) {
-                if pending && now_secs().saturating_sub(failure.at) < WATCH_EVERY.as_secs() as i64 {
-                    continue;
-                }
+        if line["how"] == HANDOFF_PENDING || line["how"] == CONCIERGE_TOLD {
+            // A handover under way, or one the Concierge took over, is nothing for the person.
+            latest.remove(&key);
+        } else if line["how"] == "failed" || line["how"] == CONCIERGE_UNREACHED {
+            if let Ok(mut failure) = serde_json::from_value::<HandoffFailure>(line) {
+                failure.detail = plain_detail(&failure.detail);
                 latest.insert(key, failure);
             }
         } else if matches!(
@@ -1259,8 +1400,12 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
     {
-        // A refusal moved nothing, so it neither holds an agent nor lets one go.
-        if v["how"] == REFUSED {
+        // A refusal moved nothing, and a note about the Concierge moved nothing either, so
+        // neither holds an agent nor lets one go.
+        if matches!(
+            v["how"].as_str(),
+            Some(REFUSED | CONCIERGE_TOLD | CONCIERGE_UNREACHED)
+        ) {
             continue;
         }
         // A failed attempt left the agent under its old name; a move, under its new one.
@@ -1714,6 +1859,12 @@ trait Hands {
     fn retire(&self, name: &str) -> Result<()>;
     fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>>;
     fn hand_off(&self, name: &str, text: &str, original: Option<&str>) -> Result<()>;
+    /// Ticket the swarm's Concierge `text` from Yoke: an ask when `ask`, else a notice it may
+    /// answer silently. A ticket that may have gone counts as sent, so it is never sent twice.
+    fn tell_concierge(&self, text: &str, ask: bool) -> Result<()>;
+    /// Record, for the person, that the Concierge couldn't be told what Yoke left of the
+    /// handover from `m`'s agent to `name`.
+    fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()>;
 }
 
 /// Hire the replacement before stopping the old agent. Replay what retirement interrupted
@@ -1792,43 +1943,90 @@ fn rehire(
     let pending = pending.as_slice();
     // Keep enough context to recover if the app exits during the handoff, without copying
     // ticket bodies to another log. The swarm keeps the originals after retirement.
-    h.prepare_handoff(m, &name, pending).map_err(|e| {
+    if let Err(e) = h.prepare_handoff(m, &name, pending) {
+        // Nothing has moved yet: the new agent stops again and the agent keeps its work.
         eprintln!("yoke: couldn't record the handover to {name}: {e}");
-        BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't record the handover. Check both agents before sending their tickets again."
-        ))
-    })?;
-    h.retire(&m.cook).map_err(|_| {
-        BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
-        ))
-    })?;
+        let gone = h.retire(&name).is_ok();
+        return Err(failed(&format!(
+            "the agent {} \"{}\": Yoke couldn't record the handover, so the agent keeps its work.{}",
+            self::stays(m),
+            m.from_label,
+            if gone { "" } else { " Check the swarm for the new agent before moving it again" },
+        )));
+    }
+    // From here the new agent has taken over. What Yoke can't confirm goes to the swarm's
+    // Concierge to check and hand over, never to the person.
+    let mut left = Vec::new();
+    let (sent, tasks) = if h.retire(&m.cook).is_err() {
+        // It may still be running its tickets: handed to the new agent too, they could be done
+        // twice, so none go, and the Concierge sees to both agents.
+        left.push(format!(
+            "Yoke couldn't confirm that {old} stopped, so it sent {name} none of {old}'s tickets{ids}. If {old} still runs, retire it before {name} takes them.",
+            old = m.cook,
+            ids = ticket_list(pending),
+        ));
+        (0, None)
+    } else {
+        hand_over(h, m, &name, &before, pending, &mut left)
+    };
+    let (note, ask) = concierge_note(m, &name, sent, tasks, &left);
+    if let Err(e) = h.tell_concierge(&note, ask) {
+        eprintln!(
+            "yoke: couldn't tell the Concierge about {}'s replacement: {e}",
+            m.cook
+        );
+        if ask {
+            // The move itself landed: a log that can't be written doesn't undo it.
+            if let Err(e) = h.concierge_unreached(m, &name) {
+                eprintln!("yoke: couldn't log that the Concierge wasn't told: {e}");
+            }
+        }
+    }
+    Ok(Some(name))
+}
+
+/// Give the replacement `name` the old agent's open tasks and the tickets its retirement
+/// interrupted, in order, each told to be checked before it is acted on. Returns how many
+/// tickets went and how many tasks moved (`None` when that couldn't be confirmed), and adds to
+/// `left` what Yoke couldn't confirm.
+fn hand_over(
+    h: &dyn Hands,
+    m: &Move,
+    name: &str,
+    before: &BTreeSet<String>,
+    pending: &[String],
+    left: &mut Vec<String>,
+) -> (usize, Option<usize>) {
     // A tracker that doesn't answer (bd waits behind another writer) doesn't hold back the
     // tickets: the new agent is told to take the tasks over itself.
-    let tasks = h.transfer_tasks(&m.cook, &name);
+    let tasks = h.transfer_tasks(&m.cook, name);
     if let Err(error) = &tasks {
         eprintln!(
             "yoke: couldn't confirm task handover from {} to {name}: {error}",
             m.cook
         );
+        left.push(format!(
+            "Yoke couldn't move {}'s open tasks on the Board to {name}; {name} was asked to take them itself.",
+            m.cook
+        ));
     }
     let tickets: Vec<_> = h
         .interrupted(&m.cook, pending)
         .or_else(|_| h.interrupted(&m.cook, pending))
-        .map_err(|_| {
-            BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}{OLD_RETIRED} Check its interrupted tickets in the swarm's history before sending them to the new agent.{}",
-                pending_detail(pending)
-            ))
-        })?
-        .into_iter()
-        .filter(|t| !before.contains(t.id.as_str()))
-        .collect();
+        .map(|found| {
+            found
+                .into_iter()
+                .filter(|t| !before.contains(t.id.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Its tickets were seen before the retirement but none can be found cut off by it now.
     if !pending.is_empty() && tickets.is_empty() {
-        return Err(BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}{OLD_RETIRED} Yoke couldn't confirm its interrupted tickets. Check which tickets finished before sending work to the new agent.{}",
-            pending_detail(pending)
-        )));
+        left.push(format!(
+            "Yoke couldn't confirm which of {}'s tickets its retirement cut off{}, so none went to {name}.",
+            m.cook,
+            ticket_list(pending),
+        ));
     }
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
@@ -1844,17 +2042,20 @@ fn rehire(
             m.cook
         )),
     }
+    let tasks = tasks.ok().map(|t| t.len());
     if tickets.is_empty() {
         if let Some(active) = &m.active {
             brief.push_str(&format!(
                 " Check whether its previous ticket {active} still needs attention."
             ));
         }
-        h.hand_off(&name, &brief, None).map_err(|_| {
-            BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}{OLD_RETIRED} Check the new agent's queue and the interrupted work before resending any tickets."
-            ))
-        })?;
+        if h.hand_off(name, &brief, None).is_err() {
+            left.push(format!(
+                "Yoke couldn't confirm that {name} got its handover brief: tell it that it takes over from {}.",
+                m.cook
+            ));
+        }
+        return (0, tasks);
     }
     for (i, ticket) in tickets.iter().enumerate() {
         let from = ticket
@@ -1871,19 +2072,66 @@ fn rehire(
             "{lead}Continue interrupted ticket {}{from}. It may be stale: check it against its PR and the Board, and what was already done, before acting.\n\n{}",
             ticket.id, ticket.text,
         );
-        h.hand_off(&name, &text, Some(&ticket.short_id)).map_err(|error| {
-            if matches!(&error, BridgeError::Failed(message) if message.starts_with(HANDOFF_PROBLEM)) {
-                return error;
-            }
-            BridgeError::Failed(format!("{HANDOFF_PROBLEM}{OLD_RETIRED} Check the new agent's queue before resending interrupted ticket {} or any later tickets from the swarm's history.", ticket.id))
-        })?;
+        if h.hand_off(name, &text, Some(&ticket.short_id)).is_err() {
+            // One that may have gone isn't sent again: the Concierge checks the rest, in order.
+            let rest: Vec<String> = tickets[i..].iter().map(|t| t.id.clone()).collect();
+            left.push(format!(
+                "Yoke couldn't confirm that {name} got {}'s interrupted tickets{}.",
+                m.cook,
+                ticket_list(&rest),
+            ));
+            return (i, tasks);
+        }
     }
-    if tasks.is_err() {
-        return Err(BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}{OLD_RETIRED} Its tickets went to the new agent, but Yoke couldn't confirm that its tasks moved. Check the Board."
-        )));
+    (tickets.len(), tasks)
+}
+
+/// " (tickets a, b)" for the Concierge, or nothing when there are none.
+fn ticket_list(ids: &[String]) -> String {
+    match ids {
+        [] => String::new(),
+        [one] => format!(" (ticket {one})"),
+        many => format!(" (tickets {})", many.join(", ")),
     }
-    Ok(Some(name))
+}
+
+/// The swarm's Concierge's one ticket about a replacement: who replaced whom and why, what
+/// reached the new agent, and what Yoke couldn't confirm, for the Concierge to check and hand
+/// over. It names no account. `true` when it asks the Concierge to act.
+fn concierge_note(
+    m: &Move,
+    name: &str,
+    sent: usize,
+    tasks: Option<usize>,
+    left: &[String],
+) -> (String, bool) {
+    let why = m.at_percent.map_or_else(
+        || "its Claude login hit its usage limit".to_string(),
+        |p| format!("its Claude login reached {p}% of its usage limit"),
+    );
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let tasks = match tasks {
+        Some(0) | None => String::new(),
+        Some(n) => format!(" and {}", count(n, "task", "tasks")),
+    };
+    let head = format!(
+        "Yoke replaced {old} with {name} because {why}. {name} got {tickets}{tasks}, and was told to check each against its PR and the Board before acting.",
+        old = m.cook,
+        tickets = count(sent, "interrupted ticket", "interrupted tickets"),
+    );
+    if left.is_empty() {
+        return (head, false);
+    }
+    (
+        format!(
+            "{head} {} Check each against its PR and the Board, then hand {name} what still needs doing. Tell the person only what needs them.",
+            left.join(" ")
+        ),
+        true,
+    )
 }
 
 /// `text` with each kitchen name in `names` that stands as a word of its own replaced by its plain
@@ -2617,15 +2865,27 @@ impl Hands for LiveHands<'_> {
         interrupted_tickets(&full, name, pending)
     }
 
-    fn prepare_handoff(&self, m: &Move, _replacement: &str, pending: &[String]) -> Result<()> {
+    fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()> {
         let detail = handover_detail(pending);
-        log_move_detail(
+        log_move_line(
             self.b.store(),
             m,
             HANDOFF_PENDING,
             now_secs(),
             Some(&detail),
+            Some(Some(replacement)),
         )
+    }
+
+    fn tell_concierge(&self, text: &str, ask: bool) -> Result<()> {
+        if self.stop.is_stopped() {
+            return Err(failed("Stop is on"));
+        }
+        tell_concierge(self.b, self.project, text, ask)
+    }
+
+    fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()> {
+        log_unreached(self.b.store(), &m.project, name, &m.cook, now_secs())
     }
 
     fn retire(&self, name: &str) -> Result<()> {
@@ -5007,8 +5267,14 @@ mod tests {
         /// Whether the old agent is busy after the check-in; `None`: that read fails.
         busy_now: Option<bool>,
         after: &'static str,
+        /// Sending to the Concierge fails.
+        concierge_fails: bool,
+        /// Whether `interrupted` fails.
+        interrupted_fails: bool,
         steps: RefCell<Vec<String>>,
         tickets: RefCell<Vec<String>>,
+        /// What the Concierge was sent, and whether as an ask.
+        concierge: RefCell<Vec<(String, bool)>>,
         in_progress_task_assignee: RefCell<Option<String>>,
     }
 
@@ -5039,7 +5305,22 @@ mod tests {
         }
         fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
             assert!(self.steps.borrow().iter().any(|s| s == "retire eng"));
+            if self.interrupted_fails {
+                return Err(failed("couldn't read the swarm"));
+            }
             interrupted_tickets(self.after, name, pending)
+        }
+        fn tell_concierge(&self, text: &str, ask: bool) -> Result<()> {
+            self.steps.borrow_mut().push("concierge".into());
+            if self.concierge_fails {
+                return Err(BridgeError::NotDelivered("no Concierge".into()));
+            }
+            self.concierge.borrow_mut().push((text.into(), ask));
+            Ok(())
+        }
+        fn concierge_unreached(&self, _m: &Move, name: &str) -> Result<()> {
+            self.steps.borrow_mut().push(format!("unreached {name}"));
+            Ok(())
         }
         fn prepare_handoff(&self, _m: &Move, replacement: &str, _pending: &[String]) -> Result<()> {
             self.steps
@@ -5204,8 +5485,11 @@ mod tests {
             pending_now: None,
             busy_now: Some(false),
             after: r#"{"tickets":[],"reports":[]}"#,
+            concierge_fails: false,
+            interrupted_fails: false,
             steps: RefCell::default(),
             tickets: RefCell::default(),
+            concierge: RefCell::default(),
             in_progress_task_assignee: RefCell::default(),
         }
     }

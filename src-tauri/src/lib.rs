@@ -8295,6 +8295,9 @@ pub fn run() {
                 stop: &s,
                 threads: Some(&t),
             };
+            if let Err(e) = limit_move::tell_of_stalled_handovers(&b, &s, limit_move::now_secs()) {
+                applog::write(&format!("Checking for cut-off handovers failed: {e}"));
+            }
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }
