@@ -1,6 +1,7 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
 // them (`state.joined.channels`), and can't change them.
+import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
@@ -13,6 +14,9 @@ const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
+/** Projects whose channels changed during the read under way: read them once more. */
+const again = new Set<string>();
+let listening = false;
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -68,6 +72,14 @@ function known(project: string): ChannelsView | undefined {
 /** The project's channels; General alone until they are read. */
 export function channelsOf(project: string): ChannelsView {
   if (isGuestIn(project)) return known(project)!;
+  if (!listening) {
+    listening = true;
+    // Someone else changed them on the project's server, or a message from there is in one.
+    void listen<string>("channels-changed", ({ payload }) => {
+      if (loading.has(payload)) again.add(payload);
+      else if (views.has(payload)) void loadChannels(payload);
+    });
+  }
   const view = views.get(project);
   if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
   return view ?? ONLY_GENERAL;
@@ -90,6 +102,7 @@ async function loadChannels(project: string) {
   } finally {
     loading.delete(project);
   }
+  if (again.delete(project)) return loadChannels(project);
   // Drawn either way: a jump waiting for the read goes on now.
   render();
 }

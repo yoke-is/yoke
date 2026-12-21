@@ -1,0 +1,236 @@
+use super::*;
+use crate::chat::Threads;
+use crate::project_chat::sync;
+use crate::project_chat::tests::{
+    always, host_message, moved, notices, reply, texts, Log, ASKED, PROJECT,
+};
+
+fn some(who: &[&str]) -> Option<Vec<String>> {
+    Some(who.iter().map(|w| w.to_string()).collect())
+}
+
+/// The project's channels as this Mac has them, without General.
+fn here(dir: &Path) -> Vec<Channel> {
+    channels::view(dir, PROJECT).unwrap().channels[1..].to_vec()
+}
+
+#[test]
+fn a_channel_from_before_the_move_goes_to_the_server_with_what_is_said_in_it_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    // Someone who has left the project since isn't let in again by its channel.
+    let people = some(&["user_web", "user_left"]);
+    let agents = some(&["ada"]);
+    let (secret, _) = channels::add(d, PROJECT, "Secret", agents, people, "Hana").unwrap();
+    channels::add(d, PROJECT, "Quiet", None, None, "Hana").unwrap();
+    channels::place(d, PROJECT, ASKED, &secret.id).unwrap();
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "between us", Some("ada")),
+                reply(ASKED, "r1.md", "understood"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    let place = sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!((place.not_posted, place.not_shown), (vec![], vec![]));
+    assert_eq!(
+        *log.channels.borrow(),
+        [
+            json!({"id": "c-0", "name": "Secret", "agents": ["ada"], "people": ["user_web"]}),
+            json!({"id": "c-1", "name": "Quiet", "agents": null, "people": null}),
+        ]
+    );
+    let said: Vec<Value> = (log.posted.borrow().iter())
+        .map(|p| p["channel"].clone())
+        .collect();
+    assert_eq!(said, ["c-0", "c-0"]);
+    // It keeps its id here, so a window with it open stays in it.
+    assert_eq!(here(d)[0].id, secret.id);
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+
+    // What someone else says there is shown in it here.
+    log.say(
+        "user_web",
+        None,
+        "c-0",
+        json!({"id": "01WEBMESSAGE00000000000001", "text": "yes"}),
+    );
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(texts(&threads), ["between us", "understood", "yes"]);
+    let placed = channels::view(d, PROJECT).unwrap().placed;
+    assert_eq!(placed["s-01WEBMESSAGE00000000000001"], secret.id);
+    assert_eq!(log.channels.borrow().len(), 2);
+}
+
+#[test]
+fn a_channel_whose_answer_was_lost_is_added_once_and_its_messages_wait_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    let (secret, _) = channels::add(d, PROJECT, "Secret", None, some(&[]), "Hana").unwrap();
+    channels::place(d, PROJECT, ASKED, &secret.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private", None)])
+        .unwrap();
+    let log = Log::new();
+    log.lose_answer.set(true);
+    sync(d, &threads, PROJECT, &log, &always).unwrap_err();
+    assert!(log.posted.borrow().is_empty());
+    assert!(notices(&threads).is_empty());
+    refresh(d, PROJECT, &log).unwrap();
+    assert_eq!(log.channels.borrow().len(), 1);
+    assert_eq!(here(d).len(), 1);
+}
+
+#[test]
+fn what_others_do_to_channels_on_the_server_shows_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    let log = Log::new();
+    let web = |method, path: &str, body| log.ask(method, path, Some(body)).unwrap();
+    web(
+        "POST",
+        "/channels",
+        json!({"name": "Plans", "people": ["user_web", "user_eve"]}),
+    );
+    log.say(
+        "user_web",
+        None,
+        "c-0",
+        json!({"id": "01WEBMESSAGE00000000000001", "text": "plan"}),
+    );
+    let place = sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert!(place.not_shown.is_empty());
+    let plans = &here(d)[0];
+    assert_eq!((plans.id.as_str(), plans.name.as_str()), ("c-0", "Plans"));
+    assert_eq!(plans.people, some(&["user_web", "user_eve"]));
+    assert_eq!(
+        channels::view(d, PROJECT).unwrap().placed["s-01WEBMESSAGE00000000000001"],
+        "c-0"
+    );
+
+    web(
+        "PATCH",
+        "/channels/c-0",
+        json!({"agents": ["ada"], "people": ["user_web"]}),
+    );
+    web("POST", "/channels", json!({"name": "Brief"}));
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+    assert_eq!(here(d)[0].agents, some(&["ada"]));
+    assert_eq!(here(d)[1].name, "Brief");
+    web("DELETE", &format!("/channels/{}", here(d)[1].id), json!({}));
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(here(d).len(), 1);
+
+    // Someone taken out of the project leaves its channels with no `channel` event of its own.
+    log.channels.borrow_mut()[0]["people"] = json!([]);
+    log.raw(json!({"at": 1, "by": "server", "kind": "member", "ref": "user_web", "data": {"role": null}}));
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(here(d)[0].people, some(&[]));
+}
+
+#[test]
+fn a_channel_gone_from_the_server_keeps_its_messages_out_of_general() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Secret", None, some(&[]), "Hana").unwrap();
+    channels::place(d, PROJECT, ASKED, &c.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private", None)])
+        .unwrap();
+    log.channels.borrow_mut().clear();
+    *log.refuse.borrow_mut() = Some("no_channel");
+    let place = sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(place.not_posted.len(), 1);
+    assert_eq!(log.posted.borrow()[0]["channel"], "c-0");
+    assert_eq!(here(d).len(), 1);
+}
+
+#[test]
+fn the_hosts_changes_are_made_on_the_server_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let on = Some(&log as &dyn Server);
+    let (c, view) = add(d, PROJECT, on, "#Plans", some(&["ada"]), None, "Hana").unwrap();
+    assert_eq!((c.id.as_str(), view.channels.len()), ("c-0", 2));
+    let agents = set_agents(d, PROJECT, on, &c.id, some(&["ada", "bo"]), "Hana").unwrap();
+    assert_eq!(agents.1, some(&["ada"]));
+    let people = set_people(d, PROJECT, on, &c.id, some(&["user_web"]), "Hana").unwrap();
+    assert_eq!(people.1, None);
+    let there =
+        json!({"id": "c-0", "name": "Plans", "agents": ["ada", "bo"], "people": ["user_web"]});
+    assert_eq!(*log.channels.borrow(), [there]);
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+
+    // Refused there, nothing changes here, and the host is told why in words.
+    let why = set_people(d, PROJECT, on, &c.id, None, "Hana")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("it stays private"), "{why}");
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+    log.down.set(true);
+    add(d, PROJECT, on, "Brief", None, None, "Hana").unwrap_err();
+    set_agents(d, PROJECT, on, &c.id, None, "Hana").unwrap_err();
+    remove(d, PROJECT, on, &c.id, "Hana").unwrap_err();
+    assert_eq!(
+        (here(d).len(), here(d)[0].agents.clone()),
+        (1, some(&["ada", "bo"]))
+    );
+    log.down.set(false);
+
+    // Undo of the add: once anything is said in it, here or there, it stays.
+    channels::place(d, PROJECT, ASKED, &c.id).unwrap();
+    let why = remove(d, PROJECT, on, &c.id, "Hana")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Messages were sent"), "{why}");
+    let (brief, _) = add(d, PROJECT, on, "Brief", None, None, "Hana").unwrap();
+    log.say(
+        "user_web",
+        None,
+        &brief.id,
+        json!({"id": "01WEBMESSAGE00000000000001", "text": "hi"}),
+    );
+    remove(d, PROJECT, on, &brief.id, "Hana").unwrap_err();
+    let (unused, _) = add(d, PROJECT, on, "Unused", None, None, "Hana").unwrap();
+    remove(d, PROJECT, on, &unused.id, "Hana").unwrap();
+    assert_eq!((here(d).len(), log.channels.borrow().len()), (2, 2));
+}
+
+#[test]
+fn changing_a_channel_from_before_the_move_changes_the_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, None, "Hana").unwrap();
+    let log = Log::new();
+    set_people(d, PROJECT, Some(&log), &c.id, some(&["user_web"]), "Hana").unwrap();
+    let there = json!({"id": "c-0", "name": "Plans", "agents": null, "people": ["user_web"]});
+    assert_eq!(*log.channels.borrow(), [there]);
+    assert_eq!(here(d)[0].id, c.id);
+}
+
+#[test]
+fn a_project_not_moved_keeps_its_channels_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (c, _) = add(d, PROJECT, None, "Plans", None, None, "Hana").unwrap();
+    set_people(d, PROJECT, None, &c.id, some(&["m1"]), "Hana").unwrap();
+    assert_eq!(here(d)[0].people, some(&["m1"]));
+    remove(d, PROJECT, None, &c.id, "Hana").unwrap();
+    assert!(here(d).is_empty());
+}

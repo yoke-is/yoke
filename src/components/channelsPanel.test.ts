@@ -37,6 +37,8 @@ const app = {
   render: vi.fn(),
   state: { role: "host", joined: null as unknown, status: new Map<string, unknown>() },
 };
+let told: (e: { payload: string }) => void = () => undefined;
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_name: string, fn: typeof told) => { told = fn; return () => undefined; }) }));
 vi.mock("../app", () => app);
 vi.mock("../chat", () => ({ chat: {} }));
 const flush = async () => {
@@ -56,6 +58,27 @@ beforeAll(async () => {
 });
 
 describe("the Channels panel", () => {
+  it("reads the channels again when the backend says they changed", async () => {
+    const was = saved;
+    saved = { channels: [general, launch, { id: "c-web", name: "From the web", at: 4 }], placed: { ...was.placed, "s-1": "c-web" } };
+    told({ payload: "another" });
+    await flush();
+    draw();
+    expect(names().map(([n]) => n)).toEqual(["General", "launch"]);
+    told({ payload: "p" });
+    // Changed once more while that read is under way.
+    const once = saved;
+    saved = { ...once, channels: [...once.channels, { id: "c-two", name: "Second", at: 5 }] };
+    told({ payload: "p" });
+    await flush();
+    draw();
+    expect(names().map(([n]) => n)).toEqual(["General", "launch", "From the web", "Second"]);
+    expect(panel.channelsOf("p").placed["s-1"]).toBe("c-web");
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
   it("shows the chosen channel's messages and counts what waits on the person in the others", () => {
     draw(["m2"]);
     expect(names()).toEqual([["General", "", true], ["launch", "1", false]]);

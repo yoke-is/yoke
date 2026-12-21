@@ -116,3 +116,22 @@ it("lets only Owners set channels, and keeps whoever closes one inside it", asyn
   for (let i = 1; i < CHANNELS_MAX; i++) await p.api(olive, "POST", "/channels", { name: `c${i}` });
   expect((await p.api(olive, "POST", "/channels", { name: "One more" })).body).toEqual({ error: "too_many_channels" });
 });
+
+it("removes a channel nothing was said in, for an Owner, and tells those who could read it", async () => {
+  const p = await project();
+  const [ada, bo, olive] = [await p.member("ada"), await p.member("bo"), await p.member("olive", "owner")];
+  const add = async (body: Msg) => (await p.api(p.host, "POST", "/channels", body)).body.id;
+  const [open, secret, used] = [await add({ name: "Open" }), await add({ name: "Secret", people: [ada.user] }), await add({ name: "Used" })];
+  await p.api(ada, "POST", "/messages", { channel: used, text: "hi" });
+  const remove = async (who: Someone, id: string) => (await p.api(who, "DELETE", `/channels/${id}`, {})).body;
+  expect(await remove(ada, open)).toEqual({ error: "owner_only" });
+  expect(await remove(p.host, "general")).toEqual({ error: "general" });
+  expect(await remove(p.host, used)).toEqual({ error: "channel_used" });
+  // An Owner outside a private channel isn't told it exists.
+  expect(await remove(olive, secret)).toEqual({ error: "no_channel" });
+  expect(await remove(p.host, open)).toEqual({ id: open, seq: expect.any(Number) });
+  expect(await remove(p.host, secret)).toEqual({ id: secret, seq: expect.any(Number) });
+  expect((await p.api(p.host, "GET", "/channels")).body.channels.map((c: Msg) => c.name)).toEqual(["General", "Used"]);
+  const left = async (who: Someone) => (await p.api(who, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "channel_left").map((e: Msg) => e.ref);
+  expect([await left(p.host), await left(ada), await left(bo)]).toEqual([[open, secret], [open, secret], [open]]);
+});

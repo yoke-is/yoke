@@ -18,6 +18,10 @@
 //! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
 //! open them.
 //!
+//! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
+//! each change is made there first, then recorded here. A channel added before the move keeps its
+//! id here, and the file says which of the server's it is.
+//!
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 
@@ -61,13 +65,25 @@ pub struct Channel {
     pub people: Option<Vec<String>>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     channels: Vec<Channel>,
     /// Message id → the channel it was sent in.
     #[serde(default)]
     placed: BTreeMap<String, String>,
+    /// Channel id → its id on the project's server, for each one that is there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    on_server: BTreeMap<String, String>,
+}
+
+/// A channel as the project's server lists it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Listed {
+    pub id: String,
+    pub name: String,
+    pub agents: Option<Vec<String>>,
+    pub people: Option<Vec<String>>,
 }
 
 /// What the window draws: General first, then the added channels in the order they were added,
@@ -174,7 +190,7 @@ fn logged(dir: &Path, line: &Logged) {
 }
 
 /// The agents a channel holds, as kept: each name once, in the order given. `None` is every agent.
-fn chosen_agents(agents: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
+pub(crate) fn chosen_agents(agents: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
     let Some(agents) = agents else {
         return Ok(None);
     };
@@ -246,6 +262,32 @@ pub fn add(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(Channel, View)> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let channel = new_in(&saved, name, agents, people)?;
+    saved.channels.push(channel.clone());
+    save(dir, project, &saved)?;
+    log_add(dir, project, &channel, by);
+    Ok((channel, view_of(saved)))
+}
+
+/// The channel `add` would add to `project`, or why it can't be. Nothing is kept.
+pub(crate) fn draft(
+    dir: &Path,
+    project: &str,
+    name: &str,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+) -> Result<Channel> {
+    new_in(&load(dir, project)?, name, agents, people)
+}
+
+fn new_in(
+    saved: &Saved,
+    name: &str,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+) -> Result<Channel> {
     let agents = chosen_agents(agents)?;
     let people = chosen_people(people)?;
     let name = clean(name);
@@ -257,8 +299,6 @@ pub fn add(
             "A channel's name can be at most {MAX_NAME} characters."
         )));
     }
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved = load(dir, project)?;
     let taken = |n: &str| n.to_lowercase() == name.to_lowercase();
     if taken(GENERAL_NAME) || saved.channels.iter().any(|c| taken(&c.name)) {
         return Err(BridgeError::Invalid(format!(
@@ -270,15 +310,16 @@ pub fn add(
             "A project can have at most {MAX_CHANNELS} channels."
         )));
     }
-    let channel = Channel {
+    Ok(Channel {
         id: crate::store::new_id(),
         name,
         at: crate::chat::now_ms(),
         agents,
         people,
-    };
-    saved.channels.push(channel.clone());
-    save(dir, project, &saved)?;
+    })
+}
+
+fn log_add(dir: &Path, project: &str, channel: &Channel, by: &str) {
     logged(
         dir,
         &Logged {
@@ -294,7 +335,88 @@ pub fn add(
             undo: "remove the channel while nothing was sent in it",
         },
     );
-    Ok((channel, view_of(saved)))
+}
+
+/// Record `channel`, just added on the project's server under its id, as `by`. The channels after
+/// it.
+pub(crate) fn add_made(dir: &Path, project: &str, channel: &Channel, by: &str) -> Result<View> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    // A read of the server's list may have brought it already.
+    if !saved.channels.iter().any(|c| c.id == channel.id) {
+        saved.channels.push(channel.clone());
+    }
+    saved
+        .on_server
+        .insert(channel.id.clone(), channel.id.clone());
+    save(dir, project, &saved)?;
+    log_add(dir, project, channel, by);
+    Ok(view_of(saved))
+}
+
+/// Each channel's id on the project's server, by its id here, for those that are there.
+pub(crate) fn on_server(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
+    Ok(load(dir, project)?.on_server)
+}
+
+/// The channels of `project` that aren't on its server.
+pub(crate) fn not_on_server(dir: &Path, project: &str) -> Result<Vec<Channel>> {
+    let mut saved = load(dir, project)?;
+    let there = saved.on_server;
+    saved.channels.retain(|c| !there.contains_key(&c.id));
+    Ok(saved.channels)
+}
+
+/// Record that channel `id` is `server_id` on the project's server.
+pub(crate) fn now_on_server(dir: &Path, project: &str, id: &str, server_id: &str) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    saved.on_server.insert(id.into(), server_id.into());
+    save(dir, project, &saved)
+}
+
+/// Make the project's channels what its server lists: names, agents and people are the server's,
+/// and one added there is added here. One the server no longer has goes, unless a message here
+/// is in it: that message would then read as said in General, for everyone.
+pub(crate) fn take(dir: &Path, project: &str, listed: &[Listed]) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let before = load(dir, project)?;
+    let mut saved = before.clone();
+    for l in listed.iter().filter(|l| l.id != GENERAL) {
+        let id = (saved.on_server.iter())
+            .find(|(_, there)| **there == l.id)
+            .map_or_else(|| l.id.clone(), |(here, _)| here.clone());
+        saved.on_server.insert(id.clone(), l.id.clone());
+        let at = match saved.channels.iter().position(|c| c.id == id) {
+            Some(at) => at,
+            None => {
+                saved.channels.push(Channel {
+                    id,
+                    name: String::new(),
+                    at: crate::chat::now_ms(),
+                    agents: None,
+                    people: None,
+                });
+                saved.channels.len() - 1
+            }
+        };
+        let c = &mut saved.channels[at];
+        c.name.clone_from(&l.name);
+        c.agents.clone_from(&l.agents);
+        c.people.clone_from(&l.people);
+    }
+    let gone: Vec<String> = (saved.on_server.iter())
+        .filter(|(here, there)| {
+            !listed.iter().any(|l| l.id == **there) && !saved.placed.values().any(|c| c == *here)
+        })
+        .map(|(here, _)| here.clone())
+        .collect();
+    saved.channels.retain(|c| !gone.contains(&c.id));
+    saved.on_server.retain(|here, _| !gone.contains(here));
+    if saved == before {
+        return Ok(());
+    }
+    save(dir, project, &saved)
 }
 
 /// Undo of `add`: remove channel `id` from `project`, as `by`, if nothing was sent in it.
@@ -311,6 +433,7 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
         )));
     }
     let channel = saved.channels.remove(at);
+    saved.on_server.remove(id);
     save(dir, project, &saved)?;
     logged(
         dir,
@@ -463,6 +586,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
     view_of(Saved {
         channels: channels.to_vec(),
         placed,
+        on_server: BTreeMap::new(),
     })
 }
 

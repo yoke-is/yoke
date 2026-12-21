@@ -397,6 +397,18 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** Removes a channel nothing was said in, which undoes adding it. */
+  deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
+    checked(body, {});
+    if (id === GENERAL) throw new Refused("general", 409);
+    const was = this.channel(author.user, id);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind = 'message' AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    this.sql.exec("DELETE FROM channels WHERE id = ?", id);
+    let seq = 0;
+    for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
+    return { status: 200, body: { id, seq } };
+  }
+
   /** The project is now called `name`, which the room keeps. */
   rename(author: Author, name: string): Answer {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };

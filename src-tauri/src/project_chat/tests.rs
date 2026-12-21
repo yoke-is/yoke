@@ -3,23 +3,29 @@ use std::cell::{Cell, RefCell};
 
 /// A project server's chat, as `relay/src/projectLog.ts` keeps it: each event's `by` is whoever is
 /// signed in, never what the client says.
-struct Log {
+pub(crate) struct Log {
     signed_in: RefCell<String>,
-    events: RefCell<Vec<Value>>,
-    posted: RefCell<Vec<Value>>,
-    channels: Vec<&'static str>,
+    pub(crate) events: RefCell<Vec<Value>>,
+    pub(crate) posted: RefCell<Vec<Value>>,
+    /// The channels besides General, and each request id that added one with its answer.
+    pub(crate) channels: RefCell<Vec<Value>>,
+    added: RefCell<HashMap<String, Value>>,
+    /// The next answer to a channel's adding is lost on its way.
+    pub(crate) lose_answer: Cell<bool>,
     page: usize,
-    down: Cell<bool>,
-    refuse: RefCell<Option<&'static str>>,
+    pub(crate) down: Cell<bool>,
+    pub(crate) refuse: RefCell<Option<&'static str>>,
 }
 
 impl Log {
-    fn new() -> Log {
+    pub(crate) fn new() -> Log {
         Log {
             signed_in: RefCell::new("user_host".into()),
             events: RefCell::default(),
             posted: RefCell::default(),
-            channels: vec!["general"],
+            channels: RefCell::default(),
+            added: RefCell::default(),
+            lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
             refuse: RefCell::default(),
@@ -27,7 +33,7 @@ impl Log {
     }
 
     /// Someone else says `data` in `channel`, as their app posts it.
-    fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
+    pub(crate) fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
         let was = self.signed_in.replace(by.into());
         let mut body = data;
         body["channel"] = json!(channel);
@@ -39,8 +45,84 @@ impl Log {
         self.signed_in.replace(was);
     }
 
+    /// What a write to `/channels` does, as `setChannel` and `deleteChannel` there.
+    fn channel(&self, method: &str, id: Option<&str>, mut body: Value) -> Result<Value, Refusal> {
+        let no = |code: &str| {
+            Err(Refusal {
+                code: Some(code.into()),
+                why: code.into(),
+            })
+        };
+        if let Some(code) = *self.refuse.borrow() {
+            return no(code);
+        }
+        let request = body["id"].as_str().map(str::to_string);
+        if let Some(prior) = request
+            .as_ref()
+            .and_then(|r| self.added.borrow().get(r).cloned())
+        {
+            return Ok(prior);
+        }
+        body.as_object_mut().unwrap().remove("id");
+        if let Some(people) = body["people"].as_array_mut() {
+            people.retain(|p| p != "user_host");
+            if (people.iter()).any(|p| !["user_web", "user_eve"].contains(&p.as_str().unwrap())) {
+                return no("no_member");
+            }
+        }
+        let mut channels = self.channels.borrow_mut();
+        let at = channels
+            .iter()
+            .position(|c| Some(c["id"].as_str().unwrap()) == id);
+        if id.is_some() && at.is_none() {
+            return no("no_channel");
+        }
+        let kind = match (method, at) {
+            ("DELETE", Some(at)) => {
+                let used = |e: &Value| e["kind"] == "message" && e["ref"].as_str() == id;
+                if self.events.borrow().iter().any(used) {
+                    return no("channel_used");
+                }
+                channels.remove(at);
+                "channel_left"
+            }
+            (_, Some(at)) => {
+                let asks = body.as_object().unwrap();
+                if asks.get("people") == Some(&Value::Null) && !channels[at]["people"].is_null() {
+                    return no("private");
+                }
+                for (k, v) in asks {
+                    channels[at][k] = v.clone();
+                }
+                "channel"
+            }
+            (_, None) => {
+                let mut made = json!({"id": format!("c-{}", self.added.borrow().len()),
+                    "agents": null, "people": null});
+                for (k, v) in body.as_object().unwrap() {
+                    made[k] = v.clone();
+                }
+                channels.push(made);
+                "channel"
+            }
+        };
+        let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
+        drop(channels);
+        self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
+        let answer = json!({ "id": id });
+        let key = request.unwrap_or_else(crate::store::new_id);
+        self.added.borrow_mut().insert(key, answer.clone());
+        if self.lose_answer.replace(false) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        Ok(answer)
+    }
+
     /// An event as the log holds it, whatever its fields say.
-    fn raw(&self, mut event: Value) {
+    pub(crate) fn raw(&self, mut event: Value) {
         event["seq"] = json!(self.events.borrow().len() as u64 + 1);
         self.events.borrow_mut().push(event);
     }
@@ -81,8 +163,16 @@ impl Server for Log {
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
                 {"id": "user_eve", "name": "Eve"}]})),
-            ("GET", "/channels") => Ok(json!({"channels": self.channels.iter()
-                .map(|c| json!({"id": c})).collect::<Vec<_>>()})),
+            ("GET", "/channels") => {
+                let general = json!({"id": "general", "name": "General", "agents": null,
+                    "people": null});
+                let mut all = vec![general];
+                all.extend(self.channels.borrow().iter().cloned());
+                Ok(json!({ "channels": all }))
+            }
+            (_, p) if method != "GET" && p.starts_with("/channels") => {
+                self.channel(method, p.strip_prefix("/channels/"), body.unwrap())
+            }
             ("GET", p) if p.starts_with("/events?since=") => {
                 let since: u64 = p["/events?since=".len()..].parse().unwrap();
                 let events = self.events.borrow();
@@ -99,10 +189,10 @@ impl Server for Log {
     }
 }
 
-const PROJECT: &str = "proj";
-const ASKED: &str = "01HOSTMESSAGE0000000000001";
+pub(crate) const PROJECT: &str = "proj";
+pub(crate) const ASKED: &str = "01HOSTMESSAGE0000000000001";
 
-fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
+pub(crate) fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     Event::Sent {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -118,7 +208,7 @@ fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     }
 }
 
-fn reply(id: &str, file: &str, text: &str) -> Event {
+pub(crate) fn reply(id: &str, file: &str, text: &str) -> Event {
     Event::Reply {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -130,7 +220,7 @@ fn reply(id: &str, file: &str, text: &str) -> Event {
     }
 }
 
-fn texts(threads: &Threads) -> Vec<String> {
+pub(crate) fn texts(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -142,12 +232,12 @@ fn texts(threads: &Threads) -> Vec<String> {
         .collect()
 }
 
-fn always() -> bool {
+pub(crate) fn always() -> bool {
     true
 }
 
 /// The project moved before the thread's messages were written, so they are posted.
-fn moved(dir: &Path) {
+pub(crate) fn moved(dir: &Path) {
     write_json(&path(dir, PROJECT), &Place::default()).unwrap();
 }
 
@@ -167,7 +257,7 @@ fn posted_texts(log: &Log) -> Vec<Value> {
 }
 
 /// Yoke's own lines in the thread, which only the host reads.
-fn notices(threads: &Threads) -> Vec<String> {
+pub(crate) fn notices(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -465,6 +555,8 @@ fn a_message_the_server_cant_take_or_place_is_named_and_not_shown_in_the_wrong_c
         "c-elsewhere",
         json!({"id": "01WEBMESSAGE00000000000001", "text": "private elsewhere"}),
     );
+    // The server holds no more channels, so Design isn't there.
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     let place = sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(log.posted.borrow().is_empty());
     assert_eq!(
@@ -603,6 +695,7 @@ fn a_project_not_moved_still_shares_its_chat_through_the_room() {
         &|_| true,
         &always,
         &nowhere,
+        &|_| panic!("its channels are its own"),
     );
 }
 
@@ -1069,6 +1162,7 @@ fn an_answer_to_a_message_set_aside_stays_here_with_it() {
         &channel.id,
     )
     .unwrap();
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(log.events.borrow().len(), 0, "{:?}", log.events.borrow());
 }

@@ -1,0 +1,204 @@
+//! The channels of a project that moved to its server. They are the server's: added, changed and
+//! removed there first, by its own checks, then recorded in `channels.rs`'s file, which the window
+//! and a send read. A project that hasn't moved has no server here, and keeps them in that file
+//! alone.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::bridge::{BridgeError, Result};
+use crate::channels::{self, Channel, Listed, View};
+use crate::project_tasks::{Refusal, Server};
+use crate::store::Project;
+
+/// The server that has `project`'s channels, when it moved to one.
+pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn Server>>> {
+    if !crate::bd_mirror::kept_here(project) {
+        return Ok(None);
+    }
+    crate::bd_mirror::server_of(dir)(&project.id)
+        .map(Some)
+        .map_err(BridgeError::Refused)
+}
+
+/// Bring `project`'s channels up to date with its server: those from before the move are added
+/// there, then all of them are read from it.
+pub(crate) fn refresh(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+) -> std::result::Result<(), String> {
+    carry(dir, project, server)?;
+    let said = server.ask("GET", "/channels", None)?;
+    let listed: Vec<Listed> =
+        serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
+    channels::take(dir, project, &listed).map_err(|e| e.to_string())
+}
+
+/// Add each channel this Mac made before the move to the server. A private one goes with those of
+/// its people who are still in the project: the server refuses anyone else.
+fn carry(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<(), String> {
+    let mut members: Option<BTreeSet<String>> = None;
+    for c in channels::not_on_server(dir, project).map_err(|e| e.to_string())? {
+        let people = match &c.people {
+            None => None,
+            Some(people) => {
+                let members = match &members {
+                    Some(m) => m,
+                    None => members.insert(member_ids(server)?),
+                };
+                Some(
+                    people
+                        .iter()
+                        .filter(|p| members.contains(*p))
+                        .collect::<Vec<_>>(),
+                )
+            }
+        };
+        // Its own id is the request's, so one whose answer was lost isn't added twice.
+        let body = json!({ "id": c.id, "name": c.name, "agents": c.agents, "people": people });
+        match server.ask("POST", "/channels", Some(body)) {
+            Ok(made) => {
+                let id = made_id(&made)?;
+                channels::now_on_server(dir, project, &c.id, id).map_err(|e| e.to_string())?;
+            }
+            // Refused for good: it stays on this Mac, and the host is told of each message in it
+            // that the server doesn't get.
+            Err(Refusal {
+                code: Some(code), ..
+            }) if code == "too_many_channels" || code.starts_with("bad_") => {}
+            Err(r) => return Err(r.why),
+        }
+    }
+    Ok(())
+}
+
+fn member_ids(server: &dyn Server) -> std::result::Result<BTreeSet<String>, String> {
+    let said = server.ask("GET", "/members", None)?;
+    Ok((said["members"].as_array().into_iter().flatten())
+        .filter_map(|m| m["id"].as_str().map(str::to_string))
+        .collect())
+}
+
+fn made_id(made: &Value) -> std::result::Result<&str, String> {
+    (made["id"].as_str()).ok_or_else(|| "The project server didn't name the channel.".into())
+}
+
+/// The server's id of channel `id`, which is added there first if it was made before the move.
+fn id_there(dir: &Path, project: &str, server: &dyn Server, id: &str) -> Result<String> {
+    if let Some(there) = channels::on_server(dir, project)?.remove(id) {
+        return Ok(there);
+    }
+    if !channels::has(dir, project, id)? {
+        return Err(BridgeError::Invalid("That channel is gone.".into()));
+    }
+    refresh(dir, project, server).map_err(BridgeError::Refused)?;
+    channels::on_server(dir, project)?
+        .remove(id)
+        .ok_or_else(|| refused("no_channel", String::new()))
+}
+
+/// Why the server didn't change a channel, in words for the host.
+fn refused(code: &str, why: String) -> BridgeError {
+    BridgeError::Refused(match code {
+        "no_channel" => "That channel isn't on the project server.".into(),
+        "channel_used" => "Messages were sent in this channel, so it stays.".into(),
+        "private" => "This channel is private. Opening it to everyone would show them what was \
+                      said in private, so it stays private."
+            .into(),
+        "no_member" => "Someone chosen isn't in the project any more.".into(),
+        "too_many_channels" => "The project has as many channels as it can hold.".into(),
+        "owner_only" | "viewer" => "Only an Owner can change the project's channels.".into(),
+        _ => why,
+    })
+}
+
+fn ask(server: &dyn Server, method: &str, path: &str, body: Value) -> Result<Value> {
+    server
+        .ask(method, path, Some(body))
+        .map_err(|r| refused(r.code.as_deref().unwrap_or_default(), r.why))
+}
+
+/// `channels::add`, on `server` first when the project moved to it.
+pub fn add(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    name: &str,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+    by: &str,
+) -> Result<(Channel, View)> {
+    let Some(server) = server else {
+        return channels::add(dir, project, name, agents, people, by);
+    };
+    let mut channel = channels::draft(dir, project, name, agents, people)?;
+    let body = json!({ "name": channel.name, "agents": channel.agents, "people": channel.people });
+    let made = ask(server, "POST", "/channels", body)?;
+    channel.id = made_id(&made).map_err(BridgeError::Failed)?.to_string();
+    let view = channels::add_made(dir, project, &channel, by)?;
+    Ok((channel, view))
+}
+
+/// `channels::set_people`, on `server` first when the project moved to it.
+pub fn set_people(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    id: &str,
+    people: Option<Vec<String>>,
+    by: &str,
+) -> Result<(View, Option<Vec<String>>)> {
+    if let Some(server) = server.filter(|_| id != channels::GENERAL) {
+        let there = id_there(dir, project, server, id)?;
+        let path = format!("/channels/{there}");
+        ask(server, "PATCH", &path, json!({ "people": people }))?;
+    }
+    channels::set_people(dir, project, id, people, by)
+}
+
+/// `channels::set_agents`, on `server` first when the project moved to it.
+pub fn set_agents(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    id: &str,
+    agents: Option<Vec<String>>,
+    by: &str,
+) -> Result<(View, Option<Vec<String>>)> {
+    let agents = channels::chosen_agents(agents)?;
+    if let Some(server) = server.filter(|_| id != channels::GENERAL) {
+        let there = id_there(dir, project, server, id)?;
+        let path = format!("/channels/{there}");
+        ask(server, "PATCH", &path, json!({ "agents": agents }))?;
+    }
+    channels::set_agents(dir, project, id, agents, by)
+}
+
+/// `channels::remove`, on `server` first when the project moved to it.
+pub fn remove(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    id: &str,
+    by: &str,
+) -> Result<View> {
+    if let Some(server) = server {
+        // One sent here may not be on the server yet.
+        if channels::view(dir, project)?
+            .placed
+            .values()
+            .any(|c| c == id)
+        {
+            return Err(refused("channel_used", String::new()));
+        }
+        let there = id_there(dir, project, server, id)?;
+        ask(server, "DELETE", &format!("/channels/{there}"), json!({}))?;
+    }
+    channels::remove(dir, project, id, by)
+}
+
+#[cfg(test)]
+mod tests;

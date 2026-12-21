@@ -368,7 +368,11 @@ fn post_each(
     let outgoing = Outgoing::of(&events, place.start);
     let from = place.posted.min(events.len());
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
-    let mut on_server: Option<BTreeSet<String>> = None;
+    let mut on_server: Option<BTreeMap<String, String>> = None;
+    // The channels from before the move go first, whether or not anything was said in them.
+    if !(channels::not_on_server(dir, project).map_err(|e| e.to_string())?).is_empty() {
+        on_server = Some(channels_there(dir, project, server)?);
+    }
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
@@ -380,18 +384,18 @@ fn post_each(
                 place.posted = i + 1;
                 continue;
             }
-            let channel = channels::added_of(&view, e).map_or(channels::GENERAL, |c| &c.id);
-            if channel != channels::GENERAL {
-                let known = match &on_server {
-                    Some(known) => known,
-                    None => on_server.insert(server_channels(server)?),
+            let mut channel = channels::GENERAL;
+            if let Some(here) = channels::added_of(&view, e) {
+                let there = match &on_server {
+                    Some(there) => there,
+                    None => on_server.insert(channels_there(dir, project, server)?),
                 };
-                if !known.contains(channel) {
-                    let why = "Its channel isn't on the project server.".to_string();
-                    set_aside(threads, project, place, id, why)?;
+                let Some(id_there) = there.get(&here.id) else {
+                    set_aside(threads, project, place, id, refused("no_channel"))?;
                     place.posted = i + 1;
                     continue;
-                }
+                };
+                channel = id_there;
             }
             body["id"] = json!(id);
             body["channel"] = json!(channel);
@@ -410,14 +414,14 @@ fn post_each(
     Ok(())
 }
 
-fn server_channels(server: &dyn Server) -> Result<BTreeSet<String>, String> {
-    let said = server.ask("GET", "/channels", None).map_err(String::from)?;
-    Ok(said["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c["id"].as_str().map(str::to_string))
-        .collect())
+/// Each channel's id on the server, by its id here, once this Mac's channels are the server's.
+fn channels_there(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+) -> Result<BTreeMap<String, String>, String> {
+    crate::project_channels::refresh(dir, project, server)?;
+    channels::on_server(dir, project).map_err(|e| e.to_string())
 }
 
 fn refused(code: &str) -> String {
@@ -457,7 +461,17 @@ fn read_new(
                 _ => None,
             })
             .collect();
-        let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+        // Someone taken out of the project leaves its channels too, and only `member` says so.
+        let changed = |ev: &Value| {
+            matches!(
+                ev["kind"].as_str(),
+                Some("channel" | "channel_left" | "member")
+            )
+        };
+        if (page["events"].as_array().into_iter().flatten()).any(changed) {
+            crate::project_channels::refresh(dir, project, server)?;
+        }
+        let there = channels::on_server(dir, project).map_err(|e| e.to_string())?;
         let mut new = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] != "message" {
@@ -467,11 +481,16 @@ fn read_new(
             if id.is_empty() || !known.insert(id.clone()) {
                 continue;
             }
-            let channel = ev["ref"].as_str().unwrap_or(channels::GENERAL);
-            if channel != channels::GENERAL && !view.channels.iter().any(|c| c.id == channel) {
-                place.not_shown.push(id);
-                continue;
-            }
+            let channel = match ev["ref"].as_str().unwrap_or(channels::GENERAL) {
+                channels::GENERAL => channels::GENERAL,
+                said_in => match there.iter().find(|(_, id)| *id == said_in) {
+                    Some((here, _)) => here,
+                    None => {
+                        place.not_shown.push(id);
+                        continue;
+                    }
+                },
+            };
             let by = ev["by"].as_str().unwrap_or_default();
             if by.is_empty() {
                 continue;
@@ -618,7 +637,8 @@ fn members(server: &dyn Server) -> Result<Members, String> {
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date
-/// doesn't hold up the others.
+/// doesn't hold up the others. `changed` is told each project whose channels, or the channel a
+/// message is in, aren't as they were.
 pub(crate) fn tick_with(
     dir: &Path,
     threads: &Threads,
@@ -626,6 +646,7 @@ pub(crate) fn tick_with(
     hosts: &dyn Fn(&str) -> bool,
     running: &dyn Fn() -> bool,
     server: crate::bd_mirror::ServerOf,
+    changed: &dyn Fn(&str),
 ) {
     for project in projects {
         if !running() {
@@ -634,10 +655,14 @@ pub(crate) fn tick_with(
         if !hosts(&project.id) || !crate::bd_mirror::kept_here(project) {
             continue;
         }
+        let before = channels::view(dir, &project.id).ok();
         let done =
             server(&project.id).and_then(|s| sync(dir, threads, &project.id, s.as_ref(), running));
         if let Err(e) = done {
             crate::applog::write(&format!("chat of {} on its server: {e}", project.name));
+        }
+        if channels::view(dir, &project.id).ok() != before {
+            changed(&project.id);
         }
     }
 }
@@ -647,6 +672,7 @@ pub(crate) fn tick(
     threads: &Threads,
     hosts: &dyn Fn(&str) -> bool,
     running: &dyn Fn() -> bool,
+    changed: &dyn Fn(&str),
 ) -> crate::bridge::Result<()> {
     let dir = bridge.store().dir();
     let projects = bridge.store().load_projects()?.unwrap_or_default();
@@ -657,9 +683,10 @@ pub(crate) fn tick(
         hosts,
         running,
         &crate::bd_mirror::server_of(dir),
+        changed,
     );
     Ok(())
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
