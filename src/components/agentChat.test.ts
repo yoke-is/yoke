@@ -190,6 +190,40 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
 });
 
+it("marks a waiting question answered without sending anything, and Undo brings it back", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const agentChatLogPanel = await logPanel();
+  chat.threads.set("p", [
+    { type: "posted", id: "paused", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` },
+    { type: "agent_chat", id: "ask", at: 2, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich account should I bill?` },
+  ]);
+  const press = (el: ParentNode, sel: string) => el.querySelector<HTMLButtonElement>(sel)!.click();
+  let view = chatView(p as never);
+  expect([...view.querySelectorAll(".mark-answered")].map((b) => b.textContent)).toEqual(["Mark answered", "Mark answered"]);
+  // Yoke's own note: marked, it stops waiting and says so where it stands.
+  // Under the answer it stands for, so it shows without hovering.
+  expect(view.querySelector('[data-msg="paused#0"]')!.nextElementSibling?.matches(".mark-answered-row")).toBe(true);
+  press(view, ".mark-answered-row .mark-answered");
+  expect(app.render).toHaveBeenCalled();
+  view = chatView(p as never);
+  expect(view.querySelector(".mark-answered-row")).toBeNull();
+  expect(view.querySelector(".marked-answered")?.textContent).toBe("Marked answered, nothing sent · Undo");
+  // The agent's line leaves the chat for the log, where it offers its Undo.
+  press(view.querySelector('[data-msg="ask"]')!, ".mark-answered");
+  view = chatView(p as never);
+  expect(view.querySelector('[data-msg="ask"]')).toBeNull();
+  expect(view.querySelector(".agent-needs-you")).toBeNull();
+  const log = agentChatLogPanel(p as never);
+  expect(log.querySelector('details[data-msg="ask"] .marked-answered')?.textContent).toBe("Marked answered, nothing sent · Undo");
+  expect(app.call).not.toHaveBeenCalled();
+  // Kept in the window's storage, by the keys the chat draws them as.
+  expect(JSON.parse(localStorage.getItem("yoke.answered")!)).toEqual({ host: { p: ["posted|paused", "agent_chat|ask"] } });
+  press(log.querySelector('details[data-msg="ask"]')!, ".mark-answered-undo");
+  expect(chatView(p as never).querySelector('.agent-needs-you[data-msg="ask"]')).not.toBeNull();
+});
+
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");

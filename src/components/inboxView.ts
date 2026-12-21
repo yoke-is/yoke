@@ -30,6 +30,7 @@ import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
 import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
+import { answeredIn } from "../answeredAsks";
 
 const FILTER_KEY = "yoke.inbox.filter";
 
@@ -157,7 +158,7 @@ let memo: { from: string; inbox: Inbox } | null = null;
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
   const own = ownProjects().filter((p) => !isRemoteAgent(p));
-  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), answered: answeredIn(chat.viewer, p.id) }));
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
   const handles = own.map(ownHandles);
   const selves = own.map(selfHandles);
@@ -173,7 +174,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), [...p.answered], events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),

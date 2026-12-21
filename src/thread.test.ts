@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, waitingKeys, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -795,6 +795,27 @@ describe("messages that wait on the person's answer", () => {
     expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
     expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+  });
+
+  it("stops counting a question the viewer marked answered, wherever waiting questions are counted", () => {
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 2, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 3, file: "o1.md", text: ask };
+    const line: ChatEvent = { type: "agent_chat", id: "a1", at: 4, from: { name: "eng1", project: "p" }, to: { name: "you", project: "p" }, text: ask, file: "a1.md", is_final: true };
+    const events = [toCook, paused, asked, line];
+    const agents = new Set(["eng1"]);
+    expect([...waitingKeys(events, HOST, agents)]).toEqual(["agent_chat|a1", "posted|o1", "posted|y1"]);
+    expect(waitingOnYou(events, HOST, agents)).toBe(3);
+    expect([...askersWaiting(events, HOST, agents)]).toEqual([CONCIERGE]);
+    // Yoke's pause note and the Concierge's question marked answered: neither waits, nor marks the Concierge.
+    const marked = new Set(["posted|o1", "posted|y1"]);
+    expect(waitingAsks(events, HOST, agents, marked).map((e) => e.id)).toEqual(["a1"]);
+    expect(waitingOnYou(events, HOST, agents, marked)).toBe(1);
+    expect(askersWaiting(events, HOST, agents, marked).size).toBe(0);
+    expect([...waitingKeys(events, HOST, agents, marked)]).toEqual(["agent_chat|a1"]);
+    expect(waitingAsksAt(events, HOST, agents, new Set(["agent_chat|a1"])).map((w) => w.at)).toEqual([2, 1]);
+    // A mark on another question, or by its id alone, leaves these waiting.
+    expect(waitingOnYou(events, HOST, agents, new Set(["posted|o9", "o1", "a1"]))).toBe(3);
   });
 
   it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {

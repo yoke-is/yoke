@@ -9,6 +9,7 @@ import { askersWaiting, CONCIERGE } from "../thread";
 import type { LightColor } from "../agentLogic";
 import type { AgentState, Project } from "../logic";
 import { viewerIn } from "../role";
+import { answeredIn } from "../answeredAsks";
 
 /** The bead an agent works on, and what the board says of it. */
 export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
@@ -24,7 +25,7 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
 /** `borrowed`: the task a row shows from another project's board (a remote agent working the
  *  panel's tasks), whose state colours the mark as the agent's own task would. */
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
-  const askers = askersWaiting(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const askers = askersWaiting(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id));
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
   const task = { ...facts, asked: askers.has(a.role === "sous" ? CONCIERGE : a.name), tip: atTip(p, a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };

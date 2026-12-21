@@ -687,8 +687,8 @@ export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStar
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
-export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): number {
-  return waitingAsks(events, viewer, reachable).length;
+export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): number {
+  return waitingAsks(events, viewer, reachable, answered).length;
 }
 
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
@@ -736,14 +736,31 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
- * the viewer hasn't written since the reply or since the edit.
+ * the viewer hasn't written since the reply or since the edit. One the viewer marked answered
+ * without writing (its key, as the chat draws it, in `answered`) isn't waiting either.
  */
-export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
+export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ChatEvent[] {
+  return waitingAsksAt(events, viewer, reachable, answered).map((w) => w.ask);
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+const keysOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; keys: ReadonlySet<string> }>();
+
+/** The keys (`eventKey`, as the chat draws each one) of the questions `waitingAsks` finds, for the
+ *  chat to offer marking each answered. Kept per thread while the viewer, roster and marks stay. */
+export function waitingKeys(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlySet<string> {
+  const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort(), events.length]);
+  const last = keysOf.get(events);
+  if (last?.asked === asked && last.answered === answered) return last.keys;
+  const places = drawnPlaces(events);
+  const keys = new Set(waitingAsksAt(events, viewer, reachable, answered).map(({ at }) => places[at].key));
+  keysOf.set(events, { asked, answered, keys });
+  return keys;
 }
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
-export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
@@ -785,7 +802,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    if ((open || openEdits.has(key)) && asked && !answered.has(key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
@@ -1046,23 +1063,23 @@ export const CONCIERGE = "";
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlySet<string> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
-  // sets a new array), so its last answer stands while the viewer and roster are the same.
+  // sets a new array), so its last answer stands while the viewer, roster and marks are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.length === events.length) return last.who;
-  const who = scanAskers(events, viewer, reachable);
-  askedOf.set(events, { asked, length: events.length, who });
+  if (last?.asked === asked && last.answered === answered && last.length === events.length) return last.who;
+  const who = scanAskers(events, viewer, reachable, answered);
+  askedOf.set(events, { asked, answered, length: events.length, who });
   return who;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; length: number; who: ReadonlySet<string> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string>): Set<string> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
-  for (const e of waitingAsks(events, viewer, reachable)) {
+  for (const e of waitingAsks(events, viewer, reachable, answered)) {
     if (e.type === "posted") {
       if (!isPauseNote(e)) who.add(CONCIERGE);
     }

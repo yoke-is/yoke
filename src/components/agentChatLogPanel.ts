@@ -15,6 +15,7 @@ import { agentLogWorld, agentMessage } from "./chatView";
 import { iconButton } from "./icons";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
+import { answeredIn } from "../answeredAsks";
 
 export const AGENT_CHAT_LOG_TITLE = "Agent-to-agent chat log";
 
@@ -125,7 +126,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   const stored = chat.threads.get(p.id) ?? [];
   const lines = agentChatLog(stored);
   const drawn = lines.slice(windowStart(l.win, lines.map((e) => e.id))).reverse();
-  const waiting = new Set(waitingAsks(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const waiting = new Set(waitingAsks(stored, viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id)).filter((e) => e.type === "agent_chat").map((e) => e.id));
   // A row not drawn this time, or drawn in full because it waits on the viewer, is drawn anew later.
   const ids = new Set(drawn.filter((e) => !waiting.has(e.id)).map((e) => e.id));
   for (const [key, row] of l.rows) if (!ids.has(row.dataset.msg!)) l.rows.delete(key);

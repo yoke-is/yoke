@@ -38,6 +38,8 @@ export interface InboxProject {
   concierge: string;
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
+  /** The questions the viewer marked answered there (see `waitingAsks`). */
+  answered?: ReadonlySet<string>;
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
@@ -177,7 +179,7 @@ export function inboxOf(
     // keeps the question's words, while a second copy of a file doesn't.
     const places = drawnPlaces(events);
     const unseen = new Set(places.flatMap((d, i) => (i >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable)) {
+    for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable, p.answered)) {
       if (!("text" in e)) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(places[at].key) ? { fresh: true as const } : {}) });

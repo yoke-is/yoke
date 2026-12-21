@@ -45,8 +45,8 @@ export function agentChatMacs(e: AgentChat, projects: Hosts): string {
 
 /** The project chat: every human-facing event, plus agent lines still waiting on this viewer.
  *  A waiting line is given as `waitingAsks` words it. Routine agent traffic belongs to the agent-to-agent chat log. */
-export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  const waiting = new Map(waitingAsks(events, viewer, reachable).filter((e) => e.type === "agent_chat").map((e) => [e.id, e]));
+export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered?: ReadonlySet<string>): ChatEvent[] {
+  const waiting = new Map(waitingAsks(events, viewer, reachable, answered).filter((e) => e.type === "agent_chat").map((e) => [e.id, e]));
   return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id)).map((e) => (e.type === "agent_chat" ? waiting.get(e.id)! : e));
 }
 
