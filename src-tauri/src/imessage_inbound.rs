@@ -662,6 +662,52 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_saved_as_taken_before_it_goes_to_the_lead() {
+        let d = tempfile::tempdir().unwrap();
+        let f = fake(&["cht_a"]);
+        run(d.path(), &f);
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "book it", "2026-12-21T02:00:00Z"),
+        );
+        // What a crash during the hand-off would leave on disk.
+        let mut on_disk = Vec::new();
+        tick_at(
+            d.path(),
+            &f,
+            &mut |_, _| {
+                let raw = std::fs::read_to_string(d.path().join(STATE)).unwrap();
+                let v: Value = serde_json::from_str(&raw).unwrap();
+                on_disk.push(v["chats"]["cht_a"].clone());
+                Ok(())
+            },
+            &mut |_, _| panic!("nothing is given up"),
+            "2026-12-21T02:10:00Z",
+        )
+        .unwrap();
+        assert_eq!(on_disk, [json!(["a1"])]);
+    }
+
+    #[test]
+    fn a_message_plow_gives_no_time_is_history_and_never_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let f = fake(&["cht_a"]);
+        run(d.path(), &f);
+        let mut untimed = from_host("a0", "when was this sent", "unused");
+        untimed.sent = None;
+        arrive(&f, "cht_a", untimed);
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "sent after reading began", "2026-12-21T02:00:00Z"),
+        );
+        let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(bodies, ["sent after reading began"]);
+        assert!(run(d.path(), &f).is_empty(), "nor on a later pass");
+    }
+
+    #[test]
     fn writes_now_as_plows_iso_form() {
         let now = now_iso();
         assert_eq!(now.len(), 20, "{now}");
