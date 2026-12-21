@@ -4628,9 +4628,8 @@ impl HostRoom {
         (frames, result)
     }
 
-    /// Why an admitted member's message to `cook` (when None, whoever `send` goes to: the Front
-    /// desk agent, or the Concierge when there is none) goes to it without
-    /// the host's Approve, or None when it waits: every message goes while the room lets them all
+    /// Why an admitted member's message to `cook` (when None, the Concierge, which `send` gives
+    /// it to) goes to it without the host's Approve, or None when it waits: every message goes while the room lets them all
     /// through, and otherwise one to an agent at YOLO, its own or the host's, or whose owner let
     /// this member's requests through. The Concierge (`sous`) has no level of its own, so it
     /// goes by the host's.
