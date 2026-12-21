@@ -654,6 +654,16 @@ impl Work {
             Kind::Finish => {
                 h.refused = Some(refusal(body));
                 h.end |= body["error"] == "stale_lease";
+                // Whatever it was refused for, the task was given out again and this one hasn't
+                // finished it.
+                let (project, task, fence) = (h.project.clone(), h.task.clone(), h.fence);
+                let newer = |o: &Held| o.project == project && o.task == task && o.fence > fence;
+                if self.held.values().any(newer) {
+                    let same = |o: &&mut Held| o.project == project && o.task == task;
+                    for old in self.held.values_mut().filter(same) {
+                        old.end |= old.fence == fence;
+                    }
+                }
             }
             // Heard, or no longer asked. If it still is, the server sends the Stop again.
             Kind::Stopped => h.stop = false,

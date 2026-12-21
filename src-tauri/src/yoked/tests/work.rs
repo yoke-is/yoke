@@ -1106,31 +1106,36 @@ fn an_older_lease_of_a_task_never_costs_the_agent_that_has_it_now() {
 }
 
 #[test]
-fn a_finish_still_unanswered_is_not_named_once_the_task_is_given_out_again() {
-    let d = tempfile::tempdir().unwrap();
+fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
     let room = "a".repeat(32);
-    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
-    renew(&mut w, &ping);
-    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
-    w.finish("a1", "t-1").unwrap();
-    let sent = w.to_send(&|_| true).unwrap().remove(0);
-    assert_eq!(sent["type"], "finish");
-    let finish = sent["id"].clone();
-    w.take(&room, "b1", "b1", "t-1").unwrap();
-    given(&mut w, 9);
-    let ping = w.ping(&|_| true);
-    assert_eq!(
-        ping["held"],
-        json!([{"project": room, "task": "t-1", "fence": 9}])
-    );
-    // The server's answer says whether it had finished, and it hadn't.
-    assert!(w.due_to_end(&|_| true).is_empty());
-    let no =
-        json!({"type": "answer", "id": finish, "status": 409, "body": {"error": "stale_lease"}});
-    w.answered(&no).unwrap();
-    let due = w.due_to_end(&|_| true);
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].1, "a1");
+    let refused = |why: &str| (409, json!({"error": why}));
+    let answers = [
+        ((200, json!({"task": "t-1"})), false),
+        (refused("stale_lease"), true),
+        (refused("id_used"), true),
+    ];
+    for ((status, said), ends) in answers {
+        let d = tempfile::tempdir().unwrap();
+        let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+        renew(&mut w, &ping);
+        assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+        w.finish("a1", "t-1").unwrap();
+        let sent = w.to_send(&|_| true).unwrap().remove(0);
+        assert_eq!(sent["type"], "finish");
+        w.take(&room, "b1", "b1", "t-1").unwrap();
+        given(&mut w, 9);
+        let ping = w.ping(&|_| true);
+        assert_eq!(
+            ping["held"],
+            json!([{"project": room, "task": "t-1", "fence": 9}])
+        );
+        assert!(w.due_to_end(&|_| true).is_empty());
+        let answer = json!({"type": "answer", "id": sent["id"], "status": status, "body": said});
+        w.answered(&answer).unwrap();
+        let due = w.due_to_end(&|_| true);
+        let who: Vec<&str> = due.iter().map(|(_, a)| a.as_str()).collect();
+        assert_eq!(who, if ends { vec!["a1"] } else { vec![] }, "{said}");
+    }
 }
 
 #[test]
