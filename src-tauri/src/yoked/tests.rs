@@ -1173,6 +1173,130 @@ fn a_concierge_starts_an_agent_and_is_refused_another_projects_report_over_stdio
     );
 }
 
+/// A stand-in Claude Code Concierge that, in its turn, lists the node's tools over its own stdout,
+/// then asks to start a helper each time `go1.txt`, `go2.txt` and `go3.txt` appear, and records
+/// each answer. The helper it starts (prompt "help") just ends its turn.
+const RAISED_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+[ -f args.txt ] || printf '%s\n' "$*" > args.txt
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+start_when() {
+  while [ ! -f "$1" ]; do sleep 0.05; done
+  call "$2" "$3" start_agent '{"name":"helper","prompt":"help"}'
+}
+while read -r line; do
+  case "$line" in
+    *'"request_id":"k0"'*) printf '%s\n' "$line" >> tools.txt; start_when go1.txt k1 1 ;;
+    *'"request_id":"k1"'*) printf '%s\n' "$line" >> tools.txt; start_when go2.txt k2 2 ;;
+    *'"request_id":"k2"'*) printf '%s\n' "$line" >> tools.txt; start_when go3.txt k3 3 ;;
+    *'"request_id":"k3"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"content":"help"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s2"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"helped"}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"control_request","request_id":"k0","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":0,"method":"tools/list"}}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_concierge_raised_and_lowered_as_it_runs_is_answered_by_its_level_now_over_stdio() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), RAISED_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let tools = work.join("tools.txt");
+    let answer = |k: usize| -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let lines: Vec<String> = fs::read_to_string(&tools)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() > k {
+                let a: Value = serde_json::from_str(&lines[k]).unwrap();
+                return a["response"]["response"]["mcp_response"].clone();
+            }
+            assert!(Instant::now() < until, "no answer {k}: {lines:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let refused = json!({"content": [{"type": "text",
+        "text": "At Intern, the Concierge asks its person before starting an agent."}], "isError": true});
+
+    // Started at Intern, it is still offered the tool, and allowed to ask for it unprompted.
+    let listed: Vec<Value> = answer(0)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].clone())
+        .collect();
+    assert_eq!(
+        listed,
+        [json!("whoami"), json!("report"), json!("start_agent")]
+    );
+    let args = fs::read_to_string(work.join("args.txt")).unwrap();
+    assert!(args.contains("mcp__yoke__start_agent"), "{args}");
+    // At Intern the node refuses it.
+    fs::write(work.join("go1.txt"), "").unwrap();
+    assert_eq!(answer(1)["result"], refused);
+
+    // Raised as it runs, its next ask starts the helper.
+    let r = c.ask(
+        "up",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["result"], "Teammate", "{r:?}");
+    fs::write(work.join("go2.txt"), "").unwrap();
+    let started = answer(2);
+    assert_eq!(started["id"], 2);
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    let names: Vec<&str> = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    assert!(names.contains(&"helper"), "{list}");
+
+    // Lowered again, its next ask is refused.
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+    fs::write(work.join("go3.txt"), "").unwrap();
+    assert_eq!(answer(3)["result"], refused);
+}
+
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {
     use std::os::unix::fs::PermissionsExt;
@@ -3919,28 +4043,11 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 }
 
 #[test]
-fn only_a_concierge_that_may_start_agents_is_offered_the_tool() {
+fn a_concierge_is_offered_start_agent_whatever_its_level_and_an_agent_never() {
     use super::agents::{tools_for, Role};
-    use crate::risk::Autonomy;
-    let names = |role, level| {
-        tools_for(role, level)
-            .iter()
-            .map(|t| t.name)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        names(Role::Agent, Some(Autonomy::Yolo)),
-        ["whoami", "report"]
-    );
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Apprentice)),
-        ["whoami", "report"]
-    );
-    assert_eq!(names(Role::Concierge, None), ["whoami", "report"]);
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Teammate)),
-        ["whoami", "report", "start_agent"]
-    );
+    let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
+    assert_eq!(names(Role::Agent), ["whoami", "report"]);
+    assert_eq!(names(Role::Concierge), ["whoami", "report", "start_agent"]);
 }
 
 /// Ends the session `pid` leads when the test ends, whatever it asserted.
