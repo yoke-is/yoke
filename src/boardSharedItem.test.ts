@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardView, openSharedBead, stopBoard } from "./board";
+import { forgetList, keepList } from "./beadLists";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 import { beads, room } from "./boardTestFixtures";
@@ -15,6 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   stopBoard();
+  forgetList(proj);
   vi.useRealTimers();
 });
 
@@ -60,4 +62,59 @@ it("a guest's board still gives up when the host's snapshot never comes", async 
   expect(missing).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(2_000);
   expect(missing).toHaveBeenCalledTimes(1);
+});
+
+/** A host board opened from a cached list, whose fresh read waits until `answer` is called. */
+function cachedHost(cached: Bead[]) {
+  keepList(proj, cached);
+  let answer: (list: Bead[]) => void = () => {};
+  let fail: (e: unknown) => void = () => {};
+  const call = vi.fn((cmd: string, args?: { bead?: string }) => {
+    if (cmd === "beads_list") return new Promise((done, failed) => { answer = done; fail = failed; });
+    if (cmd === "bead_show") return Promise.resolve({ bead: [task, epic].find((b) => b.id === args?.bead) ?? task, comments: [] });
+    return Promise.resolve(null);
+  });
+  const el = boardView(proj, call as never, false);
+  document.body.append(el);
+  return { el, answer: (list: Bead[]) => answer(list), fail: (e: unknown) => fail(e) };
+}
+
+it("a shared task the cached list holds opens before bd's fresh read answers", async () => {
+  const { el } = cachedHost([task, epic]);
+  const missing = vi.fn();
+  openSharedBead("p-shared", task.id, "task", missing);
+  await vi.waitFor(() => expect(drawerTitle(el)).toBe(task.title));
+  expect(missing).not.toHaveBeenCalled();
+});
+
+it("a shared task the cached list doesn't hold waits for the fresh read, which can hold it", async () => {
+  const { el, answer } = cachedHost([epic]);
+  const missing = vi.fn();
+  openSharedBead("p-shared", task.id, "task", missing);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(missing).not.toHaveBeenCalled();
+  expect(drawerTitle(el)).toBe(null);
+  answer([task, epic]);
+  await vi.waitFor(() => expect(drawerTitle(el)).toBe(task.title));
+  expect(missing).not.toHaveBeenCalled();
+});
+
+it("a cached epic of the same id doesn't open for a shared task", async () => {
+  const { el, answer } = cachedHost([{ ...epic, id: task.id }]);
+  const missing = vi.fn();
+  openSharedBead("p-shared", task.id, "task", missing);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(drawerTitle(el)).toBe(null);
+  answer([task, epic]);
+  await vi.waitFor(() => expect(drawerTitle(el)).toBe(task.title));
+});
+
+it("a host's first read that fails reports the shared task missing", async () => {
+  const { fail } = cachedHost([epic]);
+  const missing = vi.fn();
+  openSharedBead("p-shared", task.id, "task", missing);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(missing).not.toHaveBeenCalled();
+  fail({ kind: "other", message: "bd failed" });
+  await vi.waitFor(() => expect(missing).toHaveBeenCalledTimes(1));
 });
