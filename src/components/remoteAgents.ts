@@ -25,6 +25,18 @@ import { openLive } from "./liveView";
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
 
+/** How each other Mac's agents fold under its row. */
+export interface MacFold {
+  /** The button that folds or shows the Mac's agents, beside its mark. */
+  caret: (r: Project) => HTMLElement;
+  /** Whether the Mac's agents are folded, by its own caret or its person's. */
+  shut: (r: Project) => boolean;
+  /** The rows a folded Mac still shows: those that need the person. */
+  keep: (r: Project, a: AgentState) => boolean;
+  /** The person's own group is folded: a Mac's row shows only for a problem or a row it keeps. */
+  personShut: boolean;
+}
+
 /** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
 let openedFrom: { from: string; to: string } | null = null;
 
@@ -36,12 +48,19 @@ export function otherMacs(here: Project): Project[] {
 
 /** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
  *  with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null): HTMLElement[] {
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, fold?: MacFold): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const head = remoteRow(r, here);
+    const who = head.querySelector(":scope > .who");
     const badge = counts?.(r);
-    if (badge) head.querySelector(":scope > .who")?.append(badge);
-    return [head, remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x);
+    if (badge) who?.append(badge);
+    // A row being renamed has no caret to show its agents again, so it folds nothing meanwhile.
+    const kind = who?.querySelector(":scope > .kind");
+    if (fold && kind) kind.after(fold.caret(r));
+    const shut = !!fold && !!kind && fold.shut(r);
+    const cooks = remoteCooks(r, agentRow, shut ? (a) => fold.keep(r, a) : undefined);
+    if (shut && fold.personShut && !cooks && !head.matches(".problem, .disconnected")) return [];
+    return [head, cooks].filter((x): x is HTMLElement => !!x);
   });
 }
 
@@ -52,17 +71,19 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
+function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) => boolean): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
-  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if (!st || st === "loading") return keep ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
   if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
-  const all = orderAgents(st.agents);
+  // Folded, only the rows that need the person stay, nested only under a lead that is drawn.
+  const listed = orderAgents(st.agents);
+  const all = keep ? listed.filter(keep) : listed;
   if (!all.length) return null;
   const lead = all.some((a) => a.role === "sous");
   const rows = all.map((a) => {

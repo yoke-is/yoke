@@ -9,7 +9,7 @@ import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
-import { codeRanges, quoteRanges } from "../markdown";
+import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -18,7 +18,7 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -47,6 +47,7 @@ import { pastedPill } from "./pastedPill";
 import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
+import { newMessageId } from "../messageIdLogic";
 
 type Choice = MentionItem;
 
@@ -141,7 +142,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const memories: Choice[] = data.memories.flatMap((m) => {
     const id = memoryId({ project: pid, source: "saved", storageId: m.key });
     if (!matchesWords(query, m.text, id)) return [];
-    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? `Memory · ${shortDate(m.said.at, now)}` : "Memory" }];
+    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? shortDate(m.said.at, now) : "" }];
   });
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
@@ -168,7 +169,9 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // The host's other projects on this Mac, each by its Concierge, which a mention sends to.
   const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
   const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
-    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: `Project · @${c.handle}` }));
+    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
+  // Two projects of one name are told apart by the handle each inserts.
+  for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
   return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
@@ -180,8 +183,8 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
- *  as theirs; the writer last, to leave themself a reminder. */
+/** The project's people whose handle starts with `query`, each once, shown by full name and
+ *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
@@ -189,8 +192,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -223,6 +225,10 @@ let switching = false;
 /** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
 let steerNext = false;
 const drafts = new Map<string, string>();
+/** The last failed send in each project: what it sent, when, and the id a retry of it sends under. */
+const retries = new Map<string, { same: string; at: number; id: string }>();
+/** How long a failed send's id waits for its retry: a send much later is a new message. */
+const RETRY_MS = 10 * 60_000;
 /** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
 const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
@@ -255,11 +261,14 @@ export function composer(p: Project): HTMLElement {
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
-  syncAttachIcons(built.attach, p);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
+  // Anyone who may write can sketch; draw() refuses a Viewer.
+  const sketch = inlineSketch(p.id);
+  built.sketch.replaceChildren(...(sketch ? [sketch] : []));
+  // An open sketch changes how the composer fits a short window (styles.css).
+  built.wrap.classList.toggle("sketching", !!sketch);
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -384,7 +393,7 @@ function showTo(b: Built) {
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
-  return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
+  return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
@@ -651,12 +660,20 @@ function build(): Built {
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
+      // What makes this the same send: the words with what's attached, and the quote it answers.
+      const same = JSON.stringify([outgoing.message, reply ? encodeReply(reply) : ""]);
+      const retry = retries.get(p.id);
+      const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
       } catch (error) {
         failed = { error };
       }
+      // The same send pressed again soon after a failure is a retry of this press: it keeps its id,
+      // so a send that went out after all isn't sent twice.
+      if (ok) retries.delete(p.id);
+      else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
         sentWith(p.id, outgoing);
         if (reply) clearReply(p.id, reply);
@@ -758,7 +775,7 @@ function build(): Built {
         const items = g.items.map((c) => {
           const index = n++;
           const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
-            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), " ", h("span", {}, c.detail)));
+            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), ...(c.detail ? [" ", h("span", {}, c.detail)] : [])));
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             pick(index);

@@ -151,12 +151,40 @@ describe("agents panel", () => {
     expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
     app.state.role = "guest";
     try {
-      expect(tree(await panel())).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      // A guest's own row comes first, even with none of their agents in the project yet.
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
     } finally {
       app.state.role = "host";
     }
-    for (const a of app.state.status.get("p").agents) a.owner = dro;
+    // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
+    const signin = await import("../signin");
+    const spy = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_erica", name: "Erica", email: "erica@example.com", org: null, org_name: null });
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const erica = { name: "Erica", user_id: "user_erica", this_mac: false };
+    const tree = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head, ul.agents > .agent")]
+      .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    try {
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# Erica", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
+      const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: erica, ops: erica };
+      for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+      expect(tree(await panel())).toEqual(["# Erica", "ops", "rev", "# DROdio", "Concierge", "  app"]);
+      // A channel holding only DROdio's agent lists no row for Erica.
+      call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      expect(tree(await panel())).toEqual(["app"]);
+    } finally {
+      call.mockImplementation(async () => null);
+      spy.mockRestore();
+    }
   });
   it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
@@ -454,6 +482,43 @@ describe("agents panel", () => {
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
+    }
+  });
+
+  it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted" as const, id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const asked = { type: "posted" as const, id: "o1", at: 2, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" };
+    const wrote = { type: "sent" as const, id: "m1", at: 3, text: "Go on.", to: "p", label: "Concierge" };
+    const shown = async (...events: object[]) => {
+      chat.threads.set("p", events as never);
+      const r = row(await panel(), "Concierge");
+      return [[...r.classList].find((c) => c.startsWith("mark-")), r.querySelector(".kind")!.getAttribute("title"), r.querySelector(".thread-paused")?.textContent];
+    };
+    const words = "Agents' thread paused. Write in this chat to resume it.";
+    try {
+      for (const open of [true, false]) {
+        rows.allOpen = open;
+        expect(await shown(paused)).toEqual(["mark-gray", "idle", words]);
+        expect(await shown(paused, asked)).toEqual(["mark-red", "idle, waiting on your answer", words]);
+        expect(await shown(paused, asked, wrote)).toEqual(["mark-gray", "idle", undefined]);
+      }
+      // Only the Concierge's row says it, and only where writing resumes the thread: not while Stop
+      // holds everything, nor to a guest.
+      const lines = async () => (await panel()).querySelectorAll(".thread-paused").length;
+      chat.threads.set("p", [paused]);
+      expect(await lines()).toBe(1);
+      observeStop(true);
+      expect(await lines()).toBe(0);
+      observeStop(false);
+      app.state.role = "guest";
+      expect(await lines()).toBe(0);
+    } finally {
+      app.state.role = "host";
+      rows.allOpen = true;
+      chat.threads.delete("p");
     }
   });
 
@@ -852,6 +917,16 @@ describe("remote agents", () => {
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
   });
 
+  it("names the chat to write in when another Mac's agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" }]);
+    const { agentsPanel } = await import("./agentsPanel");
+    const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;
+    expect(ap.classList.contains("mark-green")).toBe(true);
+    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. Write in Pool House iMac's chat to resume it.");
+  });
+
   it("shows a down swarm and clears the problem when a fresh healthy response arrives", async () => {
     app.state.status.set("ph", { kind: "failed", message: "kitchen daemon is not running" });
     const { agentsPanel } = await import("./agentsPanel");
@@ -958,6 +1033,67 @@ describe("remote agents", () => {
     // After a Stop every agent is gray, and the counts say stopped, not idle.
     for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+  });
+
+  it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null },
+      { name: "ph-1", role: "eng", state: "busy", active: null },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const lines = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head, .agent")].map((li) =>
+      li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    const caret = (panel: HTMLElement, head: string) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head")]
+      .find((x) => (x.querySelector(".owner-name, .name")!.textContent) === head)!.querySelector<HTMLButtonElement>(".fold-caret")!;
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    let panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac", "AP", "  ph-1"]);
+    // Each level starts shown, with a caret to fold it.
+    expect(["DROdio", "This Mac", "Pool House iMac"].map((x) => [caret(panel, x).getAttribute("aria-expanded"), caret(panel, x).getAttribute("aria-label")])).toEqual([
+      ["true", "Fold your agents"], ["true", "Fold the agents on this Mac"], ["true", "Fold the agents on Pool House iMac"]]);
+    // Folding this Mac hides its agents; its row keeps their counts.
+    click(caret(panel, "This Mac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
+    expect(counts(here)).toEqual(["green 1", "gray 2"]);
+    // An agent that needs the person stays shown under its folded Mac.
+    app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    // The other Mac folds the same way.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    // Folding the person leaves their row and counts, and only what needs them under it.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    click(caret(agentsPanel(p as never), "This Mac"));
+    click(caret(agentsPanel(p as never), "DROdio"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 1", "red 1"]);
+    // A Mac still being read shows nothing under the folded person.
+    app.state.status.set("ph", "loading" as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    // A Mac whose connection has a problem keeps its row while the person is folded.
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    // The choice is kept, as after a restart.
+    const { isFolded, reloadOpen } = await import("../agentOpen");
+    reloadOpen();
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this"), isFolded("p", "mac:ph")]).toEqual([true, false, false]);
+    // Under the folded person a Mac reads folded, and showing it shows the person again.
+    panel = agentsPanel(p as never);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    click(caret(panel, "This Mac"));
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this")]).toEqual([false, false]);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
   });
 
   it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
