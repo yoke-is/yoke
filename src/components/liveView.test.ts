@@ -110,8 +110,14 @@ describe("live view", () => {
   it("shows the agent's autonomy in the header, and opens its level from there", async () => {
     const agent = { name: "app", role: "eng", state: "idle", active: null, autonomy: { level: "yolo", inherited: true } };
     app.state.status.set("p", { kitchen_id: "k", agents: [agent] });
+    let read = () => {};
+    app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
     const { lv, el } = await open();
     const button = el.querySelector<HTMLButtonElement>(".live-autonomy")!;
+    // Until this view's own status read is in, the level on hand may be an old one.
+    expect(button.hidden).toBe(true);
+    read();
+    await flush();
     expect([button.textContent, button.hidden, button.title]).toEqual(["Autonomy: YOLO", false, "From Settings. Give app a level of its own"]);
     button.click();
     expect(openAutonomy).toHaveBeenCalledWith("p", "app", "app");
