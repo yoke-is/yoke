@@ -119,6 +119,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { withHelpAsk } from "./components/helpAsk";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -1416,6 +1417,11 @@ class Board {
     return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
   }
 
+  /** Put a ? in `part`'s heading that asks the Concierge about the whole of it. */
+  private helped(part: HTMLElement, what: string): HTMLElement {
+    return withHelpAsk(part, part.querySelector("h3")!, what);
+  }
+
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
@@ -1466,7 +1472,7 @@ class Board {
             // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
             const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
-            return h(
+            return this.helped(h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
@@ -1482,7 +1488,7 @@ class Board {
                 facetHidden ? h("p", { class: "more" }, facetHidden) : null,
                 all.length === 0 && !kindHidden && !facetHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
-            );
+            ), `the ${title} lane`);
           }),
         ),
       ),
