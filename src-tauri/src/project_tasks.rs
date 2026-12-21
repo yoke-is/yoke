@@ -27,7 +27,7 @@ const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 /// Why a bd shut for another project isn't used.
-pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one.";
+pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. If no other project uses it, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
 
 type Row = Map<String, Value>;
 
@@ -302,21 +302,16 @@ fn lock_line(room: &str) -> String {
 /// bd's settings with writes refused for the project in `room`, or none when they already are.
 fn locked(config: &str, room: &str) -> Result<Option<String>, String> {
     if let Some(line) = config.lines().find(|l| l.starts_with("readonly:")) {
-        if line.starts_with(LOCK) && line.trim_end() != lock_line(room) {
+        if line.trim_end() == lock_line(room) {
+            return Ok(None);
+        }
+        if line.starts_with(LOCK) {
             return Err(TAKEN.into());
         }
-        let value = line["readonly:".len()..]
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim();
-        return match value {
-            "true" => Ok(None),
-            _ => Err(
-                "bd's config.yaml already sets readonly. Take that line out, then try again."
-                    .into(),
-            ),
-        };
+        // Even one that says true: it wouldn't say whose bd this is, and could be taken out any time.
+        return Err(
+            "bd's config.yaml already sets readonly. Take that line out, then try again.".into(),
+        );
     }
     let gap = if config.is_empty() || config.ends_with('\n') {
         ""
@@ -606,7 +601,7 @@ pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Fail
     Err(Failed::Unmoved { why, left, shut })
 }
 
-const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, press Finish the move to open it.";
+pub(crate) const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, press Finish the move to open it.";
 
 /// `end`, with bd read-only.
 fn keep_shut(bd: &Bd, end: Failed) -> Failed {

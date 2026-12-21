@@ -223,6 +223,7 @@ pub struct Move<'a> {
 const STOPPED: &str = "Everything was stopped, so nothing was moved.";
 const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
+const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. The project can be moved now.";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
@@ -294,6 +295,9 @@ impl Move<'_> {
         if before.as_ref().is_some_and(|b| b.moved.is_some()) {
             return Err("This project is already on its server.".into());
         }
+        if before.as_ref().is_some_and(|b| b.nothing_there) {
+            return Err(self.reopen());
+        }
         self.log("Asked to move the project's tasks and memories to its project server")
             .map_err(|e| format!("Nothing was moved: the audit log couldn't be written ({e})."))?;
         let binding = Binding {
@@ -344,7 +348,9 @@ impl Move<'_> {
             crate::applog::write(&format!("chat of {}: {e}", self.project.name));
         }
         binding.moved = Some((self.now)());
-        write(self.dir, &self.project.id, &binding).map_err(|e| format!("{UNSURE} {e}"))?;
+        write(self.dir, &self.project.id, &binding).map_err(|e| {
+            format!("The project is on its project server, but not everything here knows yet. Press Finish the move. {e}")
+        })?;
         self.log_end(said);
         Ok(binding)
     }
@@ -364,11 +370,29 @@ impl Move<'_> {
                 Err(e) => format!("{why} {e}"),
             };
         }
+        self.forget(why)
+    }
+
+    /// Lets bd take writes again after a move the server is known to hold nothing of, which it
+    /// needn't be asked about. Returns what to tell the person.
+    fn reopen(&self) -> String {
+        if let Err(e) = self.bd.unlock() {
+            return match self.bd.folder.exists() {
+                true => format!("bd may still be read-only: {e}"),
+                false => project_tasks::NO_FOLDER.into(),
+            };
+        }
+        self.log_end(&format!("{NOTHING}. bd on this Mac takes writes again"));
+        self.forget(REOPENED.into())
+    }
+
+    /// Drops the record. Returns `said`, and why it couldn't be when it couldn't.
+    fn forget(&self, said: String) -> String {
         match std::fs::remove_file(path(self.dir, &self.project.id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                format!("{why} Yoke couldn't clear its record of the move: {e}")
+                format!("{said} Yoke couldn't clear its record of the move: {e}")
             }
-            _ => why,
+            _ => said,
         }
     }
 }
