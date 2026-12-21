@@ -107,6 +107,10 @@ pub const CHANNEL: &str = "channel";
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
 
+/// What the host is told on approving a message held since before the project moved.
+const HELD_MOVED: &str =
+    "This project's chat moved to its server, so this message can't go. They've been told to write there";
+
 /// Why a guest's message to a project that moved to its server goes nowhere: the room carries none of
 /// its chat any more, so they would never see the answer.
 const CHAT_MOVED: &str = "This project's chat moved to Yoke on the web, so its agents didn't get this. Open the project there to write to them";
@@ -2047,11 +2051,6 @@ impl HostRoom {
         members: &dyn Members,
     ) -> Vec<Frame> {
         let id = id.to_string();
-        // Before anything is held: it could never go.
-        if sous.on_server() {
-            let error = CHAT_MOVED.into();
-            return vec![self.finish(member, &id, Ack::Refused { error })];
-        }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -2109,6 +2108,10 @@ impl HostRoom {
         if !m.admitted {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Waiting)];
+        }
+        if sous.on_server() {
+            let error = CHAT_MOVED.into();
+            return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
         if let Some(error) = self.channel_refusal(&m.id, &held) {
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
@@ -3891,7 +3894,7 @@ impl HostRoom {
         if m.role == RoomRole::Viewer {
             return Err(VIEWER_ONLY.into());
         }
-        // Held since before the project moved.
+        // Asked of the window, or approved, just before the project moved.
         if sous.on_server() {
             return Err(CHAT_MOVED.into());
         }
@@ -4347,12 +4350,7 @@ impl HostRoom {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, undelivered(e.clone())));
-                    if result.is_ok() && e == CHAT_MOVED {
-                        result = Err(format!(
-                            "{}'s message didn't go: this project's chat moved to its server, and they've been told to write there",
-                            m.name
-                        ));
-                    } else if result.is_ok() {
+                    if result.is_ok() {
                         result = Err(format!(
                             "{}'s message may not have gone ({e}); they can send it again",
                             m.name
@@ -4380,6 +4378,10 @@ impl HostRoom {
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
     /// host's Approve (`passes`).
     fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+        let refused = self.refuse_moved(sous);
+        if !refused.is_empty() {
+            return (refused, Ok(()));
+        }
         // A new agent goes only on the host's own Approve.
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
             .filter(|h| h.hire.is_none())
@@ -4399,6 +4401,48 @@ impl HostRoom {
         self.release(|h| ahead.get(&key(h)).cloned(), sous)
     }
 
+    /// Once the project's chat is on its server, no message still held here can go: each admitted
+    /// Owner's or Collaborator's is refused with where to write instead, and closed in the audit
+    /// log if it shows there as waiting. A new agent still waits for the host's answer.
+    fn refuse_moved(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let stuck: Vec<Held> = (self.room.held.iter())
+            .filter(|h| h.hire.is_none())
+            .filter(|h| {
+                self.member(&h.member)
+                    .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer)
+            })
+            .cloned()
+            .collect();
+        if stuck.is_empty() || !sous.on_server() {
+            return Vec::new();
+        }
+        let facts: Vec<_> = (stuck.iter().filter(|h| h.logged))
+            .map(|h| {
+                let name = "Yoke".to_string();
+                let mut f = self.gate_fact(h, &Approval::WithdrawnBy { name: name.clone() });
+                f.action = "Withdrawn: this project's chat moved to its server".into();
+                f.actor = crate::audit::Actor {
+                    name,
+                    kind: "yoke".into(),
+                    id: None,
+                };
+                f
+            })
+            .collect();
+        if !facts.is_empty() {
+            // A failed write is noted in the app's log: the message can't go either way.
+            let _ = self.log_gate(&facts);
+        }
+        let mut frames = Vec::new();
+        for h in stuck {
+            (self.room.held).retain(|x| !(x.member == h.member && x.id == h.id));
+            let error = CHAT_MOVED.into();
+            frames.push(self.finish(&h.member, &h.id, Ack::Refused { error }));
+        }
+        self.persist();
+        frames
+    }
+
     /// Send one held message now (the host approved it).
     pub fn approve(
         &mut self,
@@ -4408,6 +4452,12 @@ impl HostRoom {
     ) -> (Vec<Frame>, Result<(), String>) {
         if !self.member(member).is_some_and(|m| m.admitted) {
             return (Vec::new(), Err("admit them first".into()));
+        }
+        let theirs = |h: &Held| h.member == member && h.id == id;
+        let waiting = self.room.held.iter().any(theirs);
+        let refused = self.refuse_moved(sous);
+        if waiting && !self.room.held.iter().any(theirs) {
+            return (refused, Err(HELD_MOVED.into()));
         }
         let name = sous.host_name();
         let approved = Approval::ApprovedBy { name };
@@ -6457,31 +6507,63 @@ pub(crate) mod tests {
             let out = h.on_frame(send(h, seq, "m1", id, body), &sous, &sam());
             acks(h, &out)
         };
-        // Held for the host before the move, and approved after it: it isn't said to have maybe gone.
+        // Held for the host before the move, and approved after it: nothing says it was approved.
         h.room.auto_approve = false;
         let hi = serde_json::json!({"text": "hi"});
         assert_eq!(say(&mut h, 1, "before", hi.clone()), [Ack::Held]);
         sous.moved.set(true);
         let (out, told) = h.approve("m1", "before", &sous);
         assert_eq!(acks(&h, &out), [moved()]);
-        let told = told.unwrap_err();
-        assert!(told.starts_with("Sam's message didn't go"), "{told}");
+        assert_eq!(told.unwrap_err(), HELD_MOVED);
+        let logged = || -> Vec<String> {
+            let log = gate_entries(d.path()).into_iter();
+            log.map(|(kind, _, link)| format!("{kind} {link}"))
+                .collect()
+        };
+        let closed = ["request message:before", "withdrawal message:before"];
+        assert_eq!(logged(), closed);
+        // One the host hasn't answered is answered for them.
+        sous.moved.set(false);
+        assert_eq!(say(&mut h, 2, "waits", hi.clone()), [Ack::Held]);
+        assert!(h.release_passing(&sous).is_empty());
+        sous.moved.set(true);
+        let out = h.release_passing(&sous);
+        assert_eq!(acks(&h, &out), [moved()]);
+        assert!(h.room.held.is_empty());
+        assert_eq!(
+            logged()[2..],
+            ["request message:waits", "withdrawal message:waits"]
+        );
 
         // One sent since the move waits on no one, to the Concierge, an agent or with a canvas.
-        assert_eq!(say(&mut h, 2, "c1", hi.clone()), [moved()]);
+        assert_eq!(say(&mut h, 3, "c1", hi.clone()), [moved()]);
         assert!(h.room.held.is_empty());
         h.room.auto_approve = true;
-        assert_eq!(say(&mut h, 3, "c2", hi), [moved()]);
+        assert_eq!(say(&mut h, 4, "c2", hi), [moved()]);
         let app = serde_json::json!({"text": "hi", "cook": "app"});
-        assert_eq!(say(&mut h, 4, "c3", app), [moved()]);
-        let out = h.on_frame(ask(&h, 5, "c4", "b-1"), &sous, &sam());
+        assert_eq!(say(&mut h, 5, "c3", app), [moved()]);
+        let out = h.on_frame(ask(&h, 6, "c4", "b-1"), &sous, &sam());
         assert_eq!(acks(&h, &out), [moved()]);
         assert!(h.room.asking.is_empty());
         // Nor does an Owner's steer reach an agent.
         h.room.members[0].role = RoomRole::Owner;
-        assert_eq!(steer(&mut h, 6, "s1", "app", &sous), [moved()]);
+        assert_eq!(steer(&mut h, 7, "s1", "app", &sous), [moved()]);
         assert!(sous.sent.borrow().is_empty());
         assert!(sous.to_cook.borrow().is_empty() && sous.steered.borrow().is_empty());
+
+        // Someone who can't write there isn't told to: a Viewer, or one not let in yet.
+        h.room.members[0].role = RoomRole::Viewer;
+        let viewer = Ack::Refused {
+            error: VIEWER_ONLY.into(),
+        };
+        let hi = serde_json::json!({"text": "hi"});
+        assert_eq!(say(&mut h, 8, "v1", hi.clone()), [viewer]);
+        h.room.members[0].role = RoomRole::Collaborator;
+        h.room.members[0].admitted = false;
+        assert_eq!(say(&mut h, 9, "w1", hi), [Ack::Waiting]);
+        assert!(h.release_passing(&sous).is_empty());
+        let (out, _) = h.admit("m1", &sous, &sam());
+        assert_eq!(acks(&h, &out), [moved()]);
     }
 
     #[test]
