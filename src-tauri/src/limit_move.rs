@@ -854,11 +854,13 @@ fn full_until(store: &Store, host: &str) -> Result<BTreeMap<String, i64>> {
     Ok(all.get(host).cloned().unwrap_or_default())
 }
 
-/// [`Mover::set_full_until`] of the Mac `host` names (`""` for this one).
+/// [`Mover::set_full_until`] of the Mac `host` names (`""` for this one). A file that can't be
+/// read is written over, so a damaged one heals at the next write.
 fn set_full_until(store: &Store, host: &str, until: &BTreeMap<String, i64>) -> Result<()> {
     let _g = store.lock();
     let path = store.dir().join(FULL_UNTIL);
-    let mut all: BTreeMap<String, BTreeMap<String, i64>> = read_json(&path)?.unwrap_or_default();
+    let mut all: BTreeMap<String, BTreeMap<String, i64>> =
+        read_json(&path).ok().flatten().unwrap_or_default();
     if until.is_empty() {
         all.remove(host);
     } else {
@@ -5712,6 +5714,12 @@ mod tests {
         set_full_until(&store, "", &BTreeMap::new()).unwrap();
         assert!(full_until(&store, "").unwrap().is_empty());
         assert_eq!(full_until(&store, "mini").unwrap()["a"], 9);
+
+        // A damaged record can't be read, and the next write replaces it.
+        std::fs::write(dir.path().join(FULL_UNTIL), "{not json").unwrap();
+        assert!(full_until(&store, "").is_err());
+        set_full_until(&store, "", &BTreeMap::from([("a".to_string(), 7)])).unwrap();
+        assert_eq!(full_until(&store, "").unwrap()["a"], 7);
     }
 
     #[test]
