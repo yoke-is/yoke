@@ -116,3 +116,11 @@ export function ownerGroups<A extends { role: string; owner?: AgentOwner | null 
     !g.key ? 3 : g.you ? 0 : g.key === lead ? 1 : 2;
   return [...groups.values()].sort((x, y) => rank(x) - rank(y) || (x.owner?.name.trim() ?? "").localeCompare(y.owner?.name.trim() ?? ""));
 }
+
+/** The viewer's own group goes first even while none of their agents is in the project, once the
+ *  panel lists another person's: a person who joined finds their own name at the top, above the
+ *  owner's agents. Only a viewer who is a person here gets one: signed in, or a guest in the room. */
+export function withViewerFirst<A>(groups: OwnerGroup<A>[], known: boolean): OwnerGroup<A>[] {
+  if (!known || groups.some((g) => g.you) || !groups.some((g) => g.key)) return groups;
+  return [{ key: YOU, owner: null, you: true, agents: [] }, ...groups];
+}

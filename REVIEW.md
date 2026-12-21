@@ -26,6 +26,7 @@ command per block; flag such a step where an in-app button would do.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -35,6 +36,14 @@ command per block; flag such a step where an in-app button would do.
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
+
+## Spec and design PRs
+
+A spec's chunks must be buildable in the order the work order hands out their tasks.
+When one chunk produces a file, frame or response that another consumes, the spec gives each as a literal JSON example with every field, or makes a small shared types module the first PR both build to.
+Otherwise a consumer built beside its producer waits on fields still being invented.
+A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
+The review checks that `bd dep list` on each chunk's task matches that line: the work order follows dependencies, not prose.
 
 ## What the bar is
 
@@ -67,10 +76,18 @@ the next change.
 - **Net-neutral and net-negative PRs are the goal.** Credit a PR that deletes more than it
   adds and keeps behavior. For a net-positive PR, ask whether a smaller shape gives the same
   result, and name it.
+- **A redaction says what it still shows.** Before proposing or taking one, name what the redacted value still reveals.
+  Stripping an address's domain (`n.replace(/@\S+$/, '')`) still writes its local part, often the person's full name or handle; a neutral label hides it.
 
 Frame scope findings as questions that name the cost ("this adds a branch for a case
 nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
 gets declined.
+
+A bug finding names the failing state exactly ("a finish with nothing sent", not "a
+zero-count finish") and what must still pass (an empty project still moves), so the fix
+doesn't refuse a case that has to work. A race finding names both sides and shows they run
+on different threads, or a test drives them in that order through the real caller: a read
+and the frame that would undo it, handled later on the same socket loop, can't race.
 
 ## Rules a change must keep
 
@@ -79,6 +96,9 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   A count that adds two sources first checks whether one is made from the other (a Hands
+   item from a needs-you task, say), with a test feeding the same item to both: mocking
+   each source apart hides that one thing is counted twice.
    It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
    paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
@@ -89,6 +109,10 @@ gets declined.
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
    Needs you and Only you can do collapse from their heading, and Only you can do starts
    closed; the heading keeps the section's count, and an error notice in it stays shown.
+   A rule that clears or hides such a row on its own is replayed over the host's saved
+   history first, and the PR gives both counts: the rows it rightly clears and the rows it
+   would close while they are still owed. Evidence tied to the item, such as a marker
+   naming its id, beats inference from other activity in the chat.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
@@ -152,6 +176,35 @@ gets declined.
    sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
    own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
    their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
+13. **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
+   A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
+   `blocked_comments` in `src-tauri/src/beads.rs` answers `None` for a failed read and leaves out only the ids no read would help; it took three review rounds to get there.
+14. **A tracker or ssh read on a path someone waits on has a time budget.** A `bd` read can take 1 s or 42 s on the shared tracker, and a remote one rides ssh with a 120 s timeout.
+   A new call on a thread that also keeps a connection alive (the room's `gather`, `on_frame`) or before a ticket goes names its wall-clock budget, like `ASKS_FOR` in `src-tauri/src/room.rs` or `beads::list_within`, and its test gives the fake a delay (`read_takes`), since a fake that answers at once can't show the stall.
+15. **An unconfirmed peer shows as unconfirmed from the request.** When the other side answers only after doing the work (a node ends its agents, then acks a Stop), mark the state unconfirmed when the request goes out and clear it on the answer, not after the first failed try: until then the screen says done while the work still runs (`follow` in `src-tauri/src/node_local.rs`).
+   A peer that isn't running while its children can outlive it is "try again", not "done".
+16. **A terminal screen is redacted as a screen, not line by line.**
+   A terminal wraps a long key onto the next line, so redacting each line alone leaves both halves in plain text.
+   Redacting the lines glued end to end loses a short prefixed key (`AKIA…`, `ghp_…`) that starts a line after one ending in a word, because `secrets::prefixed` needs a character that isn't a letter or digit before the prefix.
+   Code that keeps or sends screen lines (peek lines, prompt excerpts, logs) hides the union of the spans found per line and in the glued text.
+   Its tests cover both: a key wrapped across two lines, and a prefixed key at the start of a line after a word.
+17. **What a warning says a delete takes, it reads from what the delete removes.** A
+   notice listing what a delete or erase will take checks the same storage the delete
+   clears, not a neighbour that is usually there with it, with a test holding data in its
+   oldest shape. A check for one table, before an erase that drops every log table, misses
+   a log that holds the others, and that log goes without being listed.
+18. **A redaction is tested against everything it hides.** Any cleanup that can join two
+   spans (stripping control, format or private-use characters) runs before the pattern
+   match, not after: a key split by U+0001 passes the redactor and is joined back on the
+   card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
+   test starts from the data's own fields, not the ones the fix traced: put the hidden value
+   in every field that can hold it (every task field the board writes, every event kind) and
+   assert the whole output is free of it.
+19. **Moving when shared state shows checks both ends.** A fix that defers publishing state
+   (an Undo, a status) to the end of an operation closes the early-visibility race and can
+   open its mirror: the previous state lingers and stays pressable while the operation runs.
+   Check what appears too early and what stays too long; hiding the control while the
+   operation is in flight closes both.
 
 ## Checks
 
@@ -173,10 +226,14 @@ run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing
 reported as a finding. A reviewer may run such a command only when it just reads or tests;
 never run one that changes state to check it.
 
+A task's Done-when can name parts that are not code, such as an answer posted to the person or a follow-up filed.
+Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
+An author names those parts, and where each one is, in the review request.
+
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
 
-A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
 Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.

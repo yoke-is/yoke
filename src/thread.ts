@@ -25,8 +25,9 @@ export const HOST: Author = { name: "", role: "host" };
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
+  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together.
+   *  `unwatched`: Yoke's own setup message, sent as the host's. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
@@ -171,7 +172,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
-  // Messages their sender deleted before any agent replied: shown to no one.
+  // Messages their sender deleted before any agent replied: shown to no one here.
   const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
@@ -254,6 +255,23 @@ export type Target =
   | { kind: "bot"; alias: string; body: string }
   /** `@grok…` with no such bot configured. */
   | { kind: "setup"; alias: string };
+
+/** A Concierge or an agent: who of a swarm a message reaches. */
+export type SwarmTarget = Extract<Target, { kind: "kitchen" | "cook" }>;
+/** A leading Plow alias, set up or not. */
+export type BotTarget = Extract<Target, { kind: "bot" | "setup" }>;
+/** Where a host message goes: one Plow bot alone, or only Concierges and agents, never both. */
+export type Routes = [BotTarget] | SwarmTarget[];
+
+/** Whether `r` goes to a Plow bot (or an alias not set up), and so to no one in a swarm. */
+export function isBotRoute(r: Routes): r is [BotTarget] {
+  return r.length === 1 && (r[0].kind === "bot" || r[0].kind === "setup");
+}
+
+/** `t` alone as a route. Both arms build `[t]`: the test narrows `t`, so each arm is typed as its own side of `Routes`. */
+export function routeOf(t: Target): Routes {
+  return t.kind === "bot" || t.kind === "setup" ? [t] : [t];
+}
 
 /** The project's Concierge, as the thread labels it. */
 export function chiefLabel(p: Project): string {
@@ -442,7 +460,7 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
  *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
@@ -451,7 +469,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
     const bot = routeBot(text, bots);
     if (bot && (!first || bot.kind === "bot")) return [bot];
   }
-  const targets: Target[] = [];
+  const targets: SwarmTarget[] = [];
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
@@ -713,7 +731,8 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
- * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
+ * up, or the viewer writes to its agent again, and on what [`clearedNotes`] reads. Such notes on one
+ * message to several agents count once ([`oncePerMessage`]). An agent's question also closes once that agent's
  * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
@@ -738,6 +757,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
   places.forEach((d, i) => {
     if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
   });
+  const cleared = clearedNotes(events, places);
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
@@ -757,7 +777,7 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
-    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
+    const moot = () => about !== undefined && (cleared.has(i) || movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const shown = drawn[i];
     const { key, place, edit } = places[i];
@@ -777,7 +797,87 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
-  return asks;
+  return oncePerMessage(events, asks);
+}
+
+const NOT_PICKED_UP = "not-picked-up-";
+const NOT_DELIVERED = "not-delivered-";
+/** Yoke writes these only about a message that reached its agent's swarm or inbox. */
+const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, "cut-short-"];
+
+/** The agent a message went to, told apart from one of the same name in another project. */
+const agentSent = (e: ChatEvent): string | undefined =>
+  e.type === "sent" ? `${e.to}\0${e.cook ?? e.label}` : e.type === "agent_chat" && !e.reply_to ? `${e.to.project}\0${e.to.name}` : undefined;
+
+/** Where in `events` Yoke's notes stand that later events show are over: "not picked up", once its
+ *  agent gives a final reply to any message; "not delivered", once its agent says anything, or a
+ *  message sent to it after the note is known to have been delivered. A cut-short ticket isn't one:
+ *  its agent doesn't go back to it. */
+function clearedNotes(events: ChatEvent[], places: { place: number }[]): Set<number> {
+  const cleared = new Set<number>();
+  const isNote = (e: ChatEvent) => yokeLineOn(e) !== undefined && (e.id.startsWith(NOT_PICKED_UP) || e.id.startsWith(NOT_DELIVERED));
+  if (!events.some(isNote)) return cleared;
+  const recipient = new Map<string, string>();
+  for (const e of events) {
+    const to = agentSent(e);
+    if (to !== undefined && !recipient.has(e.id)) recipient.set(e.id, to);
+  }
+  const spoke = new Set<string>();
+  const finished = new Set<string>();
+  const delivered = new Set<string>();
+  const reached = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    const about = yokeLineOn(e);
+    if (about !== undefined) {
+      const agent = recipient.get(about);
+      if (agent !== undefined && isNote(e) && (e.id.startsWith(NOT_PICKED_UP) ? finished.has(agent) : spoke.has(agent) || reached.has(agent))) cleared.add(i);
+      if (AFTER_DELIVERY.some((p) => e.id.startsWith(p))) delivered.add(about);
+      continue;
+    }
+    if (delivered.has(e.id) && agentSent(e) !== undefined) reached.add(recipient.get(e.id)!);
+    // A reply with `from` is a front desk helper's, a receipt is Yoke's, and an edit or a second
+    // copy of a reply is nothing new from its agent.
+    if (e.type === "reply" && e.from === undefined && !e.text.startsWith(RECEIPT) && places[i].place === i) {
+      const agent = recipient.get(e.id);
+      if (agent === undefined) continue;
+      spoke.add(agent);
+      if (e.is_final) finished.add(agent);
+    } else if (e.type === "agent_chat" && e.file && !e.activity && !e.from.person) {
+      const agent = `${e.from.project}\0${e.from.name}`;
+      spoke.add(agent);
+      if (e.is_final) finished.add(agent);
+    }
+  }
+  return cleared;
+}
+
+/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
+ *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
+ *  shows a note's start. */
+function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+  const sends = new Map<string, { message: string; agent: string }>();
+  for (const e of events) {
+    if (sends.has(e.id)) continue;
+    if (e.type === "sent" && e.group_id) sends.set(e.id, { message: e.group_id, agent: e.label });
+    else if (e.type === "agent_chat" && e.thread) sends.set(e.id, { message: e.thread, agent: e.to.name });
+  }
+  const others = new Map<string, string[]>();
+  const kept = asks.filter(({ ask }) => {
+    const send = sends.get(yokeLineOn(ask) ?? "");
+    if (!send) return true;
+    const named = others.get(send.message);
+    if (named) named.push(send.agent);
+    else others.set(send.message, []);
+    return !named;
+  });
+  return kept.map((w) => {
+    const send = sends.get(yokeLineOn(w.ask) ?? "");
+    const named = others.get(send?.message ?? "");
+    if (!send || !named?.length || !("text" in w.ask)) return w;
+    const agents = [...named.reverse(), send.agent];
+    return { ...w, ask: { ...w.ask, text: `${NEEDS_ANSWER_MARKER}\n${agents.length} agents need checking: ${agents.join(", ")}. ${stripMarkers(w.ask.text)}` } };
+  });
 }
 
 /** Which agent each message went to: a sent message's cook (CONCIERGE when none), an agent chat
@@ -897,7 +997,7 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
     const agent = recipients.get(e.id);
     return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
   }
-  if (e.type === "posted") return `agent|${CONCIERGE}`;
+  if (e.type === "posted") return isPauseNote(e) ? undefined : `agent|${CONCIERGE}`;
   if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
   if (e.type === "agent_chat") {
     const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
@@ -906,46 +1006,78 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
   return undefined;
 }
 
+/** Whether `e` is Yoke's own note that it holds the agents' thread until the host writes. It is stored
+ *  as a post, like the Concierge's, under a file name only Yoke gives (`agent_outbox_with_transport`
+ *  in src-tauri/src/chat/agent.rs). */
+const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && /^agent-thread-paused-[0-9a-f]{16}\.md$/.test(e.file);
+
+/** Whether `e` is the host's own word, which lets paused agents go on: `person_spoke` in
+ *  src-tauri/src/chat/agent.rs, which decides it. Yoke's setup messages, its handoffs to Plow for the
+ *  Concierge and guests' messages don't. */
+function hostSpoke(e: ChatEvent): boolean {
+  if (e.type === "agent_chat") return !!e.from.person && !e.reply_to;
+  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me" && !e.id.startsWith("plow-outbox-"))) return false;
+  return (e.author ?? HOST).role === "host" && !(e.type === "sent" && e.unwatched);
+}
+
+/** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
+ *  written since. */
+export function agentsPaused(events: ChatEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (isPauseNote(events[i])) return true;
+    if (hostSpoke(events[i])) return false;
+  }
+  return false;
+}
+
 /** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
 const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
 
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
 
-/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
+/** Stands for the project's Concierge in asksByAsker and waitingAsks. */
 export const CONCIERGE = "";
 
+/** A question an agent asked the person: the Concierge's post, or an answer to a message. */
+export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
+
 /**
- * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
- * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts. A bot's
- * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
- * placed, so neither names anyone.
+ * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
+ * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
+ * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
+ * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
   // sets a new array), so its last answer stands while the viewer and roster are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.length === events.length) return last.who;
-  const who = scanAskers(events, viewer, reachable);
-  askedOf.set(events, { asked, length: events.length, who });
-  return who;
+  if (last?.asked === asked && last.length === events.length) return last.by;
+  const by = scanAskers(events, viewer, reachable);
+  askedOf.set(events, { asked, length: events.length, by });
+  return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, AgentAsk[]> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
-  const who = new Set<string>();
+  const by = new Map<string, AgentAsk[]>();
+  const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
+  // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable)) {
-    if (e.type === "posted") who.add(CONCIERGE);
+    if (e.type === "posted") {
+      if (!isPauseNote(e)) add(CONCIERGE, e);
+    }
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
       const asked = to.get(e.id);
-      if (asked !== undefined) who.add(asked);
+      if (asked !== undefined) add(asked, e);
     }
   }
-  return who;
+  return by;
 }
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own

@@ -25,10 +25,10 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
-import { currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
 export const chat = {
@@ -352,7 +352,7 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
-function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): Target[] {
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): Routes {
   const reply = decodeReply(context);
   let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const only = limitedChannel(p.id, saidIn(p, inChannel));
@@ -360,8 +360,10 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   const toThem = !!reply && !reply.source.startsWith("message|");
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
-  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
-  return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
+  if (!isBotRoute(targets)) return targets;
+  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
+  // that message decides between the bot and the swarm.
+  return routeOf(routeIn(p, text));
 }
 
 /** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
@@ -409,7 +411,11 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const recipients = hostRecipients(text, hostTargets(p, text, recipientText, context, groups, true));
+  const targets = hostTargets(p, text, recipientText, context, groups, true);
+  if (isBotRoute(targets)) return [];
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) return [];
+  const recipients = sent.to;
   const [only] = recipients;
   if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   return recipients.map((t) => t.label);
@@ -417,14 +423,12 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
 
 /** Exactly who of the swarm the host's message to `targets` is delivered to, in mention order:
  *  every Concierge and agent it names, less a front-desk agent whose Concierge is also asked.
- *  Empty when it goes to no one there: a Plow bot, an alias not set up, or a bare @agent, which
- *  is refused. `sendMessage` sends to this list and the composer's line names it, so a send-side
- *  rule added here holds for both. */
-function hostRecipients(text: string, targets: Target[]): SwarmRecipient[] {
-  const recipients = withoutFrontDesks(targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook"));
-  const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
-  return recipients;
+ *  A bare @agent (`bare`, that agent) is refused, so it reaches no one. `sendMessage` sends to
+ *  this list and the composer's line names it, so a send-side rule added here holds for both. */
+function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
+  const to = withoutFrontDesks(targets);
+  const [only] = to;
+  return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? { bare: only.cook } : { to };
 }
 
 /**
@@ -437,9 +441,12 @@ function hostRecipients(text: string, targets: Target[]): SwarmRecipient[] {
  * channel holding only some agents to one of them when it names no one. A request from outside the
  * chat (`false`) stays the Concierge's, in General, which every agent is in.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false): Promise<boolean> {
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
-  const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel);
+  // Now, before anything is waited for: the chat can show another channel by then.
+  inChannel = saidIn(p, inChannel);
+  // `messageId` names a send to one recipient, so a retry of the same press reuses it.
+  const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId);
   if (isGuestIn(p.id)) {
     const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
     if (g.kind !== "cook") return send(p.id, words);
@@ -453,28 +460,33 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);
   let targets = select();
-  if (targets[0].kind === "setup") {
+  if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
     targets = select();
   }
-  const recipients = hostRecipients(text, targets);
-  if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches, inChannel);
-  if (recipients.length === 1) {
-    const [r] = recipients;
-    return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
-  }
-  const [t] = targets;
-  chat.sendError.delete(p.id);
-  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
-  else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
-  else if (t.kind === "bot") {
-    if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+  if (isBotRoute(targets)) {
+    const [t] = targets;
+    chat.sendError.delete(p.id);
+    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
+    else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+    // Its lines are kept in General, for everyone in the project.
+    else if (inChannel !== GENERAL) chat.sendError.set(p.id, `@${t.alias} answers in General, where everyone in the project reads it. To ask it, choose General first; this was written for ${channelName(p.id, inChannel)}.`);
     else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
     else return sendBot(p, t.alias, t.body, text);
+    render();
+    return false;
   }
-  render();
-  return false;
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) {
+    chat.sendError.set(p.id, `Say something after @${sent.bare}.`);
+    render();
+    return false;
+  }
+  if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
+  // Never empty: routes() names someone, and withoutFrontDesks drops a desk agent only beside its Concierge.
+  const [r] = sent.to;
+  return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
 }
 
 /**
@@ -654,7 +666,8 @@ export async function cancelMessage(p: Project, t: { id: string }) {
 }
 
 /** Delete the human's message drawn for `group` before any agent replied: each send is
- *  cancelled and the message is gone for everyone in the project. */
+ *  cancelled and the message is gone from this Mac's thread (a moved project's server keeps its
+ *  copy, which the thread then says). */
 export async function deleteMessage(p: Project, group: readonly Turn[]) {
   const first = group[0];
   if (!first || group.some((t) => cancelling.has(t.id))) return;
@@ -732,9 +745,11 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
 
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
 export async function askAgain(p: Project, t: Turn) {
+  // The channel it is shown in when pressed, not the one on screen once its pictures are read.
+  const channel = currentChannel(p.id);
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook);
+    await sendTo(p, t.to, text, context, t.cook, false, [], false, channel);
   } catch (e) {
     chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
     render();
@@ -761,8 +776,6 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
   }
 }
 
-type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
-
 /** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
  *  desk once, through the Concierge. */
 function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
@@ -770,7 +783,7 @@ function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
   return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
 }
 
-async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
+async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -807,9 +820,9 @@ function channelFor(p: Project, inChannel: SaidIn): string | undefined {
   return c;
 }
 
-async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string }) {
-  const { context, cook, steer, groupId, sketches, unwatched, channel } = options;
-  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}) });
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string; message?: string }) {
+  const { context, cook, steer, groupId, sketches, unwatched, channel, message } = options;
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}), ...(message ? { message } : {}) });
   if (e && channel) placeSent(p.id, e.id, channel);
   // A guest's message waits in the room's outbox until the host has it.
   if (e) {
@@ -831,11 +844,11 @@ export function sendToLead(p: Project, text: string, context?: string, channel: 
   return sendTo(p, p.id, text, context, undefined, false, [], false, channel);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true, message?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   try {
-    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel });
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel, message });
     return true;
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);

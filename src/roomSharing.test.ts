@@ -153,7 +153,7 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
   await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
   // Closed, a card with a link shows who joined; its link, copy and Revoke wait until it opens.
   expect(inCard("Owner", "Revoke")).toBeUndefined();
-  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, can't delete", "Can only view"]);
+  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, like a Collaborator for now", "Can add, can't delete", "Can only view"]);
   expect(card("Owner").querySelector(".share-joined")!.textContent).toBe("2 joined");
   expect(card("Viewer").querySelector(".share-joined")).toBeNull();
   expect(inCard("Collaborator", "Create secret link")).toBeDefined();
@@ -198,7 +198,7 @@ it("a links read that started before Create doesn't undo the new link", async ()
   });
   mount(project("sharing-race"));
   // Before the first read answers, no card offers Create.
-  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(3));
+  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(4));
   expect(find("Create secret link")).toBeUndefined();
   answer([]);
   await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
@@ -320,7 +320,7 @@ it("has no Open, Check for guests, Close room or Hold setting: every room asks b
 it("does not offer a sharing Retry for an identity refusal", async () => {
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and sign in again." };
+    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and log in again." };
     return null;
   });
   mount(project("sharing-identity-refused"));
@@ -333,7 +333,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Create secret link")).toBeUndefined();
 });
@@ -352,7 +352,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   mount(p);
   await vi.waitFor(() => expect(document.querySelector("select.room-role")).not.toBeNull());
   const pick = () => document.querySelector<HTMLSelectElement>("select.room-role")!;
-  expect([...pick().options].map((o) => o.textContent)).toEqual(["Owner", "Collaborator", "Viewer"]);
+  expect([...pick().options].map((o) => o.textContent)).toEqual(["Owner", "Team lead", "Collaborator", "Viewer"]);
   expect(pick().value).toBe("collaborator");
   pick().value = "viewer";
   pick().dispatchEvent(new Event("change"));
