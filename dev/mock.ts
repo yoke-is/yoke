@@ -3376,6 +3376,13 @@ mockIPC(async (cmd, args) => {
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
+    // A screen video: recording starts at once and Stop answers the saved file; the global Stop
+    // refuses a start as the app's gate does, and a stop after it keeps nothing.
+    case "screen_video_start":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      return 180;
+    case "screen_video_stop":
+      return mockStop.stopped ? null : `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};

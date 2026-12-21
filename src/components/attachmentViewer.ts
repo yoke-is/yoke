@@ -1,6 +1,6 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, SquarePen } from "lucide";
+import { Copy, Download, MessageSquare, SquarePen, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { writeClipboard } from "./copyButton";
@@ -25,6 +25,8 @@ export interface ViewerActions {
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
   requiresAnnotationToChat?: boolean;
+  /** Records the area this image was taken from as a video, once the viewer has closed. */
+  video?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -190,7 +192,12 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
+  const video = actions.video && iconButton(Video, "Video", () => {
+    if (busy) return;
+    close();
+    actions.video?.();
+  }, "viewer-action viewer-video");
+  const buttons = [copy, download, annotate, ...(video ? [video] : []), ...(share ? [share] : []), chat];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 

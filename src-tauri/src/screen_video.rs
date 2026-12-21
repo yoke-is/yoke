@@ -1,0 +1,639 @@
+//! Screen videos: the area of Yoke's window the person dragged out, with the microphone, until
+//! they press Stop or the length cap ends it. ScreenCaptureKit records it straight into an MP4
+//! in `screen-videos/` in Yoke's data folder; nothing is uploaded. The global Stop ends a
+//! recording and keeps nothing.
+
+use crate::bridge::{BridgeError, Result};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The longest a video runs: Stop comes by itself here. One constant until the limits are
+/// settled (the screen-video design, epic-1o68j).
+pub const MAX_SECS: u64 = 180;
+
+/// How long Stop waits for the recorder to finish writing the file.
+const FINISH_TIME: Duration = Duration::from_secs(30);
+
+/// The dragged area in the page's CSS pixels, as the selection viewer has it.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+pub struct PageRect {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+/// An area of the screen in points, from the top left of the main display, as macOS's
+/// global display coordinates are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The screen area of `rect` in a window whose page starts at `(x, y)` on screen, in points.
+pub fn on_screen(rect: PageRect, x: f64, y: f64) -> Option<Area> {
+    let edges = [rect.left, rect.top, rect.right, rect.bottom];
+    if !edges.iter().all(|e| e.is_finite())
+        || rect.right - rect.left < 2.0
+        || rect.bottom - rect.top < 2.0
+    {
+        return None;
+    }
+    Some(Area {
+        x: x + rect.left,
+        y: y + rect.top,
+        w: rect.right - rect.left,
+        h: rect.bottom - rect.top,
+    })
+}
+
+/// A recording under way. `finish` ends it and keeps the file; `discard` ends it and keeps
+/// nothing.
+pub trait Recording: Send {
+    fn finish(self: Box<Self>) -> Result<()>;
+    fn discard(self: Box<Self>);
+}
+
+/// How a video ended, for Stop to say.
+#[derive(Debug, PartialEq)]
+pub enum Ended {
+    Saved(PathBuf),
+    /// Everything was stopped while it recorded; nothing is kept.
+    Stopped,
+}
+
+struct Active {
+    stop: mpsc::Sender<()>,
+    done: mpsc::Receiver<Result<Ended>>,
+    watcher: std::thread::JoinHandle<()>,
+}
+
+/// The one video that can be recording.
+#[derive(Default)]
+pub struct Videos {
+    active: Mutex<Option<Active>>,
+}
+
+impl Videos {
+    /// Start recording `area` into a new file in `dir` with `begin`. A watcher ends it on Stop
+    /// (`stop`), at `cap`, or when `stopped` says everything was stopped.
+    pub fn start(
+        &self,
+        dir: &Path,
+        area: Area,
+        cap: Duration,
+        stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+        begin: impl FnOnce(Area, &Path) -> Result<Box<dyn Recording>>,
+    ) -> Result<()> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        // A video the cap ended, whose Stop never came, doesn't hold the next one back.
+        if active.as_ref().is_some_and(|a| !a.watcher.is_finished()) {
+            return Err(BridgeError::Invalid("A video is already recording.".into()));
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| BridgeError::Failed(format!("screen-videos: {e}")))?;
+        let path = dir.join(format!("Yoke-video-{}.mp4", ulid::Ulid::new()));
+        let recording = begin(area, &path)?;
+        let (stop, asked) = mpsc::channel::<()>();
+        let (tell, done) = mpsc::channel();
+        let watcher = crate::stop::spawn("screen-video", move || {
+            let began = Instant::now();
+            let ended = loop {
+                match asked.recv_timeout(Duration::from_millis(100)) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break true,
+                    Err(RecvTimeoutError::Timeout) if stopped() => break false,
+                    Err(RecvTimeoutError::Timeout) if began.elapsed() >= cap => break true,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            };
+            let outcome = if ended {
+                recording.finish().map(|()| Ended::Saved(path.clone()))
+            } else {
+                recording.discard();
+                Ok(Ended::Stopped)
+            };
+            if !matches!(outcome, Ok(Ended::Saved(_))) {
+                let _ = std::fs::remove_file(&path);
+            }
+            let _ = tell.send(outcome);
+        });
+        *active = Some(Active {
+            stop,
+            done,
+            watcher,
+        });
+        Ok(())
+    }
+
+    /// End the video and say how it ended: saved where, or stopped with nothing kept.
+    pub fn stop(&self) -> Result<Ended> {
+        let Some(active) = self.active.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return Err(BridgeError::Invalid("No video is recording.".into()));
+        };
+        let _ = active.stop.send(());
+        match active.done.recv_timeout(FINISH_TIME) {
+            Ok(outcome) => outcome,
+            Err(_) => Err(BridgeError::Failed(
+                "The video didn't finish saving.".into(),
+            )),
+        }
+    }
+}
+
+/// Record `area` into `path` with ScreenCaptureKit, the microphone included.
+#[cfg(target_os = "macos")]
+pub fn begin(area: Area, path: &Path) -> Result<Box<dyn Recording>> {
+    mac::begin(area, path)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn begin(_area: Area, _path: &Path) -> Result<Box<dyn Recording>> {
+    Err(BridgeError::Failed("Screen videos need a Mac.".into()))
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{available, define_class, msg_send, AllocAnyThread, DefinedClass};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+    use objc2_screen_capture_kit::{
+        SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
+        SCRecordingOutputDelegate, SCShareableContent, SCStream, SCStreamConfiguration,
+    };
+
+    /// How long ScreenCaptureKit gets to answer each step of starting.
+    const STEP: Duration = Duration::from_secs(10);
+
+    /// How the recording output said its file ended: done, or why not.
+    type Word = std::result::Result<(), String>;
+    type Said = mpsc::Sender<Word>;
+
+    pub struct Ivars {
+        said: Mutex<Option<Said>>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements, and Delegate doesn't implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "YokeScreenVideoDelegate"]
+        #[ivars = Ivars]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl SCRecordingOutputDelegate for Delegate {
+            #[unsafe(method(recordingOutputDidFinishRecording:))]
+            fn did_finish(&self, _output: &SCRecordingOutput) {
+                self.say(Ok(()));
+            }
+
+            #[unsafe(method(recordingOutput:didFailWithError:))]
+            fn did_fail(&self, _output: &SCRecordingOutput, error: &NSError) {
+                self.say(Err(error.localizedDescription().to_string()));
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new(said: Said) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(Ivars {
+                said: Mutex::new(Some(said)),
+            });
+            // SAFETY: NSObject's init on a freshly allocated object.
+            unsafe { msg_send![super(this), init] }
+        }
+
+        /// The first word on the recording's end goes to whoever waits; later ones are dropped.
+        fn say(&self, word: std::result::Result<(), String>) {
+            if let Some(said) = self
+                .ivars()
+                .said
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = said.send(word);
+            }
+        }
+    }
+
+    fn failed(what: &str) -> BridgeError {
+        BridgeError::Failed(format!("Couldn't record the video: {what}."))
+    }
+
+    /// The handle the watcher holds: the recording runs on its own thread, which owns the
+    /// ScreenCaptureKit objects, and ends it when told.
+    struct Thread {
+        end: mpsc::Sender<bool>,
+        ended: mpsc::Receiver<Result<()>>,
+    }
+
+    impl Recording for Thread {
+        fn finish(self: Box<Self>) -> Result<()> {
+            let _ = self.end.send(true);
+            self.ended
+                .recv_timeout(FINISH_TIME)
+                .unwrap_or_else(|_| Err(failed("saving took too long")))
+        }
+
+        fn discard(self: Box<Self>) {
+            let _ = self.end.send(false);
+            let _ = self.ended.recv_timeout(FINISH_TIME);
+        }
+    }
+
+    pub fn begin(area: Area, path: &Path) -> Result<Box<dyn Recording>> {
+        if !available!(macos = 15.0) {
+            return Err(BridgeError::Invalid(
+                "Screen videos need macOS 15 or later.".into(),
+            ));
+        }
+        let (started, start_said) = mpsc::channel();
+        let (end, end_asked) = mpsc::channel::<bool>();
+        let (ended_tell, ended) = mpsc::channel();
+        let path = path.to_path_buf();
+        // one-shot: ends when the recording does.
+        std::thread::spawn(move || match record(area, &path) {
+            Ok((stream, finished)) => {
+                let _ = started.send(Ok(()));
+                let keep = end_asked.recv().unwrap_or(false);
+                let _ = ended_tell.send(stop_stream(&stream, finished, keep));
+            }
+            Err(e) => {
+                let _ = started.send(Err(e));
+            }
+        });
+        start_said
+            .recv_timeout(STEP * 3)
+            .unwrap_or_else(|_| Err(failed("ScreenCaptureKit didn't start")))?;
+        Ok(Box::new(Thread { end, ended }))
+    }
+
+    /// Start the stream on the display under `area`, with a recording output into `path`.
+    fn record(area: Area, path: &Path) -> Result<(Retained<SCStream>, mpsc::Receiver<Word>)> {
+        let display = display_under(area)?;
+        // SAFETY: plain property reads and writes on objects this thread made.
+        unsafe {
+            let frame = display.frame();
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::new(),
+            );
+            let scale = f64::from(filter.pointPixelScale()).max(1.0);
+            let config = SCStreamConfiguration::new();
+            let local = CGRect::new(
+                CGPoint::new(area.x - frame.origin.x, area.y - frame.origin.y),
+                CGSize::new(area.w, area.h),
+            );
+            config.setSourceRect(local);
+            // Even sides: the H.264 encoder refuses odd ones.
+            let even = |points: f64| ((points * scale).round() as usize & !1).max(2);
+            config.setWidth(even(area.w));
+            config.setHeight(even(area.h));
+            config.setShowsCursor(true);
+            config.setCaptureMicrophone(true);
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                &filter,
+                &config,
+                None,
+            );
+
+            let out = SCRecordingOutputConfiguration::new();
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            out.setOutputURL(&url);
+            let (said, finished) = mpsc::channel();
+            let delegate = Delegate::new(said);
+            let output = SCRecordingOutput::initWithConfiguration_delegate(
+                SCRecordingOutput::alloc(),
+                &out,
+                ProtocolObject::from_ref(&*delegate),
+            );
+            stream
+                .addRecordingOutput_error(&output)
+                .map_err(|e| failed(&e.localizedDescription().to_string()))?;
+            let (tell, told) = mpsc::channel();
+            let handler = RcBlock::new(move |error: *mut NSError| {
+                let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+            });
+            stream.startCaptureWithCompletionHandler(Some(&handler));
+            match told.recv_timeout(STEP) {
+                Ok(None) => {}
+                Ok(Some(e)) => return Err(failed(&e)),
+                Err(_) => return Err(failed("ScreenCaptureKit didn't start")),
+            }
+            // The output and its delegate live as long as the stream holds them; keep both.
+            std::mem::forget(output);
+            std::mem::forget(delegate);
+            Ok((stream, finished))
+        }
+    }
+
+    /// Stop the stream; with `keep`, wait for the file to be finished.
+    fn stop_stream(stream: &SCStream, finished: mpsc::Receiver<Word>, keep: bool) -> Result<()> {
+        let (tell, told) = mpsc::channel();
+        let handler = RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: ScreenCaptureKit passes null or a valid error for the handler's call.
+            let _ =
+                tell.send(unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string()));
+        });
+        // SAFETY: a stream this thread started.
+        unsafe { stream.stopCaptureWithCompletionHandler(Some(&handler)) };
+        let _ = told.recv_timeout(STEP);
+        if !keep {
+            return Ok(());
+        }
+        match finished.recv_timeout(FINISH_TIME) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(failed(&e)),
+            Err(_) => Err(failed("saving took too long")),
+        }
+    }
+
+    /// The display holding the middle of `area`.
+    fn display_under(area: Area) -> Result<Retained<SCDisplay>> {
+        let (tell, told) = mpsc::channel();
+        let handler = RcBlock::new(
+            move |content: *mut SCShareableContent, error: *mut NSError| {
+                // SAFETY: ScreenCaptureKit passes valid objects or null for the handler's call.
+                let answer = match unsafe { (content.as_ref(), error.as_ref()) } {
+                    (Some(c), _) => Ok(unsafe { c.displays() }),
+                    (None, Some(e)) => Err(e.localizedDescription().to_string()),
+                    (None, None) => Err("no displays".to_string()),
+                };
+                let _ = tell.send(answer.map(SendDisplays));
+            },
+        );
+        // SAFETY: the handler outlives the call: ScreenCaptureKit copies the block.
+        unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
+        let displays = match told.recv_timeout(STEP) {
+            Ok(Ok(d)) => d.0,
+            Ok(Err(e)) => return Err(failed(&e)),
+            Err(_) => return Err(failed("ScreenCaptureKit didn't answer")),
+        };
+        let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+        displays
+            .iter()
+            .find(|d| {
+                // SAFETY: a property read.
+                let f = unsafe { d.frame() };
+                cx >= f.origin.x
+                    && cx < f.origin.x + f.size.width
+                    && cy >= f.origin.y
+                    && cy < f.origin.y + f.size.height
+            })
+            .ok_or_else(|| {
+                BridgeError::Invalid("Bring Yoke's window onto a screen to record.".into())
+            })
+    }
+
+    /// The display list, handed from ScreenCaptureKit's queue to the thread that asked.
+    struct SendDisplays(Retained<NSArray<SCDisplay>>);
+    // SAFETY: SCDisplay is an immutable snapshot; the list is only read by the thread it goes to.
+    unsafe impl Send for SendDisplays {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A stand-in recorder: writes the file on finish, and tells which end it got.
+    struct Fake {
+        path: PathBuf,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Recording for Fake {
+        fn finish(self: Box<Self>) -> Result<()> {
+            std::fs::write(&self.path, b"movie").unwrap();
+            self.log.lock().unwrap().push("finish");
+            Ok(())
+        }
+        fn discard(self: Box<Self>) {
+            self.log.lock().unwrap().push("discard");
+        }
+    }
+
+    fn area() -> Area {
+        Area {
+            x: 10.0,
+            y: 20.0,
+            w: 300.0,
+            h: 200.0,
+        }
+    }
+
+    fn start(
+        videos: &Videos,
+        dir: &Path,
+        cap: Duration,
+        stopped: Arc<AtomicBool>,
+        log: &Arc<Mutex<Vec<&'static str>>>,
+    ) -> Result<()> {
+        let log = log.clone();
+        videos.start(
+            dir,
+            area(),
+            cap,
+            Arc::new(move || stopped.load(Ordering::SeqCst)),
+            move |a, p| {
+                assert_eq!(a, area());
+                // The file is written only when it ends: a discarded one must leave none behind.
+                std::fs::write(p, b"part").unwrap();
+                Ok(Box::new(Fake {
+                    path: p.to_path_buf(),
+                    log,
+                }) as Box<dyn Recording>)
+            },
+        )
+    }
+
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn stop_finishes_the_video_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        start(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            Arc::new(AtomicBool::new(false)),
+            &log,
+        )
+        .unwrap();
+        let Ended::Saved(path) = videos.stop().unwrap() else {
+            panic!("not saved")
+        };
+        assert_eq!(*log.lock().unwrap(), vec!["finish"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"movie");
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Yoke-video-"));
+        assert_eq!(files(dir.path()), vec![path]);
+    }
+
+    #[test]
+    fn the_global_stop_ends_it_and_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        let stopped = Arc::new(AtomicBool::new(false));
+        start(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            stopped.clone(),
+            &log,
+        )
+        .unwrap();
+        stopped.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(*log.lock().unwrap(), vec!["discard"]);
+        assert_eq!(videos.stop().unwrap(), Ended::Stopped);
+        assert_eq!(files(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn the_cap_ends_it_and_keeps_it_without_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        start(
+            &videos,
+            dir.path(),
+            Duration::from_millis(200),
+            Arc::new(AtomicBool::new(false)),
+            &log,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(*log.lock().unwrap(), vec!["finish"]);
+        // The next video can start though Stop never came for this one.
+        start(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            Arc::new(AtomicBool::new(false)),
+            &log,
+        )
+        .unwrap();
+        assert!(matches!(videos.stop().unwrap(), Ended::Saved(_)));
+        assert_eq!(files(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn one_video_at_a_time_and_stop_needs_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        let e = videos.stop().unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            BridgeError::Invalid("No video is recording.".into()).to_string()
+        );
+        start(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            Arc::new(AtomicBool::new(false)),
+            &log,
+        )
+        .unwrap();
+        let e = start(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            Arc::new(AtomicBool::new(false)),
+            &log,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            BridgeError::Invalid("A video is already recording.".into()).to_string()
+        );
+        assert!(matches!(videos.stop().unwrap(), Ended::Saved(_)));
+        assert_eq!(*log.lock().unwrap(), vec!["finish"]);
+    }
+
+    #[test]
+    fn a_recorder_that_fails_to_start_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = Videos::default();
+        let never = Arc::new(|| false);
+        let e = videos
+            .start(
+                dir.path(),
+                area(),
+                Duration::from_secs(60),
+                never.clone(),
+                |_, _| Err(BridgeError::Failed("no screen".into())),
+            )
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            BridgeError::Failed("no screen".into()).to_string()
+        );
+        assert!(videos.stop().is_err());
+    }
+
+    #[test]
+    fn the_area_is_the_page_rect_moved_to_the_window() {
+        let r = PageRect {
+            left: 40.0,
+            top: 30.0,
+            right: 340.0,
+            bottom: 230.0,
+        };
+        assert_eq!(
+            on_screen(r, 100.0, 50.0),
+            Some(Area {
+                x: 140.0,
+                y: 80.0,
+                w: 300.0,
+                h: 200.0
+            })
+        );
+        assert_eq!(
+            on_screen(
+                PageRect {
+                    left: 5.0,
+                    top: 5.0,
+                    right: 6.0,
+                    bottom: 50.0
+                },
+                0.0,
+                0.0
+            ),
+            None
+        );
+        assert_eq!(
+            on_screen(
+                PageRect {
+                    left: f64::NAN,
+                    top: 0.0,
+                    right: 9.0,
+                    bottom: 9.0
+                },
+                0.0,
+                0.0
+            ),
+            None
+        );
+    }
+}

@@ -111,6 +111,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod screen_video;
 pub mod seal;
 mod secrets;
 mod selection_image;
@@ -547,6 +548,8 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_start",
+    "screen_video_stop",
     "selection_capture",
     "share_image",
     "take_join_link",
@@ -8214,6 +8217,59 @@ async fn short_clip_record(
 }
 
 /// Read the selected rectangle of this window's web content as a PNG data URL.
+/// Record the dragged area of the window, with the microphone, until `screen_video_stop` or
+/// the cap. Answers the cap in seconds, so the window can count down to it.
+#[tauri::command]
+async fn screen_video_start(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    videos: State<'_, screen_video::Videos>,
+    rect: screen_video::PageRect,
+) -> R<u64> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a video.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let area = screen_video::on_screen(rect, at.x, at.y)
+        .ok_or_else(|| BridgeError::Invalid("Drag out a larger area to record.".into()))?;
+    let dir = b.store().dir().join("screen-videos");
+    let stop = s.inner().clone();
+    let videos = videos.inner();
+    videos.start(
+        &dir,
+        area,
+        std::time::Duration::from_secs(screen_video::MAX_SECS),
+        Arc::new(move || stop.is_stopped()),
+        screen_video::begin,
+    )?;
+    Ok(screen_video::MAX_SECS)
+}
+
+/// End the video: the saved file's path, or None when everything was stopped and nothing kept.
+#[tauri::command]
+async fn screen_video_stop(videos: State<'_, screen_video::Videos>) -> R<Option<String>> {
+    Ok(match videos.inner().stop()? {
+        screen_video::Ended::Saved(p) => Some(p.to_string_lossy().into_owned()),
+        screen_video::Ended::Stopped => None,
+    })
+}
+
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
     Ok(selection_image::capture(window, rect).await?)
@@ -8824,6 +8880,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(screen_video::Videos::default())
         .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
@@ -9352,6 +9409,8 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_start,
+            screen_video_stop,
             blog_list,
             blog_connect,
             blog_disconnect,
