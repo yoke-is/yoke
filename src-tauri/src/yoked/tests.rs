@@ -1105,6 +1105,60 @@ echo ended > ended.txt
 "#;
 
 #[test]
+fn a_quarantined_runtime_gatekeeper_wouldnt_vouch_for_isnt_started_and_keeps_its_mark() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let codex = bin.join("codex");
+    fs::write(&codex, "#!/bin/sh\necho ran >> \"$0.ran\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let marked = |args: &[&str]| {
+        std::process::Command::new("/usr/bin/xattr")
+            .args(args)
+            .arg(&codex)
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(marked(&[
+        "-w",
+        "com.apple.quarantine",
+        "0081;00000000;Test;"
+    ]));
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = body(&c.ask(
+        "q1",
+        "agent.start",
+        json!({"name": "quarantined", "project": "p1", "folder": work, "prompt": "work",
+               "runtime": "codex", "autonomy": "teammate"}),
+    ));
+    assert_eq!(r["ok"], false, "{r:?}");
+    let real = fs::canonicalize(&codex).unwrap();
+    assert_eq!(
+        r["error"],
+        format!(
+            "macOS has quarantined {}, and it isn't OpenAI's notarized program, so it can't \
+             start until someone approves it at this Mac.",
+            real.display()
+        )
+    );
+    assert!(
+        !bin.join("codex.ran").exists(),
+        "not even its sign-in check ran"
+    );
+    assert!(marked(&["-p", "com.apple.quarantine"]), "the mark stays");
+}
+
+#[test]
 fn a_codex_agents_refusals_and_errors_are_recorded_without_their_secrets() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
