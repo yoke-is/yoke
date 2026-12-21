@@ -3439,7 +3439,8 @@ mod tests {
         r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         let (now, _, _) = r.live(&p.id).unwrap();
         assert!(Arc::ptr_eq(&first, &now));
-        r.close(&p.id, true, &shares(d.path())).unwrap_err();
+        r.close(&held(&r, &p.id), true, &shares(d.path()))
+            .unwrap_err();
     }
 
     /// A relay that records whether anything connected to it.
