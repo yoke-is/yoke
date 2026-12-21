@@ -231,6 +231,9 @@ pub struct RoomView {
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
+    /// Owners' own agents, each under its person: those the host approved, and those waiting
+    /// for Approve.
+    pub owner_agents: Vec<room::SharedOwnerAgent>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
 }
@@ -903,6 +906,7 @@ impl Rooms {
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
+            owner_agents: h.shared_owner_agents(true),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
