@@ -507,6 +507,103 @@ fn an_agent_a_stop_is_ending_gets_no_task_though_all_is_resumed_at_once() {
     }
 }
 
+/// Put before [`ASKER`]: its sign-in check says it began, then waits for `go` beside it.
+const HELD_SIGN_IN: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+if [ "$1" = auth ]; then
+  : > "$d/checking"
+  n=0
+  while [ ! -f "$d/go" ] && [ $n -lt 1500 ]; do sleep 0.02; n=$((n + 1)); done
+fi
+"#;
+
+#[test]
+fn a_stop_resumed_at_once_leaves_no_work_to_an_agent_at_work_or_one_still_starting() {
+    let mut r = rig();
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    // Moved into place: the agent's shell still reads the one it was started from.
+    let bin = r.home.path().join("bin");
+    fs::copy(bin.join("claude"), bin.join("held")).unwrap();
+    fs::write(bin.join("held"), format!("{HELD_SIGN_IN}{ASKER}")).unwrap();
+    fs::rename(bin.join("held"), bin.join("claude")).unwrap();
+    let folder = r.home.path().join("b1");
+    fs::create_dir_all(&folder).unwrap();
+    let mut starter = Client::connected(&r.n);
+    let f = folder.clone();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "b1", &f));
+    s.serve_until("the sign-in check to begin", &|| {
+        bin.join("checking").exists()
+    });
+    {
+        // Taken but not carried out, as while an agent is slow to exit.
+        let mut n = r.n.shared.lock();
+        for (id, method) in [("x1", "stop"), ("x2", "resume")] {
+            let step = n.handle(id, method, &serde_json::Map::new()).unwrap();
+            assert!(matches!(step, Step::Run { .. }), "{step:?}");
+        }
+    }
+    fs::write(bin.join("go"), "").unwrap();
+    s.serve_until("the start's answer", &|| started.is_finished());
+    let no = started.join().unwrap();
+    assert_eq!(
+        body(&no)["error"],
+        "Everything was stopped while this agent was starting, so it isn't running.",
+        "{no:?}"
+    );
+    assert!(r.n.shared.lock().agents.get("b1").is_none());
+    assert!(!folder.join("root.pid").exists(), "it never ran");
+    a.ask("take_task", json!({"task": "t-1"}));
+    assert_eq!(
+        s.hears(&a)["error"],
+        "This agent was stopped, so it gets no task."
+    );
+    // One asked for after the Resume starts and works.
+    let mut c = r.agent("c1");
+    c.ask("take_task", json!({"task": "t-1"}));
+    s.give(1);
+    assert_eq!(s.hears(&c)["ok"], true);
+}
+
+#[test]
+fn a_stop_that_cant_be_saved_still_keeps_its_agents_from_tasks() {
+    for (method, params) in [
+        ("stop", json!({"agents_only": true})),
+        ("agent.stop", json!({"agent": "a1"})),
+    ] {
+        let mut r = rig();
+        let mut a = r.agent("a1");
+        let mut s = r.server(LEASE, json!([]));
+        // A folder in its place: no request can be saved.
+        let (done, kept) = (r.n.dir.join("done.jsonl"), r.n.dir.join("done.kept"));
+        fs::rename(&done, &kept).unwrap();
+        fs::create_dir(&done).unwrap();
+        let no = r.c.ask("x1", method, params);
+        assert_eq!(body(&no)["ok"], false, "{no:?}");
+        fs::remove_dir(&done).unwrap();
+        fs::rename(&kept, &done).unwrap();
+        a.ask("take_task", json!({"task": "t-1"}));
+        assert_eq!(
+            s.hears(&a)["error"],
+            "This agent was stopped, so it gets no task."
+        );
+    }
+}
+
+#[test]
+fn an_agent_put_back_while_processes_cant_be_listed_still_counts_as_running() {
+    let d = tempfile::tempdir().unwrap();
+    let known = Agent {
+        // Any process will do: the listing says nothing of it.
+        pid: Some(std::process::id() as i32),
+        ..an_agent("a1")
+    };
+    let mut roster = agents::Agents::open_listing(d.path(), || None).unwrap();
+    roster.restore(vec![known]).unwrap();
+    assert_eq!(roster.get("a1").unwrap().life, Life::Running);
+}
+
 #[test]
 fn a_node_started_again_still_answers_for_the_work_it_had() {
     let mut r = rig();

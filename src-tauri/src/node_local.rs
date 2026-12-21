@@ -1769,13 +1769,30 @@ mod tests {
     }
 
     /// A stand-in for v0.1.29's node, in the home `h`. It answers a start only once `gate` lets it,
-    /// as after a sign-in check, and refuses it only if everything is stopped then. It records
-    /// each request but `connect` and `node.status`, with the agent an `agent.stop` names, and
-    /// answers `agent.stop` with `ended`.
+    /// as after a sign-in check, and refuses it only if everything is stopped then.
     fn node_without_count(
         h: &Path,
         gate: std::sync::mpsc::Receiver<()>,
         ended: &'static str,
+    ) -> (Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        node_starting(h, gate, ended, |id, stopped, _| {
+            Some(if stopped {
+                Message::error(id, crate::yoked::server::STOPPED)
+            } else {
+                Message::ok(id, json!({"result": id}))
+            })
+        })
+    }
+
+    /// A stand-in node in the home `h`. Once `gate` lets it, it answers a start with what `answer`
+    /// says for its id, whether everything is stopped then, and how many starts came before; with
+    /// none, it closes the connection. It records each request but `connect` and `node.status`,
+    /// with the agent an `agent.stop` names, and answers `agent.stop` with `ended`.
+    fn node_starting(
+        h: &Path,
+        gate: std::sync::mpsc::Receiver<()>,
+        ended: &'static str,
+        answer: fn(&str, bool, usize) -> Option<Message>,
     ) -> (Seen, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         use std::sync::Arc;
@@ -1802,12 +1819,13 @@ mod tests {
                             "connect" => Message::ok(&id, json!({})),
                             "node.status" => Message::ok(&id, json!({"node": VERSION})),
                             "agent.start" => {
+                                let starts = |s: &&String| s.starts_with("start ");
+                                let before = s.lock().unwrap().iter().filter(starts).count();
                                 note(format!("start {id}"));
                                 let _ = gate.lock().unwrap().recv();
-                                if st.load(SeqCst) {
-                                    Message::error(&id, crate::yoked::server::STOPPED)
-                                } else {
-                                    Message::ok(&id, json!({"result": id}))
+                                match answer(&id, st.load(SeqCst), before) {
+                                    Some(m) => m,
+                                    None => return,
                                 }
                             }
                             "agent.stop" => {
@@ -1889,6 +1907,59 @@ mod tests {
             let seen = seen.lock().unwrap();
             let id = seen[0].strip_prefix("start ").unwrap();
             assert_eq!(seen[1..], [format!("end {id}")]);
+        }
+    }
+
+    #[test]
+    fn a_start_that_got_no_answer_goes_again_under_its_id() {
+        let home = tempfile::tempdir().unwrap();
+        let (open, gate) = std::sync::mpsc::channel();
+        drop(open);
+        let (seen, _) = node_starting(home.path(), gate, "not_found", |id, _, before| {
+            (before > 0).then(|| Message::ok(id, json!({"result": id})))
+        });
+        let body = start_on(home.path(), &|| true).unwrap();
+        let sent = format!("start {}", body["result"].as_str().unwrap());
+        assert_eq!(*seen.lock().unwrap(), [sent.clone(), sent]);
+    }
+
+    #[test]
+    fn a_start_the_node_may_have_run_is_ended_after_a_stop_and_only_then_is_the_node_resumed() {
+        let lost: fn(&str, bool, usize) -> Option<Message> = |_, _, _| None;
+        let cant_say: fn(&str, bool, usize) -> Option<Message> = |id, _, _| {
+            let mut m = Message::error(id, "It ended.");
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("state".into(), "unknown".into());
+            }
+            Some(m)
+        };
+        for answer in [lost, cant_say] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path().to_path_buf();
+            let (open, gate) = std::sync::mpsc::channel();
+            let (seen, _) = node_starting(&h, gate, "cancelled", answer);
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&h));
+            wired(&contract::dir(&h), &stop);
+            let go_on = stop.unstopped_since();
+            // one-shot: a test's start, joined below.
+            let started = std::thread::spawn(move || start_on(&h, &go_on));
+            until(|| seen.lock().unwrap().len() == 1);
+            stop.stop("test");
+            until(|| seen.lock().unwrap().len() == 2);
+            stop.resume(&[]).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(seen.lock().unwrap()[1..], ["stop"], "resumed too soon");
+            open.send(()).unwrap();
+            // A start sent again would find it open.
+            drop(open);
+            assert_eq!(
+                started.join().unwrap().unwrap_err(),
+                "Everything was stopped while this agent was starting, so it was ended."
+            );
+            until(|| seen.lock().unwrap().len() == 4);
+            let seen = seen.lock().unwrap();
+            let id = seen[0].strip_prefix("start ").unwrap();
+            assert_eq!(seen[1..], ["stop", &format!("end {id}"), "resume"]);
         }
     }
 
