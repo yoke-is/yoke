@@ -52,8 +52,14 @@ try {
   await dialog.waitFor();
   assert.equal(await dialog.locator('.paste-body').textContent(), NOTES);
   await page.screenshot({ path: `${out}/2-dialog.png` });
+  // Tab goes round the dialog's four stops and back, and never leaves it.
+  const focused = () => page.evaluate(() => document.activeElement?.closest('.paste-dialog') ? (document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.trim().slice(0, 20)) : 'outside');
+  const round = [];
+  for (let i = 0; i < 5; i++) { round.push(await focused()); await page.keyboard.press('Tab'); }
+  assert.deepEqual(round, ['Show as regular text', 'Copy', 'Pasted text #1, 17 lines', 'Close', 'Show as regular text'], 'Tab stays in the dialog');
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
+  assert.equal(await pill.locator('.paste-open').evaluate((el) => el === document.activeElement), true, 'Escape gives focus back to the pill');
 
   await page.locator('.vc-send').click();
   const sent = page.locator('.msg.me').filter({ hasText: 'Can you turn these into tasks?' }).last();
