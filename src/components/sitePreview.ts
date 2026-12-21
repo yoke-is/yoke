@@ -138,7 +138,7 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
     try { await setAccess(id, access); await load(id, state); }
     catch { await load(id, state); state.error = "Couldn't finish saving preview access. Check the current setting before retrying."; }
     finally { state.accessBusy = false; render(); }
-  }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Sign in and try again."; render(); }); }, title, id);
+  }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
 type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };

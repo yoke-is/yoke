@@ -189,6 +189,7 @@ pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
 pub fn save_username(config: &mut Config, username: String, has_key: bool, now: i64) {
     if config.builder_index_username.as_deref() != Some(username.as_str()) {
         config.builder_index_consented_at = None;
+        config.builder_index_client_id = None;
     }
     config.builder_index_username = Some(username);
     record_consent(config, has_key, now);
@@ -341,9 +342,20 @@ pub mod tests {
         assert_eq!(c.builder_index_consented_at, Some(5));
         save_username(&mut c, "ada".into(), true, 9);
         assert_eq!(c.builder_index_consented_at, Some(5), "same username: kept");
+        c.builder_index_client_id = Some("pinned-for-ada".into());
+        save_username(&mut c, "ada".into(), true, 10);
+        assert_eq!(
+            c.builder_index_client_id.as_deref(),
+            Some("pinned-for-ada"),
+            "same username keeps its id"
+        );
         save_username(&mut c, "lin".into(), true, 12);
         assert_eq!(c.builder_index_username.as_deref(), Some("lin"));
         assert_eq!(c.builder_index_consented_at, Some(12));
+        assert_eq!(
+            c.builder_index_client_id, None,
+            "a new username gets a new id"
+        );
         // Switch off: a new username carries no consent at all.
         c.builder_index = false;
         save_username(&mut c, "grace".into(), true, 20);

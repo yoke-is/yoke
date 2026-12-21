@@ -375,7 +375,7 @@ fn refused(reason: impl Into<String>) -> Outcome {
 /// Why a takedown didn't go through, in words a person can act on.
 fn takedown_reason(status: u16) -> String {
     match status {
-        401 => "Sign in to Yoke to take the preview down.".into(),
+        401 => "Log in to Yoke to take the preview down.".into(),
         403 => "This account can't take previews down.".into(),
         429 => "Too many requests at once. Wait a minute and try again.".into(),
         503 => "Deploys are switched off right now, so the preview can't be taken down yet. Try again later.".into(),
@@ -386,7 +386,7 @@ fn takedown_reason(status: u16) -> String {
 /// Why a rollback didn't go through, in words a person can act on.
 fn rollback_reason(status: u16, error: &str) -> String {
     match (status, error) {
-        (401, _) => "Sign in to Yoke to roll the preview back.".into(),
+        (401, _) => "Log in to Yoke to roll the preview back.".into(),
         (403, "blocked") => {
             "Deploys are switched off for this account. Ask for help at yoke.is/support.".into()
         }
@@ -407,7 +407,7 @@ fn rollback_reason(status: u16, error: &str) -> String {
 /// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
-        (401, _) => "Sign in to Yoke to deploy.".into(),
+        (401, _) => "Sign up or log in to Yoke to deploy.".into(),
         (403, "blocked") => {
             "Deploys are switched off for this account. Ask for help at yoke.is/support.".into()
         }
@@ -657,7 +657,7 @@ pub fn deploy_for_room_at(
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
-        return refused("Sign in to Yoke to deploy.");
+        return refused("Sign up or log in to Yoke to deploy.");
     };
     if stopped() {
         return refused("Everything is stopped. Resume to deploy a preview.");
@@ -744,7 +744,7 @@ pub fn set_access_at(
             "Authorization",
             &format!(
                 "Bearer {}",
-                token().map_err(|_| "Sign in to change preview access.")?
+                token().map_err(|_| "Log in to change preview access.")?
             ),
         )
         .send_json(body)
@@ -770,7 +770,7 @@ pub fn open_access_at(
     preview: &str,
     brief: bool,
 ) -> Result<String, String> {
-    let fail = || "Couldn't open the preview. Sign in and try again.".to_string();
+    let fail = || "Couldn't open the preview. Log in and try again.".to_string();
     let mut url = tauri::Url::parse(preview).map_err(|_| fail())?;
     if url.scheme() != "https"
         || url.port().is_some()
@@ -1025,7 +1025,7 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
-        return refused("Sign in to Yoke to take the preview down.");
+        return refused("Log in to Yoke to take the preview down.");
     };
     match agent()
         .delete(&url)
@@ -1051,7 +1051,7 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
         return refused("Yoke's relay address isn't one it can deploy through.");
     };
     let Ok(token) = token() else {
-        return refused("Sign in to Yoke to roll the preview back.");
+        return refused("Log in to Yoke to roll the preview back.");
     };
     match agent()
         .post(&url)

@@ -486,21 +486,24 @@ function sparkleNote(p: Project, m: MemoryState | "loading", guest: boolean): HT
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
-      : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
+      : "Sign up or log in to Yoke, then check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
 /** Why allowing agents' conversations failed, by project, until the next try. */
 const allowErrors = new Map<string, string>();
 
-/** The one-time question for a project ticked before agents' conversations went to Sparkle. */
+/** The one-time question for a project ticked before agents' conversations or terminal sessions went to Sparkle. */
 function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
-  if (m === "loading" || m.state !== "ready" || !m.ask_agents) return null;
+  if (m === "loading" || m.state !== "ready" || !(m.ask_agents || m.ask_transcripts)) return null;
   const failed = allowErrors.get(p.id);
+  const [words, label] = m.ask_agents
+    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
+    : ["Memory can now also send your agents' terminal sessions to Sparkle, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
-    h("span", {}, "Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports. Until you allow it, Memory sends this project's chat as before, without those."),
+    h("span", {}, words),
     failed ? h("span", { role: "alert" }, failed) : null,
-    button("Send agent conversations too", () => void allowAgents(p), ""));
+    button(label, () => void allowAgents(p), ""));
 }
 
 async function allowAgents(p: Project) {
