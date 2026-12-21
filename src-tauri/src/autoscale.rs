@@ -1434,19 +1434,15 @@ impl World for Live<'_> {
                 },
                 ..Default::default()
             };
-            // A Claude agent here starts on the person's login with the most room, as the limit
-            // mover would move it there.
-            let account = (c.backend == "claude" && p.is_local())
-                .then(|| {
-                    let stop = crate::stop::Stop::load(self.b.store().dir());
-                    let mover = crate::limit_move::Live {
-                        b: self.b,
-                        stop: &stop,
-                        threads: None,
-                    };
-                    crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
-                })
-                .flatten();
+            let account = hire_login(&c.backend, p.is_local(), || {
+                let stop = crate::stop::Stop::load(self.b.store().dir());
+                let mover = crate::limit_move::Live {
+                    b: self.b,
+                    stop: &stop,
+                    threads: None,
+                };
+                crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
+            });
             let on = account.as_deref();
             match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, on, &profile)
                 .map_err(action_error)?
@@ -1593,8 +1589,27 @@ impl Live<'_> {
     }
 }
 
+/// The saved login a new agent starts on: for a Claude agent on this Mac, the one `pick` names
+/// ([`crate::limit_move::login_for_new_agent`]); `None`, this Mac's own login, for any other.
+/// Saved logins are for agents on this Mac, and Codex agents all use this Mac's Codex login.
+fn hire_login(backend: &str, local: bool, pick: impl FnOnce() -> Option<String>) -> Option<String> {
+    (backend == "claude" && local).then(pick).flatten()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_claude_agent_on_this_mac_starts_on_a_saved_login() {
+        let pick = || Some("spare".to_string());
+        assert_eq!(
+            super::hire_login("claude", true, pick).as_deref(),
+            Some("spare")
+        );
+        assert_eq!(super::hire_login("codex", true, pick), None);
+        assert_eq!(super::hire_login("claude", false, pick), None);
+        assert_eq!(super::hire_login("claude", true, || None), None);
+    }
+
     use super::*;
 
     #[test]

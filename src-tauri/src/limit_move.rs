@@ -56,6 +56,9 @@ static WAITED: std::sync::Mutex<BTreeMap<(String, String), i64>> =
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
 
+/// A login under this can take a new agent: anything short of full.
+const ANY_ROOM: f64 = 100.0;
+
 /// The watcher leaves an agent paused on a limit that resets within this many seconds where it
 /// is: it is working again sooner than a move would settle, and keeps its conversation.
 pub const RESETS_SOON: i64 = 15 * 60;
@@ -402,14 +405,16 @@ fn targets<'a>(
 }
 
 /// The saved login a new Claude agent on this Mac starts on: the signed-in one with the most room
-/// by [`targets`]' rules, a login refused on a limit ([`remember_limits`]) or with agents paused
-/// on one left out. `None` is this Mac's own login: when it has the most room, when no other
+/// by [`targets`]' rules, a login refused on a limit ([`remember_limits`], which records any new
+/// refusal it sees, as a watcher pass does) or with agents paused on one left out. Any room
+/// counts ([`ANY_ROOM`]), not the mover's threshold: the most room is the best start even when
+/// every login is busy. `None` is this Mac's own login: when it has the most room, when no other
 /// login has any, or when the logins can't be read.
 pub fn login_for_new_agent(m: &dyn Mover, now: i64) -> Option<String> {
     let (cooks, mut accts, _) = m.read().ok()?;
     remember_limits(m, &cooks, &mut accts, now);
     let full = paused_accounts(&cooks, &accts);
-    let best = targets(&cooks, &accts, &full, 100.0, now)
+    let best = targets(&cooks, &accts, &full, ANY_ROOM, now)
         .into_iter()
         .find(|v| matches!(m.signed_in(v), None | Some(SignIn::In)))?;
     accounts::saved_id(Some(&best.account.id)).map(str::to_string)
@@ -5807,7 +5812,7 @@ mod tests {
             ],
             &[("a", "claude-default"), ("b", "p")],
         );
-        // Unread counts as empty; p has an agent paused on its limit.
+        // Unread counts as empty; p is full.
         assert_eq!(login_for_new_agent(&l, NOW).as_deref(), Some("u"));
         // Once u has refused an agent on its limit, this Mac's own login has the most room.
         l.set_full_until(&BTreeMap::from([("u".to_string(), week)]))
