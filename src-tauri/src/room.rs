@@ -107,6 +107,20 @@ pub const CHANNEL: &str = "channel";
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
 
+/// Why a guest's message to a project that moved to its server goes nowhere: the room carries none of
+/// its chat any more, so they would never see the answer.
+const CHAT_MOVED: &str = "This project's chat moved to Yoke on the web, so its agents didn't get this. Open the project there to write to them";
+
+/// The ack of a message that couldn't be delivered. One the chat's move stopped never went, so its
+/// sender isn't told it may have.
+fn undelivered(error: String) -> Ack {
+    if error == CHAT_MOVED {
+        Ack::Refused { error }
+    } else {
+        Ack::Failed { error }
+    }
+}
+
 /// What a guest is told when the host's Library files can't be parsed: the parser's message
 /// names the file's path on the host's Mac.
 const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
@@ -2033,6 +2047,11 @@ impl HostRoom {
         members: &dyn Members,
     ) -> Vec<Frame> {
         let id = id.to_string();
+        // Before anything is held: it could never go.
+        if sous.on_server() {
+            let error = CHAT_MOVED.into();
+            return vec![self.finish(member, &id, Ack::Refused { error })];
+        }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -2107,7 +2126,7 @@ impl HostRoom {
         }
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
-            Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
+            Err(error) => vec![self.finish(&m.id, &id, undelivered(error))],
         }
     }
 
@@ -2326,7 +2345,10 @@ impl HostRoom {
                         hire: None,
                         held_at: None,
                     };
-                    let refused = self.channel_refusal(member, &asked);
+                    let refused = match sous.on_server() {
+                        true => Some(CHAT_MOVED.to_string()),
+                        false => self.channel_refusal(member, &asked),
+                    };
                     let passes = self.passes(member, Some(cook), sous);
                     let done = match (refused, passes) {
                         (Some(why), _) => Err(why),
@@ -3155,7 +3177,7 @@ impl HostRoom {
                 match self.deliver(&m, &ticket, sous, true) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => (
-                        vec![self.finish(member, id, Ack::Failed { error: e.clone() })],
+                        vec![self.finish(member, id, undelivered(e.clone()))],
                         Err(format!(
                             "{}'s canvas was saved in {dir}/, but the Concierge wasn't told ({e})",
                             m.name
@@ -3869,6 +3891,10 @@ impl HostRoom {
         if m.role == RoomRole::Viewer {
             return Err(VIEWER_ONLY.into());
         }
+        // Held since before the project moved.
+        if sous.on_server() {
+            return Err(CHAT_MOVED.into());
+        }
         if h.canvas.is_some() {
             if !self
                 .room
@@ -4320,8 +4346,13 @@ impl HostRoom {
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
-                    frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
-                    if result.is_ok() {
+                    frames.push(self.finish(&m.id, &h.id, undelivered(e.clone())));
+                    if result.is_ok() && e == CHAT_MOVED {
+                        result = Err(format!(
+                            "{}'s message didn't go: this project's chat moved to its server, and they've been told to write there",
+                            m.name
+                        ));
+                    } else if result.is_ok() {
                         result = Err(format!(
                             "{}'s message may not have gone ({e}); they can send it again",
                             m.name
@@ -5357,8 +5388,12 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
-        self.project()
-            .is_ok_and(|p| crate::bd_mirror::kept_here(&p))
+        // bd is read-only from the start of a move that can still fail, so the server's own word is
+        // needed too, which the chat's first pass there gets.
+        self.project().is_ok_and(|p| {
+            crate::bd_mirror::kept_here(&p)
+                && crate::project_chat::synced(self.bridge.store().dir(), &p.id)
+        })
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -6015,9 +6050,14 @@ pub(crate) mod tests {
         pub read_takes: std::cell::Cell<std::time::Duration>,
         /// Set: the project's name.
         pub name: RefCell<Option<String>>,
+        /// The project moved to its server.
+        pub moved: std::cell::Cell<bool>,
     }
 
     impl Sous for FakeSous {
+        fn on_server(&self) -> bool {
+            self.moved.get()
+        }
         fn project_name(&self) -> Option<String> {
             self.name.borrow().clone()
         }
@@ -6403,6 +6443,77 @@ pub(crate) mod tests {
         );
         assert_eq!(sous.to_cook.borrow().len(), 2);
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_guests_message_to_a_moved_project_is_refused_with_where_its_chat_is() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        let moved = || Ack::Refused {
+            error: CHAT_MOVED.into(),
+        };
+        let say = |h: &mut HostRoom, seq: u64, id: &str, body: serde_json::Value| {
+            let out = h.on_frame(send(h, seq, "m1", id, body), &sous, &sam());
+            acks(h, &out)
+        };
+        // Held for the host before the move, and approved after it: it isn't said to have maybe gone.
+        h.room.auto_approve = false;
+        let hi = serde_json::json!({"text": "hi"});
+        assert_eq!(say(&mut h, 1, "before", hi.clone()), [Ack::Held]);
+        sous.moved.set(true);
+        let (out, told) = h.approve("m1", "before", &sous);
+        assert_eq!(acks(&h, &out), [moved()]);
+        let told = told.unwrap_err();
+        assert!(told.starts_with("Sam's message didn't go"), "{told}");
+
+        // One sent since the move waits on no one, to the Concierge, an agent or with a canvas.
+        assert_eq!(say(&mut h, 2, "c1", hi.clone()), [moved()]);
+        assert!(h.room.held.is_empty());
+        h.room.auto_approve = true;
+        assert_eq!(say(&mut h, 3, "c2", hi), [moved()]);
+        let app = serde_json::json!({"text": "hi", "cook": "app"});
+        assert_eq!(say(&mut h, 4, "c3", app), [moved()]);
+        let out = h.on_frame(ask(&h, 5, "c4", "b-1"), &sous, &sam());
+        assert_eq!(acks(&h, &out), [moved()]);
+        assert!(h.room.asking.is_empty());
+        // Nor does an Owner's steer reach an agent.
+        h.room.members[0].role = RoomRole::Owner;
+        assert_eq!(steer(&mut h, 6, "s1", "app", &sous), [moved()]);
+        assert!(sous.sent.borrow().is_empty());
+        assert!(sous.to_cook.borrow().is_empty() && sous.steered.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_room_carries_the_chat_until_the_server_says_the_move_finished() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("work");
+        std::fs::create_dir_all(folder.join(".beads")).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        assert!(!sous.on_server());
+        // bd is read-only from the start of a move, which can still fail.
+        let config = folder.join(".beads/config.yaml");
+        std::fs::write(&config, crate::project_tasks::LOCK).unwrap();
+        assert!(!sous.on_server());
+        let place = rig.bridge.store().dir().join("project-chat");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(
+            place.join(format!("{}.json", p.id)),
+            r#"{"seq":0,"posted":0}"#,
+        )
+        .unwrap();
+        assert!(sous.on_server());
+        std::fs::write(&config, "").unwrap();
+        assert!(!sous.on_server());
     }
 
     /// Put `cook` in project P at `level`, as its owner would from its Autonomy dialog.
