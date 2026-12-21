@@ -366,11 +366,12 @@ def build_folder(cargo, args):
     return debug, packages
 
 
-def stopping_place(mark):
-    """Where the passes so far stopped, and whether they removed any objects and left any out."""
+def stopping_place(mark, packages):
+    """Where this project's passes so far stopped, and whether they removed any objects and left any
+    out. Another project that shares the folder has other outputs, so its place doesn't count."""
     try:
-        start, removed, left_out = json.loads(mark.read_text())
-        if isinstance(start, str):
+        whose, start, removed, left_out = json.loads(mark.read_text())
+        if whose == packages and isinstance(start, str):
             return start, bool(removed), bool(left_out)
     except (OSError, ValueError, TypeError):
         pass
@@ -424,11 +425,11 @@ def main(args):
         with every_slot(wait):
             no_other_cargo()
             with warm.no_cargo_building(debug):
-                start, had_removed, had_left_out = stopping_place(place)
+                start, had_removed, had_left_out = stopping_place(place, packages)
                 stopped, removed, left_out, over = remove(debug, packages, limit, held, warm, seconds, start)
                 removed, left_out = removed or had_removed, left_out or had_left_out
                 if over and stopped:
-                    place.write_text(json.dumps([stopped, removed, left_out]))
+                    place.write_text(json.dumps([packages, stopped, removed, left_out]))
                 else:
                     place.unlink(missing_ok=True)
                 if over and not stopped and not (removed and left_out):

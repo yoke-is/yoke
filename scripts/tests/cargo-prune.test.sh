@@ -24,7 +24,7 @@ stub="$tmp/cargo"
 cat > "$stub" <<'EOS'
 #!/usr/bin/env bash
 if [ "$1" = metadata ]; then
-  echo "{\"build_directory\": \"$STUB_TARGET\", \"packages\": [{\"name\": \"app\"}]}"
+  echo "{\"build_directory\": \"$STUB_TARGET\", \"packages\": [{\"name\": \"${STUB_PACKAGE:-app}\"}]}"
 else
   exit "${STUB_EXIT:-0}"
 fi
@@ -239,6 +239,8 @@ expect "once they have looked at everything between them, the hour starts" yes "
 fresh; for i in 1 2 3 4 5 6; do unit $i 5; done; replaced 1 2; data "$(at 2)/out/app.a.2.rcgu.o"; sleep 0.1; touch "$(at 2)/fingerprint/invoked.timestamp"
 passes=0; while ticking 4 >/dev/null; passes=$((passes + 1)); [ -e "$debug/.prune-next" ] && [ $passes -lt 9 ]; do :; done
 expect "unless between them they removed some objects and left others out" "yes|1|" "$([ $passes -gt 1 ] && [ $passes -lt 9 ] && echo yes)|$(objects)|$(ls "$debug/.pruned-over" 2>/dev/null)"
+fresh; unit 1 5; replaced 1 2; for i in 1 2 3 4 5 6; do package=zed unit $i 5; done; STUB_PACKAGE=zed ticking 4 >/dev/null
+expect "a project doesn't go on from where another one's pass stopped" "yes|0" "$([ -e "$debug/.prune-next" ] && echo yes)|$(prune >/dev/null; objects)"
 fresh; for i in 1 2 3 4 5 6; do unit $i 5; done; replaced 1 2; echo nonsense > "$debug/.prune-next"
 expect "a place to go on from that can't be read is the start" "0|" "$(prune >/dev/null; objects)|$(ls "$debug/.prune-next" 2>/dev/null)"
 fresh; unit 1 5; replaced 1 9; for i in 2 3 4; do unit $i 5; done; ticking 0 >/dev/null
