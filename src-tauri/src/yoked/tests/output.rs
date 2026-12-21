@@ -295,7 +295,7 @@ fn only_what_is_written_since_the_node_began_to_follow_goes() {
     let s = d.n.shared.lock();
     let b = s.agents.get("b").unwrap();
     let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
-    let _ = (&p, b, a);
+    assert_eq!(s.sends(&p, b), Some((a, 0)));
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
             json!({"server": d.relay.url, "user": "user_xyz", "node": node}),
         ),
     ] {
-        let r = d.c.ask(&format!("x-{method}"), method, params);
+        let r = d.c.ask(&method.replace('.', "-"), method, params);
         assert_eq!(body(&r)["ok"], true, "{r:?}");
     }
     wait_for("the project to be live for the second person", &|| {

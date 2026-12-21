@@ -5,6 +5,7 @@
 //! node's private key never leaves it. Every failure is told in fixed words.
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// One of the person's Macs, as the server lists it.
@@ -158,6 +159,22 @@ pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
     rooms
 }
 
+/// Which of the app's projects each of `rooms` is, by the id its agents are started under. Only
+/// those on the app's list: a removed project's room can stay, but none of its agents' output goes.
+fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
+    let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    (projects.ok().flatten().unwrap_or_default().into_iter())
+        .filter_map(|p| {
+            let saved = std::fs::read(crate::room::path(app_dir, &p.id)).ok()?;
+            let saved: Value = serde_json::from_slice(&saved).ok()?;
+            let room = saved["room"]
+                .as_str()
+                .filter(|r| rooms.iter().any(|x| x == r))?;
+            Some((room.to_string(), p.id))
+        })
+        .collect()
+}
+
 /// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
 /// was told in `follow.json`; one that isn't running is told at the next change or pairing.
 pub fn follow_later(app_dir: std::path::PathBuf) {
@@ -206,7 +223,13 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
-    crate::node_local::ask(&dir, "node.follow", json!({ "projects": projects })).map(|_| ())
+    let ids = project_ids(app_dir, &projects);
+    crate::node_local::ask(
+        &dir,
+        "node.follow",
+        json!({ "projects": projects, "project_ids": ids }),
+    )
+    .map(|_| ())
 }
 
 /// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.

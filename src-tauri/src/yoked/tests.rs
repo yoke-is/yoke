@@ -2703,9 +2703,9 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     let (l, server) = stand_in_server();
     let mut c = Client::connected(&n);
     let project = "a".repeat(32);
+    pair_with(&mut c, "p1", &server, &key.id());
     let r = c.ask("f1", "node.follow", json!({"projects": [project]}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    pair_with(&mut c, "p1", &server, &key.id());
 
     // One agent works in the project on the server, with 8 MiB of output; another works in a
     // project only this Mac has, and none of its output may leave.
@@ -2784,6 +2784,10 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         not_ping(&mut control),
         json!({"type": "attach", "project": project, "since": 0})
     );
+    post(
+        &mut control,
+        json!({"type": "live", "project": project, "seq": 0}),
+    );
 
     // The output goes in 1 MiB parts, the next only once the last is acknowledged.
     let (h, bytes) = part(&mut wire);
@@ -2851,13 +2855,27 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     // never goes.
     let r = c.ask("r1", "resume", json!({}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let (path, mut wire) = accept_ws(&l);
-    assert!(path.starts_with("/api/nodes/data"), "{path}");
-    post(&mut wire, json!({"type": "challenge", "nonce": "nonce-3"}));
-    frame(&mut wire);
+    let (mut control, mut wire) = (None, None);
+    for _ in 0..2 {
+        let (path, mut ws) = accept_ws(&l);
+        post(&mut ws, json!({"type": "challenge", "nonce": "nonce-3"}));
+        frame(&mut ws);
+        post(
+            &mut ws,
+            json!({"type": "hello", "node": key.id(), "part_bytes": 4 << 20}),
+        );
+        if path.starts_with("/api/nodes/data") {
+            wire = Some(ws);
+        } else {
+            control = Some(ws);
+        }
+    }
+    let (mut control, mut wire) = (control.unwrap(), wire.unwrap());
+    // Not until the server says it still has the project.
+    assert_eq!(not_ping(&mut control)["type"], "attach");
     post(
-        &mut wire,
-        json!({"type": "hello", "node": key.id(), "part_bytes": 4 << 20}),
+        &mut control,
+        json!({"type": "live", "project": project, "seq": 4}),
     );
     let mut offset = 1 << 20;
     let total = fs::metadata(&out).unwrap().len();
@@ -3620,6 +3638,20 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     )
     .unwrap();
 
+    let store = crate::store::Store::new(app.clone());
+    let list = |ids: &[&str]| {
+        let all: Vec<Value> = (ids.iter())
+            .map(|id| json!({"id": id, "name": id, "folder": "/f", "kitchen": {"host": "local", "name": "k"}}))
+            .collect();
+        fs::write(
+            app.join("projects.json"),
+            json!({ "projects": all }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(store.load_projects().unwrap().unwrap().len(), ids.len());
+    };
+    list(&["p1"]);
+
     // Unpaired, the node is told nothing.
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
@@ -3632,6 +3664,20 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
         vec![&room]
     );
     assert!(n.shared.lock().refollow, "the connection attaches it");
+
+    let of = |project: &str| {
+        let s = n.shared.lock();
+        s.follow.room(project).map(str::to_string)
+    };
+    assert_eq!(
+        of("p1").as_ref(),
+        Some(&room),
+        "its agents' output goes there"
+    );
+    // Removed while its room couldn't be closed: its agents' output goes nowhere.
+    list(&[]);
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(of("p1"), None);
 
     // A dev build, or a copy with its own YOKE_DATA_DIR, shares this node but not its projects.
     let dev = app.with_file_name("is.yoke.app.dev");

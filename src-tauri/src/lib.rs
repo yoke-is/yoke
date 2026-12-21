@@ -1658,6 +1658,8 @@ async fn remove_project(
     blocking(&b, move |b| {
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
+        // Its agents' output stops going to the server now, not once its room is closed.
+        node_server::follow_later(b.store().dir().to_path_buf());
         preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);

@@ -2,14 +2,16 @@
 //! apart from its control connection ([`super::uplink`]): agent output goes here, on a thread
 //! and socket of its own, so a large transfer can't hold up a message or a Stop there.
 //!
-//! Only the output of agents working in a project the node follows (a project on the server)
-//! is sent; an agent in a project that lives only on this Mac sends nothing. Output goes in
+//! Only the output of agents working in a project the node follows and the server said it has is
+//! sent, and only what was written since the node began to follow it; an agent in a project that
+//! lives only on this Mac sends nothing. Output goes in
 //! parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
 //! agent, its project and where the part starts in its output, then the bytes. The next part
 //! goes only once the server acknowledges the last, and `sent.json` keeps how much of each
 //! agent's output the server acknowledged, so a dropped connection resends nothing and skips
 //! nothing. While everything is stopped the connection is closed and nothing is sent.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{data_connecting, Paired};
 use super::uplink::{nap, Backoff, Waits};
@@ -179,7 +181,7 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
                 let _ = ws.close(None);
                 return Ok(End::Again);
             }
-            let Some(next) = next_part(shared, &sent, part)? else {
+            let Some(next) = next_part(shared, p, &sent, part)? else {
                 if quiet.elapsed() >= KEEPALIVE {
                     ws.send(Message::Ping(Vec::new()))
                         .map_err(|e| End::Dropped(e.to_string()))?;
@@ -221,23 +223,22 @@ struct Part {
     bytes: Vec<u8>,
 }
 
-/// The first agent, in a project the node follows, with output the server hasn't had: up to
-/// `part` bytes of it. The node's lock is held only to list the agents, not to read.
-fn next_part(shared: &Shared, sent: &Sent, part: usize) -> Result<Option<Part>, End> {
-    let candidates: Vec<(String, String, PathBuf)> = {
+/// The first agent whose output goes to the server ([`super::server::Server::sends`]) with some it
+/// hasn't had: up to `part` bytes of it. The node's lock is held only to list the agents, not to read.
+fn next_part(shared: &Shared, p: &Paired, sent: &Sent, part: usize) -> Result<Option<Part>, End> {
+    let candidates: Vec<(Agent, (String, u64), PathBuf)> = {
         let s = shared.lock();
         s.agents
             .list()
             .into_iter()
-            .filter(|a| s.follow.projects.contains_key(&a.project))
-            .map(|a| {
+            .filter_map(|a| {
                 let out = s.agents.output(&a.id);
-                (a.id, a.project, out)
+                s.sends(p, &a).map(|to| (a, to, out))
             })
             .collect()
     };
-    for (agent, project, out) in candidates {
-        let offset = sent.agents.get(&agent).copied().unwrap_or(0);
+    for (agent, to, out) in candidates {
+        let offset = sent.agents.get(&agent.id).copied().unwrap_or(0).max(to.1);
         let Ok(mut f) = std::fs::File::open(&out) else {
             continue;
         };
@@ -250,9 +251,18 @@ fn next_part(shared: &Shared, sent: &Sent, part: usize) -> Result<Option<Part>, 
         f.seek(SeekFrom::Start(offset))
             .and_then(|_| f.read_exact(&mut bytes))
             .map_err(|e| End::Dropped(format!("couldn't read an agent's output: {e}")))?;
+        // Unfollowed, moved or followed anew while it was read: the next look decides again.
+        let still = {
+            let s = shared.lock();
+            let now = s.agents.get(&agent.id).filter(|a| a.tag == agent.tag);
+            now.and_then(|a| s.sends(p, a)) == Some(to.clone())
+        };
+        if !still {
+            continue;
+        }
         return Ok(Some(Part {
-            agent,
-            project,
+            agent: agent.id,
+            project: to.0,
             offset,
             bytes,
         }));
