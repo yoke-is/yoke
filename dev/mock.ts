@@ -2566,7 +2566,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
-      if (!r) throw { kind: "failed", message: "this project has no room" };
+      if (!r) throw { kind: "failed", message: "this project isn't shared" };
       const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;

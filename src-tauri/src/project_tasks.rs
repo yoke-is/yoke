@@ -961,7 +961,7 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
     let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
         .ok()
         .flatten()
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+        .ok_or("This Mac doesn't keep the project's sharing, so Yoke can't reach its server.")?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }

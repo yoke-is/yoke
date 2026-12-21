@@ -494,7 +494,7 @@ fn fresh_id() -> String {
 impl Control {
     pub fn new(app_dir: &Path, rec: Record) -> io::Result<Control> {
         let key = RoomKey::decode(&rec.key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         Ok(Control {
             key,
             path: path(app_dir),
@@ -1863,7 +1863,9 @@ fn pump(
             }
             Ok(Message::Close(c)) => {
                 let code = c.map(|c| u16::from(c.code));
-                return Err(format!("the relay closed the control room ({code:?})"));
+                return Err(format!(
+                    "the server closed the phone's connection ({code:?})"
+                ));
             }
             Ok(_) => heard = Instant::now(),
             Err(tungstenite::Error::Io(e))

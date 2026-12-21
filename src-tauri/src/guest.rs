@@ -763,7 +763,7 @@ impl GuestRoom {
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
-            .map_err(|e| format!("couldn't save the room: {e}"))?;
+            .map_err(|e| format!("couldn't save the joined project: {e}"))?;
         Ok(g)
     }
 
@@ -774,7 +774,7 @@ impl GuestRoom {
                 "joined before Yoke sign-in; ask the host for a new link",
             ));
         }
-        let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad room key");
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "unreadable key");
         let (key, key_ask) = match (j.key.as_str(), &j.key_ask, &j.key_token) {
             // Nothing is opened or sealed with this one: frames wait for the real key.
             ("", Some(s), Some(t)) if crate::keywrap::valid_token(t) => (
@@ -2349,7 +2349,7 @@ pub fn follow(
         (m, invite, r.j.name.clone())
     };
     if !crate::relay::trusted(&m.relay, default_relay) {
-        lock().move_refused("the new room is on a relay Yoke doesn't know");
+        lock().move_refused("the project moved to a server Yoke doesn't know");
         return None;
     }
     // A sign-in that can't be read now is tried again, like a relay that can't be reached.
@@ -2824,7 +2824,7 @@ impl Guest {
         })?;
         self.connect(r);
         self.view()
-            .ok_or_else(|| "joined, but the room isn't open".into())
+            .ok_or_else(|| "joined, but the project isn't open".into())
     }
 
     /// Leave: stop the connection, forget the room (its key), and tell the room, unless
@@ -2882,7 +2882,7 @@ impl Guest {
         let (room, _) = live.as_ref().ok_or("You haven't joined a project.")?;
         let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
         if !id.is_empty() && r.j.room != id {
-            return Err("not this room".into());
+            return Err("not this project".into());
         }
         Ok(f(&mut r))
     }
