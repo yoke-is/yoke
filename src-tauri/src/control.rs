@@ -1864,7 +1864,7 @@ fn pump(
             Ok(Message::Close(c)) => {
                 let code = c.map(|c| u16::from(c.code));
                 return Err(format!(
-                    "the server closed the phone's connection ({code:?})"
+                    "the relay closed the phone's connection ({code:?})"
                 ));
             }
             Ok(_) => heard = Instant::now(),

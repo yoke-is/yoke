@@ -1545,7 +1545,7 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the server says you're no longer in the project's organization; not reconnecting"
+            "the relay says you're no longer in the project's organization; not reconnecting"
                 .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
