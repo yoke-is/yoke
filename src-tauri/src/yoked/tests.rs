@@ -556,12 +556,15 @@ fn only_lines_the_node_reads_are_limited() {
         Some(big.len())
     );
     let mut c = Client::connected(&n);
-    // The node closes at the first byte past the limit, which can be before the rest is written.
-    // Its answer can still be read then.
-    if let Err(e) = writeln!(c.out, "{big}") {
-        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
-    }
-    let r = c.next(&|m| matches!(m, Message::Response { ok: false, .. }));
+    // A line of exactly the limit is read, and refused only for what it says.
+    let refused = |m: &Message| matches!(m, Message::Response { ok: false, .. });
+    writeln!(c.out, "{}", &big[..super::contract::MAX_LINE]).unwrap();
+    let r = c.next(&refused);
+    assert!(!body(&r)["error"].as_str().unwrap().contains("1 MiB"));
+    // The node closes at the first byte past the limit, which can be before the rest is written:
+    // that write may fail, and the node's answer can still be read.
+    let _ = writeln!(c.out, "{big}");
+    let r = c.next(&refused);
     assert!(body(&r)["error"].as_str().unwrap().contains("1 MiB"));
 }
 
