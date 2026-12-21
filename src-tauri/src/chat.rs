@@ -787,7 +787,8 @@ impl Threads {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        if let Some(earlier) = same_still_waiting(&events, &open, to, cook, text, context) {
+        if let Some(earlier) = same_still_waiting(&events, &open, to, cook, text, context, now_ms())
+        {
             return Err(BridgeError::Refused(format!(
                 "The same message is still waiting for an answer: msg-{earlier}. Cancel it to send it again."
             )));
@@ -2460,8 +2461,14 @@ fn sent_with_id<'a>(events: &'a [Event], id: &str) -> Option<&'a Event> {
         .find(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id))
 }
 
-/// The host's message to `to` (to `cook` there, or to its lead when none is named) that says `text` about the
-/// same `context` and is still waiting for an answer: one of `open`, not cancelled.
+/// How long after a message the same words to the same place count as a second copy of it.
+const SAME_WORDS_MS: u64 = 60_000;
+
+/// The host's message to `to` (to `cook` there, or to its lead when none is named) that says `text`
+/// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
+///
+/// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
+/// question ("Yes") goes through while an earlier one still waits.
 fn same_still_waiting<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
@@ -2469,6 +2476,7 @@ fn same_still_waiting<'a>(
     cook: Option<&str>,
     text: &str,
     context: &str,
+    now: u64,
 ) -> Option<&'a str> {
     let cancelled: HashSet<&str> = events
         .iter()
@@ -2486,8 +2494,10 @@ fn same_still_waiting<'a>(
             context: about,
             author,
             unwatched: false,
+            at,
             ..
         } if author.role == Role::Host
+            && now.saturating_sub(*at) < SAME_WORDS_MS
             && sent_to == to
             && said.trim() == text.trim()
             && about.as_deref().map(str::trim).unwrap_or_default() == context
@@ -2845,6 +2855,17 @@ mod tests {
             "The same message is still waiting for an answer: msg-FIRST. Cancel it to send it again."
         );
         assert_eq!(sends, 0);
+        // 59 s after it, still held back.
+        let (r, sends) = send_once(&[sent("FIRST", now_ms() - 59_000)], "hi", None);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn the_same_words_go_again_a_minute_after_the_first_though_it_still_waits() {
+        let (r, sends) = send_once(&[sent("FIRST", now_ms() - 61_000)], "hi", None);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(sends, 1);
     }
 
     #[test]
