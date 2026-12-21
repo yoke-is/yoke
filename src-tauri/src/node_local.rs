@@ -498,9 +498,10 @@ fn start_from(
         let id = new_id("start");
         let said = ask_as(&dir, &id, "agent.start", params.clone());
         let refused = |e: &String| e.starts_with(REFUSED) || e == NOT_RUNNING;
+        let while_stopped = format!("{REFUSED}{}", crate::yoked::server::STOPPED);
+        let while_stopped = said.as_ref().is_err_and(|e| *e == while_stopped);
         if go_on() {
-            let resuming = format!("{REFUSED}{}", crate::yoked::server::STOPPED);
-            if said.as_ref().is_err_and(|e| *e == resuming) && Instant::now() < until {
+            if while_stopped && Instant::now() < until {
                 std::thread::sleep(LOOK);
                 continue;
             }
@@ -508,6 +509,10 @@ fn start_from(
         }
         // A node that heard of the Stop refused it. One that didn't, or gave no answer, may run it.
         return match said {
+            // Its own words ask for a Resume, which may have come since.
+            Err(_) if while_stopped => Err(
+                "Everything was stopped while this agent was starting, so it isn't running.".into(),
+            ),
             Err(e) if refused(&e) => Err(e),
             _ => Err(end_started(&dir, &id)),
         };
@@ -1588,13 +1593,18 @@ mod tests {
         stop.resume(&[]).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(seen.lock().unwrap()[1..], ["stop"], "resumed too early");
+        // A Stop that comes meanwhile goes at once.
+        stop.stop("test");
+        until(|| seen.lock().unwrap().len() == 3);
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop"]);
+        stop.resume(&[]).unwrap();
         open.send(()).unwrap();
         assert_eq!(
             started.join().unwrap().unwrap_err(),
-            "This Mac's Yoke node refused: Everything is stopped on this Mac. Resume to send again."
+            "Everything was stopped while this agent was starting, so it isn't running."
         );
-        until(|| seen.lock().unwrap().len() == 3);
-        assert_eq!(seen.lock().unwrap()[1..], ["stop", "resume"]);
+        until(|| seen.lock().unwrap().len() == 4);
+        assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop", "resume"]);
     }
 
     #[test]
