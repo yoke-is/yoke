@@ -60,6 +60,7 @@ describe("the web app's first screen", () => {
     await loadPerson();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
     expect(empty.querySelector("textarea[name=link]")).not.toBeNull();
     app.state.projects = [{ id: "r", name: "Rocket" }];
     const listed = welcome(() => {});
