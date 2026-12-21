@@ -303,6 +303,9 @@ input, select { font: inherit; color: inherit; }
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
 /* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
 .window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); padding-left: var(--channel-inset); }
+/* Board's filters wrap onto a second line in a narrow window, and the bar grows to hold them. */
+.window .build-bar:has(.board-filters) { height: auto; min-height: var(--sub-bar-h); }
+.build-bar .board-filters { flex: 1 1 auto; min-width: 0; }
 .sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 /* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
 .sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
