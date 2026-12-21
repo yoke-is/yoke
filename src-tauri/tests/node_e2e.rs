@@ -4,6 +4,9 @@
 //! works until stopped. A stand-in `codex` answers `login status` and speaks `codex app-server`'s
 //! JSON-RPC for one turn. The node runs in a scratch HOME with no machine.json (no pairing) and no
 //! `kitchen` on its PATH.
+//!
+//! This is the real node, so a start above Intern would open a real Touch ID or password window:
+//! every agent here starts at Intern, which asks nobody.
 #![cfg(all(unix, feature = "dev-tools"))]
 
 use serde_json::Value;
@@ -239,7 +242,7 @@ fn a_claude_agent_starts_reports_and_its_whole_tree_stops() {
     let r = n.answer(
         serde_json::json!({"request": "e2e-1", "method": "agent.start",
         "name": "stub", "project": "e2e", "folder": work, "prompt": "work",
-        "autonomy": "teammate"}),
+        "autonomy": "intern"}),
     );
     assert_eq!(r["state"], "done", "{r}");
     let files = ["root.pid", "child.pid", "own-session.pid"];
@@ -282,7 +285,7 @@ fn a_codex_agent_answers_its_turn_and_ends() {
     let r = n.answer(
         serde_json::json!({"request": "e2e-2", "method": "agent.start",
         "name": "stub-codex", "project": "e2e", "folder": work, "prompt": "work",
-        "runtime": "codex", "autonomy": "teammate"}),
+        "runtime": "codex", "autonomy": "intern"}),
     );
     assert_eq!(r["state"], "done", "{r}");
     let of = |kind: &str, e: &Value| e["kind"] == kind && e["agent"] == "e2e-2";
