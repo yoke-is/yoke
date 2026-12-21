@@ -138,6 +138,7 @@ export function closeLive() {
   window.clearInterval(live.briefTimer);
   live.el.remove();
   live = null;
+  refreshAsks = null;
 }
 
 /** The overlay for the current render, or null; closes when its project isn't on screen. Another
@@ -344,13 +345,15 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
   );
   // Typing here is no answer to the agent's questions in the chat: while the person has words in the
   // box, one line says where they are, as they stand now, and opens the chat at the oldest.
-  const asks = h("p", { class: "live-asks-row", hidden: "" });
+  const asks = h("p", { class: "live-asks-row", role: "status", hidden: "" });
   const showAsks = () => {
     const st = state.status.get(p.id);
     const a = st && typeof st === "object" && "agents" in st ? st.agents.find((x) => x.name === cook) : undefined;
     // Before the status is read, the Concierge goes by its kitchen name.
     const link = input.value.trim() ? questionsLink(p, a ?? { name: cook, role: cook === "sous" ? "sous" : "" }, "live-asks", closeLive) : null;
     asks.hidden = !link;
+    // The same words keep the same link, so a repaint never takes it from under a press or focus.
+    if (link && asks.querySelector(".live-asks")?.textContent === link.textContent) return;
     asks.replaceChildren(...(link ? [`${who}'s questions are in the chat, so typing here doesn't answer them: `, link] : []));
   };
   input.addEventListener("input", showAsks);

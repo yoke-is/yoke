@@ -489,6 +489,11 @@ describe("agents panel", () => {
       input.dispatchEvent(new Event("input"));
       expect(note.hidden).toBe(false);
       expect(note.querySelector(".live-asks")!.textContent).toMatch(/^Waiting on your answer · 2 questions since /);
+      // More typing keeps the same link, so a press or focus on it isn't lost.
+      const link = note.querySelector(".live-asks");
+      input.value = "testing again";
+      input.dispatchEvent(new Event("input"));
+      expect(note.querySelector(".live-asks")).toBe(link);
       // Cleared, the box says nothing more; typed again, it is back.
       input.value = "";
       input.dispatchEvent(new Event("input"));
