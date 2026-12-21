@@ -19,6 +19,19 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
   return b;
 }
 
+/** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
+ *  is. Taking an element out of the page, even to put it straight back, resets the scroll of every
+ *  box inside it and stops a scroll under way, so a redraw that keeps an element keeps it mounted. */
+export function mount(parent: Element, nodes: Child[]) {
+  const want = nodes.filter((n): n is Node | string => !!n).map((n) => (typeof n === "string" ? document.createTextNode(n) : n));
+  const keep = new Set(want);
+  for (const child of [...parent.childNodes]) if (!keep.has(child)) child.remove();
+  want.forEach((node, i) => {
+    const at = parent.childNodes[i] ?? null;
+    if (at !== node) parent.insertBefore(node, at);
+  });
+}
+
 /**
  * Run `f`, which may move the element holding focus elsewhere (moving it blurs it),
  * and give focus back to it, with a text field's caret, if it is still on the page

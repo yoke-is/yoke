@@ -705,7 +705,7 @@ fn shots_dir() -> Result<PathBuf> {
 }
 
 /// A folder of Yoke's under the temp dir, readable only by the person.
-fn private_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn private_dir(name: &str) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(name);
     fs::DirBuilder::new()
         .recursive(true)
@@ -1135,7 +1135,8 @@ mod tests {
     fn a_joined_project_takes_only_a_picture_that_is_there() {
         let d = tempfile::tempdir().unwrap();
         let pdf = d.path().join("Report.pdf");
-        fs::write(&pdf, TWO_PAGES).unwrap();
+        // Any file that isn't a picture; the two-page PDF above is built only on macOS.
+        fs::write(&pdf, "%PDF-1.4\n%%EOF\n").unwrap();
         let refused = local_picture(&pdf).unwrap_err().to_string();
         assert!(refused.contains("Only pictures"), "{refused}");
         let gone = local_picture(&d.path().join("gone.png"))

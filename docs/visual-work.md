@@ -26,6 +26,8 @@ The published address replaces matching cards in chat and task Media, including 
 
 Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. Once sent, the picture appears in the conversation and the related task’s Media.
 
+**Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named by its note (“Sketch feedback” without one). The sketch stays open, and each press adds another picture. The editable drawing isn’t added. Remove it in the Library as you would any item.
+
 **Keep draft** hides the editor without discarding it. Draft scene and note are kept per project as plain JSON under the app’s `sketches` folder and read again after restart. An attachment freezes one revision; edits made while its picture is exported remain a separate draft. Failed attachment or draft cleanup remains visible and retryable. The normal message log, cancellation and Stop rules apply to sending.
 
 Attached pictures and editable scenes remain together under the app’s `sketches` folder. Their generated file identity distinguishes revisions. Text-only snippets, agent tickets and Memory exports carry a page reference or image notice instead of encoded picture bytes.

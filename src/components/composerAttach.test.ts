@@ -208,6 +208,33 @@ it("stages a fresh sketch revision when only its note changes during an attachme
  }finally{at.resetAttachments();}
 });
 
+it("adds a snapshot of the sketch to the Library under its name, attaching nothing",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let fail=true;
+ call.mockImplementation(async(cmd:string)=>{
+  if(cmd!=="library_add")return null;
+  if(fail)throw{kind:"invalid",message:"The disk is full."};
+  return{id:"01K",kind:"file",title:"Move example.com.png"};
+ });
+ call.mockClear();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const said=()=>document.querySelector(".toast")?.textContent;
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
+  const press=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Add snapshot to library"]')!.click();await flush();};
+  await press();expect(said()).toContain("The disk is full.");
+  fail=false;draw();await press();
+  const added=call.mock.calls.filter(([cmd])=>cmd==="library_add");
+  expect(added).toHaveLength(2);
+  expect(added[1][1]).toEqual({id:"p",item:{kind:"file",title:"Move example.com.png",mime:"image/png",data:"cGljdHVyZQ=="}});
+  expect(document.querySelector(".inline-sketch")).not.toBeNull();
+  expect(call.mock.calls.some(([cmd])=>cmd==="chat_attach"||cmd==="drawing_save")).toBe(false);
+ }finally{at.resetAttachments();}
+});
+
 it("retries only the editable half when the picture attached and the sketch file didn't",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
@@ -242,17 +269,19 @@ it("refuses a Viewer's sketch without describing them as stopped",async()=>{
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 
-it("tells an invited person when a picked file isn't a picture or the pictures outgrow one room message",async()=>{
- const at=await import("./attachments");const big=(c:string)=>`data:image/png;base64,${c.repeat(100*1024)}`;
- const pictures:Record<string,string|undefined>={"/a.png":big("A"),"/b.png":big("B"),"/c.tiff":undefined};
+it("tells an invited person when a picked file isn't a picture or a message already carries five pictures",async()=>{
+ const at=await import("./attachments");const small=(c:string)=>`data:image/png;base64,${c.repeat(1024)}`;
+ const pictures:Record<string,string|undefined>={"/c.tiff":undefined};
+ for(const n of [1,2,3,4,5,6])pictures[`/${n}.png`]=small(String(n));
  call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>cmd==="chat_attach"?{path:args?.path,name:String(args?.path).slice(1),image:pictures[String(args?.path)]}:null);
  Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"owner"}});
  try{
   open.mockResolvedValue(["/c.tiff"]);await at.attachFile(p as never);
   expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: Only pictures can be attached in a project you joined.");
-  open.mockResolvedValue(["/a.png","/b.png"]);await at.attachFile(p as never);
-  expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["a.png"]);
-  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: The images are too large for one room message. Send them separately.");
+  // Picked pictures share one room message with pasted ones, five at most.
+  open.mockResolvedValue(["/1.png","/2.png","/3.png","/4.png","/5.png","/6.png"]);await at.attachFile(p as never);
+  expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["1.png","2.png","3.png","4.png","5.png"]);
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: A message can carry 5 pictures. Send the rest in another message.");
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 

@@ -226,6 +226,21 @@ pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result
     })
 }
 
+/// The level `cook` in `project` starts at on a Mac's node, which chooses what it may do there
+/// without asking: its own or the host's, held to what the host's fine-tune in Settings →
+/// Autonomy lets act without asking, so a fine-tune can only lower it.
+pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result<Autonomy> {
+    let level = view(dir, defs, project, cook)?.level;
+    let Some(allowed) = defs.ask_before_acting_at else {
+        return Ok(level);
+    };
+    Ok(Autonomy::ALL
+        .into_iter()
+        .rev()
+        .find(|a| *a <= level && a.action_threshold() <= allowed)
+        .unwrap_or(Autonomy::Intern))
+}
+
 /// Add each agent's level, and whether it follows the host's, to a project's `status` for its row.
 pub fn stamp(dir: &Path, defs: &Definitions, project: &str, status: &mut serde_json::Value) {
     let saved = match read(dir) {
@@ -417,6 +432,41 @@ mod tests {
             level: Some(level),
             approves: vec![],
         }
+    }
+
+    #[test]
+    fn a_node_agent_starts_at_its_level_and_a_fine_tune_only_lowers_it() {
+        use crate::risk::Level;
+        let d = tempfile::tempdir().unwrap();
+        let at_level = |host: &Definitions| node_level(d.path(), host, "P", "dragon").unwrap();
+        assert_eq!(at_level(&defs(Autonomy::Yolo)), Autonomy::Yolo);
+        assert_eq!(at_level(&defs(Autonomy::Apprentice)), Autonomy::Apprentice);
+        // YOLO, but asking before acting at High: as far as Teammate goes.
+        let tuned = Definitions {
+            ask_before_acting_at: Some(Level::High),
+            ..defs(Autonomy::Yolo)
+        };
+        assert_eq!(at_level(&tuned), Autonomy::Teammate);
+        // A fine-tune that asks later than the level does raises nothing.
+        let looser = Definitions {
+            ask_before_acting_at: Some(Level::VeryHigh),
+            ..defs(Autonomy::Apprentice)
+        };
+        assert_eq!(at_level(&looser), Autonomy::Apprentice);
+        // An agent's own level is held to the fine-tune too.
+        set(
+            d.path(),
+            &tuned,
+            "P",
+            "dragon",
+            at(Autonomy::Yolo),
+            "Dan",
+            true,
+            0,
+        )
+        .unwrap();
+        assert_eq!(at_level(&tuned), Autonomy::Teammate);
+        assert_eq!(at_level(&defs(Autonomy::Intern)), Autonomy::Yolo);
     }
 
     #[test]
