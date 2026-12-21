@@ -3002,12 +3002,6 @@ fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
     assert!(!super::tree::running(pid));
 }
 
-/// An agent id no other run has: Stop ends every process on this Mac started for an id, including
-/// those of another copy of these tests.
-fn own_id(name: &str) -> String {
-    format!("{name}-{}", crate::store::new_id())
-}
-
 #[test]
 fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     use super::agents::{self, Agents};
@@ -3016,7 +3010,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let pid = survivor(home.path(), "sleep 60\n");
     // An id of its own: an untagged agent's processes are matched by its bare id, so a
     // parallel test's `a1` would take this one's process for its own.
-    let id = &own_id("t-untagged-escape");
+    let id = &super::tree::own_id("t-untagged-escape");
     let file = home.path().join("yoked/agents/agents.json");
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let mut a = saved["a1"].take();
@@ -3078,7 +3072,7 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     let pid = survivor(home.path(), "sleep 60\n");
     let file = home.path().join("yoked/agents/agents.json");
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    let id = &own_id("t-pid-given-since");
+    let id = &super::tree::own_id("t-pid-given-since");
     let mut a = saved["a1"].take();
     a["started"] = json!(a["started"].as_u64().unwrap() - 1);
     a["id"] = json!(id);
@@ -3132,7 +3126,7 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let mut a = saved["a1"].take();
     a["boot"] = json!("an-earlier-boot");
-    let id = &own_id("t-earlier-boot-tagged");
+    let id = &super::tree::own_id("t-earlier-boot-tagged");
     // A tag of its own spawn, not the bare id.
     let tag = &format!("{id}.t2");
     a["id"] = json!(id);
