@@ -486,9 +486,11 @@ fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
     d.follow(&[("01APP", &a)]);
     d.agent("b", "01APP");
     d.write("b", "text");
-    // The connections stay out of it: what the server has is set here.
-    d.quit.store(true, Ordering::SeqCst);
+    // The connections stay out of it: what the server has is set here. Up first, so neither is
+    // still connecting and says otherwise later.
     let shared = d.n.shared.clone();
+    wait_for("the connection", &|| shared.lock().live.is_some());
+    d.quit.store(true, Ordering::SeqCst);
     wait_for("the connection to end", &|| shared.lock().live.is_none());
     let p = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
     let live = || shared.lock().live = Some((p.clone(), [a.clone(), b.clone()].into()));
