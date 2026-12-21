@@ -386,7 +386,8 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
-/// fails when some process of the agent still runs, or when the node can't tell or can't save it.
+/// fails when some process of the agent still runs, when the node can't tell, or when it can't
+/// save the stop of one still starting.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
@@ -453,9 +454,10 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
         (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
         // Nothing of it was left to end: it had ended by itself.
         (Outcome::AlreadyFinished, Life::Running, true) => Life::Exited,
-        // Its own process's end may have been recorded meanwhile, while something it started
-        // runs. A later Stop that ended everything stands.
+        // Its own process's end may have been recorded meanwhile, or before this Stop read it,
+        // while something it started runs. A later Stop that ended everything stands.
         (Outcome::Cancelled, Life::Running, false)
+        | (Outcome::AlreadyFinished, Life::Exited, false)
             if s.agents
                 .get(&a.id)
                 .is_some_and(|now| now.life != Life::Stopped) =>
