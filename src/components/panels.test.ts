@@ -151,12 +151,40 @@ describe("agents panel", () => {
     expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
     app.state.role = "guest";
     try {
-      expect(tree(await panel())).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      // A guest's own row comes first, even with none of their agents in the project yet.
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
     } finally {
       app.state.role = "host";
     }
-    for (const a of app.state.status.get("p").agents) a.owner = dro;
+    // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
+    const signin = await import("../signin");
+    const spy = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_erica", name: "Erica", email: "erica@example.com", org: null, org_name: null });
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const erica = { name: "Erica", user_id: "user_erica", this_mac: false };
+    const tree = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head, ul.agents > .agent")]
+      .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    try {
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# Erica", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
+      const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: erica, ops: erica };
+      for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+      expect(tree(await panel())).toEqual(["# Erica", "ops", "rev", "# DROdio", "Concierge", "  app"]);
+      // A channel holding only DROdio's agent lists no row for Erica.
+      call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      expect(tree(await panel())).toEqual(["app"]);
+    } finally {
+      call.mockImplementation(async () => null);
+      spy.mockRestore();
+    }
   });
   it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
@@ -454,6 +482,43 @@ describe("agents panel", () => {
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
+    }
+  });
+
+  it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
+    const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const paused = { type: "posted" as const, id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
+    const asked = { type: "posted" as const, id: "o1", at: 2, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" };
+    const wrote = { type: "sent" as const, id: "m1", at: 3, text: "Go on.", to: "p", label: "Concierge" };
+    const shown = async (...events: object[]) => {
+      chat.threads.set("p", events as never);
+      const r = row(await panel(), "Concierge");
+      return [[...r.classList].find((c) => c.startsWith("mark-")), r.querySelector(".kind")!.getAttribute("title"), r.querySelector(".thread-paused")?.textContent];
+    };
+    const words = "Agents' thread paused. Write in this chat to resume it.";
+    try {
+      for (const open of [true, false]) {
+        rows.allOpen = open;
+        expect(await shown(paused)).toEqual(["mark-gray", "idle", words]);
+        expect(await shown(paused, asked)).toEqual(["mark-red", "idle, waiting on your answer", words]);
+        expect(await shown(paused, asked, wrote)).toEqual(["mark-gray", "idle", undefined]);
+      }
+      // Only the Concierge's row says it, and only where writing resumes the thread: not while Stop
+      // holds everything, nor to a guest.
+      const lines = async () => (await panel()).querySelectorAll(".thread-paused").length;
+      chat.threads.set("p", [paused]);
+      expect(await lines()).toBe(1);
+      observeStop(true);
+      expect(await lines()).toBe(0);
+      observeStop(false);
+      app.state.role = "guest";
+      expect(await lines()).toBe(0);
+    } finally {
+      app.state.role = "host";
+      rows.allOpen = true;
+      chat.threads.delete("p");
     }
   });
 
@@ -850,6 +915,16 @@ describe("remote agents", () => {
     expect(row.querySelectorAll(".remote-action")).toHaveLength(1);
     expect(row.textContent).toContain("Check that Pool House iMac is awake and online.");
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
+  });
+
+  it("names the chat to write in when another Mac's agents' thread is paused", async () => {
+    const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
+    chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" }]);
+    const { agentsPanel } = await import("./agentsPanel");
+    const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;
+    expect(ap.classList.contains("mark-green")).toBe(true);
+    expect(ap.querySelector(".thread-paused")?.textContent).toBe("Agents' thread paused. Write in Pool House iMac's chat to resume it.");
   });
 
   it("shows a down swarm and clears the problem when a fresh healthy response arrives", async () => {

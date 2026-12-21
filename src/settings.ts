@@ -7,7 +7,7 @@ import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
-import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
@@ -80,7 +80,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; agent_projects?: string[]; has_key: boolean };
+  sparkle?: { projects: string[]; agent_projects?: string[]; transcript_projects?: string[]; has_key: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -326,14 +326,14 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     autonomyTitle.textContent = label;
     autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
     autonomySlider.setAttribute("aria-valuetext", label);
-    autonomySlider.style.setProperty("--at", String(index / (AUTONOMY_LEVELS.length - 1)));
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
     drawInstructions();
   };
   autonomySlider.addEventListener("input", () => {
-    const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
+    slideTo(autonomySlider, Number(autonomySlider.value));
+    const profile = shownLevel();
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
@@ -491,7 +491,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     if (d?.risk_levels && !autonomyLoaded) {
       const saved = autonomyState(d.risk_levels);
-      autonomySlider.value = String(saved.index);
+      slideTo(autonomySlider, saved.index);
       mergeThreshold.value = saved.merge;
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
@@ -629,12 +629,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
         const on = box.checked;
-        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat and agent conversations will go to Sparkle when you open Memory.` : `${p.name}'s chat and agent conversations no longer go to Sparkle.`);
+        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat, agent conversations and their terminal sessions will go to Sparkle when you open Memory.` : `${p.name}'s chat, agent conversations and their terminal sessions no longer go to Sparkle.`);
       });
-      // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
-      const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
-      const label = chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`;
-      box.setAttribute("aria-label", `${label}. ` + (chatOnly ? `Send ${p.name}'s chat to Sparkle; agents' conversations wait for approval in Memory` : `Send ${p.name}'s chat and agent conversations to Sparkle`));
+      // Ticked before agents' conversations or terminal sessions were named: those wait for the host's OK in Memory.
+      const agentsWait = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
+      const sessionsWait = box.checked && !(d?.sparkle?.transcript_projects ?? []).includes(p.id);
+      const label = agentsWait ? `${p.name}: chat (approve agents in Memory)`
+        : sessionsWait ? `${p.name}: chat + agents (approve sessions in Memory)`
+        : `${p.name}: chat + agents + sessions`;
+      box.setAttribute("aria-label", `${label}. ` + (agentsWait ? `Send ${p.name}'s chat to Sparkle; agents' conversations and their terminal sessions wait for approval in Memory`
+        : sessionsWait ? `Send ${p.name}'s chat and agent conversations to Sparkle; their terminal sessions wait for approval in Memory`
+        : `Send ${p.name}'s chat, agent conversations and their terminal sessions to Sparkle`));
       return h("label", { class: "check" }, box, label);
     });
     const keyControl = d?.sparkle?.has_key
@@ -706,7 +711,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, only when someone opens Memory. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, ownProjects()),

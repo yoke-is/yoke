@@ -30,6 +30,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/rooms",
     "https://yoke.is/s/0123456789abcdef0123456789abcdef/abcdef0123456789abcdef0123456789",
     "https://yoke.is/s/auth/0123456789abcdef0123456789abcdef/token",
+    "https://yoke.is/m/01M9HVYV5NYG2WAZ2W2D2HCSFV/01MAB89KXCXZPW1PS1HE3E6YJK",
     "https://yoke.is/api/orgs/org_9",
     "https://yoke.is/api/memory/moments",
     "https://yoke.is/api/health",
