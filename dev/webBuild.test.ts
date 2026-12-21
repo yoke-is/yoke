@@ -12,7 +12,7 @@ const at = (path: string, seconds: number) => utimesSync(join(dir, path), second
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "yoke-web-build-age-"));
   for (const folder of ["src/web", "src-tauri", "public", "scripts", "dist-web"]) mkdirSync(join(dir, folder), { recursive: true });
-  const read = ["src/web/main.ts", "public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "package.json", "package-lock.json", "src-tauri/agent-names.txt"];
+  const read = ["src/web/main.ts", "public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "tsconfig.json", "package.json", "package-lock.json", "src-tauri/agent-names.txt"];
   for (const file of [...read, "dist-web/index.html"]) writeFileSync(join(dir, file), "");
   for (const path of [...read, "src/web", "src", "public"]) at(path, 1000);
   at("dist-web/index.html", 2000);
@@ -44,7 +44,7 @@ describe("the web app's browser checks", () => {
     expect(output).toBe("dist-web has no web build. Run npm run build:web, then this check again.\n");
   });
 
-  it.each(["public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "package.json", "package-lock.json", "src-tauri/agent-names.txt"])("stop when %s changed after the build", (file) => {
+  it.each(["public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "tsconfig.json", "package.json", "package-lock.json", "src-tauri/agent-names.txt"])("stop when %s changed after the build", (file) => {
     at(file, 3000);
     expect(run(...helper)).toMatchObject({ status: 1, output: expect.stringContaining(`${file} changed after it was built`) });
   });

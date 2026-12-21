@@ -267,8 +267,11 @@ for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts s
   scripts/web-bundle-origin.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true
 done
-# webPhoneTaps also reads the mock page, through check-ui.
-for changed in dev/mock.ts dev/mock.html dev/mockAgents.ts dev/deployMock.ts scripts/check-ui.py; do
+# webPhoneTaps also reads the mock page, through check-ui: anything in dev/ but the other checks, and
+# what the page and the web build take from outside src/ and dev/.
+for changed in dev/mock.ts dev/mock.html dev/visualWorkEntry.ts dev/memoryFixture.ts dev/voice-events.json \
+  test-fixtures/audit-gate.json src-tauri/agent-names.txt scripts/check-ui.py scripts/slot.sh scripts/vitest-slot.mjs .nvmrc \
+  "dev/arci.check.mjs dev/mock.ts"; do
   web_project_case merge_group "$changed" true
 done
 for changed in docs/ci.md src-tauri/src/lib.rs dev/arci.check.mjs scripts/screenshots/capture.mjs; do
