@@ -86,6 +86,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
+//                       move it to the live server
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
@@ -162,6 +164,8 @@
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
+//                       Yoke is starting its agents again, or couldn't; Try again then brings them back
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -291,6 +295,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
     { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
   ]]]));
 }
+if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
 if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
@@ -320,6 +325,8 @@ if (params.has("members") && params.has("requests"))
   }
 };
 const unreachable = params.has("unreachable");
+/** `?restart=`: the local project's kitchen, as Yoke starts it again after it went down on its own. */
+let mockRestart = params.get("restart");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -609,6 +616,8 @@ const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: stri
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
+// `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
+if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -731,6 +740,7 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "Unblock:\nThe blocker: Yoke itself now makes production invites, but the project you share is still saved on the old staging server, so its invites open the staging site.\nProposed fix: Move the project to the live server, then send a fresh invite.\nWhat you can do: in Yoke, open the project's menu and choose Move to the live server, then share the project again.", created_at: "2026-12-18T17:43:00Z" }]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
@@ -954,9 +964,18 @@ let limitMoved = false;
 let lastMove: Record<string, unknown> | null = null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
+const onLiveServer = { relay: "https://yoke.is", test_server: false };
 let ownedRooms = [
-  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
-  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
+  {
+    room: "00112233445566778899aabbccddeeff",
+    created: Date.UTC(2026, 7, 3),
+    project: "p2",
+    name: "Arcanist",
+    relay: "https://relay-staging.yoke.is",
+    test_server: true,
+  },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -1693,6 +1712,10 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
+    case "retry_kitchen_restart":
+      if (mockRestart !== "failed") return "These agents are already starting again.";
+      mockRestart = null;
+      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -1944,6 +1967,8 @@ mockIPC(async (cmd, args) => {
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
+      if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
+      if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -2585,7 +2610,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
-      if (!r) throw { kind: "failed", message: "this project has no room" };
+      if (!r) throw { kind: "failed", message: "this project isn't shared" };
       const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
@@ -2596,9 +2621,9 @@ mockIPC(async (cmd, args) => {
     case "room_old_link_revoke":
       oldLinks = oldLinks.filter((l) => l.id !== a.link);
       return null;
-    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
-      return { rooms: ownedRooms, quota: 50 };
+      return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;

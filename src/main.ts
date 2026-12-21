@@ -34,6 +34,7 @@ import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
@@ -216,7 +217,9 @@ function draw(top: HTMLElement[]) {
     watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  // Settings and other modes leave it as it was: it shows again on the way back.
+  if (p) keepAgentPanelFor(p.id);
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {

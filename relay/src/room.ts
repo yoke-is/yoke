@@ -1210,13 +1210,14 @@ export class Room extends DurableObject<RoomEnv> {
   private writeProject(method: string, path: string, user: string, role: RoomRole, body: unknown): Answer {
     if (role === "viewer") throw new Refused("viewer", 403);
     const { author, id, fields } = authored(user, body);
+    const canWrite = (member: string) => (this.access(member) ?? "viewer") !== "viewer";
     const route = `${method} ${path}`;
     if (route === "POST /import") {
       this.mayImport(user);
       return this.log.once(author, id, () => this.log.stageImport(fields));
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
-    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
+    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
     const message = /^DELETE \/messages\/([\w-]+)$/.exec(route);
     if (message) return this.log.once(author, id, () => this.log.deleteMessage(author, message[1], fields));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
@@ -1243,7 +1244,7 @@ export class Room extends DurableObject<RoomEnv> {
       : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
       : verb === "POST" && about === "comments" ? () => this.log.comment(author, ref, fields)
       : verb === "POST" && about === "stop" ? () => this.log.stopTask(author, ref, fields)
-      : verb === "POST" && about === "allow" ? () => this.log.allowTask(author, ref, fields)
+      : verb === "POST" && about === "allow" ? () => this.log.allowTask(author, ref, fields, canWrite)
       : verb === "PATCH" && ref && !about ? () => this.log.changeTask(author, ref, fields)
       : null;
     if (!run) throw new Refused("not_found", 404);

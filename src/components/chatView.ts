@@ -9,6 +9,7 @@ import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agen
 import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
+import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
@@ -47,7 +48,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
-import { personPill } from "./personPill";
+import { personPill, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -231,7 +232,7 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
-  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
@@ -486,7 +487,10 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       let at = t.at;
       const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
       let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster, projectRoster);
+      if (k && k.key === key) {
+        repaintAgentPills(p, k.nodes, roster, projectRoster);
+        repaintPersonPills(p, k.nodes);
+      }
       else {
         const after: Replay[] = [];
         k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
@@ -516,7 +520,8 @@ export const keepTurns = { on: true };
 type Replay = (prompts: RailPrompt[]) => void;
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
 /** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
- *  A turn is kept only while it and its world are the same; agent pill colours are repainted. */
+ *  A turn is kept only while it and its world are the same; agent pill colours and whether a
+ *  person pill's panel is open are repainted. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
 
 const ids = new WeakMap<object, number>();
@@ -1299,7 +1304,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:

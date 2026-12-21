@@ -34,6 +34,8 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
+npm run package:selfhost  # dist-selfhost/yoke-server-<version>.tar.gz: the server to run yourself (selfhost/)
+npm run test:selfhost  # that download unpacked and run: its safe defaults, and two people across a restart
 npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
@@ -64,6 +66,19 @@ Wrangler remembers an account picked earlier in that folder's `node_modules/.cac
 can differ. `wrangler whoami` is not enough: it exits 0 when signed out.
 If the check fails, put the sign-in step in the same approval request, so the approval isn't spent on a
 deploy that can't start.
+
+Also before asking, check that the newest released app still works with what the deploy ships. Read
+the commit production runs (`curl -s https://yoke.is/api/health`, its `commit`), then, with tags
+fetched (`git fetch origin --tags`), run `npm run check:release-compat -- <that commit>`. It reads git
+only and lists every commit since then that changed `relay/src/`, against the newest `v*` tag
+(`--release TAG` picks another). **HOLD** marks a commit whose PR changed the app too, in a part the
+release doesn't have, and whose relay side adds a 4xx answer: the relay may now refuse what the
+released app still sends, as a relay that wanted a field only the next release sent once refused
+every anyone-link the released app made. **CHECK** marks one with only one of those two. The
+script exits 1 on a HOLD. The marks only sort the list: a refusal written without a 4xx status code,
+or a relay and app change split across PRs, isn't marked HOLD, so read every commit listed. A change that refuses or alters a request the release still sends waits
+for a release that sends the new form, or the relay accepts both forms first. Name what you held or
+read in the approval request.
 
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
@@ -498,7 +513,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
 | `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
-| `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it. 409 `not_stopped` |
+| `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
 | `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
@@ -595,6 +610,7 @@ connection ([Nodes](#nodes)) and renews it with each ping. No released app does 
   A Mac that finishes the task first ends the Stop as `already_finished` and the task is closed; from `stopped`, `already_finished` only says the agent had ended, so the task stays stopped. A task nobody ever took answers `not_found`.
   Stopped work is never put back by a takeover or by setting the task to `open`, only by `allow`.
 - **Who:** only whoever put the task here (the person whose sign-in wrote it) and the owner of the agent on it may stop or allow it.
+  Once neither is still let in with a role that may write, the project's creator may allow it, but not stop it.
 - **A Mac that is gone:** revoking its key, or its owner leaving or being removed, puts its work back and ends its Stops as `unconfirmed`.
 
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
@@ -622,11 +638,24 @@ reads; writes go through the routes above.
 ### On plain workerd
 
 `npm run test:workerd` (`scripts/workerd-local.mjs`) runs the same Worker on the open-source `workerd` binary, with no
-Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
-the starting point for someone hosting their own: seven Durable Object classes, the Clerk settings above as bindings,
-and a disk service. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd takes any
-`Host` a caller sends, and behind a TLS proxy it sees `http`. The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
-Cloudflare's, so a workerd server has none.
+Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart.
+
+`npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
+bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
+start), `selfhost/front.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
+and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
+start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
+any other address over plain HTTP unless given `YOKE_TLS_CERT` and `YOKE_TLS_KEY` or told by `YOKE_TRUST_PROXY=1` that
+a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder private to the run, since it can't see
+a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
+certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
+client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
+client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
+takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
+The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.
+`npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes
 

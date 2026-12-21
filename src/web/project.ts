@@ -12,6 +12,12 @@ import type { GuestEnv } from './guest';
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
 export type Invited = Omit<Listed, 'admitted' | 'onServer'>;
+
+/** The server's address as a person reads it ("yoke.is"), or nothing for a relay that isn't a full address. */
+export function relayHost(relay: string): string | undefined {
+  try { return new URL(relay).host || undefined; } catch { return undefined; }
+}
+
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
 
@@ -347,7 +353,7 @@ export class ServerProject {
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members() },
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay) },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
