@@ -762,6 +762,10 @@ fn a_stop_that_meets_a_finish_still_ends_the_agent() {
     // Finished while away, and stopped meanwhile: the Stop is acted on first.
     drop(s);
     b.ask("finish_task", json!({"task": "t-2"}));
+    let f = r.n.dir.join(work::WORK_FILE);
+    wait_for("the node to have the finish", &|| {
+        fs::read_to_string(&f).is_ok_and(|t| t.contains(r#""kind":"finish""#))
+    });
     let mut s = r.server(LEASE, json!([{"task": "t-2", "fence": 1}]));
     let finish = s.until("finish");
     assert!(!b.runs(), "sent while the agent runs");
@@ -1122,12 +1126,24 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         w.finish("a1", "t-1").unwrap();
         let sent = w.to_send(&|_| true).unwrap().remove(0);
         assert_eq!(sent["type"], "finish");
-        w.take(&room, "b1", "b1", "t-1").unwrap();
+        let early = w.ping(&|_| true);
+        let next = w.take(&room, "b1", "b1", "t-1").unwrap();
         given(&mut w, 9);
         let ping = w.ping(&|_| true);
         assert_eq!(
             ping["held"],
             json!([{"project": room, "task": "t-1", "fence": 9}])
+        );
+        // Not even a ping sent before, answered now, ends it, and b1 waits to hear of a1.
+        w.leases(
+            &room,
+            &json!({"lost": ["t-1"], "stops": [], "ping": early["id"]}),
+        )
+        .unwrap();
+        renew(&mut w, &ping);
+        assert_eq!(
+            w.answer(&next, &an_agent("b1"), false),
+            work::Answer::Waiting
         );
         assert!(w.due_to_end(&|_| true).is_empty());
         let answer = json!({"type": "answer", "id": sent["id"], "status": status, "body": said});
@@ -1135,6 +1151,16 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         let due = w.due_to_end(&|_| true);
         let who: Vec<&str> = due.iter().map(|(_, a)| a.as_str()).collect();
         assert_eq!(who, if ends { vec!["a1"] } else { vec![] }, "{said}");
+        // a1 is told how it went, and b1 starts only once a1 no longer works on it.
+        let b1 = w.answer(&next, &an_agent("b1"), false);
+        if ends {
+            assert_eq!(b1, work::Answer::Waiting);
+            assert!(w.finish("a1", "t-1").is_err());
+        } else {
+            assert_eq!(b1, work::Answer::Yes);
+            let again = w.finish("a1", "t-1").unwrap();
+            assert_eq!(w.answer(&again, &a, true), work::Answer::Yes);
+        }
     }
 }
 

@@ -6,7 +6,8 @@
 //! An agent is told it has a task only once a ping has renewed its lease. From then on its whole
 //! process tree ends when a person stops the task, the server says another Mac has it, or no ping
 //! renewed it for nine tenths of the lease: by the time the server lets another Mac take the
-//! task, nothing here works on it. Only the lease and the task come from the server; what an agent
+//! task, nothing here works on it, unless this Mac slept past the lease: then the tree ends as it
+//! wakes. No other agent here hears yes until it has. Only the lease and the task come from the server; what an agent
 //! may open or run stays what it was started with.
 
 use super::agents::{Agent, Life, Outcome};
@@ -417,16 +418,17 @@ impl Work {
 
     /// `agent` says `task`, which it has, is done.
     pub(super) fn finish(&mut self, agent: &str, task: &str) -> Result<String, String> {
-        let Some((id, h)) = self
-            .held
-            .iter_mut()
-            .find(|(_, h)| h.agent == agent && h.task == task && h.told && !h.over() && !h.end)
+        let mine = |h: &Held| h.agent == agent && h.task == task && h.told && !h.end;
+        let has = self.held.values().any(|h| mine(h) && !h.over());
+        // Asked again once the server has it as done, it is told so.
+        let Some((id, h)) = (self.held.iter_mut())
+            .find(|(_, h)| mine(h) && if has { !h.over() } else { h.finished })
         else {
             return Err("This agent doesn't have that task.".into());
         };
         let id = id.clone();
         h.refused = None;
-        let new = h.ask.is_none();
+        let new = h.ask.is_none() && !h.finished;
         if new {
             h.ask = Some(Ask::new(Kind::Finish));
         }
@@ -446,6 +448,11 @@ impl Work {
     /// after a restart still finds who works on it.
     pub(super) fn answer(&mut self, id: &str, by: &Agent, finishing: bool) -> Answer {
         let now = (self.clock)();
+        // Whoever here had the task before may still be ending.
+        let before = self.held.get(id).is_some_and(|h| {
+            let same = |o: &Held| o.project == h.project && o.task == h.task;
+            (self.held.iter()).any(|(other, o)| other != id && same(o) && o.may_end())
+        });
         let Some(h) = self.held.get_mut(id) else {
             return Answer::No(GONE.into());
         };
@@ -468,6 +475,9 @@ impl Work {
         }
         if h.told {
             return Answer::Yes;
+        }
+        if before {
+            return Answer::Waiting;
         }
         (h.told, h.record) = (true, Some(by.clone()));
         if let Err(e) = self.kept() {
@@ -693,7 +703,10 @@ impl Work {
                     continue;
                 }
                 if lost(&h.task) {
-                    h.lose(GONE);
+                    // One being finished may be lost because it is: the finish's answer says.
+                    if !h.asks(Kind::Finish) {
+                        h.lose(GONE);
+                    }
                 } else if h.renewed <= p.at {
                     (h.renewed, h.lease) = (p.at, self.lease);
                     h.boot = tree::boot_id().map(str::to_string);
@@ -910,7 +923,7 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
 /// `finish_task`: the server has `task` as done once this returns.
 pub fn finish(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String> {
     let id = shared.lock().work.finish(&by.id, task)?;
-    let late = "The project server hasn't answered yet. It will be told the task is done; there's no need to ask again.";
+    let late = "The project server hasn't answered yet. It will be told the task is done; ask again to hear whether it took that.";
     wait(shared, by, &id, true, late)?;
     let _ = shared.lock().record(json!({"kind": "work.finished", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
     Ok(())
