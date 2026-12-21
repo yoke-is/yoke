@@ -393,6 +393,12 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
     let dir = contract::dir(home);
     match find(&dir, bundled) {
         Ok(Found::Current) => true,
+        // One this app took down and launchd didn't start again is loaded again.
+        Ok(Found::Missing) if taken_down(home) => report(
+            &dir,
+            bundled,
+            install(home, bundled, launchctl, wait, false),
+        ),
         // One that was installed may still be starting, as at login.
         Ok(Found::Missing) => !contract::binary(home).is_file(),
         Ok(Found::OlderBusy) => {
@@ -408,24 +414,49 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
             if done.as_ref().is_err_and(|e| e == BUSY_NOW) {
                 return false;
             }
-            let done = done.and_then(|()| match find(&dir, bundled)? {
-                Found::Current => Ok(()),
-                _ => Err("the older one still answers".into()),
-            });
-            let ok = done.is_ok();
-            let line = match done {
-                Ok(()) => format!("this Mac's node updated to {VERSION}"),
-                Err(e) => format!("this Mac's node wasn't updated to {VERSION}: {e}"),
-            };
-            // Tried every minute, so a failure the next try repeats is logged once.
-            static LAST: Mutex<Option<String>> = Mutex::new(None);
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if last.as_deref() != Some(line.as_str()) {
-                crate::applog::write(&line);
-                *last = Some(line);
-            }
-            ok
+            report(&dir, bundled, done)
         }
+    }
+}
+
+/// Log how an update's install went, checking that the app's node is the one that answers now:
+/// whether it went through.
+fn report(dir: &Path, bundled: &Path, done: Result<(), String>) -> bool {
+    let done = done.and_then(|()| match find(dir, bundled)? {
+        Found::Current => Ok(()),
+        _ => Err("the older one still answers".into()),
+    });
+    let ok = done.is_ok();
+    let line = match done {
+        Ok(()) => format!("this Mac's node updated to {VERSION}"),
+        Err(e) => format!("this Mac's node wasn't updated to {VERSION}: {e}"),
+    };
+    // Tried every minute, so a failure the next try repeats is logged once.
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() != Some(line.as_str()) {
+        crate::applog::write(&line);
+        *last = Some(line);
+    }
+    ok
+}
+
+/// The homes whose node an install here took down and launchd didn't start again.
+static TAKEN_DOWN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn taken_down(home: &Path) -> bool {
+    TAKEN_DOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|h| h == home)
+}
+
+fn set_taken_down(home: &Path, down: bool) {
+    let mut homes = TAKEN_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    homes.retain(|h| h != home);
+    if down {
+        homes.push(home.to_path_buf());
     }
 }
 
@@ -500,6 +531,7 @@ fn install(
             .unwrap_or(false)
     };
     launchctl(&["bootout", &label()]);
+    set_taken_down(home, true);
     let plist = plist.to_string_lossy();
     if !launchctl(&["bootstrap", &session, &plist]) {
         // A bootout finishes after it returns.
@@ -511,6 +543,7 @@ fn install(
     let until = Instant::now() + wait;
     while Instant::now() < until {
         if ask(&dir, "node.status", json!({})).is_ok() {
+            set_taken_down(home, false);
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -677,8 +710,8 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
 type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
 
 /// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
-/// state is sent, and one the node didn't confirm is sent again. A Stop also goes again while a
-/// node that ran here isn't running, since its agents can outlive it. Between those it updates an
+/// state is sent, and one the node didn't confirm is sent again. A Stop or a Resume also goes again
+/// while a node that ran here isn't running: its agents can outlive it, and it keeps a Stop. Between those it updates an
 /// older node, on the same thread, so a Stop that comes meanwhile goes to the new one.
 pub struct Follower {
     want: Want,
@@ -791,7 +824,7 @@ fn follow(
     let mut refused: Option<String> = None;
     // The state the node didn't confirm, how many times it was tried, and when it goes again.
     let mut again: Option<(bool, u32, Instant)> = None;
-    // The last try was a Stop that found no node where one ran: the follower looks for it back.
+    // The last try found no node where one ran: the follower looks for it back.
     let mut down = false;
     loop {
         let (stopped, tries) = {
@@ -824,7 +857,7 @@ fn follow(
                         if now >= at {
                             break (s, n + 1);
                         }
-                        // A node that is back takes a waiting Stop now, not at the end of its wait.
+                        // A node that is back takes a waiting state now, not at the end of its wait.
                         // It is looked for without the lock, so `set` never waits on a connect.
                         if down {
                             drop(w);
@@ -1381,6 +1414,40 @@ mod tests {
             "an older node that still answers is tried again"
         );
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn an_update_launchd_didnt_start_loads_the_node_again_next_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::running("0.1.2", json!([]));
+        let (h, sock) = (
+            mac.home.path(),
+            contract::dir(mac.home.path()).join(contract::CALL_SOCKET),
+        );
+        // bootout takes the node's socket away; bootstrap, unless told to fail, brings it back as
+        // the app's version.
+        std::fs::write(
+            &mac.launchctl,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{h}/log'\ncase \"$1\" in\nbootout) mv '{s}' '{s}.away' 2>/dev/null; exit 0;;\nbootstrap) [ -e '{h}/fail' ] && exit 1; mv '{s}.away' '{s}' 2>/dev/null; printf {VERSION} > '{h}/version'; exit 0;;\nesac\n",
+                h = h.display(),
+                s = sock.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&mac.launchctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(h.join("fail"), "").unwrap();
+        assert!(!mac.update());
+        assert_eq!(mac.did(), ("bootout\nbootstrap\nbootstrap\n".into(), true));
+        std::fs::remove_file(h.join("fail")).unwrap();
+        assert!(mac.update(), "the node it took down is loaded again");
+        assert_eq!(
+            mac.did(),
+            (
+                "bootout\nbootstrap\nbootstrap\nbootout\nbootstrap\n".into(),
+                true
+            )
+        );
     }
 
     #[test]
