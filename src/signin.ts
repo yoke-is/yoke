@@ -140,7 +140,8 @@ export function signInAgain(e: unknown, what: string, then: () => void, requireO
   return true;
 }
 
-async function signIn() {
+/** `logIn`: the browser page opens on Log in rather than Sign up. */
+async function signIn(logIn = false) {
   if (waiting) return;
   waiting = true;
   error = null;
@@ -148,7 +149,7 @@ async function signIn() {
   try {
     // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
     // sign-in that still has none is fine, since sharing then makes the person one of their own.
-    person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
+    person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization, logIn });
     unchecked = false;
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
@@ -294,10 +295,10 @@ export function signInOverlay(): HTMLElement | null {
     );
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
-  // One browser page serves both: it signs in a known email and signs up a new one.
+  // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.
   const go = button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary");
   go.disabled = waiting;
-  const logIn = waiting ? null : button("Log in", () => void signIn(), "link");
+  const logIn = waiting ? null : button("Log in", () => void signIn(true), "link");
   return frame(
     error ? h("p", { class: "error" }, error) : null,
     h("div", { class: "actions" }, logIn, go),

@@ -241,6 +241,23 @@ it("stops when the base PR's later review fix clashes with the stack, before tou
   }
 });
 
+it("runs the post-commit hook on every merge commit it makes, so the review hook sees them", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  const hooks = mkdtempSync(join(tmpdir(), "stack-merge-hooks-"));
+  const log = join(hooks, "post-commit.log");
+  try {
+    writeFileSync(join(hooks, "post-commit"), `#!/bin/sh\ngit rev-parse HEAD >>"${log}"\n`, { mode: 0o755 });
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env: { ...env, GIT_CONFIG_VALUE_0: hooks } });
+    expect(run.status).toBe(0);
+    // The base PR's late review fix merges with no conflict (git merge alone would skip the hook), then main.
+    expect(readFileSync(log, "utf8")).toBe(`${git("rev-parse", "HEAD^1")}\n${git("rev-parse", "HEAD")}\n`);
+    expect(git("rev-list", "--parents", "-n", "1", "HEAD^1").split(" ")[2]).toBe(baseHead);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(hooks, { recursive: true, force: true });
+  }
+});
+
 it("says so when merging main fails for a reason other than conflicts", () => {
   const { dir, baseHead } = fixture({ "new.ts": "from main\n" });
   try {
