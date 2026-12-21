@@ -207,8 +207,7 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
         at: now_ms(),
         text: format!(
             "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
-        ),
-    })
+        ), by_concierge: false, })
 }
 
 pub(super) fn ended(events: &[Event], id: &str) -> bool {

@@ -1463,6 +1463,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             at,
             file: format!("{id}.md"),
             text: text.into(),
+            by_concierge: false,
         };
         add(s, &e);
     }
@@ -2222,6 +2223,7 @@ mod hands_feedback_tests {
             at: 1,
             file: "quiet.md".into(),
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &quiet).is_none());
         let urgent = Event::Posted {
@@ -2229,6 +2231,7 @@ mod hands_feedback_tests {
             at: 2,
             file: "urgent.md".into(),
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent).is_some());
     }
