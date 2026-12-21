@@ -2,7 +2,7 @@
  *  as its Unblock note asks for it. Review opens the task's approval card, which checks the pull
  *  request and holds Approve; nothing is approved from the list. */
 import { TriangleAlert } from "lucide";
-import { call, render, state } from "../app";
+import { call, inboxShown, render, state } from "../app";
 import { unblockPlan, type Comment } from "../boardLogic";
 import { notedBeads } from "../chat";
 import { button, h } from "../dom";
@@ -75,7 +75,7 @@ export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
     ).finally(() => {
       clearTimeout(again);
       again = setTimeout(() => {
-        if (state.mode.kind === "inbox" && !document.hidden) render(SOON);
+        if (inboxShown() && !document.hidden) render(SOON);
       }, READ_MS);
     });
   }
