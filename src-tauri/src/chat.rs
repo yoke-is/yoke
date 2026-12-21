@@ -787,10 +787,9 @@ impl Threads {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        if let Some(earlier) = same_still_waiting(&events, &open, to, cook, text, context, now_ms())
-        {
+        if let Some(earlier) = same_just_sent(&events, &open, to, cook, text, context, now_ms()) {
             return Err(BridgeError::Refused(format!(
-                "The same message is still waiting for an answer: msg-{earlier}. Cancel it to send it again."
+                "The same message went less than a minute ago and is still waiting for an answer: msg-{earlier}."
             )));
         }
         send()
@@ -2469,7 +2468,7 @@ const SAME_WORDS_MS: u64 = 60_000;
 ///
 /// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
 /// question ("Yes") goes through while an earlier one still waits.
-fn same_still_waiting<'a>(
+fn same_just_sent<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
     to: &str,
@@ -2852,7 +2851,7 @@ mod tests {
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], " hi ", None);
         assert_eq!(
             r.unwrap_err().to_string(),
-            "The same message is still waiting for an answer: msg-FIRST. Cancel it to send it again."
+            "The same message went less than a minute ago and is still waiting for an answer: msg-FIRST."
         );
         assert_eq!(sends, 0);
         // 59 s after it, still held back.
@@ -2903,7 +2902,7 @@ mod tests {
         assert!(again
             .unwrap_err()
             .to_string()
-            .starts_with("The same message is still waiting"));
+            .starts_with("The same message went less than a minute ago"));
         // A waiting copy to the lead doesn't hold back one to an agent.
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
