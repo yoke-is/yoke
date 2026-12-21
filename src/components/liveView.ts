@@ -3,20 +3,22 @@
 // on Enter; a pasted image goes in as a file path. One element lives across
 // renders so the scroll position and a half-typed line survive them.
 
-import { call, refreshProject, render, state } from "../app";
+import { call, refreshProject, render, select, state } from "../app";
 import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { atTip } from "../agentPrompts";
+import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
-import { h, keepingFocus } from "../dom";
+import { button, h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
+import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { resumeBox } from "./pausedThread";
@@ -39,6 +41,7 @@ interface Live {
   header: HTMLElement;
   headerText?: string;
   title: HTMLElement;
+  autonomy: HTMLElement;
   error: HTMLElement;
   /** Says the box below doesn't resume a paused agents' thread. */
   paused: HTMLElement;
@@ -81,6 +84,11 @@ export function openLive(p: Project, cook: string) {
   screen.textContent = "Reading the screen…";
   const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
+  const autonomy = button("", () => {
+    // A dialog shows only for the selected project, and another Mac's agent may be over this one's chat.
+    if (state.selected !== p.id) select(p.id);
+    openAutonomy(p.id, cook, who);
+  }, "btn live-autonomy");
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
@@ -91,7 +99,7 @@ export function openLive(p: Project, cook: string) {
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, autonomy, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       popNote,
@@ -101,7 +109,7 @@ export function openLive(p: Project, cook: string) {
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, autonomy, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -183,6 +191,14 @@ function paint() {
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
+  // The Concierge has no level of its own to set, and a guest isn't told an agent's. Until this
+  // view's own status read is in, the level on hand may be from before its last change.
+  const level = live.fresh && a && a.role !== "sous" && !guest ? a.autonomy : undefined;
+  live.autonomy.hidden = !level;
+  if (level) {
+    live.autonomy.textContent = `Autonomy: ${levelName(level.level)}`;
+    live.autonomy.title = level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
+  }
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
