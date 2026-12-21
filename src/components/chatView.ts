@@ -42,8 +42,8 @@ import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
+import { helpCard, helpName, helpOffers, isGreeting } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
@@ -557,6 +557,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
+    readyHelpOffers().map((o) => o.key),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
@@ -1027,6 +1028,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
