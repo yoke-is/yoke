@@ -253,7 +253,7 @@ export function workerSetup(): HTMLElement {
         t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
-      c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
+      c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn danger") : null,
       unreadableHistory(c.detail) || unreadableHistory(error.textContent) ? button("Repair setup history", () => void run("worker_repair_history"), "btn") : null,
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
@@ -269,7 +269,7 @@ export function workerSetup(): HTMLElement {
         step.stage === "waiting" || step.stage === "paste" ? reopen : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
-      c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
+      c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn danger") : null,
       !busy && !signing ? button("Choose another Mac", () => { fix.replaceChildren(); generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; ownKey = false; result.replaceChildren(); paint(); }, "link") : null,
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
