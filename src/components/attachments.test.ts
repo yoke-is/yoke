@@ -554,3 +554,12 @@ describe("composer attachments", () => {
     expect(at.messageFor("A", "x").message).toBe("x");
   });
 });
+
+describe("sketchName", () => {
+  it("names a sketch's picture for its name, else its note", async () => {
+    const { sketchName } = await import("./attachments");
+    expect(sketchName({ scene: "", note: "Move the button", name: " Login page " })).toBe("Login page");
+    expect(sketchName({ scene: "", note: "Move the button", name: "  " })).toBe("Move the button");
+    expect(sketchName({ scene: "", note: "" })).toBe("Sketch feedback");
+  });
+});

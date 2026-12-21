@@ -8,7 +8,7 @@ const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function rig(saved:SketchDraft|null=null){
  let current=saved?.scene??scene("first");let change:((scene:CanvasScene)=>void)=()=>{};
  const destroy=vi.fn();const mount=vi.fn((_host:HTMLElement,initial:string|null,onChange:(scene:CanvasScene)=>void)=>{change=onChange;current=initial??current;return{destroy,toScene:()=>current,toPng:async()=>new Blob([current])};});
- const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>{}),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
+ const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>{}),snapshot:vi.fn(),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
@@ -28,6 +28,16 @@ it("exports one frozen revision and retains edits made while it attaches",async(
  root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();r.edit("later");finish(new Blob(["picture of first"]));await flush();
  expect(exportScene).toHaveBeenCalledWith(scene("first"));expect(r.io.attach).toHaveBeenCalledWith({scene:scene("first"),note:"",name:""},expect.any(Blob));
  expect(inlineSketch("p1")).toBe(root);expect(root.textContent).toContain("later edits remain a draft");expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);
+});
+it("hands over a snapshot of the drawing as it was pressed, once there is one, and stays open",async()=>{
+ const r=rig();const exportScene=vi.fn(async(_scene:string)=>new Blob(["picture"]));
+ r.io.adapter=async()=>({mount:r.mount,preview:exportScene});const root=await r.open();
+ const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
+ expect(snapshot.title).toBe("Add snapshot to library");expect(snapshot.disabled).toBe(true);
+ r.edit("first");expect(snapshot.disabled).toBe(false);snapshot.click();r.edit("later");
+ const [draft,png]=vi.mocked(r.io.snapshot).mock.calls[0];expect(draft).toEqual({scene:scene("first"),note:"",name:""});
+ await png();expect(exportScene).toHaveBeenCalledWith(scene("first"));
+ expect(inlineSketch("p1")).toBe(root);expect(r.io.attach).not.toHaveBeenCalled();expect(vi.mocked(r.io.save).mock.calls.some(([saved])=>saved===null)).toBe(false);
 });
 it("does not attach after Stop wins during raster export",async()=>{
  const r=rig();let running=true;let finish:(png:Blob)=>void=()=>{};r.io.running=()=>running;r.io.adapter=async()=>({mount:r.mount,preview:()=>new Promise(resolve=>{finish=resolve;})});
