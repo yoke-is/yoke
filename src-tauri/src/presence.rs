@@ -686,13 +686,10 @@ impl Presence {
                     (Some(link), true) => {
                         Media::from_markdown(&self.dir, &format!("Responding here: {link}"))?
                     }
-                    (Some(link), false) => {
-                        let mut media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
-                        media.text = format!("{}\n\n{link}", media.text.trim_end());
-                        media
-                    }
-                    (None, _) => Media::from_markdown(&self.dir, &copy_text(&item.text))?,
+                    _ => Media::from_markdown(&self.dir, &copy_text(&item.text))?,
                 };
+                // An Away answer's link goes at the end of its last message, after every screenshot.
+                let link = job.link.as_ref().filter(|_| !job.here);
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -727,6 +724,12 @@ impl Presence {
                             part + 1,
                             parts
                         )
+                    };
+                    let text = match link {
+                        Some(link) if part + 1 == parts => {
+                            format!("{}\n\n{link}", text.trim_end())
+                        }
+                        _ => text,
                     };
                     let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
@@ -2213,6 +2216,28 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{sent:?}"
         );
         assert_eq!(sent.len(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn away_a_long_answer_with_five_screenshots_carries_its_link_in_the_last_message_only() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, "M1", 2_000, "cht_me");
+        answer(&s, "M1", 4_000, &format!("Shipped.\n\n{}", shots(5)));
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        let link = format!("https://yoke.is/m/{}/M1", s.project);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0].1.starts_with("Yoke · Yoke\nShipped.") && !sent[0].1.contains(&link),
+            "{}",
+            sent[0].1
+        );
+        assert_eq!(
+            sent[1].1,
+            format!("Yoke · Yoke — more screenshots (2/2)\n\n{link}")
+        );
     }
 
     #[test]

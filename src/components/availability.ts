@@ -46,7 +46,7 @@ export function availabilityControl(owner = false): HTMLElement | null {
     h("div", { class: "availability-heading" }, h("h3", {}, "Here / Away"), dismiss),
     h("p", {}, "Here keeps replies, updates and screenshots in Yoke."),
     h("p", {}, "Away also sends answers to your messages, and anything that needs you, to your iMessage chat through Plow. Routine updates stay in Yoke."),
-    value?.routing ? h("p", { class: "availability-routing" }, "When you write from iMessage, Here texts you a link to the answer in Yoke, and Away texts the answer with its link. Writing in Yoke brings you back Here.") : null,
+    value?.routing ? h("p", { class: "availability-routing" }, "When you write from iMessage, Here texts you a link to your message in Yoke, where the answer will appear, and Away texts the answer with its link. Writing in Yoke brings you back Here.") : null,
     h("label", {}, "When an update goes unanswered", minutes),
     h("p", { class: "note" }, "A Yoke reply resets the timer. Keep Yoke running while Away."),
     !value?.recipient ? h("p", { class: "note" }, "Automatic Away starts after you choose your private iMessage chat.") : null,
