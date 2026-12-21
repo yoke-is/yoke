@@ -19,21 +19,24 @@ import { isGuestIn } from "../role";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentWork, taskPill } from "./agentsPanel";
 import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentChatLogPanel";
+import { chatTaskRequest } from "./chatTaskPanel";
 import { openLive } from "./liveView";
 import { sidePanel } from "./sidePanel";
 
 /** Past this many, only the newest lines are listed; the whole thread is in the chat log. */
 const ACTIVITY_SHOWN = 8;
 
-/** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project. */
-let openFor: { view: string; project: string; cook: string } | null = null;
+/** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project,
+ *  over the task that was open beside the chat then, if any. */
+let openFor: { view: string; project: string; cook: string; over: object | null } | null = null;
 
 /** Opens `cook`'s panel beside the project on screen, in place of the agents' log, a conversation or
  *  a person's panel open there; pressing the same agent's pill again closes it. */
 export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
-  const same = openFor?.view === view && openFor.project === p.id && openFor.cook === cook;
-  openFor = same ? null : { view, project: p.id, cook };
+  const shown = agentPanelFor(view);
+  const same = shown?.project === p.id && shown.cook === cook;
+  openFor = same ? null : { view, project: p.id, cook, over: chatTaskRequest(view) };
   if (openFor) {
     hideAgentChatLog();
     if (dmOpen(view)) closeDm();
@@ -51,9 +54,12 @@ export function keepAgentPanelFor(selected: string): void {
   if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view) || personPanelShown(openFor.view)) openFor = null;
 }
 
-/** The agent whose panel is open beside `view`, if any. */
+/** The agent whose panel is open beside `view`, if any. A task opened after it, from its Working on
+ *  pill say, takes the column until it closes, as it does from the agents' log. */
 export function agentPanelFor(view: string): { project: string; cook: string } | null {
-  return openFor?.view === view ? { project: openFor.project, cook: openFor.cook } : null;
+  if (openFor?.view !== view) return null;
+  const task = chatTaskRequest(view);
+  return task === null || task === openFor.over ? { project: openFor.project, cook: openFor.cook } : null;
 }
 
 export function closeAgentPanel(): void {

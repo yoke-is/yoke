@@ -146,3 +146,29 @@ it("takes the column from a person's panel, and gives it to one opened later for
   closePersonPanel();
   expect(drawn()).toBeNull();
 });
+
+it("gives the column to the task its Working on pill opens in Chat, until that task closes or the agent's pill is pressed again", async () => {
+  await setUp();
+  const st = app.state as Record<string, unknown>;
+  st.mode = { kind: "view" }; st.view = "chat";
+  const { agentPanel, keepAgentPanelFor, openAgentPanel } = await import("./agentPanel");
+  const { chatTask, clearChatTask } = await import("./chatTaskPanel");
+  try {
+    openAgentPanel(project as never, "Atlas");
+    agentPanel(project as never)!.querySelector<HTMLElement>('.agent-panel-work [data-bead-id="yoke-42"]')!.click();
+    keepAgentPanelFor("p");
+    expect(chatTask("p")).toBe("yoke-42");
+    expect(agentPanel(project as never)).toBeNull();
+    clearChatTask();
+    keepAgentPanelFor("p");
+    expect(agentPanel(project as never)?.querySelector("h3")?.textContent).toBe("Atlas");
+    // Pressing the agent's pill while a task covers its panel shows the panel again, not closes it.
+    agentPanel(project as never)!.querySelector<HTMLElement>('.agent-panel-work [data-bead-id="yoke-42"]')!.click();
+    expect(agentPanel(project as never)).toBeNull();
+    openAgentPanel(project as never, "Atlas");
+    keepAgentPanelFor("p");
+    expect(agentPanel(project as never)?.querySelector("h3")?.textContent).toBe("Atlas");
+  } finally {
+    clearChatTask(); delete st.mode; delete st.view;
+  }
+});
