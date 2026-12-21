@@ -9,7 +9,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 const general = { id: "general", name: "General", at: 0 };
 const secret = { id: "c1", name: "secret", at: 1, people: ["sam"] };
 const other = { id: "c2", name: "plans", at: 2 };
-type Send = { text: string; channel?: string };
+type Send = { text: string; channel?: string; message?: string };
 let sends: Send[] = [];
 /** What the backend does with a send: takes it, or holds or refuses it. */
 let answer: (a: Send) => Promise<unknown> = async () => null;
@@ -24,7 +24,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
   if (cmd === "channel_add") return { channel: secret, view: { channels: [general, secret], placed: {} } };
   if (cmd === "channel_remove") return { channels: [general], placed: {} };
   if (cmd === "drawing_save") return "/tmp/shot.png";
-  if (cmd === "chat_attach") return { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA" };
+  if (cmd === "chat_attach") return { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" };
   return null;
 });
 const app = {
@@ -33,7 +33,8 @@ const app = {
   state: { role: "guest", joined: null as unknown, projects: [p], selected: "p", view: "chat", status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const openFiles = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openFiles }));
 let hear: ((e: VoiceEvent) => void) | null = null;
 vi.mock("../voice/backend", async (real) => ({
   ...(await real<typeof import("../voice/backend")>()),
@@ -722,6 +723,57 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(asks()).toBe("");
   });
 
+  it("a retry in the same channel keeps its message id; the same words chosen for another are a new message", async () => {
+    answer = async () => {
+      throw { kind: "failed", message: "no" };
+    };
+    type("Our secret");
+    await enter();
+    await enter();
+    panel.choose("p", "general");
+    draw();
+    await enter();
+    expect(went().map(([, channel]) => channel)).toEqual(["c1", "c1", "general"]);
+    const [first, retry, elsewhere] = sends.map((s) => s.message);
+    expect(first).toBeTruthy();
+    expect(retry).toBe(first);
+    expect(elsewhere).not.toBe(first);
+  });
+
+  it("an invited person's picked picture is for the channel they picked it in", async () => {
+    let picked!: (paths: string[]) => void;
+    openFiles.mockReturnValue(new Promise((yes) => (picked = yes)));
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    jump("m9");
+    picked(["/Users/sam/shot.png"]);
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("an invited person's sketch is for the channel they started it in", async () => {
+    const { useCanvasAdapter } = await import("./attachments");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({
+      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
+      preview: async () => new Blob(["picture"]),
+    }));
+    document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
+    await flush();
+    change({ text: scene, empty: false });
+    jump("m9");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
   it("⌥Enter steers nobody once the channel is gone", async () => {
     type("@dragon our secret");
     app.state.joined = view([general]);
@@ -763,6 +815,18 @@ describe("the host's words", () => {
     pick("general");
     await enter();
     expect(went()).toEqual([["Our secret", "general"]]);
+  });
+
+  it("still wait after the settings of the channel on screen are opened", async () => {
+    panel.choose("p", "general");
+    type("Hello all");
+    panel.showChannel("p", "c1");
+    expect(asks()).toContain("for General");
+    panel.openChannelSettings("p", "c1");
+    expect(panel.channelSettingsPanel(p as never)).not.toBeNull();
+    expect(asks()).toContain("for General");
+    await enter();
+    expect(went()).toEqual([]);
   });
 
   it("with a picture still being attached when the chat jumps, are for where it was attached", async () => {

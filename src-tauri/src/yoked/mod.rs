@@ -19,6 +19,7 @@ pub mod key;
 pub mod kitchen;
 pub mod log;
 pub mod pairing;
+pub mod quarantine;
 pub mod server;
 pub mod tree;
 pub mod uplink;
@@ -397,6 +398,16 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             format!("no adapter runs {:?}", start.runtime),
         );
     };
+    // The runtime's own check runs its program, which would wait on Gatekeeper if quarantined.
+    match quarantine::approve(adapter.name(), &shared.path) {
+        Ok(quarantine::Approved::Cleared(file)) => {
+            let _ = shared.lock().record(
+                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
+            );
+        }
+        Ok(quarantine::Approved::Clean) => {}
+        Err(e) => return (State::Failed, e),
+    }
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }

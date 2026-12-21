@@ -34,6 +34,8 @@ const REFUSED: Record<string, string> = {
   bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
   bad_text: 'That is empty, or too long to send in one message.',
+  room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
+  org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
 /** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
 export class ApiError extends Error {
@@ -57,6 +59,36 @@ export class ProjectApi {
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
+  /** `POST path` on the relay itself, outside `/api/projects`. */
+  private async post<T = Json>(path: string, body: Json): Promise<T> {
+    let r: Response;
+    const token = await this.env.token();
+    try {
+      r = await this.env.fetch(`${this.relay}${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    } catch { throw new ApiError('unreachable', false); }
+    const said = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429);
+    return said as T;
+  }
+  /** A new project on the server, made by this person, named `name`: a room in their own org whose
+   *  tasks are the log's from the start (an import with nothing in it, as a moved project's ends).
+   *  `room` carries on one a failed try already made, so trying again doesn't make a second. */
+  async create(name: string, room?: string, made?: (room: string) => void): Promise<string> {
+    if (!room) {
+      const { org } = await this.post<{ org: string }>('/api/orgs/own', {});
+      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project' })).room;
+      made?.(room);
+    }
+    try {
+      const { import: run } = await this.call<{ import: string }>('POST', `/${room}/import`, { id: newId(), first: true });
+      await this.call('POST', `/${room}/import/finish`, { id: newId(), import: run, tasks: 0, comments: 0, memories: 0 });
+    } catch (e) {
+      // A try that finished it before its answer was lost.
+      if (!(e instanceof ApiError && e.code === 'tasks_on_server')) throw e;
+    }
+    await this.call('PATCH', `/${room}/name`, { id: newId(), name });
+    return room;
+  }
   join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
 }
 
