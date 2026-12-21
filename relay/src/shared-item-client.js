@@ -648,11 +648,11 @@ async function requestToJoin() {
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
     for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    const again = linkTo(signInHref(currentKey), 'Log in again');
     again.dataset.signIn = '';
     again.dataset.again = '';
     if (join.open) join.querySelector('.choices')?.prepend(again);
-    return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
+    return 'Your sign-in here expired. Log in again in the new tab, and the request goes then.';
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
@@ -785,11 +785,11 @@ function freshSession(wait = 5000) {
 }
 
 function offerSignIn(key, required) {
-  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in browser');
+  const link = linkTo(signInHref(key), required ? 'Sign up or log in' : 'Open in browser');
   link.dataset.signIn = '';
-  if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
+  if (required) status.textContent = 'Only project members can view this item. Sign up or log in in the new tab, then return here.';
   else link.addEventListener('click', () => {
-    status.textContent = 'Sign in in the new tab, then return here.';
+    status.textContent = 'Sign up or log in in the new tab, then return here.';
   });
 }
 
@@ -874,10 +874,10 @@ async function post(key) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;
       if (!actions.querySelector('a[data-sign-in]')) {
-        const again = linkTo(signInHref(key), 'Sign in to post');
+        const again = linkTo(signInHref(key), 'Sign up or log in to post');
         again.dataset.signIn = '';
       }
-      return replyNote('Sign in again in the new tab to post your reply. It stays here until then.');
+      return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
     const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();

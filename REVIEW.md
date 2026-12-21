@@ -87,6 +87,9 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   A count that adds two sources first checks whether one is made from the other (a Hands
+   item from a needs-you task, say), with a test feeding the same item to both: mocking
+   each source apart hides that one thing is counted twice.
    It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
    paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
@@ -180,6 +183,10 @@ text says, or, for a command that changes state (merge, push, deploy, release, s
 run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing line is
 reported as a finding. A reviewer may run such a command only when it just reads or tests;
 never run one that changes state to check it.
+
+A task's Done-when can name parts that are not code, such as an answer posted to the person or a follow-up filed.
+Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
+An author names those parts, and where each one is, in the review request.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even

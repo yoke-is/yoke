@@ -105,7 +105,7 @@ const PHOTO_REFUSED: &str = "That picture wasn't accepted. Try another.";
 const UNREACHABLE: &str =
     "Yoke couldn't reach its account service. Check your connection and try again.";
 const SIGN_IN_AGAIN: &str =
-    "Yoke's account service didn't accept your sign-in. Sign out, sign in again, then try again.";
+    "Yoke's account service didn't accept your sign-in. Sign out, log in again, then try again.";
 const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
 /// The relay's own limit for a photo.
 const PHOTO_MAX_BYTES: usize = 1024 * 1024;

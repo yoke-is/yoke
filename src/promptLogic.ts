@@ -22,6 +22,13 @@ export interface AgentPrompt {
   optional?: boolean;
 }
 
+/** What one read of agents' screens found (`agent_prompts`). */
+export interface PromptRead {
+  prompts: AgentPrompt[];
+  /** The agents whose screens couldn't be read: whether they are at a prompt isn't known. */
+  unread: string[];
+}
+
 /** The line left where real prompts were when they closed on their own, by the shown names of their agents. */
 export function closedOnItsOwn(names: string[]): string {
   if (names.length < 2) return `${names[0] ?? ""}'s question closed without an answer from here: it was answered in its terminal, or is no longer needed.`;

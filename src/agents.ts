@@ -116,8 +116,9 @@ export async function sweepIdle(now = Date.now()) {
   const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
   const before = onScreen();
   try {
-    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string } }[] }>("autoscale_state");
-    autoRetire.staffed = new Set(staffing?.enabled ? staffing.managed.map(m => clockKey(m.change.project, m.change.name)) : []);
+    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string; researcher?: boolean } }[] }>("autoscale_state");
+    // Researchers Yoke keeps warm come and go by staffing's own rule even while staffing is off.
+    autoRetire.staffed = new Set((staffing?.managed ?? []).filter(m => staffing?.enabled || m.change.researcher).map(m => clockKey(m.change.project, m.change.name)));
   } catch { /* Keep the last known staffing clocks while the backend is unavailable. */ }
   await Promise.allSettled(
     ownProjects().map(async (p) => {
