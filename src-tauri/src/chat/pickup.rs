@@ -452,6 +452,8 @@ impl Threads {
         }) else {
             return;
         };
+        // Messages that joined one ticket share one read of it.
+        let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
             crate::report::record(&format!("waiting message {}: {what}", e.id));
         };
@@ -470,10 +472,15 @@ impl Threads {
             let live = if answered {
                 false
             } else {
-                match bridge.ticket_status(&k, &e.ticket) {
-                    Ok(status) => status.is_some_and(|s| waiting::is_live(&s)),
-                    Err(_) => continue,
-                }
+                let key = (e.project.clone(), e.ticket.clone());
+                let status = match statuses.get(&key) {
+                    Some(status) => status.clone(),
+                    None => match bridge.ticket_status(&k, &e.ticket) {
+                        Ok(status) => statuses.entry(key).or_insert(status).clone(),
+                        Err(_) => continue,
+                    },
+                };
+                !waiting::is_over(status.as_deref())
             };
             let over_for = if live {
                 looks.over.remove(&e.id);
@@ -1900,7 +1907,17 @@ mod tests {
             "{}",
             sent[0]
         );
-        let file = fs::read_to_string(waiting_file(&s)).unwrap();
+        let path = waiting_file(&s);
+        // Moved into place under its own name once whole.
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("-m2.md"),
+            "{path:?}"
+        );
+        let file = fs::read_to_string(path).unwrap();
         // Its own preamble, so its own reply file.
         assert!(
             file.contains("second") && file.contains("~/.yoke/replies/m2.md"),
@@ -1973,6 +1990,22 @@ mod tests {
         assert!(!waiting_file(&s).exists());
         assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
         assert_eq!(tickets_sent(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_joined_message_waits_for_a_paused_ticket_rather_than_going_beside_it() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        // Paused on a limit, it can still run and answer the file.
+        s.says(&[("sous", idle())], &[("t1", "sous", "paused")]);
+        let now = now_ms();
+        for at in [now, now + 2 * MINUTE] {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(waiting_file(&s).exists());
     }
 
     #[test]

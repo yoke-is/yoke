@@ -152,7 +152,7 @@ pub fn file_name(at: u64, id: &str) -> String {
 /// messages that joined it.
 pub fn brief(project: &str, agent: &str) -> String {
     format!(
-        "- More messages from people may wait for you in ~/{}/, one file each, named by when\n  they were sent. Once you have answered this message, read each file there in name order\n  and answer it as its own message: each has its own preamble and message id, and its answer\n  goes in its own reply file. Delete each file once you have written its reply.\n",
+        "- More messages from people may wait for you in ~/{}/, one .md file each, named by\n  when they were sent (skip names that start with a dot: those are still being written).\n  Once you have answered this message, read each file there in name order and answer it as\n  its own message: each has its own preamble and message id, and its answer goes in its own\n  reply file. Skip a file whose reply file already exists; Yoke removes answered files.\n",
         folder(project, agent)
     )
 }
@@ -170,8 +170,8 @@ pub enum Next {
     Release,
 }
 
-/// `answered`: the thread has its final reply, or its cancel. `live`: its ticket is queued or
-/// running. `over_for_ms`: how long its ticket has been seen over, so a reply written at the end
+/// `answered`: the thread has its final reply, or its cancel. `live`: its ticket hasn't ended
+/// ([`is_over`]). `over_for_ms`: how long its ticket has been seen over, so a reply written at the end
 /// of the turn has time to reach the thread.
 pub fn next(entry: &Entry, answered: bool, live: bool, over_for_ms: u64) -> Next {
     const SETTLE_MS: u64 = 60_000;
@@ -187,8 +187,14 @@ pub fn next(entry: &Entry, answered: bool, live: bool, over_for_ms: u64) -> Next
 }
 
 /// Whether a ticket with this kitchen status may still start or is running.
-pub fn is_live(status: &str) -> bool {
-    matches!(status, "queued" | "delivering" | "active" | "running")
+/// Only a status that says the ticket ended counts: one paused, held or in a state this
+/// doesn't know may still run and answer its messages, and must not be resent beside it.
+/// `None`: the swarm has no such ticket.
+pub fn is_over(status: Option<&str>) -> bool {
+    matches!(
+        status,
+        None | Some("completed" | "interrupted" | "failed" | "cancelled" | "canceled" | "dropped")
+    )
 }
 
 #[cfg(test)]
@@ -238,7 +244,10 @@ mod tests {
         assert_eq!(next(&e, false, false, 60_000), Next::Resend);
         let again = Entry { resent: true, ..e };
         assert_eq!(next(&again, false, false, 60_000), Next::Release);
-        assert!(is_live("queued") && is_live("delivering") && !is_live("completed"));
+        assert!(is_over(None) && is_over(Some("completed")) && is_over(Some("interrupted")));
+        assert!(
+            !is_over(Some("queued")) && !is_over(Some("delivering")) && !is_over(Some("paused"))
+        );
     }
 
     #[test]

@@ -2037,11 +2037,13 @@ impl KitchenBridge {
             sh_quote(&crate::waiting::folder(project, agent))
         );
         let name = crate::waiting::file_name(at, id);
+        // Written under a dot name, then moved into place: an agent reading the folder skips dot
+        // names, so it never answers half a message.
         let script = file_script(
             &format!("mkdir -p {dir} && f={dir}"),
-            &name,
+            &format!(".{name}.tmp"),
             body.as_bytes(),
-            false,
+            Some(&format!("mv -f \"$f\" {dir}/{}", sh_quote(&name))),
         );
         self.waiting_script(&k.host, &script, &name)
     }
@@ -3593,18 +3595,20 @@ fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
 /// otherwise swallow the start of it before base64 runs. `set -C` refuses an
 /// existing file instead of writing over it.
 fn temp_file_script(name: &str, bytes: &[u8]) -> String {
-    file_script("f=\"${TMPDIR:-/tmp}\"", name, bytes, true)
+    file_script("f=\"${TMPDIR:-/tmp}\"", name, bytes, None)
 }
 
 /// A shell script that writes `bytes` to the file `name` in the folder `folder_f` sets `$f` to.
-/// `new_only`: refuse to overwrite a file already there.
-fn file_script(folder_f: &str, name: &str, bytes: &[u8], new_only: bool) -> String {
+/// Without `then`, it refuses to overwrite a file already there and prints the path; with it,
+/// `then` runs once the file is written.
+fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
     use base64::Engine;
     // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
     const END: &str = "YOKE_DATA_END";
     let mut script = format!(
-        "{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && printf '%s' \"$f\"\n",
-        set = if new_only { "set -C; " } else { "" },
+        "{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
+        set = if then.is_none() { "set -C; " } else { "" },
+        then = then.unwrap_or("printf '%s' \"$f\""),
         n = sh_quote(name)
     );
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
