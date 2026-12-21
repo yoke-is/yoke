@@ -4752,8 +4752,18 @@ impl HostRoom {
                 }
                 continue;
             }
-            // One `refuse_moved` couldn't close in the log is not entered as approved either.
+            // The move can finish after the caller's own `refuse_moved`. One that can't be closed
+            // in the log is not entered as approved either.
             let stuck = m.role != RoomRole::Viewer && held_moved(&h, sous);
+            if stuck {
+                frames.extend(self.refuse_moved(sous));
+                if !(self.room.held.iter()).any(|x| x.member == h.member && x.id == h.id) {
+                    if result.is_ok() {
+                        result = Err(HELD_MOVED.into());
+                    }
+                    continue;
+                }
+            }
             if stuck || self.enter(&h, &approval).is_err() {
                 if result.is_ok() {
                     result = Err(APPROVAL_NOT_LOGGED.into());
@@ -7081,8 +7091,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_move_that_finishes_during_an_approve_never_reads_as_maybe_sent() {
-        let mut told = Vec::new();
+    fn a_move_that_finishes_during_an_approve_is_what_the_host_and_the_guest_are_told() {
+        let mut moved = 0;
         for n in 0..10 {
             let d = tempfile::tempdir().unwrap();
             let sous = FakeSous::default();
@@ -7091,15 +7101,22 @@ pub(crate) mod tests {
             let hi = serde_json::json!({"text": "hi"});
             h.on_frame(send(&h, 1, "m1", "c1", hi), &sous, &sam());
             sous.moves_after.set(Some(n));
-            let result = h.approve("m1", "c1", &sous).1;
-            assert_eq!(sous.sent.borrow().len(), usize::from(result.is_ok()));
-            if let Err(e) = result {
-                assert!(!e.contains("may not have gone"), "{n}: {e}");
-                told.push(e);
-            }
+            let (out, result) = h.approve("m1", "c1", &sous);
+            assert!(h.room.held.is_empty(), "{n}");
+            let Err(told) = result else {
+                assert_eq!(sous.sent.borrow().len(), 1, "{n}");
+                continue;
+            };
+            moved += 1;
+            assert_eq!(told, HELD_MOVED, "{n}");
+            assert!(sous.sent.borrow().is_empty(), "{n}");
+            assert!(
+                matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == CHAT_MOVED),
+                "{n}"
+            );
         }
-        assert!(told.len() < 10, "one moves only after the message went");
-        assert_eq!(told.last().map(String::as_str), Some(HELD_MOVED));
+        // Before the first check, between the two, and as it is delivered.
+        assert_eq!(moved, 3);
     }
 
     #[test]
@@ -7116,7 +7133,7 @@ pub(crate) mod tests {
             hire: Some(HeldHire {
                 name: "helper".into(),
                 backend: "claude".into(),
-                reply: String::new(),
+                reply: RoomKey::random().encode(),
             }),
             ..said.clone()
         });
@@ -7135,12 +7152,15 @@ pub(crate) mod tests {
         let waiting =
             |h: &HostRoom| -> Vec<String> { h.room.held.iter().map(|h| h.id.clone()).collect() };
         assert_eq!(waiting(&h), ["h1", "o1"]);
-        // And the host's Approve of an offer isn't answered as if it were a message.
+        // And the host's Approve of either isn't answered as if it were a message.
         h.room.members[0].role = RoomRole::Owner;
         h.approve("m1", "o1", &sous).1.unwrap();
         assert_eq!(waiting(&h), ["h1"]);
         assert_eq!(h.room.owner_agents.len(), 1);
         assert_eq!(h.room.owner_agents[0].name, "theirs");
+        h.approve("m1", "h1", &sous).1.unwrap();
+        assert!(waiting(&h).is_empty());
+        assert_eq!(sous.hired.borrow()[0].0, "helper");
     }
 
     #[test]
