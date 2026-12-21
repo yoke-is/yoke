@@ -339,9 +339,12 @@ fn descend(procs: &[Proc], tree: &mut BTreeSet<i32>) {
     }
 }
 
+/// Whether `pid` exists. One this user may not signal (run as another user, as through `sudo`)
+/// exists too, so a Stop never counts it as ended.
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    let signalled = unsafe { libc::kill(pid, 0) } == 0;
+    signalled || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
@@ -356,11 +359,16 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
 
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
 /// `root`): walk and SIGSTOP until a walk finds nothing new. Returns every process in it.
-fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+fn freeze(
+    procs: &dyn Fn() -> Vec<Proc>,
+    root: i32,
+    tag: Option<&str>,
+    known: &BTreeSet<i32>,
+) -> BTreeSet<i32> {
     let mut tree = known.clone();
     tree.insert(root);
     for _ in 0..50 {
-        let next = walk(&snapshot(), root, tag, &tree);
+        let next = walk(&procs(), root, tag, &tree);
         signal(&next, libc::SIGSTOP);
         let grew = next.len() > tree.len();
         tree = next;
@@ -377,18 +385,23 @@ fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> 
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
-    let tree = freeze(root, tag, &BTreeSet::new());
+    end_in(&snapshot, root, tag, grace)
+}
+
+/// [`end`], walking the processes `procs` lists.
+fn end_in(procs: &dyn Fn() -> Vec<Proc>, root: i32, tag: Option<&str>, grace: Duration) -> bool {
+    let tree = freeze(procs, root, tag, &BTreeSet::new());
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
     while Instant::now() < until && tree.iter().any(|&p| alive(p)) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut left = freeze(root, tag, &tree);
+    let mut left = freeze(procs, root, tag, &tree);
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
-        left = freeze(root, tag, &left);
+        left = freeze(procs, root, tag, &left);
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
@@ -675,6 +688,23 @@ int main(int argc, char **argv) {
             assert!(Instant::now() < until, "nothing wrote {file:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_this_user_may_not_signal_keeps_the_agent_running() {
+        // launchd, which this user may not signal, listed as of the ended agent's session. The
+        // stand-in listing keeps the walk from the real processes, and nothing signals pid 1.
+        // SAFETY: signal 0 only checks that the process exists and may be signalled.
+        let refused = unsafe { libc::kill(1, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        assert!(refused, "this test needs a pid it may not signal");
+        let listed = || vec![Proc::tagged(1, 0, GONE, 0, None)];
+        let ended = end_in(&listed, GONE, None, Duration::ZERO);
+        assert!(
+            !ended,
+            "Stop says an agent ended while one of its processes still runs"
+        );
     }
 
     #[cfg(target_os = "macos")]
