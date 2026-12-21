@@ -334,7 +334,7 @@ describe("turns", () => {
 
   it("drops an answer deleted on the project's server, and keeps the others", () => {
     const answer = (n: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file: `server:${n}`, seq: null, is_final: true, text: n });
-    const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "s-gone", at: 4, deleted: true }];
+    const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "a/server:gone", at: 4, deleted: true }];
     expect(turns(all).map((t) => t.replies.map((r) => r.text))).toEqual([["kept"]]);
   });
 

@@ -383,7 +383,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 author,
                 entered: true,
                 ..
-            } => {
+            } if !deleted.contains(id.as_str()) => {
                 let who = if author.name.is_empty() {
                     host
                 } else {
@@ -407,7 +407,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
-                if crate::project_chat::deleted_answer(file, &deleted) {
+                if crate::project_chat::deleted_answer(id, file, &deleted) {
                     continue;
                 }
                 let who = from
@@ -423,7 +423,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. } => {
+            Event::Posted { id, at, text, .. } if !deleted.contains(id.as_str()) => {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),

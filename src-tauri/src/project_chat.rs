@@ -6,7 +6,8 @@
 //! What the host asks one of its agents goes as a request, which this Mac takes at once, since the
 //! agent already has it, and which ends with the agent's final reply or the host's cancel.
 //! A message the host deletes is deleted on the server too, once the server has answered its post,
-//! so the delete can't get there first; one deleted there goes from the thread here.
+//! so the delete can't get there first; one its writer deletes there goes from the thread here.
+//! That doesn't stop an agent here already at work on it: the server keeps its request going too.
 //! Where each project stands is kept in `project-chat/<project>.json`.
 //!
 //! A message read from the server goes into the thread under its own id with [`FROM_SERVER`] in
@@ -72,6 +73,9 @@ pub struct Place {
     /// it didn't answer may be there, or still get there.
     #[serde(default)]
     pub tried: BTreeMap<String, bool>,
+    /// The send each message to several agents went to the server as, so it stays one there.
+    #[serde(default)]
+    pub went_as: BTreeMap<String, String>,
     /// The deleted messages done with: gone from the server, never there, or the host was told
     /// they may still be there. One to several agents is its first send.
     #[serde(default)]
@@ -166,8 +170,14 @@ struct Outgoing<'a> {
 }
 
 impl<'a> Outgoing<'a> {
-    /// For `project`'s `events`, of which the first `start` were there before the move.
-    fn of(project: &str, events: &'a [Event], start: usize) -> Outgoing<'a> {
+    /// For `project`'s `events`, of which the first `start` were there before the move, and the
+    /// sends `went_as` says messages to several agents already went as.
+    fn of(
+        project: &str,
+        events: &'a [Event],
+        start: usize,
+        went_as: &'a BTreeMap<String, String>,
+    ) -> Outgoing<'a> {
         let deleted: HashSet<&str> = events
             .iter()
             .filter_map(|e| match e {
@@ -231,6 +241,12 @@ impl<'a> Outgoing<'a> {
                     ours.push(Vec::new());
                 }
                 ours[at].push((i, id.as_str()));
+                // One already there stays under its id, whichever of its sends are deleted since.
+                if let Some((g, went)) = group.and_then(|g| went_as.get_key_value(g)) {
+                    posts_as.insert(g.as_str(), went.as_str());
+                    posts.insert(went.as_str());
+                    continue;
+                }
                 if deleted.contains(id.as_str()) {
                     continue;
                 }
@@ -247,6 +263,14 @@ impl<'a> Outgoing<'a> {
                         }
                     }
                 }
+            }
+        }
+        // Until every send of it is: then it goes from the server.
+        for sends in &ours {
+            if sends.iter().all(|(_, id)| deleted.contains(id)) {
+                sends.iter().for_each(|(_, id)| {
+                    posts.remove(id);
+                });
             }
         }
         Outgoing {
@@ -360,7 +384,8 @@ fn post_deletes(
     place: &mut Place,
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
-    let outgoing = Outgoing::of(project, &events, place.start);
+    let went_as = place.went_as.clone();
+    let outgoing = Outgoing::of(project, &events, place.start, &went_as);
     let mut failed: Option<Refusal> = None;
     for sends in outgoing.gone() {
         let message = sends[0].1;
@@ -573,7 +598,8 @@ fn post_each(
     place: &mut Place,
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
-    let outgoing = Outgoing::of(project, &events, place.start);
+    let went_as = place.went_as.clone();
+    let outgoing = Outgoing::of(project, &events, place.start, &went_as);
     let from = place.posted.min(events.len());
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let mut on_server: Option<BTreeMap<String, String>> = None;
@@ -628,6 +654,12 @@ fn post_each(
             // known to have been sent when it is deleted.
             let before = place.tried.get(&id).copied();
             place.tried.insert(id.clone(), false);
+            if let Event::Sent {
+                group_id: Some(g), ..
+            } = e
+            {
+                place.went_as.insert(g.clone(), id.clone());
+            }
             save(dir, project, place)?;
             match server.ask("POST", "/messages", Some(body)) {
                 Ok(_) => {
@@ -806,49 +838,83 @@ fn read_new(
 /// What a reply read from the server names as its file: the server's id for it.
 const FILE: &str = "server:";
 
-/// The line that takes the message `ev` says was deleted on the server out of `thread`; none when
-/// it isn't there, already went, or isn't by whoever deleted theirs: another message can have the
-/// same id there as one that is only here. An answer read from there has no message id of its own
-/// in the thread, so its line names it as a message read from there would be ([`deleted_answer`]).
+/// The lines that take what `ev` says was deleted on the server out of `thread`: one for each send
+/// of a message to several agents, which is one there. None when it isn't in the thread, already
+/// went, or isn't by whoever deleted theirs: another message can have the same id there as one that
+/// is only here. An answer's line names it as [`deleted_answer`] reads it.
 fn deleted_here(
     thread: &[Event],
     ev: &Value,
     host: &str,
     asked_of: &BTreeMap<String, String>,
-) -> Option<Event> {
-    let id = ev["data"]["id"].as_str().filter(|id| !id.is_empty())?;
-    let by = ev["by"].as_str().filter(|by| !by.is_empty())?;
+) -> Vec<Event> {
+    let (Some(id), Some(by)) = (ev["data"]["id"].as_str(), ev["by"].as_str()) else {
+        return Vec::new();
+    };
+    if id.is_empty() || by.is_empty() {
+        return Vec::new();
+    }
     let there = format!("{FROM_SERVER}{id}");
+    let mine = by == host;
     let gone = thread.iter().find_map(|e| match e {
         // By a person, or by an agent of theirs (`incoming`).
         Event::Sent {
             id: here, author, ..
-        } if *here == there && author.id.split('/').next() == Some(by) => Some(here.clone()),
+        } if *here == there && author.id.split('/').next() == Some(by) => Some(vec![here.clone()]),
         Event::Sent {
-            id: here, author, ..
-        } if here == id && author.role == Role::Host && by == host => Some(here.clone()),
-        Event::Reply { id: re, file, .. } if file.strip_prefix(FILE) == Some(id) => {
+            id: here,
+            author,
+            group_id,
+            ..
+        } if here == id && author.role == Role::Host && mine => {
+            let sends = thread.iter().filter_map(|e| match e {
+                Event::Sent {
+                    id, group_id: g, ..
+                } if id == here || (g.is_some() && g == group_id) => Some(id.clone()),
+                _ => None,
+            });
+            Some(sends.collect())
+        }
+        Event::Posted { id: here, .. } | Event::Steered { id: here, .. } if here == id && mine => {
+            Some(vec![here.clone()])
+        }
+        Event::Reply {
+            id: re, file, seq, ..
+        } => {
+            let theirs = file.strip_prefix(FILE);
+            let is_it = theirs.map_or_else(|| reply_id(re, file, *seq) == id, |f| f == id);
             let whose = match re.strip_prefix(FROM_SERVER) {
-                Some(re) => asked_of.get(re).map(String::as_str),
-                None => Some(host),
+                Some(re) if theirs.is_some() => asked_of.get(re).map(String::as_str),
+                _ => Some(host),
             };
-            (whose == Some(by)).then(|| there.clone())
+            (is_it && whose == Some(by)).then(|| vec![answer_line(re, file)])
         }
         _ => None,
-    })?;
-    let went = |e: &Event| matches!(e, Event::Cancelled { id, deleted: true, .. } if *id == gone);
-    (!thread.iter().any(went)).then_some(Event::Cancelled {
-        id: gone,
-        at: ev["at"].as_u64().unwrap_or_default(),
-        deleted: true,
-    })
+    });
+    let went = |gone: &str| {
+        (thread.iter())
+            .any(|e| matches!(e, Event::Cancelled { id, deleted: true, .. } if id == gone))
+    };
+    (gone.unwrap_or_default().into_iter())
+        .filter(|id| !went(id))
+        .map(|id| Event::Cancelled {
+            id,
+            at: ev["at"].as_u64().unwrap_or_default(),
+            deleted: true,
+        })
+        .collect()
 }
 
-/// Whether the reply in `file` was read from a server and deleted there: `deleted` holds the ids
-/// of the thread's deleted messages.
-pub(crate) fn deleted_answer(file: &str, deleted: &HashSet<&str>) -> bool {
-    file.strip_prefix(FILE)
-        .is_some_and(|id| deleted.contains(format!("{FROM_SERVER}{id}").as_str()))
+/// What a deleted answer's line names it by: it has no id of its own, so the message it answers and
+/// its file, which `deletedAnswer` in `src/thread.ts` reads too.
+fn answer_line(message: &str, file: &str) -> String {
+    format!("{message}/{file}")
+}
+
+/// Whether the reply to `message` in `file` was deleted on the server: `deleted` holds the ids the
+/// thread's delete lines name.
+pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>) -> bool {
+    deleted.contains(answer_line(message, file).as_str())
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was

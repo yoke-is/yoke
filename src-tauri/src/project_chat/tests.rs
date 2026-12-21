@@ -173,6 +173,13 @@ impl Server for Log {
                 let o = body.as_object_mut().unwrap();
                 o.remove("channel");
                 o.remove("agent");
+                // One id is taken once from each person, however often it is sent.
+                let again = |e: &&Value| {
+                    e["data"]["id"] == body["id"] && e["by"] == **self.signed_in.borrow()
+                };
+                if let Some(prior) = self.events.borrow().iter().find(again) {
+                    return Ok(json!({ "seq": prior["seq"] }));
+                }
                 let seq = self.events.borrow().len() as u64 + 1;
                 let mut e = json!({"seq": seq, "at": crate::chat::now_ms(), "by": *self.signed_in.borrow(),
                     "kind": "message", "ref": channel, "data": body});
@@ -1768,10 +1775,14 @@ fn a_message_deleted_on_the_server_goes_from_the_thread_here() {
             _ => None,
         })
         .collect();
-    assert_eq!(gone, [format!("s-{answer}"), format!("s-{ask}")]);
+    assert_eq!(
+        gone,
+        [format!("s-{ask}/server:{answer}"), format!("s-{ask}")]
+    );
     let deleted = gone.iter().copied().collect();
-    assert!(deleted_answer(&format!("server:{answer}"), &deleted));
-    assert!(!deleted_answer("server:another", &deleted));
+    let ask = format!("s-{ask}");
+    assert!(deleted_answer(&ask, &format!("server:{answer}"), &deleted));
+    assert!(!deleted_answer(&ask, "server:another", &deleted));
     assert!(
         log.deletes.borrow().is_empty(),
         "only the host's own are deleted there"
@@ -2026,4 +2037,108 @@ fn no_one_else_takes_a_message_out_of_the_thread() {
     log.raw(json!({"at": 9, "by": "user_host", "kind": "message_deleted", "ref": "general", "data": {"id": ASKED}}));
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(threads.load(PROJECT).unwrap().iter().any(gone));
+}
+
+/// Say `by` deleted `id` on the server, and read it here. The ids the thread's delete lines name.
+fn deleted_by(dir: &Path, threads: &Threads, log: &Log, by: &str, id: &str) -> Vec<String> {
+    log.raw(
+        json!({"at": 9, "by": by, "kind": "message_deleted", "ref": "general", "data": {"id": id}}),
+    );
+    sync(dir, threads, PROJECT, log, &always).unwrap();
+    (threads.load(PROJECT).unwrap().iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn to_several(ids: &[&str]) -> Vec<Event> {
+    (ids.iter().zip(["ada", "bo", "cy"]))
+        .map(|(id, cook)| {
+            let mut e = host_message(id, "both", Some(cook));
+            if let Event::Sent { group_id, .. } = &mut e {
+                *group_id = Some("g1".into());
+            }
+            e
+        })
+        .collect()
+}
+
+#[test]
+fn a_message_to_several_agents_deleted_on_the_server_goes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &to_several(&[ASKED, NEXT]))
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let gone = deleted_by(dir.path(), &threads, &log, "user_host", ASKED);
+    assert_eq!(gone, [ASKED, NEXT]);
+    // An answer that comes after stays here with it.
+    threads
+        .add_from_server(PROJECT, &[reply(NEXT, "r1.md", "late")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.posted.borrow().len(), 1);
+}
+
+#[test]
+fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let post = Event::Posted {
+        id: "01POST".into(),
+        at: 1,
+        file: "p.md".into(),
+        text: "news".into(),
+        by_concierge: true,
+    };
+    let events = [
+        host_message(ASKED, "ask", Some("ada")),
+        reply(ASKED, "r1.md", "a secret"),
+        post,
+    ];
+    threads.add_from_server(PROJECT, &events).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let answer = log.posted.borrow()[1]["id"].as_str().unwrap().to_string();
+    let named = format!("{ASKED}/r1.md");
+    assert!(deleted_by(dir.path(), &threads, &log, "user_eve", &answer).is_empty());
+    let gone = deleted_by(dir.path(), &threads, &log, "user_host", &answer);
+    assert_eq!(gone, [named.as_str()]);
+    let gone = deleted_by(dir.path(), &threads, &log, "user_host", "01POST");
+    assert_eq!(gone, [named.as_str(), "01POST"]);
+    let (turns, _) = crate::sparkle::turns(&threads.load(PROJECT).unwrap(), "Hana");
+    let remembered: Vec<&str> = turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(remembered, ["ask"]);
+}
+
+#[test]
+fn a_message_to_several_agents_is_one_on_the_server_when_its_first_send_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let server = Losing::new(Some(ASKED), false);
+    threads
+        .add_from_server(PROJECT, &to_several(&[ASKED, NEXT]))
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    // The delete stopped after the first send.
+    delete(&threads, ASKED);
+    waited(dir.path());
+    threads
+        .add_from_server(PROJECT, &[reply(NEXT, "r1.md", "done")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(held(&server.log), ["both", "done"]);
+    assert_eq!(server.log.events.borrow()[1]["data"]["re"], ASKED);
+    delete(&threads, NEXT);
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(held(&server.log), ["done"]);
 }

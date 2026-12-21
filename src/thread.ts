@@ -186,7 +186,6 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
-    // An answer read from the project's server and deleted there, named as `project_chat.rs` does.
     if (deletedAnswer(e, deleted)) continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
@@ -723,8 +722,8 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 
 const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
 
-const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
-  e.type === "reply" && e.file.startsWith("server:") && deleted.has(`s-${e.file.slice("server:".length)}`);
+// An answer deleted on the project's server is named by its message and file, as `project_chat.rs` does.
+const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) => e.type === "reply" && deleted.has(`${e.id}/${e.file}`);
 
 /** The deleted messages the chat no longer shows. One to several agents goes only once every send of
  *  it is deleted: one whose delete stopped partway still shows, with its other sends open. */

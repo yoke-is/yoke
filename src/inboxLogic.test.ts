@@ -281,7 +281,7 @@ describe("a message someone else deleted", () => {
     { type: "sent", id: "s-W1", at: 30, text: "@DROdio my key is hunter2", to: "p", label: "", author: ana },
     { type: "reply", id: "s0", at: 31, file: "server:W2", seq: null, is_final: true, text: ask("Use hunter2?") },
     { type: "cancelled", id: "s-W1", at: 40, deleted: true },
-    { type: "cancelled", id: "s-W2", at: 40, deleted: true },
+    { type: "cancelled", id: "s0/server:W2", at: 40, deleted: true },
   ];
   it("isn't in the inbox or the unread count", () => {
     const cursor = { k: eventKey(deleted[0]), n: 0 };

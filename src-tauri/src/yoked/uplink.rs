@@ -354,7 +354,7 @@ fn session(
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
 /// again never skips one the node didn't keep. A message deleted on the server goes from the copy.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     if !valid_project(project) {
         return Err(std::io::Error::other("not a room id"));
     }
@@ -366,8 +366,18 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)?;
+    // After a line cut short, on a line of its own.
+    let mut last = [b'\n'];
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    if last != *b"\n" {
+        writeln!(f)?;
+    }
     writeln!(f, "{event}")?;
     f.sync_data()
 }
@@ -375,14 +385,18 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
 /// Take the message `gone` says its writer deleted out of the copy at `path`, in one step, so a
 /// crash leaves the old copy or the new one.
 fn drop_message(path: &Path, gone: &Value) -> std::io::Result<()> {
-    let kept = match std::fs::read_to_string(path) {
+    // A line cut short by a full disk may not be text; the rest still is.
+    let kept = match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        r => r?,
+        r => String::from_utf8_lossy(&r?).into_owned(),
     };
+    let id = gone["data"]["id"].as_str().unwrap_or_default();
     let is_it = |line: &str| {
-        serde_json::from_str::<Value>(line).is_ok_and(|e| {
-            e["kind"] == "message" && e["data"]["id"] == gone["data"]["id"] && e["by"] == gone["by"]
-        })
+        match serde_json::from_str::<Value>(line) {
+            Ok(e) => e["kind"] == "message" && e["data"]["id"] == *id && e["by"] == gone["by"],
+            // One cut short: its words may be in it.
+            Err(_) => !id.is_empty() && line.contains(id),
+        }
     };
     if !kept.lines().any(is_it) {
         return Ok(());
@@ -550,6 +564,24 @@ mod tests {
         assert!(keep(dir.path(), "../outside", &event).is_err());
         assert!(!dir.path().join("outside.jsonl").exists());
         keep(dir.path(), &"a".repeat(32), &event).unwrap();
+    }
+
+    #[test]
+    fn a_line_cut_short_stops_neither_the_copy_nor_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut cut =
+            br#"{"kind":"message","by":"ada","data":{"id":"m1","text":"my password "#.to_vec();
+        cut.push(0xe2);
+        std::fs::write(&file, &cut).unwrap();
+        let next = json!({"kind": "message", "by": "ada", "data": {"id": "m2", "text": "stays"}});
+        keep(dir.path(), &project, &next).unwrap();
+        let gone = json!({"kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept, format!("{next}\n{gone}\n"));
     }
 
     #[test]
