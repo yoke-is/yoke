@@ -537,8 +537,9 @@ impl Streams {
         if before == visibility && pending.is_none() {
             return Ok(streams[at].view(self.viewers_of(id)));
         }
-        // The server may hold the narrower of the two.
-        let widening = width(visibility) > width(pending.unwrap_or(before)).min(width(before));
+        // After an unconfirmed change the server may hold the narrowest.
+        let held = pending.map_or(width(before), |_| 0);
+        let widening = width(visibility) > held;
         if widening {
             if stopped {
                 return Err(WIDEN_STOPPED.into());
@@ -1381,6 +1382,16 @@ mod tests {
         *api.lost.borrow_mut() = true;
         assert!(s
             .set_visibility("p", &id, Visibility::Members, &api, true)
+            .is_err());
+        *api.lost.borrow_mut() = false;
+        assert_eq!(
+            s.set_visibility("p", &id, Visibility::Anyone, &api, true),
+            Err(WIDEN_STOPPED.into())
+        );
+        // The same when that try's answer was lost too: the narrowing may be what the server holds.
+        *api.lost.borrow_mut() = true;
+        assert!(s
+            .set_visibility("p", &id, Visibility::Anyone, &api, false)
             .is_err());
         *api.lost.borrow_mut() = false;
         assert_eq!(
