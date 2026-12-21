@@ -393,8 +393,9 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
     let dir = contract::dir(home);
     match find(&dir, bundled) {
         Ok(Found::Current) => true,
-        // One this app took down and launchd didn't start again is loaded again.
-        Ok(Found::Missing) if taken_down(home) => report(
+        // One this app took down and launchd didn't start again is loaded again, unless it was
+        // uninstalled since.
+        Ok(Found::Missing) if taken_down(home) && contract::binary(home).is_file() => report(
             &dir,
             bundled,
             install(home, bundled, launchctl, wait, false),
@@ -441,23 +442,23 @@ fn report(dir: &Path, bundled: &Path, done: Result<(), String>) -> bool {
     ok
 }
 
-/// The homes whose node an install here took down and launchd didn't start again.
-static TAKEN_DOWN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Kept in the node's folder from an install's bootout until the node it loads answers, so an app
+/// that quit meanwhile knows, once it runs again, that the node isn't just starting at login.
+fn taken_down_file(home: &Path) -> PathBuf {
+    contract::dir(home).join("taken-down-by-app")
+}
 
 fn taken_down(home: &Path) -> bool {
-    TAKEN_DOWN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|h| h == home)
+    taken_down_file(home).exists()
 }
 
 fn set_taken_down(home: &Path, down: bool) {
-    let mut homes = TAKEN_DOWN.lock().unwrap_or_else(|e| e.into_inner());
-    homes.retain(|h| h != home);
-    if down {
-        homes.push(home.to_path_buf());
-    }
+    let f = taken_down_file(home);
+    let _ = if down {
+        std::fs::write(&f, "")
+    } else {
+        std::fs::remove_file(&f)
+    };
 }
 
 /// Install `bundled` in `~/.yoke/yoked/bin` and load its launchd agent, in place of any node
@@ -1440,6 +1441,15 @@ mod tests {
         assert!(!mac.update());
         assert_eq!(mac.did(), ("bootout\nbootstrap\nbootstrap\n".into(), true));
         std::fs::remove_file(h.join("fail")).unwrap();
+        // Uninstalled before the next pass: it stays uninstalled.
+        let (bin, plist) = (contract::binary(h), plist_of(h));
+        let kept = (std::fs::read(&bin).unwrap(), std::fs::read(&plist).unwrap());
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::remove_file(&plist).unwrap();
+        assert!(mac.update());
+        assert_eq!(mac.did(), ("bootout\nbootstrap\nbootstrap\n".into(), false));
+        std::fs::write(&bin, kept.0).unwrap();
+        std::fs::write(&plist, kept.1).unwrap();
         assert!(mac.update(), "the node it took down is loaded again");
         assert_eq!(
             mac.did(),
