@@ -191,10 +191,26 @@ fn recorded(dir: &Path) -> Vec<String> {
     found
 }
 
-/// Opens the data folder for `auth`'s changes, and tells the hooks each project's access once.
-pub fn start(dir: &Path) {
+/// The app's Stop: no server is asked while everything is stopped.
+static STOP: OnceLock<Arc<crate::stop::Stop>> = OnceLock::new();
+
+fn stopped() -> bool {
+    STOP.get().is_some_and(|s| s.is_stopped())
+}
+
+/// Opens the data folder for `auth`'s changes, tells the hooks each project's access once, and
+/// asks the servers of closed projects again every `CONFIRM_EVERY`, unless everything is stopped.
+pub fn start(dir: &Path, stop: Arc<crate::stop::Stop>) {
     let _ = HOME.set(dir.to_path_buf());
+    let _ = STOP.set(stop);
     settle(dir);
+    let dir = dir.to_path_buf();
+    crate::stop::spawn("project-access", move || loop {
+        if !stopped() {
+            confirm(&dir, &ask_server);
+        }
+        std::thread::sleep(CONFIRM_EVERY);
+    });
 }
 
 /// Adds a hook, called off the window's thread and holding no lock of Yoke's, whenever a project
@@ -263,6 +279,15 @@ pub fn signed_in(account: Account) {
             s.account = Some(account);
             s.ended = false;
         });
+        // Asked at once, not at the next minute's check. Off this thread: `auth` holds its lock
+        // here, and the ask needs it for the sign-in.
+        let dir = dir.clone();
+        // one-shot: one check of the moved projects for the account that just signed in
+        std::thread::spawn(move || {
+            if !stopped() {
+                confirm(&dir, &ask_server);
+            }
+        });
     }
     changed();
 }
@@ -274,6 +299,47 @@ pub fn signed_out() {
         save(dir, |s| s.ended = true);
     }
     changed();
+}
+
+/// Asks the server of each moved project closed to the account signed in here whether that account
+/// is a member, so one no answer was saved for yet gets in without opening anything first. `ask`
+/// reads the project's contents with that sign-in: `Ok(true)` a member, `Ok(false)` not one, and an
+/// error (offline, signed out, a sign-in outage) changes nothing, to be asked again. It never goes
+/// through the window's commands, which the closed project refuses. A record that can't be read
+/// names no server to ask.
+pub fn confirm(dir: &Path, ask: &dyn Fn(&Binding) -> Result<bool, String>) {
+    let Some(who) = account(dir) else {
+        return;
+    };
+    for (project, why) in closed(dir) {
+        if !matches!(why, Why::NotConfirmed | Why::NotAMember) {
+            continue;
+        }
+        let Ok(Some(b)) = server_move::read(dir, &project) else {
+            continue;
+        };
+        if let Ok(member) = ask(&b) {
+            heard(dir, &b.relay, &b.room, &who, member);
+        }
+    }
+}
+
+/// How often `confirm` asks again, while a project stays closed to someone signed in.
+pub const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `confirm`'s `ask` for the app: reads the project's channels, which only a member may, with the
+/// sign-in of whoever is signed in here.
+pub fn ask_server(b: &Binding) -> Result<bool, String> {
+    use crate::project_tasks::Server;
+    if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
+        return Err(crate::rooms::UNTRUSTED.into());
+    }
+    let server = crate::project_tasks::Project::new(&b.relay, &b.room, crate::relay::clerk_token());
+    match server.ask("GET", "/channels", None) {
+        Ok(_) => Ok(true),
+        Err(r) if matches!(r.code.as_deref(), Some("not_member" | "project_erased")) => Ok(false),
+        Err(r) => Err(r.why),
+    }
 }
 
 /// What the server of `relay`'s `room` just said about the account signed in here, for the app's
@@ -425,6 +491,58 @@ mod tests {
         assert_eq!(shut.get("q"), Some(&Why::RecordUnreadable));
         assert!(shut.contains_key("p"));
         assert!(!shut.contains_key("s"));
+    }
+
+    #[test]
+    fn a_signed_in_member_with_no_saved_answer_gets_in_once_the_server_is_asked() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        record(d.path(), "q", &moved_to("r2"));
+        std::fs::write(d.path().join("project-server/bad.json"), "not json").unwrap();
+        save(d.path(), |s| s.account = Some(ada()));
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
+        let asked = std::cell::RefCell::new(Vec::new());
+        // Offline: nothing changes, and it is asked again next time.
+        confirm(d.path(), &|b| {
+            asked.borrow_mut().push(b.room.clone());
+            Err("offline".into())
+        });
+        assert_eq!(
+            *asked.borrow(),
+            ["r1", "r2"],
+            "the unreadable record names no server"
+        );
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
+        confirm(d.path(), &|b| Ok(b.room == "r1"));
+        assert_eq!(may_open(d.path(), "p"), Access::Open);
+        assert_eq!(may_open(d.path(), "q"), Access::Closed(Why::NotAMember));
+        // Someone not a member is asked again, so being let in later opens it.
+        asked.borrow_mut().clear();
+        confirm(d.path(), &|b| {
+            asked.borrow_mut().push(b.room.clone());
+            Ok(true)
+        });
+        assert_eq!(*asked.borrow(), ["r2"], "an open project isn't asked");
+        assert_eq!(may_open(d.path(), "q"), Access::Open);
+    }
+
+    #[test]
+    fn nobody_signed_in_asks_no_server() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        save(d.path(), |s| {
+            s.account = Some(ada());
+            s.ended = true;
+        });
+        confirm(d.path(), &|_| panic!("asked while signed out"));
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::SignedOut));
+    }
+
+    fn moved_to(room: &str) -> Binding {
+        Binding {
+            room: room.into(),
+            ..moved()
+        }
     }
 
     #[test]

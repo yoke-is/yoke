@@ -8307,7 +8307,6 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let access_dir = bridge.store().dir().to_path_buf();
-    project_access::start(&access_dir);
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = tools_at_launch(&guest, &bridge);
     if host {
@@ -8325,6 +8324,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    project_access::start(&access_dir, Arc::clone(&stop));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
