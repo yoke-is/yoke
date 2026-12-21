@@ -75,6 +75,35 @@ try {
   if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
   await help.getByText('takes 2 requests a day').waitFor();
   assert.equal(await limit.inputValue(), '2');
+  // An emptied box saves nothing and says the saved limit stays.
+  await limit.fill('');
+  await limit.dispatchEvent('change');
+  await field.getByText('The limit stays at 2 a day until you type another number or tick No limit.').waitFor();
+  assert.equal(await limit.inputValue(), '2');
+  // A limit changed elsewhere shows once the panel opens again.
+  const project = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith('yoke-mock-request-cap-')).slice('yoke-mock-request-cap-'.length));
+  await page.evaluate((p) => {
+    const k = `yoke-mock-request-cap-${p}`;
+    const log = JSON.parse(localStorage.getItem(k));
+    log.push({ before: 2, after: 9 });
+    localStorage.setItem(k, JSON.stringify(log));
+  }, project);
+  await facts.locator('summary').click();
+  await facts.locator('summary').click();
+  await help.getByText('takes 9 requests a day').waitFor();
+  // A read that fails says so, and the field recovers on a later redraw once it can read.
+  await page.evaluate(() => localStorage.setItem('yoke-mock-request-cap-broken', '1'));
+  await page.reload();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await facts.waitFor({ timeout: 15000 });
+  if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
+  await field.getByText("Couldn't read this limit").waitFor();
+  assert.equal(await none.isDisabled(), true);
+  // Left open, untouched: only a redraw can read it again.
+  await page.evaluate(() => localStorage.removeItem('yoke-mock-request-cap-broken'));
+  await help.getByText('takes 9 requests a day').waitFor({ timeout: 20000 });
+  assert.equal(await none.isDisabled(), false);
+  assert.equal(await field.getByText("Couldn't read this limit").count(), 0);
   assert.deepEqual(errors, []);
   // Settings → Autonomy no longer has it.
   assert.equal(await page.locator('.settings .request-cap').count(), 0);

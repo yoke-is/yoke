@@ -11,7 +11,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
-import { requestCapField } from "../requestCap";
+import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -1359,11 +1359,13 @@ export function tickClocks() {
   }
 }
 
-// One field per project, kept across redraws so a number being typed isn't lost.
+// One field per project, kept across redraws so a number being typed isn't lost. One whose
+// last read failed reads again at each redraw until it can.
 const requestCaps = new Map<string, HTMLElement>();
 function requestCapFor(id: string): HTMLElement {
   let field = requestCaps.get(id);
   if (!field) requestCaps.set(id, (field = requestCapField(call, id)));
+  else if (field.dataset.unread) refreshRequestCap(field);
   return field;
 }
 
@@ -1408,5 +1410,11 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
+  // limit is read again, so one changed elsewhere shows as it is now.
+  details.querySelector("summary")?.addEventListener("click", () => {
+    const cap = requestCaps.get(p.id);
+    if (!details.open && cap) refreshRequestCap(cap);
+  });
   return details;
 }

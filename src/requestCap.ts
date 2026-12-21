@@ -1,6 +1,14 @@
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 import { capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
 
+// Each field's re-read of its limit, for the panel that keeps it across redraws.
+const refreshers = new WeakMap<HTMLElement, () => void>();
+
+/** Read `field`'s limit again: when its panel opens, or while its last read failed. */
+export function refreshRequestCap(field: HTMLElement) {
+  refreshers.get(field)?.();
+}
+
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 /** Project details: how many requests from other people each of `project`'s agents on the
@@ -44,8 +52,10 @@ export function requestCapField(call: Call, project: string): HTMLElement {
     if (!v) {
       input.disabled = off.disabled = true;
       note.textContent = "Couldn't read this limit.";
+      field.dataset.unread = "true";
       return;
     }
+    delete field.dataset.unread;
     shown = v;
     off.disabled = false;
     off.checked = v.per_day === null;
@@ -69,8 +79,14 @@ export function requestCapField(call: Call, project: string): HTMLElement {
     const pick = limitToSave(input.value, off.checked);
     if ("wait" in pick) {
       input.disabled = false;
-      note.textContent = "Type how many a day, then press Return.";
       input.focus();
+      if (shown.per_day === null) {
+        note.textContent = "Type how many a day, then press Return.";
+      } else {
+        // An emptied box saves nothing: the limit stays as saved, and says so.
+        input.value = String(shown.per_day);
+        note.textContent = `The limit stays at ${shown.per_day} a day until you type another number or tick No limit.`;
+      }
       return;
     }
     if ("error" in pick) {
@@ -85,9 +101,15 @@ export function requestCapField(call: Call, project: string): HTMLElement {
   input.addEventListener("change", change);
   off.addEventListener("change", change);
   undo.addEventListener("click", () => shown && void run("request_cap_undo", { expect: shown.changes }));
-  void call<RequestCapView>("request_cap", { project }).then(show, (e) => {
-    input.disabled = off.disabled = true;
-    note.textContent = `Couldn't read this limit: ${reason(e)}`;
-  });
+  const read = () => call<RequestCapView>("request_cap", { project }).then(
+    (v) => { if (note.textContent?.startsWith("Couldn't read")) note.textContent = ""; show(v); },
+    (e) => {
+      input.disabled = off.disabled = true;
+      field.dataset.unread = "true";
+      note.textContent = `Couldn't read this limit: ${reason(e)}`;
+    },
+  );
+  refreshers.set(field, () => void read());
+  void read();
   return field;
 }

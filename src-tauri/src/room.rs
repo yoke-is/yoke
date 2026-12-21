@@ -4241,7 +4241,7 @@ impl HostRoom {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
             unread_note(&agent)
         };
-        // Off: nothing to count, so what runs the agent needn't be read.
+        // No limit set: nothing to count, so what runs the agent needn't be read.
         if (limit(&self.store_dir, &self.room.project)
             .map_err(unread)?
             .per_day)

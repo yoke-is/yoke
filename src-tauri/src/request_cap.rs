@@ -27,13 +27,25 @@ const COUNTS: &str = "request-counts.json";
 /// The most a host can pick; no limit is the way past it.
 pub const MAX: u32 = 10_000;
 
-fn file(dir: &Path, project: &str) -> std::path::PathBuf {
-    dir.join(DIR).join(format!("{project}.json"))
+/// `project`'s file with `ext` under `request-cap/`. A project id is letters and digits, as
+/// `audit::path` takes it, so it can't name a file outside that folder.
+fn path(dir: &Path, project: &str, ext: &str) -> io::Result<std::path::PathBuf> {
+    if project.is_empty() || !project.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bad project id: {project:?}"),
+        ));
+    }
+    Ok(dir.join(DIR).join(format!("{project}.{ext}")))
+}
+
+fn file(dir: &Path, project: &str) -> io::Result<std::path::PathBuf> {
+    path(dir, project, "json")
 }
 
 /// The history of `project`'s limit.
-pub fn log_path(dir: &Path, project: &str) -> std::path::PathBuf {
-    dir.join(DIR).join(format!("{project}.jsonl"))
+pub fn log_path(dir: &Path, project: &str) -> io::Result<std::path::PathBuf> {
+    path(dir, project, "jsonl")
 }
 
 /// Held across each read, change and write of the files, so two can't lose one.
@@ -80,11 +92,11 @@ struct Counts {
 
 /// `project`'s limit as saved, or none when the host never set one.
 pub fn limit(dir: &Path, project: &str) -> io::Result<Limit> {
-    Ok(read_json(&file(dir, project))?.unwrap_or_default())
+    Ok(read_json(&file(dir, project)?)?.unwrap_or_default())
 }
 
 fn history(dir: &Path, project: &str) -> io::Result<Vec<Logged>> {
-    let text = match std::fs::read_to_string(log_path(dir, project)) {
+    let text = match std::fs::read_to_string(log_path(dir, project)?) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -120,13 +132,13 @@ fn record(dir: &Path, project: &str, after: Limit, by: &str, undo: bool) -> io::
     };
     std::fs::create_dir_all(dir.join(DIR))?;
     let mut f =
-        (std::fs::OpenOptions::new().create(true).append(true)).open(log_path(dir, project))?;
+        (std::fs::OpenOptions::new().create(true).append(true)).open(log_path(dir, project)?)?;
     writeln!(
         f,
         "{}",
         serde_json::to_string(&line).map_err(io::Error::other)?
     )?;
-    write_json(&file(dir, project), &after)
+    write_json(&file(dir, project)?, &after)
 }
 
 /// Save `after` as `project`'s limit as `by`, if it has had `expect` changes.
@@ -318,6 +330,16 @@ mod tests {
     }
 
     #[test]
+    fn a_project_id_that_could_leave_the_folder_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        for bad in ["../x", "a/b", "", "."] {
+            assert!(set(d.path(), bad, on(1), "Dana", 0).is_err(), "{bad:?}");
+            assert!(limit(d.path(), bad).is_err(), "{bad:?}");
+        }
+        assert!(!d.path().join("x.json").exists());
+    }
+
+    #[test]
     fn a_limit_is_the_project_s_own() {
         let d = tempfile::tempdir().unwrap();
         set(d.path(), "p", on(1), "Dana", 0).unwrap();
@@ -338,7 +360,7 @@ mod tests {
     fn a_change_whose_history_line_cant_be_written_leaves_the_limit_as_it_was() {
         let d = tempfile::tempdir().unwrap();
         // Readable, as set's own history check needs, but not appendable.
-        let log = log_path(d.path(), "p");
+        let log = log_path(d.path(), "p").unwrap();
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, "").unwrap();
         std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o444))

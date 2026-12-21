@@ -3069,6 +3069,8 @@ mockIPC(async (cmd, args) => {
     case "request_cap_set":
     case "request_cap_undo": {
       const x = a as unknown as { project: string; perDay: number | null; expect: number };
+      // Set by dev/requestCap.check.mjs to show a read that fails, then recovers.
+      if (localStorage.getItem("yoke-mock-request-cap-broken")) throw { kind: "io", message: "request-cap/P.json can't be read" };
       const store = `yoke-mock-request-cap-${x.project}`;
       const log = JSON.parse(localStorage.getItem(store) ?? "[]") as { before: number | null; after: number | null }[];
       const now = () => (log.length ? log[log.length - 1].after : null);
