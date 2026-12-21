@@ -253,18 +253,11 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_send",
     "room_canvas_send_for",
     "room_canvas_take",
-    // Attaching reads the host's files and screen.
-    "chat_attach",
+    // Reads the host's files.
     "chat_record",
-    "drawing_save",
     "pdf_pages",
     "reveal_file",
-    "screenshot_access",
-    "screenshot_open_settings",
-    "screenshot_request_access",
-    "screenshot_take",
     "short_clip_record",
-    "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -471,6 +464,15 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
+    // inside their message, and the host's app checks their role when it comes.
+    "chat_attach",
+    "drawing_save",
+    "screenshot_access",
+    "screenshot_open_settings",
+    "screenshot_request_access",
+    "screenshot_take",
+    "sketch_draft",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",
@@ -7882,7 +7884,18 @@ async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String
 
 /// Make a file the person picked readable by `id`'s agents; returns where they can read it.
 #[tauri::command]
-async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+async fn chat_attach(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+) -> R<capture::Attachment> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return blocking(&b, move |_| {
+            Ok(capture::local_picture(std::path::Path::new(&path))?)
+        })
+        .await;
+    }
     blocking(&b, move |b| {
         Ok(capture::attach(
             b,
@@ -10617,7 +10630,14 @@ mod tests {
             "session_",
             "phone_",
         ];
-        for cmd in GUEST_SAFE {
+        // A screenshot is of this Mac's own screen; a guest's travels inside their message.
+        let own_screen = [
+            "screenshot_access",
+            "screenshot_open_settings",
+            "screenshot_request_access",
+            "screenshot_take",
+        ];
+        for cmd in GUEST_SAFE.iter().filter(|c| !own_screen.contains(c)) {
             if let Some(family) = host_tools.iter().find(|f| cmd.starts_with(*f)) {
                 panic!("{cmd} is guest safe, but {family} commands use the host's own tools");
             }
