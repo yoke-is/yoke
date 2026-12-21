@@ -23,7 +23,7 @@ vi.mock("../chat", () => chat);
 const channels = vi.hoisted(() => ({
   channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general"),
   forChosenPeople: vi.fn((_p: string, _id: string) => false),
-  choose: vi.fn(),
+  showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
 
@@ -48,7 +48,7 @@ beforeEach(() => {
   channels.channelOfMessage.mockResolvedValue("general");
   channels.forChosenPeople.mockReset();
   channels.forChosenPeople.mockReturnValue(false);
-  channels.choose.mockReset();
+  channels.showChannel.mockReset();
 });
 
 it("approves a question in the channel it was asked in, and sends nothing when that can't be read", async () => {
@@ -320,7 +320,7 @@ it("Discuss on a question goes in the channel for chosen people it was asked in,
   expect(chat.sendToLead.mock.calls[1][3]).toBe("c1");
   // The chat opens on the channel it was posted in.
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
-  expect(channels.choose).toHaveBeenCalledWith("p", "c1");
+  expect(channels.showChannel).toHaveBeenCalledWith("p", "c1");
 
   // A channel of chosen agents doesn't hold the lead, and is open to everyone: General.
   chat.sendToLead.mockClear();
@@ -333,7 +333,7 @@ it("Discuss on a question goes in the channel for chosen people it was asked in,
   buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   expect(chat.sendToLead.mock.calls[1][3]).toBe(false);
-  await vi.waitFor(() => expect(channels.choose).toHaveBeenLastCalledWith("p", "general"));
+  await vi.waitFor(() => expect(channels.showChannel).toHaveBeenLastCalledWith("p", "general"));
 
   chat.sendToLead.mockClear();
   channels.channelOfMessage.mockResolvedValue(null);

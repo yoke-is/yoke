@@ -440,7 +440,7 @@ fn fresh_id() -> String {
 impl Control {
     pub fn new(app_dir: &Path, rec: Record) -> io::Result<Control> {
         let key = RoomKey::decode(&rec.key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         Ok(Control {
             key,
             path: path(app_dir),
@@ -743,7 +743,18 @@ impl Control {
                 .any(|(id, p)| id == ask && self.unread.contains(p))
     }
 
+    /// The phone's ack for command `id`. A command's error can quote what kitchen or bd printed,
+    /// so its secret-looking strings are replaced before it leaves the Mac.
     fn ack(&self, id: &str, ack: &Ack) -> Wire {
+        let ack = match ack {
+            Ack::Refused { error } => Ack::Refused {
+                error: crate::secrets::redact(error),
+            },
+            Ack::Failed { error } => Ack::Failed {
+                error: crate::secrets::redact(error),
+            },
+            other => other.clone(),
+        };
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
@@ -1811,7 +1822,9 @@ fn pump(
             }
             Ok(Message::Close(c)) => {
                 let code = c.map(|c| u16::from(c.code));
-                return Err(format!("the relay closed the control room ({code:?})"));
+                return Err(format!(
+                    "the relay closed the phone's connection ({code:?})"
+                ));
             }
             Ok(_) => heard = Instant::now(),
             Err(tungstenite::Error::Io(e))
@@ -2165,6 +2178,7 @@ mod tests {
         fail_screen: RefCell<bool>,
         fail_press: RefCell<bool>,
         fail_move: RefCell<bool>,
+        move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
     }
 
@@ -2213,6 +2227,9 @@ mod tests {
             Ok(())
         }
         fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
+            if let Some(e) = self.move_error.borrow().clone() {
+                return Err(e);
+            }
             if *self.fail_move.borrow() {
                 return Err("bd failed".into());
             }
@@ -3472,6 +3489,38 @@ mod tests {
             );
         }
         assert!(kinds(&c.tick(&h)).contains(&"notify"), "and then ran out");
+    }
+
+    #[test]
+    fn a_failed_command_s_error_reaches_the_phone_with_its_key_redacted() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        *h.move_error.borrow_mut() = Some(format!("bd update: auth failed for {key}"));
+        let op = serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "done"});
+        let out = c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "failed");
+        let error = ack["error"].as_str().unwrap();
+        assert!(!error.contains(&key), "{error}");
+        assert!(error.contains(crate::secrets::MARKER), "{error}");
+        assert!(error.starts_with("bd update: auth failed for"), "{error}");
+    }
+
+    #[test]
+    fn a_refused_command_s_error_is_redacted_on_its_retry_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        let op = serde_json::json!({"op": key});
+        for seq in [1, 2] {
+            let out = c.on_frame(cmd(&c, seq, "r1", op.clone()), &h);
+            let ack = &acks(&c, &out)[0];
+            assert_eq!(ack["status"], "refused", "{seq}");
+            let error = ack["error"].as_str().unwrap();
+            assert!(!error.contains(&key), "{seq}: {error}");
+            assert!(error.contains(crate::secrets::MARKER), "{seq}: {error}");
+        }
     }
 
     #[test]
