@@ -4,7 +4,8 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type Page } from "./projectLog";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
+import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
@@ -274,6 +275,10 @@ export class Room extends DurableObject<RoomEnv> {
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
+  /** The deletion under way, if any: no project may finish moving here meanwhile. */
+  private deleting?: Promise<void>;
+  /** How many deletions have started, failed ones too. */
+  private deletions = 0;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -460,7 +465,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  holds nothing but who joined. `people`: how many others are let in. */
   async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
     if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
-    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    // The project's name doesn't count: the creator's app names a project still on a Mac, too.
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' AND NOT (kind = 'project' AND ref = 'name') LIMIT 1").toArray().length) return null;
     const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
@@ -499,6 +505,8 @@ export class Room extends DurableObject<RoomEnv> {
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
+      // Its name, which the creator's app keeps here for a project still on a Mac too.
+      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
@@ -510,7 +518,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async ownerDeleted(): Promise<boolean> {
     const owner = this.meta("owner");
     if (!owner) return false;
-    if (this.meta("shares_closed")) return true;
+    if (this.meta("shares_closed")) {
+      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
+      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      return true;
+    }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
       // Read again: a deletion that landed while the directory answered counts.
       return !!this.meta("shares_closed");
@@ -838,7 +850,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
-    if (pathname === "/" && method === "DELETE") return this.destroy();
+    if (pathname === "/" && method === "DELETE") {
+      // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
+      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
+      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
+      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      return this.destroy();
+    }
     const control = this.meta("kind") === "control";
     if (pathname === "/devices" || pathname.startsWith("/devices/")) {
       return control ? this.devices(request, pathname) : error("not_control_room", 409);
@@ -1056,13 +1074,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     const room = request.headers.get("x-yoke-room");
     // The header could be anyone's; only this room's own name gives its id.
-    if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+    if (room && !this.deleting && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
       // room older than that list isn't in. Nothing is written if it can't be listed; a read still
       // goes ahead, unlisted, and the next call tries the list again.
+      const deletions = this.deletions;
       try {
         await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
-        this.setMeta("listed", "1");
+        // A deletion that started meanwhile may have taken it off the list again.
+        if (deletions === this.deletions) this.setMeta("listed", "1");
       } catch (e) {
         if (method !== "GET") throw e;
         console.error("listing a room failed; its read went ahead unlisted:", e);
@@ -1133,6 +1153,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
+    if (path === "/leases") return { status: 200, body: { leases: this.log.leases(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1166,12 +1187,14 @@ export class Room extends DurableObject<RoomEnv> {
       const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
-    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    const [, verb, ref, comments] = task ?? [];
+    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(?:\/(comments|stop|allow))?)?$/.exec(route);
+    const [, verb, ref, about] = task ?? [];
     const run = route === "POST /memories" ? () => this.log.remember(author, fields)
       : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
-      : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
-      : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
+      : verb === "POST" && about === "comments" ? () => this.log.comment(author, ref, fields)
+      : verb === "POST" && about === "stop" ? () => this.log.stopTask(author, ref, fields)
+      : verb === "POST" && about === "allow" ? () => this.log.allowTask(author, ref, fields)
+      : verb === "PATCH" && ref && !about ? () => this.log.changeTask(author, ref, fields)
       : null;
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
@@ -1184,6 +1207,7 @@ export class Room extends DurableObject<RoomEnv> {
     const head = this.log.head();
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
+      if (this.deleting) throw new Refused("room_deleting", 409);
       const done = this.log.finishImport(author, fields);
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
@@ -1381,9 +1405,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
-   *  Anyone no longer let in, or gone from Clerk, is refused and unfollowed. */
-  async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
+  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
+  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
@@ -1393,14 +1416,55 @@ export class Room extends DurableObject<RoomEnv> {
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
+    const role = known ? this.access(user) : undefined;
+    return role ? { role } : { error: "not_member" };
+  }
+
+  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
+   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+  async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "no_project") return may;
     this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
-    if (!known || !this.access(user)) {
+    if ("error" in may) {
       this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
-      return { error: "not_member" };
+      return may;
     }
     this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
     this.log.expire(Date.now());
-    return { page: this.log.since(user, since) };
+    return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
+  }
+
+  /** What `user`'s `node` says of a task. The hub has checked the node's key. */
+  async nodeWork(user: string, node: string, type: NodeWork, id: unknown, fields: Record<string, unknown>): Promise<Answer> {
+    const may = await this.nodeRole(user);
+    if ("error" in may) return { status: may.error === "no_project" ? 404 : 403, body: { error: may.error } };
+    try {
+      if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
+      // How a Stop ended is taken from someone since made a Viewer, or it would show as not stopped for good.
+      if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
+      this.log.expire(Date.now());
+      const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      await this.schedule();
+      return answer;
+    } catch (e) {
+      if (e instanceof Refused) return { status: e.status, body: { error: e.code } };
+      throw e;
+    }
+  }
+
+  /** Renews what `user`'s `node` holds here. Someone who may no longer work in the project holds nothing. */
+  async nodeRenew(user: string, node: string, held: Pick<Lease, "task" | "fence">[]): Promise<{ lost: string[]; stops: Pick<Lease, "task" | "fence">[] }> {
+    const may = await this.nodeRole(user);
+    const log = "error" in may ? undefined : this.openLog();
+    const lost = held.map((h) => h.task);
+    if (!log || "error" in may) return { lost, stops: [] };
+    return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** `user`'s `node` was revoked and will never answer for what it took here. */
+  nodeRemoved(user: string, node: string): void {
+    if (!this.meta("shares_closed")) this.openLog()?.nodeRemoved({ user, node });
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
@@ -1515,9 +1579,20 @@ export class Room extends DurableObject<RoomEnv> {
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
+    // A second request shares the first's end: on its own it could outlive a failed first, and erase
+    // a project that finished moving here in between.
+    if (!this.deleting) this.deletions++;
+    this.deleting ??= this.erase().finally(() => { this.deleting = undefined; });
+    await this.deleting;
+    return new Response(null, { status: 204 });
+  }
+
+  private async erase(): Promise<void> {
     const owner = this.meta("owner")!;
     const room = this.meta("room")!;
     const followers = this.nodeFollowers();
+    // If this fails part way, the next call to the project puts the room back on its creator's list.
+    this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
@@ -1529,7 +1604,6 @@ export class Room extends DurableObject<RoomEnv> {
     this.seq = 0;
     // Their nodes read again and are told the project is gone.
     this.pokeNodes(followers, room);
-    return new Response(null, { status: 204 });
   }
 
   private async redeem(request: Request): Promise<Response> {
