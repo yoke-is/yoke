@@ -553,21 +553,19 @@ impl Server {
                         "agent.autonomy names the agent and its autonomy level",
                     ));
                 }
+                // First, so what a Stop names counts as stopped even when nothing can be saved, and
+                // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
-                    // First, so they count as stopped even when nothing can be saved.
                     self.starting.values_mut().for_each(|s| *s = true);
-                }
-                if let Some(e) = self.done.begin(id)? {
-                    return reply(response(&e));
-                }
-                // Under the lock that takes the Stop, so no Resume comes between.
-                if method == "stop" {
                     let live: Vec<String> =
                         self.agents.live().iter().map(|a| a.id.clone()).collect();
                     self.work.stopping(live);
                 } else if method == "agent.stop" {
                     self.work
                         .stopping(params["agent"].as_str().map(String::from));
+                }
+                if let Some(e) = self.done.begin(id)? {
+                    return reply(response(&e));
                 }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;

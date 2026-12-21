@@ -417,10 +417,11 @@ impl Agents {
     /// Put back each of `known` the roster doesn't have, or has without its process, so what still
     /// runs of it can be ended.
     pub fn restore(&mut self, known: Vec<Agent>) -> io::Result<()> {
-        let procs = tree::snapshot();
+        // Without a listing nothing seems to run, so each keeps the life it had.
+        let procs = (self.listed)().filter(|p| !p.is_empty());
         for mut a in known {
             if self.by_id.get(&a.id).is_none_or(|a| a.pid.is_none()) {
-                if !a.runs(&procs) {
+                if procs.as_ref().is_some_and(|procs| !a.runs(procs)) {
                     a.life = Life::Exited;
                 }
                 self.by_id.insert(a.id.clone(), a);
