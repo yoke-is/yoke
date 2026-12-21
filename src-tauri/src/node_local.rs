@@ -185,8 +185,9 @@ pub fn to_unpair(
         None => Ok(None),
         Some((server, node, Some(owner))) if owner == user => Ok(Some((server, node))),
         Some((_, _, Some(_))) => Err(PAIRED_TO_ANOTHER.into()),
+        // Only an older node that still runs agents is left in place by `start`.
         Some((_, _, None)) => Err(
-            "Yoke couldn't tell which account this Mac is paired with, so it didn't unpair it."
+            "This Mac's Yoke node is older than the app and still runs agents, so it can't say which account it's paired with. Try again once they stop."
                 .into(),
         ),
     }
@@ -912,7 +913,7 @@ mod tests {
         });
         assert!(to_unpair(d.path(), "user_a", || Ok(()))
             .unwrap_err()
-            .contains("couldn't tell which account"));
+            .contains("can't say which account"));
         // A node that couldn't be started says why.
         let d = tempfile::tempdir().unwrap();
         let failed = to_unpair(d.path(), "user_a", || Err("Couldn't start it.".into()));

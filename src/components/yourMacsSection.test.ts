@@ -232,3 +232,21 @@ it("forgets what Unpair said to the account before", async () => {
   s.redraw();
   expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
 });
+
+it("doesn't show the next account a refusal that came after the switch", async () => {
+  let who: string | null = "user_a";
+  let refuse: () => void = () => {};
+  const call = vi.fn((cmd: string) => cmd === "node_unpair"
+    ? new Promise((_, no) => (refuse = () => no("This Mac is paired with another Yoke account. Sign in with that account to unpair it.")))
+    : Promise.resolve([mine]));
+  const s = yourMacsSection(call as never, () => NOW, () => who);
+  stop = s.stop;
+  await settle();
+  s.element.querySelector<HTMLButtonElement>(".your-macs-unpair")!.click();
+  who = "user_b";
+  refuse();
+  await settle();
+  await settle();
+  await settle();
+  expect(shown(s.element.querySelector(".your-macs-error"))).toBe(false);
+});

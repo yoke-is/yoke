@@ -106,10 +106,12 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     pending = cmd;
     actionError = null;
     draw();
+    const asked = who();
     try {
       await call(cmd);
     } catch (e) {
-      actionError = refusalText(e);
+      // Said to the account that asked, not to one signed in since.
+      if (who() === asked) actionError = refusalText(e);
     }
     // The list still shows how things were, and even a refused action may have changed them, so
     // its buttons wait for a new read.
