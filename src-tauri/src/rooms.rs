@@ -854,7 +854,7 @@ impl Rooms {
         projects.dedup();
         (projects.into_iter())
             .filter_map(|p| {
-                let (relay, room, from) = self.sharing(&p)?;
+                let (relay, room, from) = self.where_shared(&p)?;
                 Some((p, relay, room, from))
             })
             .collect()
@@ -1338,12 +1338,12 @@ impl Rooms {
 
     /// Where `project`'s room moved from, as its live or saved record says.
     fn moved_from(&self, project: &str) -> Option<room::MovedFrom> {
-        self.sharing(project).and_then(|(_, _, from)| from)
+        self.where_shared(project).and_then(|(_, _, from)| from)
     }
 
     /// `project`'s room as its live or saved record says: its server, its id there and where
     /// it moved from.
-    fn sharing(&self, project: &str) -> Option<(String, String, Option<room::MovedFrom>)> {
+    fn where_shared(&self, project: &str) -> Option<(String, String, Option<room::MovedFrom>)> {
         let of = |r: &room::Room| (r.relay.clone(), r.room.clone(), r.moved_from.clone());
         match self.live(project) {
             Some((room, _, _)) => Some(of(&room.lock().unwrap_or_else(|e| e.into_inner()).room)),
