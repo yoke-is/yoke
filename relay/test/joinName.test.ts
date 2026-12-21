@@ -120,12 +120,44 @@ describe("Request to join from a shared item", () => {
   });
 });
 
-it("asks in an older team's room too, going by the username the team list leaves out", async () => {
-  const p = await project();
-  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
-  const use = await link(true)(p);
-  expect((await use(await nameless(), { asks_name: true })).body).toEqual({ error: "name_needed" });
-  expect((await use(await nameless("una", { username: "una" }), { asks_name: true })).status).toBe(201);
+describe("an older team's room", () => {
+  const team = async () => {
+    const p = await project();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    return p;
+  };
+  const una = () => nameless("una", { username: "una" });
+
+  it.each(["a secret link", "an email invite"])("asks by %s too, going by the username the team list leaves out", async (way) => {
+    const p = await team();
+    const [nora, u] = [await nameless(), await una()];
+    expect((await (await ways[way](p, nora))(nora, { asks_name: true })).body).toEqual({ error: "name_needed" });
+    expect((await (await ways[way](p, u))(u, { asks_name: true })).status).toBe(201);
+  });
+
+  it("asks before a request to join too, going by the username", async () => {
+    const p = await team();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+    const ask = (who: Someone) => call(who, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, { asks_name: true });
+    expect((await ask(await nameless())).body).toEqual({ error: "name_needed" });
+    expect((await ask(await una())).status).toBe(201);
+  });
+
+  it("goes on calling them what it did when they open another link", async () => {
+    const p = await team();
+    const u = await una();
+    const [first, second] = [await link(true)(p), await link(true)(p)];
+    expect((await first(u, { asks_name: true })).status).toBe(201);
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
+    const host = await socket(p.room, p.host, 0, false);
+    await host.until((m) => m.type === "hello");
+    const before = host.got.length;
+    expect((await second(u, { asks_name: true })).status).toBe(201);
+    await vi.waitFor(() => expect(host.got.slice(before).some((m) => m.type === "member")).toBe(true));
+    const told = host.got.slice(before).find((m) => m.type === "member")!;
+    expect(told.name).toBe("una");
+    expect(told).not.toHaveProperty("joined");
+  });
 });
 
 describe("someone already in with no name", () => {

@@ -1916,7 +1916,9 @@ export class Room extends DurableObject<RoomEnv> {
       member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
-    const { name, email, photo } = person;
+    const { email, photo } = person;
+    // A lookup with no name leaves the one the room has.
+    const name = person.name || personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", member).one().name);
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
       // Their open sockets take the new role at once, and are told it.
