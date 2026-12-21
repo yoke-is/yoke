@@ -542,11 +542,13 @@ pub fn with_account(
 }
 
 /// Records whose each finished move without an owner is, once the person signed in is known and its
-/// server says it is theirs. `refused` holds who a server said no to, so each is asked once.
+/// server says it is theirs. `refused` holds who a server said no to, so each is asked once. Nothing
+/// more is asked, or saved, once `running` says everything is stopped.
 pub fn confirm_owners(
     dir: &Path,
     user: &dyn Fn() -> Option<String>,
     server: crate::bd_mirror::ServerOf,
+    running: &dyn Fn() -> bool,
     refused: &mut BTreeSet<(String, String)>,
 ) -> Result<(), String> {
     let unowned = |id: &str| {
@@ -555,6 +557,9 @@ pub fn confirm_owners(
     };
     let mut end = Ok(());
     for id in recorded(dir)? {
+        if !running() {
+            return end;
+        }
         let Some(asked) = unowned(&id) else { continue };
         let Some(who) = user() else { return end };
         let pair = (id.clone(), who.clone());
@@ -587,7 +592,7 @@ pub fn confirm_owners(
         let Some(mut now) = unowned(&id).filter(|now| *now == asked) else {
             continue;
         };
-        if user().as_ref() == Some(&who) {
+        if running() && user().as_ref() == Some(&who) {
             now.owner = Some(who);
             write(dir, &id, &now)?;
         }

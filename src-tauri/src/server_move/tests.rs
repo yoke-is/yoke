@@ -1171,7 +1171,7 @@ fn an_owner_the_server_hasnt_confirmed_never_opens_bd() {
     let mut confirm = |who: &'static str, says: &dyn Fn() -> Refusal| {
         rig.owner.set(who);
         let server = |_: &str| Ok(Box::new(Says(Err(says()))) as Box<dyn Server>);
-        confirm_owners(rig.dir(), &|| rig.user(), &server, &mut refused)
+        confirm_owners(rig.dir(), &|| rig.user(), &server, &|| true, &mut refused)
     };
     let not_asked = || -> Refusal { unreachable!("its server was asked") };
     let theirs = || refusal(Some("tasks_on_server"), "it moved");
@@ -1196,4 +1196,50 @@ fn an_owner_the_server_hasnt_confirmed_never_opens_bd() {
     shut("user_bo");
     assert!(rig.deleted("user_ada", "https://yoke.is", &[]).is_empty());
     assert!(rig.bd_takes_writes());
+}
+
+#[test]
+fn a_stop_ends_the_asking_whose_a_move_is_and_a_server_out_of_reach_doesnt() {
+    let app = tempfile::tempdir().unwrap();
+    let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
+    for id in ["p1", "p2", "p3"] {
+        keep_moved(app.path(), id);
+    }
+    let owned = || {
+        let owner = |id: &&str| read(app.path(), id).unwrap().unwrap().owner.is_some();
+        ["p1", "p2", "p3"].iter().filter(|id| owner(id)).count()
+    };
+    let running = Cell::new(true);
+    let asked = Cell::new(0);
+    // `first` is how the first project's server ends.
+    let confirm = |first: &dyn Fn() -> Refusal| {
+        asked.set(0);
+        let server = |_: &str| {
+            asked.set(asked.get() + 1);
+            let says = match asked.get() {
+                1 => first(),
+                _ => refusal(Some("tasks_on_server"), "it moved"),
+            };
+            Ok(Box::new(Says(Err(says))) as Box<dyn Server>)
+        };
+        let ada = || Some("user_ada".to_string());
+        confirm_owners(
+            app.path(),
+            &ada,
+            &server,
+            &|| running.get(),
+            &mut BTreeSet::new(),
+        )
+    };
+    // Stop is pressed while the first is asked, which answers that it is Ada's.
+    let stopped = confirm(&|| {
+        running.set(false);
+        refusal(Some("tasks_on_server"), "it moved")
+    });
+    assert_eq!((stopped, asked.get(), owned()), (Ok(()), 1, 0));
+
+    running.set(true);
+    let offline = confirm(&|| refusal(None, "offline"));
+    assert_eq!(offline, Err("offline".into()));
+    assert_eq!((asked.get(), owned()), (3, 2));
 }

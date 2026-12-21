@@ -8436,6 +8436,7 @@ pub fn run() {
                 dir,
                 &signed_in,
                 &bd_mirror::server_of(dir),
+                &running,
                 &mut refused.lock().unwrap_or_else(|e| e.into_inner()),
             );
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
