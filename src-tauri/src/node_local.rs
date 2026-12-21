@@ -1964,6 +1964,39 @@ mod tests {
     }
 
     #[test]
+    fn a_start_with_no_answer_then_put_off_is_still_ended_after_a_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_starting(&h, gate, "cancelled", |id, _, before| {
+            let mut m = Message::error(id, "It is being replaced.");
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            (before > 0).then_some(m)
+        });
+        let going = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let g = going.clone();
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || {
+            start_on(&h, &|| g.load(std::sync::atomic::Ordering::SeqCst))
+        });
+        until(|| seen.lock().unwrap().len() == 1);
+        open.send(()).unwrap();
+        until(|| seen.lock().unwrap().len() == 2);
+        // Stopped before the second is put off, so there is no third.
+        going.store(false, std::sync::atomic::Ordering::SeqCst);
+        open.send(()).unwrap();
+        assert_eq!(
+            started.join().unwrap().unwrap_err(),
+            "Everything was stopped while this agent was starting, so it was ended."
+        );
+        let seen = seen.lock().unwrap();
+        let id = seen[0].strip_prefix("start ").unwrap();
+        assert_eq!(seen[1..], [seen[0].clone(), format!("end {id}")]);
+    }
+
+    #[test]
     fn a_start_asked_for_after_resume_waits_for_the_node_to_hear_of_it() {
         let home = tempfile::tempdir().unwrap();
         let (open, gate) = std::sync::mpsc::channel();
