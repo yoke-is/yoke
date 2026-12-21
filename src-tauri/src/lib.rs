@@ -88,6 +88,7 @@ mod preview_cleanup;
 pub mod product_links;
 pub mod products;
 pub mod project_chat;
+mod project_gate;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -9742,6 +9743,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_command_says_how_it_can_reach_a_closed_project() {
+        use crate::project_gate::{ALWAYS, FILTERS, FINDS, NAMES, NOTHING};
+        let lists = [NAMES, FILTERS, FINDS, ALWAYS, NOTHING];
+        let cmds = all_handled();
+        for cmd in &cmds {
+            assert_eq!(
+                lists.iter().filter(|l| l.contains(cmd)).count(),
+                1,
+                "{cmd} must be in exactly one of project_gate's lists"
+            );
+        }
+        for listed in lists.concat() {
+            assert!(
+                cmds.contains(&listed),
+                "{listed} is listed but not a command"
+            );
+        }
+        // One listed as taking its project must take an argument the page fills with its id.
+        for cmd in NAMES {
+            let takes = signature(cmd);
+            assert!(
+                ["id: String", "id: Option<String>", "project: String"]
+                    .iter()
+                    .any(|arg| takes.contains(arg)),
+                "{cmd} takes no project, so project_gate::NAMES can't refuse it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reloaded_window_never_sends_its_unfinished_commands_again() {
+        // Tauri's page script sends each command by fetch to ipc:, and when that fails it sends it
+        // again another way. A reload fails every fetch under way, so with ipc: allowed each
+        // unfinished command would run twice: a chat message sent twice. The policy blocks ipc:.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        assert!(csp.starts_with("default-src 'self';"), "{csp}");
+        assert!(
+            !csp.contains("connect-src") && !csp.contains("ipc"),
+            "{csp}"
+        );
+    }
+
+    /// The arguments of the command `cmd`, as its source writes them.
+    fn signature(cmd: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&dir, &mut files);
+        files.sort_by_key(|f| !f.ends_with("lib.rs"));
+        for file in files {
+            let src = std::fs::read_to_string(file).unwrap();
+            for part in src.split("#[tauri::command").skip(1) {
+                let Some((_, rest)) = part.split_once(&format!("fn {cmd}(")) else {
+                    continue;
+                };
+                // The function right after this attribute, not a later one.
+                if part.find("fn ").map(|i| &part[i..])
+                    != Some(&part[part.len() - rest.len() - cmd.len() - 4..])
+                {
+                    continue;
+                }
+                return rest[..rest.find(['{']).unwrap()].to_string();
+            }
+        }
+        panic!("no source for {cmd}");
+    }
+
     /// The command names of the list declared on the line starting `decl`, in groups: a blank or
     /// comment line ends a group. A name is a quoted identifier opening a line, or a tuple's.
     fn command_groups(src: &str, decl: &str) -> Vec<Vec<String>> {
@@ -9808,6 +9878,18 @@ mod tests {
             (
                 "stop::SAFE_WHILE_STOPPED",
                 command_groups(include_str!("stop.rs"), "pub const SAFE_WHILE_STOPPED"),
+            ),
+            (
+                "project_gate::NAMES",
+                command_groups(include_str!("project_gate.rs"), "pub const NAMES"),
+            ),
+            (
+                "project_gate::FILTERS",
+                command_groups(include_str!("project_gate.rs"), "pub const FILTERS"),
+            ),
+            (
+                "project_gate::NOTHING",
+                command_groups(include_str!("project_gate.rs"), "pub const NOTHING"),
             ),
         ];
         for (list, groups) in &lists {
