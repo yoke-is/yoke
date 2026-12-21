@@ -242,6 +242,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
     "worker_default_folder",
@@ -785,7 +786,11 @@ async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
 }
 
 #[tauri::command]
-async fn sync_project_tasks(b: State<'_, Bridge>, id: String, tracker: storage::Tasks) -> R<usize> {
+async fn sync_project_tasks(
+    b: State<'_, Bridge>,
+    id: String,
+    tracker: storage::Tasks,
+) -> R<beads::SyncOutcome> {
     blocking(&b, move |b| Ok(beads::sync_project(b, &id, tracker)?)).await
 }
 
@@ -2675,6 +2680,19 @@ async fn worker_trust(
     fingerprint: String,
 ) -> R<first_contact::Contact> {
     contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Let this Mac's SSH key log in to a worker Mac, with that account's password typed once.
+#[tauri::command]
+async fn worker_authorize(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    password: String,
+) -> R<first_contact::Contact> {
+    // Wiped from memory when the step ends, whichever way it ends.
+    let password = zeroize::Zeroizing::new(password);
+    contact(b, s, move |l| first_contact::authorize(l, &host, &password)).await
 }
 
 /// Take back the last first-contact step Yoke did for a worker Mac.
@@ -9056,6 +9074,7 @@ pub fn run() {
             worker_setup,
             worker_contact,
             worker_trust,
+            worker_authorize,
             worker_contact_undo,
             nearby_macs,
             worker_folders,
