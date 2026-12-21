@@ -275,24 +275,24 @@ pub fn key_loop_with(
         if matches!(s.node_key, server::KeyState::Ready(_)) {
             return;
         }
-        let wait = match read {
+        let (wait, said) = match read {
             Ok(k) => {
                 s.set_key(k.public().to_string());
                 s.node_key = server::KeyState::Ready(Arc::new(k));
                 return;
             }
             Err(key::KeyError::Locked) => {
-                tell(server::LOCKED);
                 s.node_key = server::KeyState::Locked;
-                every
+                (every, server::LOCKED.to_string())
             }
             Err(key::KeyError::Failed(e)) => {
-                tell(&e);
-                s.node_key = server::KeyState::Failed(e);
-                every * 4
+                s.node_key = server::KeyState::Failed(e.clone());
+                (every * 4, e)
             }
         };
+        // Said off the lock, which a slow stderr would otherwise hold.
         drop(s);
+        tell(&said);
         let until = std::time::Instant::now() + wait;
         while !quit.load(Ordering::SeqCst) {
             let left = until.saturating_duration_since(std::time::Instant::now());
