@@ -308,6 +308,8 @@ jobs:
           node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
           node dev/webStart.check.mjs "$RUNNER_TEMP/web-app/start" || failed="$failed webStart"
           python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
+          node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
+          node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
         if: github.event_name != 'pull_request'
