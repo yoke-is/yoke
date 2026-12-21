@@ -46,14 +46,14 @@ unit() { # digit days [source]: a compiled piece named by 16 of that digit, its 
   local d; d="$debug/build/${package:-app}/$(printf '%016d' 0 | tr 0 "$1")"
   mkdir -p "$d/out" "$d/fingerprint"; data "$d/out/libapp.rlib"
   printf '%s: %s\n\n%s:\n' "$d/out/libapp.rlib" "${3:-$tmp/src/lib.rs}" "${3:-$tmp/src/lib.rs}" > "$d/out/app.d"
-  touch "$d/fingerprint/invoked.timestamp"; sleep 0.05; echo done > "$d/fingerprint/lib-app"
+  touch "$d/fingerprint/invoked.timestamp"; sleep 0.1; echo done > "$d/fingerprint/lib-app"
   aged "$d" "$2"
 }
 at() { echo "$debug/build/${package:-app}/$(printf '%016d' 0 | tr 0 "$1")"; }
 # digit count: count objects of builds before the one that last ran, which then finished
 replaced() {
   local d i; d=$(at "$1"); for i in $(seq "$2"); do data "$d/out/app.a.$1$i$RANDOM.rcgu.o"; done
-  sleep 0.05; touch "$d/fingerprint/invoked.timestamp"; sleep 0.05; touch "$d/fingerprint/lib-app"
+  sleep 0.1; touch "$d/fingerprint/invoked.timestamp"; sleep 0.1; touch "$d/fingerprint/lib-app"
 }
 current() { data "$(at "$1")/out/app.a.$1now.rcgu.o"; } # digit: an object of the build that last ran
 objects() { find "$debug" -name '*.rcgu.o' | wc -l | tr -d ' '; }
@@ -79,8 +79,8 @@ expect "the exit status is still cargo's" "7|0" "$st|$(objects)"
 
 # A build that failed, or still runs: it started after the last good binary but wrote no fingerprint,
 # and that binary names the objects before it for its debug info.
-fresh; unit 1 5; unit 2 4; d=$(at 2); data "$d/out/app.a.1.rcgu.o"; data "$d/out/app.a.2.rcgu.o"; sleep 0.05; touch "$d/fingerprint/invoked.timestamp"
-sleep 0.05; echo error > "$d/fingerprint/output-lib-app"; echo dep > "$d/fingerprint/dep-lib-app" # cargo writes these after a failed build too
+fresh; unit 1 5; unit 2 4; d=$(at 2); data "$d/out/app.a.1.rcgu.o"; data "$d/out/app.a.2.rcgu.o"; sleep 0.1; touch "$d/fingerprint/invoked.timestamp"
+sleep 0.1; echo error > "$d/fingerprint/output-lib-app"; echo dep > "$d/fingerprint/dep-lib-app" # cargo writes these after a failed build too
 out=$(prune)
 expect "the objects stay while the newest build didn't finish" "2|yes" "$(objects)|$(echo "$out" | grep -q 'is still over its 0.01 GiB limit' && echo yes)"
 
@@ -92,6 +92,8 @@ out=$(YOKE_CARGO_PRUNE_EVERY=3600 prune)
 expect "and is tried again after it" yes "$(echo "$out" | grep -q 'waiting up to' && echo yes)"
 over; YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; unit 3 3; replaced 3 2
 expect "a pass that got under the limit doesn't hold off the next" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
+over; YOKE_CARGO_PRUNE_EVERY=3600 YOKE_CARGO_MAX_GIB=1 prune >/dev/null; touch "$debug/.pruned-over"; YOKE_CARGO_MAX_GIB=1 prune >/dev/null
+expect "nor does a stale mark on a folder now under its limit" "0" "$(YOKE_CARGO_PRUNE_EVERY=3600 prune >/dev/null; objects)"
 
 over; exec 8< "$(at 1)/out/libapp.rlib"; prune >/dev/null
 expect "an output a process has open keeps its objects" "2" "$(objects)"
@@ -108,7 +110,7 @@ kill $inside; wait $inside 2>/dev/null
 # rustc hard-links its objects from incremental/ into build/: a name that stays there frees nothing.
 fresh; unit 1 5; unit 2 4; mkdir -p "$debug/incremental/app-aaa/s-1"
 for i in 1 2; do data "$debug/incremental/app-aaa/s-1/o$i.o"; ln "$debug/incremental/app-aaa/s-1/o$i.o" "$(at 1)/out/app.a.$i.rcgu.o"; done
-d=$(at 1); sleep 0.05; touch "$d/fingerprint/invoked.timestamp"; sleep 0.05; touch "$d/fingerprint/lib-app"; data "$debug/more"
+d=$(at 1); sleep 0.1; touch "$d/fingerprint/invoked.timestamp"; sleep 0.1; touch "$d/fingerprint/lib-app"; data "$debug/more"
 out=$(prune)
 expect "a file with several names counts once, and one kept in incremental/ frees nothing" "0|2|yes" "$(objects)|$(ls "$debug/incremental/app-aaa/s-1" | wc -l | tr -d ' ')|$(echo "$out" | grep -q 'now 0.0' && echo "$out" | grep -q 'still over' && echo yes)"
 

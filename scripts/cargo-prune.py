@@ -35,6 +35,7 @@ Settings:
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -123,15 +124,16 @@ class Output:
         a build that succeeded; one that fails or still runs leaves it older than invoked.timestamp
         (a failed one rewrites it just before), and then the objects of the binary before it, which
         that binary names for its debug info, all stay. dep-* and output-* don't count: cargo writes
-        output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as does
-        removing another of its names, so one can look newer than it is and stay a build longer, and
-        none can look older."""
+        output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as
+        does removing another of its names, so one can look newer than it is and stay a build longer,
+        and none can look older."""
         fingerprint = self.path / "fingerprint"
         try:
             began = (fingerprint / "invoked.timestamp").lstat().st_mtime_ns
-            finished = max((e.stat(follow_symlinks=False).st_mtime_ns for e in os.scandir(fingerprint)
-                            if e.name != "invoked.timestamp" and not e.name.startswith(("dep-", "output-"))
-                            and e.is_file(follow_symlinks=False)), default=0)
+            with os.scandir(fingerprint) as entries:
+                finished = max((e.stat(follow_symlinks=False).st_mtime_ns for e in entries
+                                if e.name != "invoked.timestamp" and not e.name.startswith(("dep-", "output-"))
+                                and e.is_file(follow_symlinks=False)), default=0)
         except FileNotFoundError:
             return []
         if finished < began:
@@ -225,7 +227,10 @@ def every_slot(wait):
         try:
             while len(held()) < count:
                 # The wait is for all the slots together, not for each one.
-                env["YOKE_SLOT_TIMEOUT"] = str(max(0, int(deadline - time.monotonic())))
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Skip("other builds are running")
+                env["YOKE_SLOT_TIMEOUT"] = str(math.ceil(left))
                 holder = subprocess.Popen(
                     ["bash", str(HERE / "slot.sh"), "--hold", "--label", f"clearing old output ({os.getcwd()})"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
@@ -273,7 +278,7 @@ def remove(debug, packages, limit, warm):
     if objects:
         say(f"removed {objects} object files of replaced builds from {debug}: {before / GIB:.1f} GiB, now {space.held / GIB:.1f}")
     if space.held > limit:
-        say(f"{debug} is still over its {limit / GIB:g} GiB limit; the rest is output a build may still use")
+        say(f"{debug} is still over its {limit / GIB:g} GiB limit; whole outputs and incremental/ stay, since a build may still use them, as do objects in use or of a build that didn't finish")
         return False
     return True
 
@@ -294,9 +299,10 @@ def main(cargo):
     if debug.is_symlink() or not (debug / ".cargo-build-lock").is_file():
         return
     now = size(debug)
-    if now <= limit:
-        return
     tried = debug / ".pruned-over"
+    if now <= limit:
+        tried.unlink(missing_ok=True)
+        return
     try:
         if time.time() - tried.lstat().st_mtime < every:
             return  # Tried not long ago and still over: builds would only wait for the slots again.
