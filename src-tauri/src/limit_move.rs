@@ -1715,13 +1715,15 @@ fn rehire(
             "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
         ))
     })?;
-    let tasks = h.transfer_tasks(&m.cook, &name).map_err(|error| {
-        eprintln!("yoke: couldn't confirm task handover from {} to {name}: {error}", m.cook);
-        BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}{OLD_RETIRED} Yoke couldn't confirm that its tasks moved to the new agent. Check the Board and the new agent's queue before resending tickets.{}",
-            pending_detail(pending)
-        ))
-    })?;
+    // A tracker that doesn't answer (bd waits behind another writer) doesn't hold back the
+    // tickets: the new agent is told to take the tasks over itself.
+    let tasks = h.transfer_tasks(&m.cook, &name);
+    if let Err(error) = &tasks {
+        eprintln!(
+            "yoke: couldn't confirm task handover from {} to {name}: {error}",
+            m.cook
+        );
+    }
     let tickets: Vec<_> = h
         .interrupted(&m.cook, pending)
         .or_else(|_| h.interrupted(&m.cook, pending))
@@ -1743,11 +1745,16 @@ fn rehire(
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
     let mut brief = handoff_text(&handoff);
-    if !tasks.is_empty() {
-        brief.push_str(&format!(
+    match &tasks {
+        Ok(tasks) if !tasks.is_empty() => brief.push_str(&format!(
             "\n\nThese tasks are now assigned to you. {}.",
             tasks.join(", ")
-        ));
+        )),
+        Ok(_) => {}
+        Err(_) => brief.push_str(&format!(
+            "\n\nYoke couldn't move {}'s open tasks to you: assign them to yourself.",
+            m.cook
+        )),
     }
     if tickets.is_empty() {
         if let Some(active) = &m.active {
@@ -1782,6 +1789,11 @@ fn rehire(
             }
             BridgeError::Failed(format!("{HANDOFF_PROBLEM}{OLD_RETIRED} Check the new agent's queue before resending interrupted ticket {} or any later tickets from the swarm's history.", ticket.id))
         })?;
+    }
+    if tasks.is_err() {
+        return Err(BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}{OLD_RETIRED} Its tickets went to the new agent, but Yoke couldn't confirm that its tasks moved. Check the Board."
+        )));
     }
     Ok(name)
 }
@@ -4613,6 +4625,38 @@ mod tests {
         );
     }
 
+    /// bd waiting behind another writer once kept every ticket from a busy agent's replacement.
+    #[test]
+    fn tickets_reach_the_replacement_even_when_its_tasks_couldnt_be_moved() {
+        let h = FakeHands {
+            transfer_fails: true,
+            after: r#"{"tickets":[{"id":"now","full_id":"now-full","cook":"eng","status":"interrupted","text":"Fix the build"}],"reports":[{"ticket":"now","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]}"#,
+            ..hands(Ok(None))
+        };
+        let running = Move {
+            active: Some("now".into()),
+            ..eng_to_work()
+        };
+        let error = rehire(&h, &running, &[], &["now-full".into()]).unwrap_err();
+        let tickets = h.tickets.borrow();
+        assert_eq!(tickets.len(), 1, "{tickets:?}");
+        assert!(
+            tickets[0].contains("Continue interrupted ticket now"),
+            "{}",
+            tickets[0]
+        );
+        assert!(
+            tickets[0]
+                .contains("Yoke couldn't move eng's open tasks to you: assign them to yourself."),
+            "{}",
+            tickets[0]
+        );
+        assert!(
+            error.to_string().contains("Its tickets went to the new agent, but Yoke couldn't confirm that its tasks moved."),
+            "{error}"
+        );
+    }
+
     /// Replaced mid-turn, a busy agent's half-done work could be done twice: under 98% used it
     /// finishes its turn first, and the next check tries again.
     #[test]
@@ -4731,6 +4775,7 @@ mod tests {
         prepare_fails: bool,
         retire_fails: bool,
         handoff_fails: bool,
+        transfer_fails: bool,
         /// The replacement reports ready; `None`: the check itself fails.
         checks_in: Option<bool>,
         /// The old agent's pending tickets when read again after the check-in.
@@ -4784,6 +4829,9 @@ mod tests {
             }
         }
         fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>> {
+            if self.transfer_fails {
+                return Err(failed("bd timed out"));
+            }
             let mut assignee = self.in_progress_task_assignee.borrow_mut();
             if assignee.as_deref() != Some(from) {
                 return Ok(Vec::new());
@@ -4815,6 +4863,7 @@ mod tests {
             prepare_fails: false,
             retire_fails: false,
             handoff_fails: false,
+            transfer_fails: false,
             checks_in: Some(true),
             pending_now: None,
             after: r#"{"tickets":[],"reports":[]}"#,
