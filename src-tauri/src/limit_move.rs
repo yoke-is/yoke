@@ -88,6 +88,10 @@ pub struct Cook {
     /// person keeps it paused, the watcher doesn't move paused agents, or its limit resets soon
     /// ([`resets_in`]; [`move_next`] tells that one apart, to say why it stays).
     pub kept: bool,
+    /// Busy on a turn on this Mac, where a move replaces it: below [`REPLACE_BUSY_AT`] it waits
+    /// for the turn to end ([`Live::apply`]), so [`pick_at`] passes it over and the pass goes on
+    /// to the next agent. Never set for a lead, or for an agent on another Mac.
+    pub busy: bool,
 }
 
 /// A move [`pick`] chose.
@@ -163,9 +167,10 @@ fn fullness(a: &Listed, now: i64) -> Option<f64> {
     }
 }
 
-/// A fullness as the move log and [`switches_in_place`] read it: a whole percent, 0 to 100.
+/// A fullness as the move log and [`REPLACE_BUSY_AT`] read it: a whole percent, 0 to 100,
+/// truncated, so 97.6% isn't counted as the 98% that lets a busy agent be cut off mid-turn.
 fn whole_percent(f: f64) -> u8 {
-    f.round().clamp(0.0, 100.0) as u8
+    f.floor().clamp(0.0, 100.0) as u8
 }
 
 /// [`pick_at`] without the switch threshold: only agents paused on a limit.
@@ -300,6 +305,7 @@ pub fn pick_at(
             .iter()
             .filter(|c| c.paused.is_none() && c.running)
             .filter_map(|c| fullness_of(c).filter(|f| *f >= at).map(|f| (c, f)))
+            .filter(|(c, f)| !c.busy || whole_percent(*f) >= REPLACE_BUSY_AT)
             .collect(),
         None => Vec::new(),
     };
@@ -1635,6 +1641,8 @@ trait Hands {
     fn checked_in(&self, name: &str) -> Result<bool>;
     /// The old agent's tickets read again: (interrupted before its retirement, still pending).
     fn recount(&self, cook: &str) -> Result<(Vec<InterruptedTicket>, Vec<String>)>;
+    /// Whether `cook` is busy on a turn now.
+    fn busy(&self, cook: &str) -> Result<bool>;
     fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()>;
     /// The tickets `name` left unfinished when it was retired ([`interrupted_tickets`]).
     fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>>;
@@ -1644,13 +1652,15 @@ trait Hands {
 }
 
 /// Hire the replacement before stopping the old agent. Replay what retirement interrupted
-/// after it has stopped, so a ticket completed during the hire isn't run twice.
+/// after it has stopped, so a ticket completed during the hire isn't run twice. Returns the
+/// replacement's name, or `None` when the old agent took a ticket during the check-in below
+/// [`REPLACE_BUSY_AT`]: the unused replacement is stopped again and the agent keeps its turn.
 fn rehire(
     h: &dyn Hands,
     m: &Move,
     before: &[InterruptedTicket],
     pending: &[String],
-) -> Result<String> {
+) -> Result<Option<String>> {
     let names = h.names()?;
     // An earlier try whose hire failed may have started its new agent all the same.
     if let Some(earlier) = h.tried_before(&m.cook)? {
@@ -1693,6 +1703,19 @@ fn rehire(
             m.from_label,
             if gone { "" } else { " Check the swarm for the new agent before moving it again" },
         )));
+    }
+    // An idle agent can take a ticket while the new one checks in. Retired now, it would be cut
+    // off mid-turn and its work could be done twice, so below the line it keeps its turn. A
+    // state that can't be read counts as busy.
+    if m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) && h.busy(&m.cook).unwrap_or(true) {
+        if h.retire(&name).is_err() {
+            return Err(failed(&format!(
+                "the agent {} \"{}\": it took a ticket while the new agent started, and Yoke couldn't stop the new agent. Check the swarm for the new agent before moving it again",
+                self::stays(m),
+                m.from_label,
+            )));
+        }
+        return Ok(None);
     }
     // What the old agent still holds is read again now the new one is ready: it may have
     // finished a ticket during the check-in. If that read fails, the first one stands.
@@ -1795,7 +1818,7 @@ fn rehire(
             "{HANDOFF_PROBLEM}{OLD_RETIRED} Its tickets went to the new agent, but Yoke couldn't confirm that its tasks moved. Check the Board."
         )));
     }
-    Ok(name)
+    Ok(Some(name))
 }
 
 /// `text` with each kitchen name in `names` that stands as a word of its own replaced by its plain
@@ -1888,7 +1911,13 @@ fn cooks_of(project: &str, st: KitchenStatus, lead_free: bool) -> impl Iterator<
     st.agents
         .into_iter()
         .filter(move |a| a.role != "sous" || lead_ready(a, lead_free))
-        .map(|a| cook_of(project, a))
+        .map(|a| {
+            let busy = a.role != "sous" && (a.state == "busy" || a.active.is_some());
+            Cook {
+                busy,
+                ..cook_of(project, a)
+            }
+        })
 }
 
 fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
@@ -1902,6 +1931,7 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
         active: a.active,
         lead_stays: false,
         kept: false,
+        busy: false,
         owner: a.owner.map(|o| Who {
             name: o.name,
             user_id: o.user_id,
@@ -2299,7 +2329,10 @@ impl Mover for Live<'_> {
             owner: Some(owner),
             stop: self.stop,
         };
-        rehire(&hands, m, &before, &pending).map(|name| Applied::Moved(Some(name)))
+        rehire(&hands, m, &before, &pending).map(|name| match name {
+            Some(name) => Applied::Moved(Some(name)),
+            None => Applied::Waits,
+        })
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -2497,6 +2530,16 @@ impl Hands for LiveHands<'_> {
             interrupted_tickets(&full, cook, &[])?,
             pending_tickets(&full, cook, &handed)?,
         ))
+    }
+
+    fn busy(&self, cook: &str) -> Result<bool> {
+        let st = self.b.status(self.project)?;
+        let a = st
+            .agents
+            .iter()
+            .find(|a| a.name == cook)
+            .ok_or_else(|| failed("the agent changed"))?;
+        Ok(a.state == "busy" || a.active.is_some())
     }
 
     fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
@@ -2740,6 +2783,7 @@ mod tests {
             owner,
             lead_stays: false,
             kept: false,
+            busy: false,
         }
     }
 
@@ -3470,6 +3514,7 @@ mod tests {
             owner: None,
             lead_stays: false,
             kept: false,
+            busy: false,
         };
         let problem = "Yoke couldn't confirm it sent the message it was on again: check its queue before sending it again.";
         record_release(
@@ -4614,7 +4659,7 @@ mod tests {
         };
         assert_eq!(
             rehire(&h, &running, &[], &["now-full".into()]).unwrap(),
-            "eng-moved"
+            Some("eng-moved".into())
         );
         let tickets = h.tickets.borrow();
         assert_eq!(tickets.len(), 1, "{tickets:?}");
@@ -4780,6 +4825,8 @@ mod tests {
         checks_in: Option<bool>,
         /// The old agent's pending tickets when read again after the check-in.
         pending_now: Option<Vec<String>>,
+        /// Whether the old agent is busy after the check-in; `None`: that read fails.
+        busy_now: Option<bool>,
         after: &'static str,
         steps: RefCell<Vec<String>>,
         tickets: RefCell<Vec<String>>,
@@ -4800,6 +4847,10 @@ mod tests {
         fn checked_in(&self, name: &str) -> Result<bool> {
             self.steps.borrow_mut().push(format!("ready? {name}"));
             self.checks_in.ok_or_else(|| failed("Stop is on"))
+        }
+        fn busy(&self, _cook: &str) -> Result<bool> {
+            self.busy_now
+                .ok_or_else(|| failed("couldn't read the swarm"))
         }
         fn recount(&self, _cook: &str) -> Result<(Vec<InterruptedTicket>, Vec<String>)> {
             self.pending_now
@@ -4855,6 +4906,112 @@ mod tests {
         }
     }
 
+    /// An idle agent below 98% can take a ticket while its replacement checks in: it keeps
+    /// its turn and the unused replacement stops, so no work is cut off or done twice.
+    #[test]
+    fn an_agent_that_turns_busy_during_the_check_in_keeps_its_turn_below_98_percent() {
+        let at = |percent: u8| Move {
+            at_percent: Some(percent),
+            ..eng_to_work()
+        };
+        for busy_now in [Some(true), None] {
+            let h = FakeHands {
+                busy_now,
+                in_progress_task_assignee: RefCell::new(Some("eng".into())),
+                ..hands(Ok(None))
+            };
+            assert_eq!(rehire(&h, &at(97), &[], &["t1".into()]).unwrap(), None);
+            assert_eq!(
+                *h.steps.borrow(),
+                ["hire eng-moved", "ready? eng-moved", "retire eng-moved"],
+                "{busy_now:?}"
+            );
+            assert!(h.tickets.borrow().is_empty());
+            assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
+        }
+        // Still idle, or at 98% where its turn could run the account out: it is replaced.
+        let idle = hands(Ok(None));
+        assert_eq!(
+            rehire(&idle, &at(97), &[], &[]).unwrap().as_deref(),
+            Some("eng-moved")
+        );
+        let full = FakeHands {
+            busy_now: Some(true),
+            ..hands(Ok(None))
+        };
+        assert_eq!(
+            rehire(&full, &at(98), &[], &[]).unwrap().as_deref(),
+            Some("eng-moved")
+        );
+        assert!(full.steps.borrow().iter().any(|s| s == "retire eng"));
+        // Paused on its limit (no percent), its turn has already stopped.
+        let paused = FakeHands {
+            busy_now: Some(true),
+            ..hands(Ok(None))
+        };
+        assert_eq!(
+            rehire(&paused, &eng_to_work(), &[], &[])
+                .unwrap()
+                .as_deref(),
+            Some("eng-moved")
+        );
+    }
+
+    #[test]
+    fn a_busy_agent_at_97_point_6_percent_is_not_counted_as_98() {
+        assert_eq!(whole_percent(97.6), 97);
+        assert_eq!(whole_percent(98.0), 98);
+        let busy = Cook {
+            busy: true,
+            ..cook("eng", None, None, Some(me()))
+        };
+        let pick = |used: f64| {
+            let accts = [
+                acct("claude-default", "Main", Some(used)),
+                acct("w", "Work", Some(10.0)),
+            ];
+            pick_at(
+                std::slice::from_ref(&busy),
+                &accts,
+                Some(&me()),
+                NOW,
+                Some(90.0),
+            )
+            .map(|m| m.at_percent)
+        };
+        assert_eq!(pick(97.6), None);
+        assert_eq!(pick(98.0), Some(Some(98)));
+    }
+
+    /// The busiest account's agent is busy below 98% and waits for its turn to end: another
+    /// account's idle agent still moves in the same pass.
+    #[test]
+    fn a_busy_agent_that_waits_doesnt_hold_back_another_accounts_move() {
+        let accts = [
+            acct("claude-default", "Main", Some(97.0)),
+            acct("a", "Agents", Some(95.0)),
+            acct("w", "Work", Some(10.0)),
+        ];
+        let busy = Cook {
+            busy: true,
+            ..cook("busy", None, None, Some(me()))
+        };
+        let idle = Cook {
+            active: None,
+            ..cook("idle", Some("a"), None, Some(me()))
+        };
+        let m = pick_at(&[busy, idle], &accts, Some(&me()), NOW, Some(90.0)).unwrap();
+        assert_eq!(
+            (
+                m.cook.as_str(),
+                m.from.as_str(),
+                m.to.as_str(),
+                m.at_percent
+            ),
+            ("idle", "a", "w", Some(95))
+        );
+    }
+
     fn hands(hire_says: std::result::Result<Option<String>, String>) -> FakeHands {
         FakeHands {
             names: vec!["eng".into(), "qa".into()],
@@ -4866,6 +5023,7 @@ mod tests {
             transfer_fails: false,
             checks_in: Some(true),
             pending_now: None,
+            busy_now: Some(false),
             after: r#"{"tickets":[],"reports":[]}"#,
             steps: RefCell::default(),
             tickets: RefCell::default(),
@@ -4878,7 +5036,7 @@ mod tests {
         let mut h = hands(Ok(None));
         h.in_progress_task_assignee.replace(Some("eng".into()));
         let forward = eng_to_work();
-        let moved = rehire(&h, &forward, &[], &[]).unwrap();
+        let moved = rehire(&h, &forward, &[], &[]).unwrap().unwrap();
         assert_eq!(
             h.in_progress_task_assignee.borrow().as_deref(),
             Some(moved.as_str())
@@ -4892,7 +5050,7 @@ mod tests {
             to: forward.from.clone(),
             ..forward
         };
-        assert_eq!(rehire(&h, &back, &[], &[]).unwrap(), "eng");
+        assert_eq!(rehire(&h, &back, &[], &[]).unwrap().as_deref(), Some("eng"));
         assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
         assert!(h.tickets.borrow()[1].contains("task-build"));
     }
@@ -4900,7 +5058,10 @@ mod tests {
     #[test]
     fn the_replacement_is_hired_before_cutover_and_briefed_after_it() {
         let h = hands(Ok(None));
-        assert_eq!(rehire(&h, &eng_to_work(), &[], &[]).unwrap(), "eng-moved");
+        assert_eq!(
+            rehire(&h, &eng_to_work(), &[], &[]).unwrap().as_deref(),
+            Some("eng-moved")
+        );
         assert_eq!(
             *h.steps.borrow(),
             [
@@ -5253,7 +5414,7 @@ mod tests {
             text.split(|c: char| !(c.is_alphanumeric() || c == '-'))
                 .any(|w| w == "eng" || w == "qa" || w.starts_with("eng-moved"))
         };
-        let err = |r: Result<String>| r.unwrap_err().to_string();
+        let err = |r: Result<Option<String>>| r.unwrap_err().to_string();
         let guest = Who {
             name: "Sam".into(),
             user_id: Some("u2".into()),
