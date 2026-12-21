@@ -24,6 +24,11 @@ its sequence. A fresh authenticated host heartbeat restores the phone connection
 format stay the same, so no relay deployment or re-pairing is needed once both
 ends are upgraded.
 
+The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
+`redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
+and the deploys run first). That needs Rust stable with its WebAssembly target:
+`rustup target add wasm32-unknown-unknown`.
+
 ```sh
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
@@ -482,6 +487,9 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
+| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
+| `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
+| `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
 | `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
@@ -516,7 +524,8 @@ Sent again by the same person it answers as it first did and does nothing; from 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. What the server does by itself has `by` `server`.
+or null when they are no longer let in. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
+([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
 ### Your projects, and invites to an address
 
@@ -560,6 +569,23 @@ and can read the channel (409 `no_agent`), and an agent the channel holds (409 `
 doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
 under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log.
 
+### Leases, takeover and Stop
+
+A task a Mac's agent works on is leased to that Mac (`relay/src/leases.ts`). The Mac takes it over its node's
+connection ([Nodes](#nodes)) and renews it with each ping. No released app does yet.
+
+- **Taking** an `open` task makes it `in_progress` with the agent as its assignee; finishing closes it.
+- **Takeover:** a lease not renewed for `LEASE_MINUTES` (default 10) ends (`lease.ended`), and the task is `open` again
+  for any member's agent, unless someone has since changed its status or assignee. Another Mac taking it is
+  `lease.takeover`, whose `data` says who has it and `from` whom. It gets the task and its lease, never what the first agent could open.
+- **Fencing:** each take has a higher `fence`. What a Mac sends under an old one is 409 `stale_lease`.
+- **Stop** is kept here, so it works while the Mac is off. The lease is `stopping`, with no outcome, until that Mac says
+  `cancelled`, `already_finished`, `not_found` or `unconfirmed`, a `stop` event with that `outcome`: show it as not stopped until then.
+  A Mac that finishes the task first ends the Stop as `already_finished` and the task is closed; from `stopped`, `already_finished` only says the agent had ended, so the task stays stopped. A task nobody ever took answers `not_found`.
+  Stopped work is never put back by a takeover or by setting the task to `open`, only by `allow`.
+- **Who:** only whoever put the task here (the person whose sign-in wrote it) and the owner of the agent on it may stop or allow it.
+- **A Mac that is gone:** revoking its key, or its owner leaving or being removed, puts its work back and ends its Stops as `unconfirmed`.
+
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
 its events, messages and name are left out of every read, replay and live event of anyone else's, and
 asking for it by id is 404 `no_channel`, as for one that doesn't exist. The numbers they skip still show
@@ -588,7 +614,7 @@ reads; writes go through the routes above.
 Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
 the starting point for someone hosting their own: seven Durable Object classes, the Clerk settings above as bindings,
 and a disk service. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd takes any
-`Host` a caller sends, and behind a TLS proxy it sees `http`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
+`Host` a caller sends, and behind a TLS proxy it sees `http`. The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
 Cloudflare's, so a workerd server has none.
 
 ## Nodes
@@ -618,7 +644,7 @@ A revoked key never pairs or connects again. Deleting the account revokes every 
    `yoke-node-connect/1\n<server>\n<user>\n<node>\n<nonce>`. `<server>` is the origin the node dialed
    (`https://yoke.is`), which must be this server's, so no server can pass on another's challenge and sign in there
    as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one.
-3. The server answers `{"type":"hello","node","ping_ms","offline_ms"}`.
+3. The server answers `{"type":"hello","node","ping_ms","offline_ms","lease_ms"}`.
 4. Send `{"type":"ping"}` every `ping_ms` (default 15 s, `NODE_PING_SECONDS`); each is answered
    `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
    nothing from the node, it is offline and its socket closes with 4008.
@@ -637,6 +663,18 @@ polls: a project's room tells the person's `NodeHub` when its log changes, and t
 following it hasn't been sent, for all of that person's Macs at once. When that read fails, only that project is
 dropped: the node is told `detached` with reason `unread`, and attaches it again after a wait from the number it has,
 so it misses nothing, a Stop included, and its other projects go on.
+
+**Work.** `{"type":"take","project","id","task","agent"}` takes a task for one of the person's agents;
+`{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
+says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
+would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
+write's does: with no answer, or 503 `unavailable`, send the same one again. A `take` sent again after its task was stopped,
+taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
+
+Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
+answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each
+`{task, fence}`. No answer means nothing was renewed. The same message comes when a followed project has Stops the node hasn't
+answered, before its events and `live`, so after connecting run nothing in a project until it is live.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.
@@ -699,7 +737,8 @@ closes it when the token expires.
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
 on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
-`GET /api/projects` and the project server routes under `/api/projects/<room>/`.
+`GET /api/projects`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
+and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;

@@ -214,3 +214,46 @@ it("pressing another row's + while a box is open doesn't blur that box first", a
   // One box at a time: Consult's closed.
   expect(list("consulted")!.querySelector("input")).toBeNull();
 });
+
+it("+ lists the people who can be added at once, without another click", async () => {
+  const { list } = await setup();
+  list("consulted")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const box = list("consulted")!.querySelector<HTMLInputElement>("input.task-person-input")!;
+  expect(box.getAttribute("aria-expanded")).toBe("true");
+  const shown = [...list("consulted")!.querySelectorAll<HTMLElement>('[role="option"] .task-people-name')].map((n) => n.textContent);
+  expect(shown).toEqual(["DROdio", "Ana", "Cy", "cl-106"]);
+});
+
+it("after a pick the box stays open, so several people are added by typing one after another", async () => {
+  const { list, call, consultedNames } = await setup();
+  list("consulted")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const type = async (text: string) => {
+    const box = list("consulted")!.querySelector<HTMLInputElement>("input.task-person-input")!;
+    expect(document.activeElement).toBe(box);
+    box.value = text;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  };
+  await type("ana");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "a", name: "Ana" }] }));
+  await vi.waitFor(() => expect(list("consulted")!.querySelector<HTMLInputElement>("input.task-person-input")!.readOnly).toBe(false));
+  await type("cl-1");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "a", name: "Ana" }, "cl-106"] }));
+  await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Ana", "cl-106"]));
+  // Leaving the empty box closes it onto the + again.
+  list("consulted")!.querySelector<HTMLInputElement>("input.task-person-input")!.blur();
+  await vi.waitFor(() => expect(list("consulted")!.querySelector("input")).toBeNull());
+  expect(list("consulted")!.querySelector(".task-people-add")).not.toBeNull();
+});
+
+it("picking the last person left closes the box, with no + as nobody is left to add", async () => {
+  const { list, informedNames } = await setup(false, false, ["DROdio", "Ana", "Cy", "fern"]);
+  await vi.waitFor(() => expect(informedNames()).toHaveLength(4));
+  list("informed")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const option = [...list("informed")!.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(option.map((o) => o.querySelector(".task-people-name")!.textContent)).toEqual(["cl-106"]);
+  option[0].click();
+  await vi.waitFor(() => expect(informedNames()).toEqual(["DROdio", "Ana", "Cy", "fern", "cl-106"]));
+  expect(list("informed")!.querySelector("input")).toBeNull();
+  expect(list("informed")!.querySelector(".task-people-add")).toBeNull();
+});
