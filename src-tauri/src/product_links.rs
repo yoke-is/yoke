@@ -23,8 +23,6 @@ pub struct Link {
     pub name: Option<String>,
 }
 
-/// Asks the relay about preview `id`'s links, or the one at `link`: its answer, or the status and
-/// error it refused with. Status 0: it couldn't be asked.
 /// The status `ask` gives when no token could be had here: no server answered, so its text is
 /// Yoke's own and never a server's.
 const NO_TOKEN: u16 = 1;
@@ -38,6 +36,8 @@ fn failed(code: u16, e: String, or: impl Fn(u16, &str) -> String) -> String {
     }
 }
 
+/// Asks the relay about preview `id`'s links, or the one at `link`: its answer, or the status and
+/// error it refused with. Status 0: it couldn't be asked; `NO_TOKEN`: no token was had here.
 fn ask(
     method: &str,
     base: &str,
