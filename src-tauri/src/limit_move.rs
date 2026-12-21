@@ -399,7 +399,8 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
-    /// The swarm runtime on this other Mac can't switch an agent's account.
+    /// It runs on this other Mac, where it keeps its account: moved there in place, its
+    /// conversation would stop at a prompt Yoke never answers.
     CantSwitch(String),
 }
 
@@ -448,7 +449,7 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "the swarm runtime on {host} can't switch an agent's account yet. Updating it there lets Yoke move it"
+                "an agent on {host} keeps its account, as its conversation can't follow it to another one. It works again once its limit resets"
             ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
@@ -567,8 +568,8 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
-    /// Why `c` can't move however much room another account has: its swarm runtime can't
-    /// switch its account. Such an agent stays where it is, and its account still counts as full.
+    /// Why `c` can't move however much room another account has: its conversation can't follow
+    /// it to another account where it runs. Such an agent stays where it is, and its account still counts as full.
     fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
         None
     }
@@ -1909,12 +1910,6 @@ pub fn free_name(cook: &str, taken: &[String]) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Whether this kitchen has `kitchen move`.
-pub fn has_kitchen_move(b: &KitchenBridge, host: &str, kitchen: &str) -> bool {
-    b.kitchen_call(host, kitchen, &["move", "--help"])
-        .is_ok_and(|h| h.contains("--account"))
-}
-
 /// The error a failed step gives the banner, without raw output.
 pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
@@ -2552,24 +2547,6 @@ impl Hands for LiveHands<'_> {
         }
         Ok(())
     }
-}
-
-/// `kitchen move` for `cook` onto saved account `to`, or onto this Mac's own login when `to`
-/// is `None`, which kitchen takes as no `--account` at all. A saved account is named in
-/// kitchen's own config first (`register`), as Add agent does, so kitchen can launch it.
-fn kitchen_move(
-    to: Option<&str>,
-    cook: &str,
-    register: impl FnOnce(&str) -> Result<()>,
-    call: impl FnOnce(&[&str]) -> Result<()>,
-) -> Result<()> {
-    let mut args = vec!["move"];
-    if let Some(id) = to {
-        register(id)?;
-        args.extend(["--account", id]);
-    }
-    args.extend(["--", cook]);
-    call(&args)
 }
 
 /// How a replacement starts like the agent it takes over from, read from `kitchen status
@@ -4292,44 +4269,6 @@ mod tests {
         assert_eq!(profile("own"), want(None, None, None));
         assert_eq!(profile("plain"), want(None, None, Some("low")));
         assert_eq!(profile("gone"), want(None, None, None));
-    }
-
-    #[test]
-    fn kitchen_move_names_a_saved_account_first_and_sends_none_for_this_macs_login() {
-        let run = |to: Option<&str>, cook: &str| {
-            let log = RefCell::new(Vec::<String>::new());
-            kitchen_move(
-                to,
-                cook,
-                |id| {
-                    log.borrow_mut().push(format!("register {id}"));
-                    Ok(())
-                },
-                |args| {
-                    log.borrow_mut().push(args.join(" "));
-                    Ok(())
-                },
-            )
-            .unwrap();
-            log.into_inner()
-        };
-        assert_eq!(run(None, "eng"), ["move -- eng"]);
-        assert_eq!(
-            run(Some("01jwork"), "eng"),
-            ["register 01jwork", "move --account 01jwork -- eng"]
-        );
-        // An account kitchen can't be told about isn't moved onto.
-        let called = Cell::new(false);
-        let r = kitchen_move(
-            Some("01jwork"),
-            "eng",
-            |_| Err(failed("no launcher")),
-            |_| {
-                called.set(true);
-                Ok(())
-            },
-        );
-        assert!(r.is_err() && !called.get());
     }
 
     #[test]

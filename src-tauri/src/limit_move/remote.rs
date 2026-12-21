@@ -1,38 +1,22 @@
 //! The usage-limit mover for the kitchens of one other Mac, reached over SSH. Its agents can move
 //! only to accounts that Mac's own Kitchen can launch: those named in its `kitchen.json`, and its
-//! own login. How full each one is comes from what that Kitchen's agents report, and a move goes
-//! through its `kitchen move`, so the agent keeps its conversation. The lead isn't moved, as
-//! on this Mac.
+//! own login. How full each one is comes from what that Kitchen's agents report. No agent there
+//! moves: switched to another account in place, its conversation resumes there and Claude Code
+//! stops at "This session belongs to another account", a prompt Yoke never answers. Each one
+//! paused on a limit stays on its own account, the move log says why, and it is resumed there
+//! once its limit resets.
 
-use super::{
-    cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, Applied, Cook,
-    Live, Move, Mover, Stay, StayWhy, MOVE,
-};
+use super::{cook_of, failed, is_limit_pause, Applied, Cook, Live, Move, Mover, Stay, StayWhy};
 use crate::accounts::{self, Account, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::owners::Who;
 use crate::spend::Listed;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a sign-in check on the other Mac may take.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long what a kitchen said about switching accounts stands: one is updated rarely, and
-/// asking costs a call over SSH on every pass of the watcher.
-const CAN_SWITCH_FOR: Duration = Duration::from_secs(600);
-
-/// Whether each kitchen, by Yoke data folder, host and name, can switch an agent's account, and
-/// when it said so.
-type Said = BTreeMap<(std::path::PathBuf, String, String), (bool, Instant)>;
-static CAN_SWITCH: Mutex<Said> = Mutex::new(BTreeMap::new());
-
-#[cfg(test)]
-fn clear_can_switch() {
-    CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
-}
 
 /// Reads that Mac's Kitchen config, where the accounts it can launch are named.
 const KITCHEN_JSON: &str =
@@ -132,8 +116,6 @@ pub struct Remote<'a> {
     /// As [`Live::threads`].
     pub threads: Option<&'a crate::chat::Threads>,
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
-    /// The projects whose kitchen there can't switch an agent's account, as last read.
-    stuck: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -150,7 +132,6 @@ impl<'a> Remote<'a> {
             me,
             threads: None,
             launchers: RefCell::default(),
-            stuck: RefCell::default(),
         }
     }
 
@@ -168,35 +149,6 @@ impl<'a> Remote<'a> {
             stop: self.stop,
             threads: self.threads,
         }
-    }
-
-    /// Whether `kitchen` on this Mac can switch an agent's account in place; `None` when it
-    /// didn't answer.
-    fn can_switch(&self, kitchen: &str) -> Option<bool> {
-        let key = (
-            self.b.store().dir().to_path_buf(),
-            self.host.clone(),
-            kitchen.to_string(),
-        );
-        let fresh = |said: &Said| {
-            said.get(&key)
-                .filter(|(_, at)| at.elapsed() < CAN_SWITCH_FOR)
-                .map(|(can, _)| *can)
-        };
-        if let Some(can) = fresh(&CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner())) {
-            return Some(can);
-        }
-        // Only an answer counts: a call that failed is asked again on the next pass.
-        let help = self
-            .b
-            .kitchen_call(&self.host, kitchen, &["move", "--help"])
-            .ok()?;
-        let can = help.contains("--account");
-        CAN_SWITCH
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (can, Instant::now()));
-        Some(can)
     }
 
     fn sh(&self, script: String, timeout: Duration) -> Result<crate::exec::Output> {
@@ -256,7 +208,6 @@ impl Mover for Remote<'_> {
         // Read first: a Mac that doesn't answer costs one timeout, not one per project.
         let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let mut cooks = Vec::new();
-        let mut stuck = BTreeSet::new();
         let mut statuses = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
@@ -272,15 +223,6 @@ impl Mover for Remote<'_> {
             crate::owners::stamp(store, &p.id, &mut st, || None)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
-            match self.can_switch(&k.name) {
-                Some(true) => {}
-                Some(false) => {
-                    stuck.insert(p.id.clone());
-                }
-                // Not known this pass: its agents are left out, so none moves or is said to wait
-                // for its runtime; their readings still count.
-                None => continue,
-            }
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
@@ -296,71 +238,15 @@ impl Mover for Remote<'_> {
         let (accts, launchers) =
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
-        *self.stuck.borrow_mut() = stuck;
         Ok((cooks, accts, self.me.clone()))
     }
 
-    fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
-        if self.stopped() {
-            return Err(failed("Stop is on"));
-        }
-        let _move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
-        let (b, store) = (self.b, self.b.store());
-        let p = store.get_project(&m.project)?;
-        if p.kitchen.host != self.host {
-            return Err(failed("the project moved to another Mac"));
-        }
-        let k = b.kitchen_of(&p)?;
-        let mut status =
-            crate::bridge::parse_status(&b.kitchen_call(&k.host, &k.name, &["status"])?)?;
-        crate::owners::stamp(store, &p.id, &mut status, || None)?;
-        named_by_kitchen(&mut status);
-        let source = status
-            .agents
-            .iter()
-            .find(|a| a.name == m.cook)
-            .ok_or_else(|| failed("the agent changed"))?;
-        let me = self
-            .me
-            .as_ref()
-            .ok_or_else(|| failed("the current owner couldn't be read"))?;
-        let theirs = source.owner.as_ref().is_some_and(|o| {
-            same_person(
-                &Who {
-                    name: o.name.clone(),
-                    user_id: o.user_id.clone(),
-                },
-                me,
-            )
-        });
-        if source.backend.as_deref().unwrap_or("claude") != "claude" || !theirs {
-            return Err(failed("the agent's owner or runtime changed"));
-        }
-        if source.role == "sous" {
-            return Err(failed("the lead keeps its account"));
-        }
-        if source.account.as_deref() != accounts::saved_id(Some(&m.from)) {
-            return Err(failed("the agent's account changed"));
-        }
-        if !has_kitchen_move(b, &k.host, &k.name) {
-            return Err(failed(&format!(
-                "Kitchen on {} can't switch an agent's account; update Kitchen there",
-                self.host
-            )));
-        }
-        // That Mac's Kitchen already names the account: it is one of its own.
-        kitchen_move(
-            accounts::saved_id(Some(&m.to)),
-            &m.cook,
-            |_| Ok(()),
-            |args| {
-                if self.stopped() {
-                    return Err(failed("Stop is on"));
-                }
-                b.kitchen_call(&k.host, &k.name, args).map(drop)
-            },
-        )?;
-        Ok(Applied::Moved(None))
+    /// Never switches an agent's account there ([`Remote::cant_switch`]), however it is asked.
+    fn apply(&self, _m: &Move, _how: &str) -> Result<Applied> {
+        Err(failed(&format!(
+            "an agent on {} keeps its account until its limit resets",
+            self.host
+        )))
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -390,9 +276,9 @@ impl Mover for Remote<'_> {
         self.live().log_stay(stay)
     }
 
-    fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
-        let stuck = self.stuck.borrow().contains(&c.project);
-        stuck.then(|| StayWhy::CantSwitch(self.host.clone()))
+    /// Every agent there: its conversation can't follow it to another account.
+    fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
+        Some(StayWhy::CantSwitch(self.host.clone()))
     }
 
     fn release(&self, c: &Cook) -> Result<()> {
@@ -470,56 +356,12 @@ mod tests {
             "work": {"launcher": ["/nowhere/claude-work"]},
             "spare": {"launcher": [claude.to_str().unwrap()]}}});
         fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
+        // Its Kitchen could switch an agent's account in place: Yoke still doesn't ask it to.
         fs::write(d.join("kitchen-move"), "").unwrap();
         let p = rig.project("box", "chef", "/work/chef");
         let mut st = crate::bridge::parse_status(&status(now + 3600)).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
-    }
-
-    #[test]
-    fn a_remote_cook_paused_on_its_limit_moves_to_an_account_with_room_on_that_mac() {
-        let (rig, p) = remote_rig(true);
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
-        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let out = super::super::move_next(&remote, super::super::now_secs(), "button").unwrap();
-        let super::super::Outcome::Moved { moved } = out else {
-            panic!("not moved: {out:?}");
-        };
-        assert_eq!(
-            (
-                moved.project.as_str(),
-                moved.cook.as_str(),
-                moved.from.as_str(),
-                moved.to.as_str()
-            ),
-            (p.id.as_str(), "eng1", "work", "spare")
-        );
-        assert_eq!(moved.to_label, "box: spare");
-        let calls = rig.calls();
-        assert!(
-            calls.iter().any(|c| c.ends_with(&[
-                "move".into(),
-                "--kitchen".into(),
-                "chef".into(),
-                "--account".into(),
-                "spare".into(),
-                "--".into(),
-                "eng1".into()
-            ])),
-            "{calls:?}"
-        );
-        let log = fs::read_to_string(rig.bridge.store().dir().join("limit-moves.jsonl")).unwrap();
-        let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-        assert_eq!(
-            (&line["cook"], &line["from"], &line["to"], &line["to_label"]),
-            (
-                &"eng1".into(),
-                &"work".into(),
-                &"spare".into(),
-                &"box: spare".into()
-            )
-        );
     }
 
     /// The log's lines, parsed.
@@ -531,104 +373,87 @@ mod tests {
             .collect()
     }
 
-    /// `remote_rig` on a Mac whose runtime can't switch accounts.
-    fn stuck_rig() -> Rig {
-        let (rig, _) = remote_rig(true);
-        fs::remove_file(rig.dir.path().join("kitchen-move")).unwrap();
-        rig
+    /// Whether any Kitchen call asked to move an agent.
+    fn asked_to_move(rig: &Rig) -> bool {
+        rig.calls()
+            .iter()
+            .any(|c| c.iter().any(|a| a == "move" || a == "--account"))
     }
 
+    /// Switched in place, its conversation would resume on the other account and stop at Claude
+    /// Code's "This session belongs to another account", which Yoke never answers.
     #[test]
-    fn a_remote_kitchen_that_cant_switch_accounts_leaves_its_agent_paused_and_says_why() {
-        let rig = stuck_rig();
+    fn a_remote_agent_paused_on_its_limit_keeps_its_account_and_the_log_says_why() {
+        // `spare` has room and is signed in: only the conversation keeps the agent where it is.
+        let (rig, p) = remote_rig(true);
         rig.bridge.set_move_paused(true).unwrap();
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
         let now = super::super::now_secs();
+        let pressed = super::super::move_next(&remote, now, "button").unwrap();
+        assert_eq!(pressed, super::super::Outcome::Nothing);
         let out = super::super::move_next(&remote, now, "auto").unwrap();
         assert_eq!(out, super::super::Outcome::Nothing);
-        assert!(!rig
-            .calls()
-            .iter()
-            .any(|c| c.iter().any(|a| a == "--account")));
+        assert!(!asked_to_move(&rig), "{:?}", rig.calls());
         let lines = log_lines(&rig);
-        assert!(lines.iter().all(|l| l["how"] != "failed"), "{lines:?}");
         let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
         assert_eq!(stays.len(), 1, "{lines:?}");
         assert_eq!(
-            (&stays[0]["how"], &stays[0]["why"]),
-            (&"refused".into(), &"cant_switch".into())
-        );
-        assert!(
-            stays[0]["outcome"]
-                .as_str()
-                .unwrap()
-                .contains("on box can't switch"),
-            "{:?}",
-            stays[0]
-        );
-        // The button doesn't move it either, and no stay holds it: once that Mac can switch, it moves.
-        let pressed = super::super::move_next(&remote, now, "button").unwrap();
-        assert_eq!(pressed, super::super::Outcome::Nothing);
-        fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
-        clear_can_switch();
-        let again = super::super::move_next(&remote, now, "auto").unwrap();
-        assert!(
-            matches!(again, super::super::Outcome::Moved { .. }),
-            "{again:?}"
+            (
+                &stays[0]["how"],
+                &stays[0]["why"],
+                &stays[0]["project"],
+                &stays[0]["outcome"]
+            ),
+            (
+                &"refused".into(),
+                &"cant_switch".into(),
+                &p.id.as_str().into(),
+                &"eng1 stayed paused on box: work: an agent on box keeps its account, as its \
+                   conversation can't follow it to another one. It works again once its limit resets."
+                    .into()
+            )
         );
     }
 
     #[test]
-    fn a_kitchen_that_doesnt_answer_whether_it_can_switch_moves_nothing_and_says_nothing() {
-        let rig = stuck_rig();
-        rig.bridge.set_move_paused(true).unwrap();
-        fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
-        fs::write(rig.dir.path().join("kitchen-move-fails"), "").unwrap();
+    fn asked_to_move_an_agent_there_directly_it_refuses_before_any_kitchen_call() {
+        let (rig, p) = remote_rig(true);
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let now = super::super::now_secs();
-        let out = super::super::move_next(&remote, now, "auto").unwrap();
-        assert_eq!(out, super::super::Outcome::Nothing);
-        let lines = log_lines(&rig);
-        assert!(lines.iter().all(|l| l["cook"] != "eng1"), "{lines:?}");
-        // Its answer isn't kept: once it answers, the agent moves.
-        fs::remove_file(rig.dir.path().join("kitchen-move-fails")).unwrap();
-        let again = super::super::move_next(&remote, now, "auto").unwrap();
-        assert!(
-            matches!(again, super::super::Outcome::Moved { .. }),
-            "{again:?}"
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng1".into(),
+            from: "work".into(),
+            from_label: "box: work".into(),
+            to: "spare".into(),
+            to_label: "box: spare".into(),
+            active: None,
+            renamed: None,
+            at_percent: None,
+        };
+        let before = rig.calls().len();
+        let e = remote.apply(&m, "button").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Yoke couldn't move the agent: an agent on box keeps its account until its limit resets."
         );
+        assert_eq!(rig.calls().len(), before, "{:?}", rig.calls());
     }
 
     #[test]
-    fn an_agent_left_paused_for_another_reason_isnt_said_to_wait_for_its_runtime() {
-        let rig = stuck_rig();
+    fn an_agent_left_paused_for_another_reason_isnt_said_to_keep_its_account_for_its_conversation()
+    {
+        let (rig, p) = remote_rig(true);
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
         let now = super::super::now_secs();
-        let p = rig.bridge.store().load_projects().unwrap().unwrap()[0]
-            .id
-            .clone();
         // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
         super::super::move_next(&remote, now, "auto").unwrap();
         rig.bridge.set_move_paused(true).unwrap();
-        super::super::set_kept(rig.bridge.store(), &p, "eng1", true).unwrap();
+        super::super::set_kept(rig.bridge.store(), &p.id, "eng1", true).unwrap();
         super::super::move_next(&remote, now, "auto").unwrap();
         let lines = log_lines(&rig);
         assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
-    }
-
-    #[test]
-    fn a_remote_account_whose_sign_in_expired_takes_no_agent() {
-        let (rig, _) = remote_rig(false);
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
-        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let out = super::super::move_next(&remote, super::super::now_secs(), "button").unwrap();
-        assert_eq!(out, super::super::Outcome::Nothing);
-        assert!(!rig
-            .calls()
-            .iter()
-            .any(|c| c.iter().any(|a| a == "--account")));
     }
 }
