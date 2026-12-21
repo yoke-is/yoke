@@ -746,6 +746,8 @@ impl Store {
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
         }
+        // Its agents' output stops going to the server now, not once its room is closed.
+        crate::node_server::follow_later(self.dir.clone());
         Ok(())
     }
 
@@ -1019,6 +1021,23 @@ mod tests {
             host: LOCAL.into(),
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn every_way_a_project_leaves_the_list_tells_the_node_at_once() {
+        let (_d, s) = store();
+        let told = || crate::node_server::told(s.dir());
+        let a = s.add_project("A", "/a", local("a")).unwrap();
+        let b = s.add_project("B", "/b", local("b")).unwrap();
+        assert_eq!(told(), 0);
+        s.remove_project(&a.id).unwrap();
+        assert_eq!(told(), 1, "as Undo of an add, or a worker's disconnect");
+        s.remove_project_with_preview_cleanup(&b.id, "https://relay.example")
+            .unwrap();
+        assert_eq!(told(), 2, "as Remove");
+        // One that isn't there changes nothing, so there is nothing to tell.
+        assert!(s.remove_project("gone").is_err());
+        assert_eq!(told(), 2);
     }
 
     #[test]

@@ -1640,14 +1640,6 @@ async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project>
     .await
 }
 
-/// Take a project off the app's list, and tell the node: its agents' output stops going to the
-/// server now, not once its room is closed.
-fn take_off_list(store: &store::Store, id: &str) -> std::io::Result<()> {
-    store.remove_project_with_preview_cleanup(id, &relay::base())?;
-    node_server::follow_later(store.dir().to_path_buf());
-    Ok(())
-}
-
 #[tauri::command]
 async fn remove_project(
     b: State<'_, Bridge>,
@@ -1664,7 +1656,8 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
-        take_off_list(b.store(), &id)?;
+        b.store()
+            .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
@@ -8969,24 +8962,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn removing_a_project_tells_the_node_at_once() {
-        let d = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::new(d.path().to_path_buf());
-        let kitchen = crate::store::KitchenRef {
-            host: "local".into(),
-            name: "k".into(),
-        };
-        let p = store.add_project("P", "/f", kitchen).unwrap();
-        assert_eq!(crate::node_server::told(d.path()), 0);
-        super::take_off_list(&store, &p.id).unwrap();
-        assert!(store.load_projects().unwrap().unwrap().is_empty());
-        assert_eq!(crate::node_server::told(d.path()), 1);
-        // One that isn't there changes nothing, so there is nothing to tell.
-        assert!(super::take_off_list(&store, "gone").is_err());
-        assert_eq!(crate::node_server::told(d.path()), 1);
-    }
-
     #[test]
     fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
         let waits: Vec<u64> =
