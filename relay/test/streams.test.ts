@@ -120,9 +120,12 @@ it("refuses a change that arrives after a newer one, so a late Resume can't undo
   expect((await change(p.host, s.at, { visibility: "anyone" }, 13)).body).toEqual({ error: "late_change" });
   expect((await change(p.host, s.at, { visibility: "anyone" }, 14)).body).toEqual({ error: "late_change" });
   expect((await now()).streams[0].visibility).toBe("members");
-  expect((await change(p.host, s.at, { state: "live" }, 15)).body).toMatchObject({ state: "live" });
+  // Nor can it after the same choice made again, which changes nothing.
+  expect((await change(p.host, s.at, { visibility: "members" }, 16)).status).toBe(200);
+  expect((await change(p.host, s.at, { visibility: "anyone" }, 15)).body).toEqual({ error: "late_change" });
+  expect((await change(p.host, s.at, { state: "live" }, 17)).body).toMatchObject({ state: "live" });
   // One with no number, or one that isn't a whole number above 0, isn't taken.
-  for (const bad of [{ state: "paused" }, { state: "paused", change: "16" }, { state: "paused", change: 1.5 }, { state: "paused", change: 0 }, { state: "paused", change: 2 ** 60 }]) {
+  for (const bad of [{ state: "paused" }, { state: "paused", change: "18" }, { state: "paused", change: 1.5 }, { state: "paused", change: 0 }, { state: "paused", change: 2 ** 60 }]) {
     expect((await call(p.host, "PATCH", s.at, bad)).body).toEqual({ error: "bad_stream" });
   }
   expect((await now()).streams[0].state).toBe("live");
