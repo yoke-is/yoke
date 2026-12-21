@@ -31,6 +31,8 @@ it("reads the log's events from no further back than a viewer may read", () =>
     let count = 0;
     for (let since = 0; ;) {
       const page = view.since(ctx, since);
+      // Only the first page, asked from before the window, left anything out.
+      expect(page.truncated).toBe(since === 0 ? true : undefined);
       first ??= page.events[0].seq;
       count += page.events.length;
       if (!page.more) break;
@@ -38,7 +40,9 @@ it("reads the log's events from no further back than a viewer may read", () =>
     }
     expect(first).toBe(oldest);
     expect(count).toBe(BACK_EVENTS);
-    // A viewer already inside the window reads from where it asked.
+    // A viewer already inside the window, even at its first event, reads from where it asked.
+    expect(view.since(ctx, oldest - 1).truncated).toBeUndefined();
+    expect(view.since(ctx, oldest - 2).truncated).toBe(true);
     expect(view.since(ctx, log.head() - 3).events.map((e) => e.data.text)).toEqual([`Message ${BACK_EVENTS + 297}`, `Message ${BACK_EVENTS + 298}`, `Message ${BACK_EVENTS + 299}`]);
   }));
 

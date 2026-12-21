@@ -19,7 +19,8 @@ export const FIELD_MAX = TEXT_MAX;
 export const CACHE_EVENTS = 1000;
 export const CACHE_CHARS = 4 * PAGE_CHARS;
 /** How far back a viewer may read, in the log's events: as many as the cache keeps, so paging back
- *  and forth over them redacts each once. Older messages, events and task changes aren't sent. */
+ *  and forth over them redacts each once while they fit its characters too (events of ordinary size
+ *  do; long ones are redacted again). Older messages, events and task changes aren't sent. */
 export const BACK_EVENTS = CACHE_EVENTS;
 /** The board a viewer is sent: at most this many tasks, and about this many characters of them. */
 export const FIT_TASKS = 1000;
@@ -363,6 +364,7 @@ export class StreamView {
     if (seen) this.events.delete(e.seq);
     else {
       const event = projectEvent(p, e);
+      // UTF-16 units of the event as it is sent: about what it holds, not its exact memory.
       seen = { event, chars: event ? JSON.stringify(event).length : 0 };
       this.eventChars += seen.chars;
     }
@@ -468,11 +470,14 @@ export class StreamView {
   }
 
   /** What happened after `since` that the stream may see, projected, in the log's pages, from no
-   *  further back than a viewer may read. */
-  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[] } {
+   *  further back than a viewer may read. `truncated` says events after `since` were left out, so a
+   *  viewer that kept state from then reads the board, channels and people again. */
+  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[]; truncated?: true } {
     const p = this.at(ctx);
-    const page = this.log.since(this.user, Math.max(since, this.floor()));
-    return { ...page, events: page.events.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null) };
+    const floor = this.floor();
+    const page = this.log.since(this.user, Math.max(since, floor));
+    const events = page.events.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null);
+    return { ...page, events, ...(since < floor && { truncated: true as const }) };
   }
 
   /** An event as it happens, projected for this stream, or null when the stream isn't sent it. */
