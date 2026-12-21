@@ -544,8 +544,8 @@ export class ProjectLog {
         if (status !== "open") throw new Refused("not_open", 409);
         return { status: 200, body: this.work.take(by, task, agent, this.asker(task)) };
       }
-      if (type === "finish") this.work.finish(by, task, fence);
-      else this.work.stopped(by, task, fence, outcome);
+      if (type === "finish") return { status: 200, body: { task, ...(this.work.finish(by, task, fence) && { stopped: true }) } };
+      this.work.stopped(by, task, fence, outcome);
       return { status: 200, body: { task } };
     });
     // A take sent again after its answer was lost may since have been stopped, or taken over: the

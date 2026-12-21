@@ -178,8 +178,9 @@ impl Server {
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
         let stopped = dir.join("stopped.json").exists();
-        let agents = Agents::open(&dir)?;
+        let mut agents = Agents::open(&dir)?;
         let work = super::work::Work::open(&dir)?;
+        agents.restore(work.agents())?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,

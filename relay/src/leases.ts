@@ -158,8 +158,9 @@ export class Leases {
     return { task, fence, expires };
   }
 
-  /** The node finished the task. Finished before a Stop reached it, the Stop's outcome says so. */
-  finish(by: Node, task: string, fence: number): void {
+  /** The node finished the task: whether someone had stopped it. Finished before that Stop reached it,
+   *  the Stop's outcome says so. */
+  finish(by: Node, task: string, fence: number): boolean {
     this.check(by, task, fence);
     const { state, agent } = this.read(task)!;
     const outcome = state === "stopping" ? "already_finished" : null;
@@ -167,6 +168,7 @@ export class Leases {
     this.record(by.user, "lease.done", task, { node: by.node, agent, fence });
     // Whoever pressed Stop is told how it ended, as for any other outcome.
     if (outcome) this.record(by.user, "stop", task, { outcome, node: by.node });
+    return !!outcome;
   }
 
   /** Finished work was opened again, so it can be taken again. No Mac is still working on it. */

@@ -9,20 +9,21 @@
 //! task, nothing here works on it. Only the lease and the task come from the server; what an agent
 //! may open or run stays what it was started with.
 
-use super::agents::{Life, Outcome};
+use super::agents::{Agent, Life, Outcome};
 use super::contract::{valid_id, IDS_KEPT_DAYS, STILL_RUNNING};
 use super::done::State;
 use super::log::now_secs;
 use super::pairing::write_atomic;
+use super::tree;
 use super::Shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub const WORK_FILE: &str = "work.json";
 /// The lease when the server's `hello` names none: relay/src/leases.ts `LEASE_MINUTES`.
@@ -80,9 +81,15 @@ struct Held {
     /// Whether the agent was told it has the task, so it may be working on it.
     #[serde(default)]
     told: bool,
-    /// When the last ping that renewed the lease was sent, in ms since the epoch; 0 for none.
+    /// The agent as the node knew it when it was told, so it can still be ended when the roster
+    /// was lost.
+    #[serde(default)]
+    record: Option<Agent>,
+    /// When the last ping that renewed the lease was sent, by [`clock`] under boot `boot`; 0 for none.
     #[serde(default)]
     renewed: u64,
+    #[serde(default)]
+    boot: Option<String>,
     #[serde(default)]
     lease: u64,
     /// The agent must end, or is being ended.
@@ -99,9 +106,9 @@ struct Held {
     outcome: Option<Outcome>,
     #[serde(default)]
     ask: Option<Ask>,
-    /// As `renewed`, on a clock the person can't set but which halts while the Mac sleeps.
-    #[serde(skip)]
-    up: Option<Instant>,
+    /// The server refused the take, so it never gave this agent the task.
+    #[serde(default)]
+    denied: bool,
     /// Calls of the agent waiting to hear about it.
     #[serde(skip)]
     waiting: usize,
@@ -151,14 +158,15 @@ impl Held {
         }
     }
 
-    /// Whether the lease may run out before the next ping renews it. A wall clock set back or
-    /// ahead counts as run out, and so does one that can't be told after a restart.
+    /// Whether the lease may run out before the next ping renews it.
     fn runs_out(&self, now: u64) -> bool {
-        let limit = self.lease / 10 * 9;
-        now.abs_diff(self.renewed) >= limit
-            || self
-                .up
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(limit))
+        self.boot.as_deref() != tree::boot_id()
+            || now.saturating_sub(self.renewed) >= self.lease / 10 * 9
+    }
+
+    /// Whether its agent must end now, or is being ended.
+    fn ending(&self) -> bool {
+        self.told && self.end && self.outcome.is_none()
     }
 }
 
@@ -166,7 +174,6 @@ impl Held {
 struct Ping {
     n: u64,
     at: u64,
-    up: Instant,
     held: Vec<String>,
 }
 
@@ -184,18 +191,38 @@ pub struct Work {
     pings: Vec<Ping>,
     n: u64,
     lease: u64,
-    /// `work.json` didn't read, so which agent holds what isn't known.
+    /// `work.json` once didn't read, and an agent from before then may still run: which of them
+    /// holds what isn't known.
     unread: bool,
+    pub(super) clock: fn() -> u64,
+}
+
+/// `work.json`.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved<H> {
+    unread: bool,
+    held: H,
 }
 
 const GONE: &str = "The task went back to the board: this Mac no longer has it.";
 const WAS_STOPPED: &str =
     "The task was stopped. It stays stopped until a person allows it to start again.";
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+/// Milliseconds since this Mac started, asleep or awake. Nobody can set it, so a lease can't
+/// outlast the server's count of it.
+fn clock() -> u64 {
+    #[cfg(target_os = "macos")]
+    const SINCE_BOOT: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const SINCE_BOOT: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one timespec, which `t` is.
+    let r = unsafe { libc::clock_gettime(SINCE_BOOT, &mut t) };
+    assert_eq!(r, 0, "no clock to time leases by");
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
 }
 
 /// The server's refusal, as the agent reads it.
@@ -213,40 +240,63 @@ fn refusal(body: &Value) -> String {
 impl Work {
     pub fn open(dir: &Path) -> io::Result<Work> {
         let file = dir.join(WORK_FILE);
-        let (mut held, mut unread) = (BTreeMap::<String, Held>::new(), false);
+        let mut saved = Saved::<BTreeMap<String, Held>>::default();
         match std::fs::read(&file) {
             Ok(b) => match serde_json::from_slice(&b) {
-                Ok(h) => held = h,
+                Ok(s) => saved = s,
                 Err(e) => {
-                    let aside = dir.join(format!("{WORK_FILE}.bad-{}", now_ms()));
+                    let aside = dir.join(format!("{WORK_FILE}.bad-{}", ulid::Ulid::new()));
                     std::fs::rename(&file, &aside)?;
                     eprintln!(
                         "yoked: {WORK_FILE} didn't read ({e}); kept as {}",
                         aside.display()
                     );
-                    unread = true;
+                    saved.unread = true;
                 }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        for h in held.values_mut() {
+        for h in saved.held.values_mut() {
             h.unsure = h.end && h.outcome.is_none();
         }
-        let cutoff = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
-        held.retain(|_, h| h.at >= cutoff || h.told && !h.over() || h.stop);
-        Ok(Work {
+        let mut w = Work {
             dir: dir.to_path_buf(),
-            held,
+            held: saved.held,
             pings: Vec::new(),
             n: 0,
             lease: LEASE_MS,
-            unread,
-        })
+            unread: saved.unread,
+            clock,
+        };
+        w.prune();
+        w.save()?;
+        Ok(w)
+    }
+
+    /// Forget what the server no longer asks about.
+    fn prune(&mut self) {
+        let cutoff = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
+        (self.held).retain(|_, h| h.at >= cutoff || h.told && h.outcome.is_none() || h.stop);
+    }
+
+    /// The agents that were told they have a task whose work hasn't ended.
+    pub fn agents(&self) -> Vec<Agent> {
+        let working = |h: &&Held| h.told && !h.over();
+        (self.held.values().filter(working))
+            .filter_map(|h| h.record.clone())
+            .collect()
     }
 
     fn save(&self) -> io::Result<()> {
-        write_atomic(&self.dir, WORK_FILE, &serde_json::to_vec(&self.held)?)
+        write_atomic(
+            &self.dir,
+            WORK_FILE,
+            &serde_json::to_vec(&Saved {
+                unread: self.unread,
+                held: &self.held,
+            })?,
+        )
     }
 
     fn kept(&self) -> Result<(), String> {
@@ -266,15 +316,18 @@ impl Work {
         if !valid_task(task) {
             return Err("take_task names the task's id".into());
         }
+        if self.held.values().any(|h| h.agent == agent && h.ending()) {
+            return Err("This agent is being ended.".into());
+        }
         let current = |h: &Held| h.agent == agent && !h.over();
         if let Some((id, h)) = self.held.iter_mut().find(|(_, h)| current(h)) {
             if h.task == task && h.project == project {
-                if h.end || h.asks(Kind::Finish) {
+                if h.asks(Kind::Finish) {
                     return Err(format!("{task} is already ending."));
                 }
                 if !h.told {
                     // Heard of long ago, perhaps: a ping sent from now on says whether it still has it.
-                    (h.renewed, h.up, h.named) = (0, None, false);
+                    (h.renewed, h.named) = (0, false);
                 }
                 // What a finish was refused for says nothing of having the task.
                 h.refused = None;
@@ -294,7 +347,9 @@ impl Work {
             // it goes back to the board.
             h.refuse(GONE);
         }
-        if self.held.values().filter(|h| !h.over()).count() >= HELD_MAX {
+        self.prune();
+        let counts = |h: &&Held| h.asks(Kind::Finish) || !h.over() && (h.told || h.waiting > 0);
+        if self.held.values().filter(counts).count() >= HELD_MAX {
             return Err("This Mac's agents have as many tasks as one Mac may.".into());
         }
         let ask = Ask::new(Kind::Take);
@@ -309,14 +364,16 @@ impl Work {
                 at: now_secs(),
                 fence: None,
                 told: false,
+                record: None,
                 renewed: 0,
+                boot: None,
                 lease: self.lease,
                 end: false,
                 stop: false,
                 finished: false,
                 outcome: None,
                 ask: Some(ask),
-                up: None,
+                denied: false,
                 waiting: 1,
                 named: false,
                 refused: None,
@@ -362,7 +419,8 @@ impl Work {
 
     /// What call `id` has come to. Yes to a take is saved before the agent hears it, so a Stop
     /// after a restart still finds who works on it.
-    fn answer(&mut self, id: &str, finishing: bool) -> Answer {
+    pub(super) fn answer(&mut self, id: &str, by: &Agent, finishing: bool) -> Answer {
+        let now = (self.clock)();
         let Some(h) = self.held.get_mut(id) else {
             return Answer::No(GONE.into());
         };
@@ -378,10 +436,15 @@ impl Work {
         if finishing || h.renewed == 0 {
             return Answer::Waiting;
         }
+        // The Mac may have slept since the ping was sent.
+        if h.runs_out(now) {
+            h.lose(GONE);
+            return Answer::No(GONE.into());
+        }
         if h.told {
             return Answer::Yes;
         }
-        h.told = true;
+        (h.told, h.record) = (true, Some(by.clone()));
         if let Err(e) = self.kept() {
             self.held.get_mut(id).expect("just found").told = false;
             return Answer::No(e);
@@ -407,8 +470,9 @@ impl Work {
         }
     }
 
-    /// The requests to send now, saved. A take goes only while its agent waits for it, in a
-    /// project that is `live`, so its Stops were heard, and once each of those has been acted on.
+    /// The requests to send now, saved. A take or a finish goes only in a project that is `live`,
+    /// so its Stops were heard, and once each of those has been acted on; a take only while its
+    /// agent waits for it.
     pub fn to_send(&mut self, live: &dyn Fn(&str) -> bool) -> io::Result<Vec<Value>> {
         let mut new = false;
         for h in self.held.values_mut() {
@@ -429,9 +493,15 @@ impl Work {
         let now = Instant::now();
         let mut out = Vec::new();
         for h in self.held.values_mut() {
-            let ready = h.waiting > 0 && live(&h.project) && !acting.contains(&h.project);
+            let ready = live(&h.project) && !acting.contains(&h.project);
+            let waited_for = h.waiting > 0;
             let Some(a) = &mut h.ask else { continue };
-            if a.next.is_some_and(|t| now < t) || a.kind == Kind::Take && !ready {
+            let go = match a.kind {
+                Kind::Take => ready && waited_for,
+                Kind::Finish => ready,
+                Kind::Stopped => true,
+            };
+            if !go || a.next.is_some_and(|t| now < t) {
                 continue;
             }
             a.next = Some(now + UNANSWERED);
@@ -470,7 +540,8 @@ impl Work {
                 h.end = true;
             }
             let works = !h.over() && !h.end && (h.told || h.waiting > 0);
-            if let (Some(fence), true) = (h.fence, works || h.asks(Kind::Finish)) {
+            let named = (works || h.asks(Kind::Finish)) && held.len() < HELD_MAX;
+            if let (Some(fence), true) = (h.fence, named) {
                 h.named = true;
                 ids.push(id.clone());
                 held.push(json!({"project": h.project, "task": h.task, "fence": fence}));
@@ -482,8 +553,7 @@ impl Work {
         self.n += 1;
         self.pings.push(Ping {
             n: self.n,
-            at: now_ms(),
-            up: Instant::now(),
+            at: (self.clock)(),
             held: ids,
         });
         // One this old was never answered.
@@ -516,12 +586,17 @@ impl Work {
                     .filter(|_| body["task"] == h.task.as_str());
                 match fence {
                     Some(f) if status == 200 => h.fence = Some(f),
-                    _ => h.refuse(&refusal(body)),
+                    _ => {
+                        h.denied = true;
+                        h.refuse(&refusal(body));
+                    }
                 }
             }
             Kind::Finish if status == 200 => {
                 h.finished = true;
                 h.stop = false;
+                // A Stop came first: what the agent does now is after it.
+                h.end |= body["stopped"] == true;
             }
             Kind::Finish => {
                 h.refused = Some(refusal(body));
@@ -557,7 +632,8 @@ impl Work {
                 if lost(&h.task) {
                     h.lose(GONE);
                 } else if h.renewed <= p.at {
-                    (h.renewed, h.up, h.lease) = (p.at, Some(p.up), self.lease);
+                    (h.renewed, h.lease) = (p.at, self.lease);
+                    h.boot = tree::boot_id().map(str::to_string);
                 }
             }
         }
@@ -575,7 +651,7 @@ impl Work {
                 self.held
                     .iter()
                     .rev()
-                    .find(|(_, h)| same(h) && h.fence.is_none())
+                    .find(|(_, h)| same(h) && h.fence.is_none() && !h.denied)
             })
             .map(|(id, _)| id.clone());
         let Some(id) = id else {
@@ -587,8 +663,13 @@ impl Work {
                 .insert(id, serde_json::from_value(none).expect("a whole entry"));
             return;
         };
+        let agent = self.held[&id].agent.clone();
+        let moved_on = (self.held.values()).any(|h| h.agent == agent && h.told && !h.over());
         let h = self.held.get_mut(&id).expect("just found");
         if h.finished {
+            // Finished before the Stop reached it; the agent ends all the same, unless what it
+            // works on now is another task.
+            h.end |= !moved_on;
             return;
         }
         h.fence = Some(fence);
@@ -614,11 +695,12 @@ impl Work {
     }
 
     /// The agents to end now, each with its take, marked as being ended.
-    fn due_to_end(&mut self, runs: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
-        let (now, at) = (now_ms(), Instant::now());
+    pub(super) fn due_to_end(&mut self, runs: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+        let (now, at) = ((self.clock)(), Instant::now());
         let mut out = Vec::new();
         for (id, h) in &mut self.held {
-            if !h.told || h.over() || h.ending || h.again.is_some_and(|t| at < t) {
+            let ended = !h.told || h.outcome.is_some() || h.finished && !h.end;
+            if ended || h.ending || h.again.is_some_and(|t| at < t) {
                 continue;
             }
             if h.end || h.runs_out(now) || !runs(&h.agent) {
@@ -649,6 +731,8 @@ impl Work {
         let how = match how {
             Outcome::AlreadyFinished if h.caught => Outcome::Cancelled,
             Outcome::AlreadyFinished if h.unsure => Outcome::Unconfirmed,
+            // It was told it has the task, so there was an agent.
+            Outcome::NotFound => Outcome::Unconfirmed,
             how => how,
         };
         h.outcome = Some(how);
@@ -671,22 +755,40 @@ fn valid_task(task: &str) -> bool {
 pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
     // Any agent from before in a project that can be on the server may hold a task whose Stop could
     // no longer be matched to it.
-    let unread = std::mem::take(&mut shared.lock().work.unread);
-    let mut orphans: Vec<String> = if unread {
+    let mut orphans = Vec::new();
+    {
         let mut s = shared.lock();
-        let mut found = s.agents.running();
-        found.retain(|a| super::uplink::valid_project(&a.project));
-        for a in &found {
+        if s.work.unread {
+            orphans = s.agents.running();
+            orphans.retain(|a| super::uplink::valid_project(&a.project));
+        }
+        for a in &orphans {
             let _ = s.record(
                 json!({"kind": "work.unread", "agent": a.id, "name": a.name, "project": a.project}),
             );
         }
-        found.into_iter().map(|a| a.id).collect()
-    } else {
-        Vec::new()
-    };
+    }
+    let left = Arc::new(AtomicUsize::new(orphans.len()));
+    for a in orphans {
+        let (sh, left) = (shared.clone(), left.clone());
+        // one-shot: ends one agent, tried again until nothing of it runs.
+        std::thread::spawn(move || {
+            while super::stop_agent(&sh, &a.id).0 != State::Done {
+                std::thread::sleep(END_AGAIN);
+            }
+            left.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
     while !quit.load(Ordering::SeqCst) {
-        orphans.retain(|a| super::stop_agent(shared, a).0 != State::Done);
+        if left.load(Ordering::SeqCst) == 0 {
+            let mut s = shared.lock();
+            if std::mem::take(&mut s.work.unread) {
+                if let Err(e) = s.work.save() {
+                    eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
+                    s.work.unread = true;
+                }
+            }
+        }
         let ending = {
             let mut s = shared.lock();
             let s = &mut *s;
@@ -752,19 +854,14 @@ fn wait(
         let mut s = shared.lock();
         // Under one lock with the answer, so no yes comes after a Stop or the agent's end.
         let stopped = s.stopped();
-        let runs = s
-            .agents
-            .get(&by.id)
-            .is_some_and(|a| a.life == Life::Running);
-        let said = if stopped {
-            Answer::No(super::server::STOPPED.into())
-        } else if !runs {
-            Answer::No("This agent has ended.".into())
-        } else {
-            match s.work.answer(id, finishing) {
+        let agent = (s.agents.get(&by.id).cloned()).filter(|a| a.life == Life::Running);
+        let said = match agent {
+            _ if stopped => Answer::No(super::server::STOPPED.into()),
+            None => Answer::No("This agent has ended.".into()),
+            Some(agent) => match s.work.answer(id, &agent, finishing) {
                 Answer::Waiting if Instant::now() >= until => Answer::No(late.into()),
                 said => said,
-            }
+            },
         };
         if said != Answer::Waiting {
             s.work.left(id);

@@ -442,7 +442,7 @@ fn follow_loop(
         if pinged.elapsed() >= ping || shared.lock().work.wants_ping() {
             let next = {
                 let mut s = shared.lock();
-                let running = s.agents.running();
+                let running = s.agents.working();
                 s.work.ping(&|a| running.iter().any(|r| r.id == a))
             };
             send(ws, next)?;

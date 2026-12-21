@@ -662,7 +662,7 @@ so it misses nothing, a Stop included, and its other projects go on.
 
 **Work.** `{"type":"take","project","id","task","agent"}` takes a task for one of the person's agents;
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
-says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
+says how its Stop ended. A finish that comes after a Stop is taken, and answered `{task, stopped: true}`: end the agent. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
 write's does: with no answer, or 503 `unavailable`, send the same one again. A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.

@@ -310,6 +310,28 @@ impl Agents {
             .collect()
     }
 
+    /// Every agent whose own process still runs. One found running when the node started again
+    /// may have ended since and left a process behind, which works on nothing.
+    pub fn working(&self) -> Vec<Agent> {
+        let procs = tree::snapshot();
+        let leads = |a: &&Agent| a.life == Life::Running && a.leads(&procs);
+        self.by_id.values().filter(leads).cloned().collect()
+    }
+
+    /// Put back each of `known` the roster doesn't have, so what still runs of it can be ended.
+    pub fn restore(&mut self, known: Vec<Agent>) -> io::Result<()> {
+        let procs = tree::snapshot();
+        for mut a in known {
+            if !self.by_id.contains_key(&a.id) {
+                if !a.runs(&procs) {
+                    a.life = Life::Exited;
+                }
+                self.by_id.insert(a.id.clone(), a);
+            }
+        }
+        self.save()
+    }
+
     /// Every agent starting or running.
     pub fn live(&self) -> Vec<&Agent> {
         self.by_id

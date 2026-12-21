@@ -226,7 +226,7 @@ it("closes a task finished before its Stop arrived, and keeps stopped one whose 
     await conn.take(t);
     await p.api(p.host, "POST", `/tasks/${t}/stop`, {});
   }
-  expect((await conn.say("finish", { task: finished, fence: 1 })).status).toBe(200);
+  expect(await conn.say("finish", { task: finished, fence: 1 })).toEqual({ status: 200, body: { task: finished, stopped: true } });
   expect((await conn.say("stopped", { task: ended, fence: 1, outcome: "already_finished" })).status).toBe(200);
   for (const t of [finished, ended]) {
     expect((await about(p, t)).at(-1)).toEqual(["stop", p.host.user, { outcome: "already_finished", node: m.node }]);
