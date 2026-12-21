@@ -476,18 +476,15 @@ it("a reply in a project on the server goes in words once the relay says so, und
   expect(replyBox().value).toBe("");
 });
 
-it("a reply whose id someone else used goes under another on the next Post", async () => {
+it("a reply already posted from another account used on the page isn't offered to post again", async () => {
   await signedInMember();
-  replyBox().value = "Mine now";
+  replyBox().value = "Only once";
   const refused = (error: string, status = 409) => () => new Response(JSON.stringify({ error }), { status });
   answers = [refused("tasks_on_server"), refused("id_used")];
   postButton().click();
-  await vi.waitFor(() => expect(replyStatus()).toBe("Your reply didn't send. Try again."));
-  const used = JSON.parse(requests.at(-1)!.body!).id;
-  answers = [refused("tasks_on_server"), () => new Response(JSON.stringify({ status: "posted" }), { status: 201 })];
-  postButton().click();
-  await vi.waitFor(() => expect(sent()).toEqual(["Mine now"]));
-  expect(JSON.parse(requests.at(-1)!.body!).id).not.toBe(used);
+  await vi.waitFor(() => expect(replyStatus()).toBe("Already in the project's chat, from the account you used here before."));
+  expect(replyBox().value).toBe("");
+  expect(sent()).toEqual(["Only once"]);
   // Refused in words for another reason, the page says that one.
   replyBox().value = "Again";
   answers = [refused("tasks_on_server"), refused("viewer", 403)];

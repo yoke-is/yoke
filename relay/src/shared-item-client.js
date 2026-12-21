@@ -890,6 +890,11 @@ async function post(key) {
       replyNote('Posted in the project\'s chat.');
       return;
     }
+    // The id is this draft's alone, so another account signed in here before posted these words.
+    if (error === 'id_used') {
+      took(text);
+      return replyNote('Already in the project\'s chat, from the account you used here before.');
+    }
     if (response.status === 202) {
       took(text);
       replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
@@ -909,8 +914,6 @@ async function post(key) {
     if (error === 'bad_reply') return replyNote(TOO_LONG);
     if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
     if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
-    // Another account's reply from this page went under this id: the next Post takes a new one.
-    if (error === 'id_used') posting = null;
     replyNote('Your reply didn\'t send. Try again.');
   } catch {
     replyNote('Your reply didn\'t send. Try again.');
