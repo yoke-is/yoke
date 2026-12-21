@@ -15,8 +15,9 @@ vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
     el: document.createElement("div"),
     focus: () => {},
+    refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {} },
+    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
   }),
 }));
 
@@ -105,6 +106,53 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("opened again on the same selection, shows what was asked before and doesn't ask it again", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] autonomy";
+    // Asked an hour ago, in an Ask window since closed.
+    const at = Date.now() - 3_600_000;
+    chat.threads.set("p", [
+      { type: "sent", id: "h1", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "h1", at: at + 1, file: "h1.md", seq: null, is_final: true, text: "It sets how freely agents act." },
+      { type: "sent", id: "h2", at, text: "Tell me about this.", to: "p", label: "Concierge", context: "[Selected] other" },
+      { type: "reply", id: "h2", at: at + 1, file: "h2.md", seq: null, is_final: true, text: "About something else." },
+    ]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      expect(pop.el.textContent).toContain("It sets how freely agents act.");
+      expect(pop.el.textContent).not.toContain("About something else.");
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
+  it("asks again when the earlier opening question went unanswered and is past waiting for", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] stale";
+    chat.threads.set("p", [{ type: "sent", id: "u1", at: Date.now() - 3_600_000, text: "Tell me about this.", to: "p", label: "Concierge", context: block }]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS);
+      expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this."]);
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
   it("opened over the chat, asks in the channel on screen then, even once another is shown", async () => {
     const { openPopover } = await import("./popover");
     const { channelsOf, choose } = await import("../components/channelsPanel");
@@ -127,6 +175,57 @@ describe("selection popover", () => {
       choose(p.id, "general");
       Object.assign(app.state, { view: undefined });
       app.call.mockImplementation(async () => null);
+    }
+  });
+
+  it("asks where to send when its channel goes, and sends nothing until the person chooses", async () => {
+    const { openPopover } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    try {
+      choose(p.id, "c1");
+      sent.mockClear();
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      await vi.waitFor(() => expect(composerSend).not.toBeNull());
+      Object.assign(app.state, { joined: joined([general]) });
+      await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
+      expect(sent).not.toHaveBeenCalled();
+      expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      expect(pop.el.querySelector(".words-for")).toBeNull();
+      await composerSend!("What is this?");
+      expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+    }
+  });
+
+  it("choosing another channel doesn't send the opening question there", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    choose(p.id, "c1");
+    sent.mockClear();
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
+      Object.assign(app.state, { joined: joined([general]) });
+      await vi.advanceTimersByTimeAsync(600);
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
     }
   });
 

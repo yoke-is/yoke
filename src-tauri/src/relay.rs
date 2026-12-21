@@ -38,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often a room's key change that stopped is tried again while its socket stays up.
+const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
 const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
@@ -48,7 +50,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
+pub(crate) const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -181,7 +183,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and sign in again.";
+    "The relay didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -254,7 +256,7 @@ pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
 pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a room id".into());
+        return Err("that isn't a shared project's id".into());
     }
     gone(
         agent()
@@ -312,7 +314,7 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
 /// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
 /// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "Sharing for this project doesn't recognize your signed-in account. Sign in as whoever shared it; if that's you, use Report a problem.";
+    "Sharing for this project doesn't recognize your signed-in account. Log in as whoever shared it; if that's you, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
@@ -851,6 +853,30 @@ impl crate::room::Links for Api {
     }
 }
 
+impl crate::room::KeyRelay for Api {
+    fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
+        let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
+        agent()
+            .put(&format!("{}/keys", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
+    fn put_epoch(
+        &self,
+        epoch: u64,
+        announcement: &crate::device::epochs::Announcement,
+    ) -> Result<(), String> {
+        agent()
+            .put(&format!("{}/epochs/{epoch}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "announcement": announcement.wire() }))
+            .map_err(identity)
+            .map(drop)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -895,6 +921,9 @@ impl Members for Api {
     fn links(&self) -> Option<&dyn crate::room::Links> {
         Some(self)
     }
+    fn keys(&self) -> Option<&dyn crate::room::KeyRelay> {
+        Some(self)
+    }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         Api::invite(self, role)
     }
@@ -919,6 +948,23 @@ impl Members for Api {
             .into_json()
             .map_err(|e| e.to_string())?;
         Ok(r.requests)
+    }
+    /// `PATCH /api/projects/<room>/name`, which only the room's creator may make. Read from the
+    /// room's connection loop: a short wait, so pings and presence keep going.
+    fn set_name(&self, name: &str) -> Result<bool, String> {
+        let url = self.url.replacen("/api/rooms/", "/api/projects/", 1);
+        let r = ureq::AgentBuilder::new()
+            .timeout(JOIN_REQUESTS_WAIT)
+            .build()
+            .request("PATCH", &format!("{url}/name"))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }));
+        match r {
+            Ok(_) => Ok(true),
+            // Asking again can't change these: no such route, not the creator, a name it won't take.
+            Err(ureq::Error::Status(400 | 403 | 404 | 405, _)) => Ok(false),
+            Err(e) => Err(identity(e)),
+        }
     }
     fn set_join_request(
         &self,
@@ -1165,6 +1211,20 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
     }
 }
 
+/// Have the relay keep the project's name when it isn't the one last sent, so the web app lists a
+/// project still on this Mac by name. A failed send is tried again at the next poll.
+pub(crate) fn send_name(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(name) = sous.project_name().and_then(|n| lock().name_due(&n)) else {
+        return;
+    };
+    match members.set_name(&name) {
+        Ok(true) => lock().name_kept(name),
+        Ok(false) => lock().name_refused(name),
+        Err(e) => eprintln!("yoke: keeping the project's name on the relay: {e}"),
+    }
+}
+
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
 /// The `since` a one-shot connection asks with, so the relay replays nothing: the largest
@@ -1353,6 +1413,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1374,6 +1435,15 @@ fn session(
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
             polled = Instant::now();
             poll_requests(room, members, changed);
+            send_name(room, sous, members);
+        }
+        if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
+            rekeyed = Instant::now();
+            // A change that stopped (the relay refused or timed out) leaves the room frozen; it
+            // goes on here, not only at the next connect.
+            if let Err(e) = lock().retry_key_change(members) {
+                eprintln!("yoke: changing the room's key: {e}");
+            }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1513,10 +1583,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+            "the relay says you're no longer in the project's organization; not reconnecting"
+                .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
-        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
+        Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
@@ -1561,6 +1632,106 @@ mod tests {
         assert!(api
             .set_join_request("not a user", JoinStatus::Open)
             .is_err());
+    }
+
+    #[test]
+    fn the_projects_name_goes_to_its_project_route_and_a_lasting_refusal_is_told_apart() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for three requests
+        std::thread::spawn(move || {
+            for status in ["200 OK", "403 Forbidden", "503 Service Unavailable"] {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let reply = json_reply(status, r#"{"seq":1}"#);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::with_token(&room, token);
+        assert_eq!(api.set_name("Launch plan"), Ok(true));
+        let sent = rx.recv().unwrap();
+        assert!(
+            sent.starts_with("PATCH /api/projects/r1/name HTTP/1.1\r\n"),
+            "{sent}"
+        );
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("\r\nauthorization: bearer fake-clerk-token\r\n"),
+            "{sent}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["name"], "Launch plan");
+        assert_eq!(
+            body["id"].as_str().map(str::len),
+            Some(26),
+            "a request id the relay takes"
+        );
+        assert_eq!(
+            api.set_name("Launch plan"),
+            Ok(false),
+            "not the room's creator"
+        );
+        assert!(api.set_name("Launch plan").is_err(), "worth trying again");
+    }
+
+    #[test]
+    fn the_relay_is_told_the_projects_name_once_and_again_when_it_changes() {
+        use crate::room::tests::Asking;
+        let d = tempfile::tempdir().unwrap();
+        let room = Mutex::new(host_room(d.path()));
+        let sous = FakeSous::default();
+        let relay = Asking::default();
+        // No name read: nothing goes.
+        send_name(&room, &sous, &relay);
+        assert!(relay.named.borrow().is_empty());
+        *sous.name.borrow_mut() = Some("Launch plan".into());
+        send_name(&room, &sous, &relay);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // Kept with the room, so the app's next launch doesn't send it again.
+        let again = Mutex::new(crate::room::HostRoom::load(d.path(), "P").unwrap().unwrap());
+        send_name(&again, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // A failed send is tried again at the next poll.
+        *sous.name.borrow_mut() = Some("Launch plan v2".into());
+        let down = Asking {
+            refuse_marks: true,
+            ..Default::default()
+        };
+        send_name(&room, &sous, &down);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan", "Launch plan v2"]);
+        // A room moved to another relay tells that relay too.
+        let moved =
+            room.lock()
+                .unwrap()
+                .room
+                .moved_to("https://other.test", "r2", "org_1", "user_h", 0);
+        let moved = Mutex::new(crate::room::HostRoom::new(d.path(), moved).unwrap());
+        send_name(&moved, &sous, &relay);
+        assert_eq!(
+            *relay.named.borrow(),
+            ["Launch plan", "Launch plan v2", "Launch plan v2"]
+        );
+        // A relay that refuses a name for good isn't asked again for it, only for a new one.
+        let refusing = Asking {
+            refuse_names: true,
+            ..Default::default()
+        };
+        *sous.name.borrow_mut() = Some("Launch plan v3".into());
+        send_name(&room, &sous, &refusing);
+        send_name(&room, &sous, &refusing);
+        assert_eq!(*refusing.named.borrow(), ["Launch plan v3"]);
+        *sous.name.borrow_mut() = Some("Launch plan v4".into());
+        send_name(&room, &sous, &refusing);
+        assert_eq!(
+            *refusing.named.borrow(),
+            ["Launch plan v3", "Launch plan v4"]
+        );
     }
 
     #[test]

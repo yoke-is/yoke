@@ -28,16 +28,20 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
-import { noteSeen, watchBanners } from "./attention";
+import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
+import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
+import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
@@ -51,6 +55,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { shortClipModal } from "./components/shortClip";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
@@ -209,11 +214,14 @@ function draw(top: HTMLElement[]) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) : null;
+  // Settings and other modes leave it as it was: it shows again on the way back.
+  if (p) keepAgentPanelFor(p.id);
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
@@ -274,7 +282,7 @@ function draw(top: HTMLElement[]) {
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
@@ -289,6 +297,11 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// A "Settings → …" link in one of Yoke's own messages opens that section.
+window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
+  setMode({ kind: "settings" });
+  focusSettingsSection(String((event as CustomEvent).detail));
+});
 // File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
 function preventFileNavigation(event: DragEvent) {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -325,6 +338,7 @@ function start() {
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
+  openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
 }

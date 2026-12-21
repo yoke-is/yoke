@@ -10,7 +10,7 @@ use super::pairing::{connecting, Paired};
 use super::Shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,6 +28,10 @@ const CLOSE_REVOKED: u16 = 4003;
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Follow {
     pub projects: BTreeMap<String, u64>,
+    /// Projects unfollowed since the connection last took in a change, so it forgets their waits
+    /// even when a later change follows them again first.
+    #[serde(skip)]
+    pub dropped: BTreeSet<String>,
 }
 
 impl Follow {
@@ -52,11 +56,18 @@ impl Follow {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
+        let mut dropped = self.dropped.clone();
+        dropped.extend(
+            (self.projects.keys())
+                .filter(|p| !projects.contains(p))
+                .cloned(),
+        );
         let next = Follow {
             projects: projects
                 .iter()
                 .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
                 .collect(),
+            dropped,
         };
         next.save(dir)
             .map_err(|e| format!("couldn't save what the node follows: {e}"))?;
@@ -81,6 +92,9 @@ pub struct Waits {
     pub unread: (Duration, Duration),
     /// How long a connection stays up before the reconnect backoff starts over.
     pub steady: Duration,
+    /// How long the data connection hears nothing before it asks whether the server is there,
+    /// and how long the server then gets to answer.
+    pub quiet: Duration,
 }
 
 impl Default for Waits {
@@ -89,6 +103,7 @@ impl Default for Waits {
             drop: (Duration::from_secs(1), Duration::from_secs(60)),
             unread: (Duration::from_secs(5), Duration::from_secs(300)),
             steady: Duration::from_secs(30),
+            quiet: Duration::from_secs(30),
         }
     }
 }
@@ -165,6 +180,12 @@ impl Unread {
         self.until.get(project).is_some_and(|t| Instant::now() < *t)
     }
 
+    /// Forget a project's wait and backoff, which no longer follows it.
+    fn forget(&mut self, project: &str) {
+        self.backoff.remove(project);
+        self.until.remove(project);
+    }
+
     /// Whether a wait ended since last asked.
     fn due(&mut self) -> bool {
         let before = self.until.len();
@@ -230,8 +251,8 @@ pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
     }
 }
 
-/// Sleep `d`, waking early when the node quits.
-fn nap(d: Duration, quit: &AtomicBool) {
+/// Sleep `d`, waking early when the node quits. The data connection (`data.rs`) waits with it too.
+pub(super) fn nap(d: Duration, quit: &AtomicBool) {
     let until = Instant::now() + d;
     while !quit.load(Ordering::SeqCst) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100).min(until - Instant::now()));
@@ -397,6 +418,9 @@ fn follow_loop(
         let changed = {
             let mut s = shared.lock();
             std::mem::take(&mut s.refollow).then(|| {
+                for project in std::mem::take(&mut s.follow.dropped) {
+                    unread.forget(&project);
+                }
                 let add: Vec<(String, u64)> = s
                     .follow
                     .projects
@@ -471,7 +495,9 @@ fn follow_loop(
                     unread.backoff.remove(&project);
                 }
             }
-            "detached" if v["reason"] == "unread" => {
+            // Only for a project this connection has attached now: one for a project already
+            // waiting, or detached since, starts no wait of its own.
+            "detached" if v["reason"] == "unread" && attached.contains_key(&project) => {
                 attached.remove(&project);
                 if shared.lock().follow.projects.contains_key(&project) {
                     unread.failed(&project);
@@ -480,6 +506,7 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
+                unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
                 let _ = s.follow.save(dir);
@@ -550,5 +577,21 @@ mod tests {
             f,
             "saved, and kept as it was on a refusal"
         );
+    }
+
+    #[test]
+    fn a_project_unfollowed_stays_dropped_when_followed_again_before_the_connection_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let mut f = Follow::default();
+        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        assert!(f.dropped.is_empty());
+        f.set(dir.path(), std::slice::from_ref(&b)).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(f.dropped, BTreeSet::from([a.clone()]));
+        // Only the connection's own record: the saved file has the projects alone.
+        let saved = Follow::read(dir.path());
+        assert_eq!(saved.projects, f.projects);
+        assert!(saved.dropped.is_empty());
     }
 }
