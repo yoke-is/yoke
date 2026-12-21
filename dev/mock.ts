@@ -943,9 +943,18 @@ let limitMoved = false;
 let lastMove: Record<string, unknown> | null = null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
+const onLiveServer = { relay: "https://yoke.is", test_server: false };
 let ownedRooms = [
-  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
-  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
+  {
+    room: "00112233445566778899aabbccddeeff",
+    created: Date.UTC(2026, 7, 3),
+    project: "p2",
+    name: "Arcanist",
+    relay: "https://relay-staging.yoke.is",
+    test_server: true,
+  },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -2582,9 +2591,9 @@ mockIPC(async (cmd, args) => {
     case "room_old_link_revoke":
       oldLinks = oldLinks.filter((l) => l.id !== a.link);
       return null;
-    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
-      return { rooms: ownedRooms, quota: 50 };
+      return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
