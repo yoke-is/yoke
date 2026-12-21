@@ -1173,7 +1173,7 @@ if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGE
   const ap = { name: "AP", project: seed[1].id };
   const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
   said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
-  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -3347,6 +3347,8 @@ mockIPC(async (cmd, args) => {
         attachFailed = true;
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
+      // As capture.rs `local_picture`: a joined project takes pictures only, inside the message.
+      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures can be attached in a project you joined." };
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       // A PDF: a picture of its first page, as sips draws one.
