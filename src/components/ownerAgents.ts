@@ -43,7 +43,7 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   const kind = kindOf(a.runtime);
   const remove = host && !a.waiting
     ? withContext(
-        button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "link owner-agent-remove"),
+        button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "btn danger owner-agent-remove"),
         controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p),
       )
     : null;

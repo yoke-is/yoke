@@ -8315,7 +8315,8 @@ pub(crate) mod tests {
             serde_json::json!([{"member": "m1", "owner": "Sam", "name": "scout", "runtime": "gemini"}])
         );
         // The host's own window lists the waiting one too, marked so.
-        let listed: Vec<_> = (h.shared_owner_agents(true).iter())
+        let all = h.shared_owner_agents(true);
+        let listed: Vec<_> = (all.iter())
             .map(|a| (a.owner.as_str(), a.name.as_str(), a.waiting))
             .collect();
         assert_eq!(listed, [("Sam", "scout", false), ("Sam", "probe", true)]);
