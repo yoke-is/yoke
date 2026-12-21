@@ -487,7 +487,9 @@ use it yet: they still use room frames.
 
 Every route is under `/api/projects/<room id>` and takes a Clerk access token. Any admitted member
 may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer` or `host_only`, 404
-`not_found`.
+`not_found`. Once the log went with its creator's account, every route answers 404 `project_erased` to
+anyone, signed in or not, so a Mac can tell that from a log it isn't let in to (`not_member`) and from a
+deleted room (404 `no_room`).
 
 | Route | Result |
 |---|---|
