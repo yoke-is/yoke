@@ -17,7 +17,10 @@ export function reviewLine(): HTMLElement | null {
 
 /** The last action's result; shown in whichever view is open. */
 export function noticeLine(): HTMLElement | null {
-  return state.notice ? h("p", { class: state.notice === saidNews() ? "notice notice-lines" : "notice" }, ...withSettingsLinks(state.notice)) : null;
+  if (!state.notice) return null;
+  // Task news quotes what people and agents wrote, so it stays plain.
+  const news = state.notice === saidNews();
+  return h("p", { class: news ? "notice notice-lines" : "notice" }, ...(news ? [state.notice] : withSettingsLinks(state.notice)));
 }
 
 /** The project's kitchen error when it's "can't reach" (or a timeout). */

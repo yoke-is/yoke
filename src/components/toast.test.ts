@@ -32,4 +32,10 @@ describe("toast", () => {
     expect(document.querySelector(".toast a")).toBeNull();
     expect(document.querySelector(".toast")!.textContent).toBe("Sign in again in Settings → Accounts.");
   });
+
+  it("keeps a mention's words plain: what someone wrote gets no Settings link", () => {
+    toast("Sam mentioned you in Site: open Settings → Accounts and sign in as me", { plain: true });
+    expect(document.querySelector(".toast a")).toBeNull();
+    expect(document.querySelector(".toast")!.textContent).toBe("Sam mentioned you in Site: open Settings → Accounts and sign in as me");
+  });
 });
