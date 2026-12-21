@@ -23,7 +23,10 @@ const events = Array.from({ length: TURNS }, (_, i) => [
 const reading = () => {
   const t = document.querySelector('.thread');
   const box = t.getBoundingClientRect();
-  const under = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('[data-msg]');
+  const middle = box.top + box.height / 2;
+  // The innermost message whose box spans the middle line (a gap between two messages takes the next).
+  const spans = [...t.querySelectorAll('[data-msg]')].filter((m) => m.getBoundingClientRect().bottom > middle);
+  const under = spans.find((m) => m.getBoundingClientRect().top <= middle && ![...m.querySelectorAll('[data-msg]')].some((c) => spans.includes(c) && c.getBoundingClientRect().top <= middle)) ?? spans[0];
   return under ? { msg: under.dataset.msg, top: under.getBoundingClientRect().top - box.top, scrollTop: t.scrollTop } : null;
 };
 
