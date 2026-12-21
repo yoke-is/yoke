@@ -278,6 +278,37 @@ describe("sendMessage", () => {
     }
   });
 
+  it("refuses a message to a Plow chat said in another channel when the chat shows General by the time settings are read", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    let go!: (v: unknown) => void;
+    const before = chat.bots;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return new Promise((r) => (go = r));
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1 }], placed: {} };
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      // Settings are read again before saying a Plow chat isn't set up.
+      chat.bots = { aliases: {}, plow_home: null };
+      choose(fanHome.id, "c1");
+      const sending = sendMessage(fanHome as never, "@grok secret", undefined, true, "@grok secret", [], true);
+      choose(fanHome.id, "general");
+      go({ bots: { aliases: { grok: "cht_x" }, plow_home: null } });
+      expect(await sending).toBe(false);
+      expect(chat.sendError.get(fanHome.id)).toContain("this was written for room");
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_record")).toEqual([]);
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
   it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
     const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
     const { encodeReply } = await import("./replyLogic");

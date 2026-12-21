@@ -86,6 +86,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
+//                       move it to the live server
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
@@ -102,6 +104,8 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
+//                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
@@ -162,6 +166,8 @@
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
+//                       Yoke is starting its agents again, or couldn't; Try again then brings them back
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -173,7 +179,7 @@
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
-//   site=live|paused|several|unlisted  the local project's preview site
+//   site=live|paused|several|unlisted|worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
@@ -291,6 +297,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
     { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
   ]]]));
 }
+if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
 if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
@@ -320,6 +327,8 @@ if (params.has("members") && params.has("requests"))
   }
 };
 const unreachable = params.has("unreachable");
+/** `?restart=`: the local project's kitchen, as Yoke starts it again after it went down on its own. */
+let mockRestart = params.get("restart");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -609,6 +618,8 @@ const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: stri
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
+// `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
+if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -722,6 +733,12 @@ const channelsForGuest = (project: string) => {
   const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
+/** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
+(window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
+  const saved = mockChannels(project);
+  saved.channels = saved.channels.flatMap((c) => (c.id !== channel ? [c] : people ? [{ ...c, people }] : []));
+  void emit("guest-changed", null);
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);
@@ -731,6 +748,7 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "Unblock:\nThe blocker: Yoke itself now makes production invites, but the project you share is still saved on the old staging server, so its invites open the staging site.\nProposed fix: Move the project to the live server, then send a fresh invite.\nWhat you can do: in Yoke, open the project's menu and choose Move to the live server, then share the project again.", created_at: "2026-12-18T17:43:00Z" }]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
@@ -951,12 +969,23 @@ let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
-let lastMove: Record<string, unknown> | null = null;
+let lastMove: Record<string, unknown> | null = params.has("moved")
+  ? { at: Math.floor(Date.now() / 1000) - 60, project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com", at_percent: 97 }
+  : null;
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
+const onLiveServer = { relay: "https://yoke.is", test_server: false };
 let ownedRooms = [
-  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
-  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
+  {
+    room: "00112233445566778899aabbccddeeff",
+    created: Date.UTC(2026, 7, 3),
+    project: "p2",
+    name: "Arcanist",
+    relay: "https://relay-staging.yoke.is",
+    test_server: true,
+  },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -1173,7 +1202,7 @@ if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGE
   const ap = { name: "AP", project: seed[1].id };
   const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
   said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
-  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1541,6 +1570,7 @@ mockIPC(async (cmd, args) => {
     held: movedBack || params.has("moveretry")
       ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
       : [],
+    failures: params.get("moved") === "handoff" ? [{ at: Math.floor(Date.now() / 1000) - 60, detail: "The new agent couldn't start.", project: "01SEEDLOCAL", cook: "app" }] : [],
     switch_at: switchAt(),
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
@@ -1693,6 +1723,10 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
+    case "retry_kitchen_restart":
+      if (mockRestart !== "failed") return "These agents are already starting again.";
+      mockRestart = null;
+      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -1944,6 +1978,8 @@ mockIPC(async (cmd, args) => {
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
+      if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
+      if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -1985,8 +2021,13 @@ mockIPC(async (cmd, args) => {
       return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
-    case "worker_default_folder": await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true};
-    case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
+    // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
+    // denied.local turns down the sign-in.
+    case "worker_default_folder": case "worker_folders": {
+      if (/(^|@)off\.local$/.test(a.host)) throw { kind: "refused", message: "Remote Login is off on that Mac. Turn it on in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing don't let Yoke in." };
+      if (/(^|@)denied\.local$/.test(a.host)) throw { kind: "refused", message: "That Mac turned down the sign-in. Yoke signs in with your account name on this Mac: if yours is different there, type the address as name@address. If it's the same, that Mac doesn't accept this Mac's key yet." };
+      if (cmd === "worker_default_folder") { await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true}; }
+      const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
@@ -2591,7 +2632,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
-      if (!r) throw { kind: "failed", message: "this project has no room" };
+      if (!r) throw { kind: "failed", message: "this project isn't shared" };
       const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
@@ -2602,9 +2643,9 @@ mockIPC(async (cmd, args) => {
     case "room_old_link_revoke":
       oldLinks = oldLinks.filter((l) => l.id !== a.link);
       return null;
-    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
-      return { rooms: ownedRooms, quota: 50 };
+      return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
@@ -3092,6 +3133,27 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    // As request_cap.rs keeps it: per project, no limit until the host sets one, each change
+    // logged for Undo.
+    case "request_cap":
+    case "request_cap_set":
+    case "request_cap_undo": {
+      const x = a as unknown as { project: string; perDay: number | null; expect: number };
+      // Set by dev/requestCap.check.mjs to show a read that fails, then recovers.
+      if (localStorage.getItem("yoke-mock-request-cap-broken")) throw { kind: "io", message: "request-cap/P.json can't be read" };
+      const store = `yoke-mock-request-cap-${x.project}`;
+      const log = JSON.parse(localStorage.getItem(store) ?? "[]") as { before: number | null; after: number | null }[];
+      const now = () => (log.length ? log[log.length - 1].after : null);
+      if (cmd !== "request_cap" && x.expect !== log.length) throw { kind: "refused", message: "The limit changed since you opened Project details. Its current value is shown now." };
+      if (cmd === "request_cap_set") log.push({ before: now(), after: x.perDay });
+      if (cmd === "request_cap_undo") {
+        const last = log[log.length - 1];
+        if (!last) throw { kind: "refused", message: "There's no change to undo" };
+        log.push({ before: now(), after: last.before });
+      }
+      localStorage.setItem(store, JSON.stringify(log));
+      return { per_day: now(), changes: log.length, can_undo: log.length > 0 };
+    }
     case "hands_list":
     case "hands_refresh": return hands();
     case "hands_set_done": {
@@ -3337,6 +3399,8 @@ mockIPC(async (cmd, args) => {
         attachFailed = true;
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
+      // As capture.rs `local_picture`: a joined project takes pictures only, inside the message.
+      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures can be attached in a project you joined." };
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       // A PDF: a picture of its first page, as sips draws one.
@@ -3362,7 +3426,8 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
       return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard;
-    // `?site=unlisted`: the relay has a product up that this Mac never logged.
+    // `?site=unlisted`: the relay has a product up that this Mac never logged; `?site=worker`: the project deploys as its own Worker;
+    // `?site=unreadable`: its wrangler config can't be read.
     case "site_deploy_state":
     {
       const id = String(a.id);
@@ -3378,7 +3443,7 @@ mockIPC(async (cmd, args) => {
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
         unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
           ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
     }

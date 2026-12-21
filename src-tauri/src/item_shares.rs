@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const FILE: &str = "item-shares.json";
-const BAD_ROOM: &str = "This project's sharing room isn't available.";
+const BAD_ROOM: &str = "This project's sharing isn't available.";
 const NO_LINK: &str = "This item has no working share link. Create a new one to share it.";
 /// A message link sealed at one level can't be sealed at another: its text isn't kept here.
 pub const NEW_LINK: &str = "This message's link has to be made again to change that.";
@@ -75,9 +75,9 @@ pub struct Snapshot {
 
 /// What the link's page reads, sealed: every string in it redacted for the link's audience.
 #[derive(Serialize)]
-struct Plain<'a> {
+struct Plain {
     kind: Kind,
-    id: &'a str,
+    id: String,
     title: String,
     text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -122,6 +122,10 @@ pub struct More {
     /// The pill of each task or epic the item names or holds: never its title or words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<Ref>,
+    /// The prefixes of the project's task and epic ids (`yoke`), as its tracker read them, so
+    /// Hide sensitive data finds an id the item names even without a pill. Never sealed.
+    #[serde(skip)]
+    pub id_prefixes: Vec<String>,
 }
 
 #[derive(Clone, Serialize, PartialEq, Debug)]
@@ -281,10 +285,22 @@ impl Saved {
     }
 }
 
+/// The project and item that this Mac's link `share` in `room` publishes, for Open in app on a
+/// page whose ids are hidden.
+pub fn shared_in(dir: &std::path::Path, room: &str, share: &str) -> Option<(String, Target)> {
+    saved_link(dir, share)
+        .filter(|s| s.room == room)
+        .map(|s| (s.project, s.target))
+}
+
+fn saved_link(dir: &std::path::Path, share: &str) -> Option<Saved> {
+    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
+    saved.into_iter().find(|s| s.id == share)
+}
+
 /// The item that the shared link `share` in `dir` publishes, as this Mac saved it.
 pub fn shared_item(dir: &std::path::Path, share: &str) -> Option<Target> {
-    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
-    saved.into_iter().find(|s| s.id == share).map(|s| s.target)
+    saved_link(dir, share).map(|s| s.target)
 }
 
 /// The longest reply, in characters, that a shared item page may post.
@@ -344,6 +360,11 @@ pub struct Shares {
 }
 
 impl Shares {
+    /// The project and item this Mac's link `share` in `room` publishes.
+    pub fn shared_in(&self, room: &str, share: &str) -> Option<(String, Target)> {
+        shared_in(&self.dir, room, share)
+    }
+
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -949,7 +970,8 @@ fn resealed_for_anyone(share: &Saved, visibility: Visibility, hide: bool) -> boo
 }
 
 /// The bytes a link's key seals, and the level they were redacted at. Every string the page reads
-/// passes through `redaction`; only ids, statuses, priorities and counts go as they are.
+/// passes through `redaction`; only ids, statuses, priorities and counts go as they are, and with
+/// Hide sensitive data on a link for anyone, task and epic ids go as aliases and PR numbers masked.
 fn snapshot_bytes(
     target: &Target,
     snapshot: &Snapshot,
@@ -960,7 +982,54 @@ fn snapshot_bytes(
         return Err("That snapshot doesn't match the selected item.".into());
     }
     let level = redaction.level();
-    let text = |s: &str| redaction.text(s);
+    let mut more = snapshot.more.clone();
+    let mut id = snapshot.id.clone();
+    let hidden = (level == Level::Full).then(|| {
+        let own = (snapshot.kind != Kind::Message).then_some(snapshot.id.as_str());
+        // Only what the page draws as a pill gets an alias. Each of an epic's `children` has a
+        // pill (`snapshot_from_beads` takes them from `refs`); one without would go.
+        let ids = crate::item_share_ids::Ids::new(
+            own.into_iter()
+                .chain(more.parent.as_deref())
+                .chain(more.refs.iter().map(|r| r.id.as_str())),
+            more.id_prefixes.iter().map(String::as_str),
+        )
+        .with_epics(
+            own.filter(|_| snapshot.kind == Kind::Epic)
+                .into_iter()
+                .chain(more.parent.as_deref())
+                .chain(more.refs.iter().filter(|r| r.epic).map(|r| r.id.as_str())),
+        );
+        if snapshot.kind != Kind::Message {
+            id = ids.alias(&snapshot.id);
+        }
+        more.parent = more.parent.as_deref().map(|p| ids.alias(p));
+        more.children = more
+            .children
+            .iter()
+            .filter(|c| ids.has_alias(c))
+            .map(|c| ids.alias(c))
+            .collect();
+        for r in &mut more.refs {
+            r.id = ids.alias(&r.id);
+        }
+        ids
+    });
+    // The page draws pills only in the item's words, so everything else masks every id.
+    let text = |s: &str| {
+        let s = redaction.text(s);
+        match &hidden {
+            Some(ids) => ids.masked(&s),
+            None => s,
+        }
+    };
+    let words = |s: &str| {
+        let s = redaction.text(s);
+        match &hidden {
+            Some(ids) => ids.text(&s),
+            None => s,
+        }
+    };
     let mentions = mentioned(&snapshot.text, who)
         .into_iter()
         // Under Full a person's name is hidden in the text, so their pill and photo go too.
@@ -970,7 +1039,6 @@ fn snapshot_bytes(
             ..m
         })
         .collect();
-    let mut more = snapshot.more.clone();
     more.project = more.project.as_deref().map(text);
     more.size = more.size.as_deref().map(text);
     more.risk = more.risk.as_deref().map(text);
@@ -980,9 +1048,9 @@ fn snapshot_bytes(
     }
     let plain = Plain {
         kind: snapshot.kind,
-        id: &snapshot.id,
+        id,
         title: text(&snapshot.title),
-        text: text(&snapshot.text),
+        text: words(&snapshot.text),
         mentions,
         level: (level != Level::None).then(|| level.as_str()),
         more,
@@ -1674,7 +1742,13 @@ mod tests {
             host: Some("Dragon".into()),
             ..Default::default()
         };
-        crate::item_share_preview::build("Dragon", text, people).unwrap()
+        crate::item_share_preview::build(
+            "Dragon",
+            text,
+            people,
+            &crate::item_share_ids::Ids::new([], ["yoke"]),
+        )
+        .unwrap()
     }
 
     const WORDS: &str = "Mail dana@example.com about the launch. Everything else in this message \
@@ -2183,6 +2257,146 @@ mod tests {
         }
     }
 
+    /// A `kind` item that names its epic, a sibling task, a task it has no mark for, and two PRs.
+    fn with_ids(kind: Kind) -> (Target, Snapshot) {
+        let id = if kind == Kind::Message {
+            "01MAB"
+        } else {
+            "yoke-0cajl.5"
+        };
+        let text = "Follows task-0cajl.1 under epic-0cajl; see yoke-squ.16, PR #1979 and yoke-is/yoke#2241.";
+        let (_, mut snapshot) = item(kind, text);
+        snapshot.id = id.into();
+        snapshot.title = "Done in yoke-0cajl.1".into();
+        let mark = |id: &str, epic| Ref {
+            id: id.into(),
+            epic,
+            status: "in_progress",
+            needs_you: false,
+            priority: Some(2),
+            size: Some("S".into()),
+        };
+        snapshot.more.refs = vec![mark("yoke-0cajl.1", false), mark("yoke-0cajl", true)];
+        snapshot.more.id_prefixes = vec!["yoke".into()];
+        if kind == Kind::Task {
+            snapshot.more.parent = Some("yoke-0cajl".into());
+        }
+        if kind == Kind::Epic {
+            snapshot.more.children = vec!["yoke-0cajl.1".into()];
+        }
+        (
+            Target {
+                kind,
+                id: id.into(),
+            },
+            snapshot,
+        )
+    }
+
+    #[test]
+    fn a_message_naming_an_id_with_no_pill_seals_none_of_it() {
+        let (target, mut snapshot) = item(Kind::Message, "Ask about yoke-zo7py, PR 12.");
+        snapshot.more.id_prefixes = vec!["yoke".into()];
+        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["text"], "Ask about task-•••, PR •••.");
+    }
+
+    #[test]
+    fn with_the_tracker_unread_an_id_shaped_word_is_still_hidden() {
+        // No pills and no prefixes: what a message gets when its project's tasks can't be read.
+        let (target, snapshot) = item(
+            Kind::Message,
+            "Ask about non-blocking-yoke-zo7py and #1979.",
+        );
+        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["text"], "Ask about task-••• and #•••.");
+    }
+
+    #[test]
+    fn a_hidden_item_is_found_by_its_link_only_in_its_own_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target {
+            kind: Kind::Task,
+            id: "yoke-0cajl.5".into(),
+        };
+        live_link(dir.path(), "room-1", "share-1", target.clone());
+        let found = shared_in(dir.path(), "room-1", "share-1").unwrap();
+        assert_eq!(
+            (found.0.as_str(), found.1.id.as_str()),
+            ("P", "yoke-0cajl.5")
+        );
+        assert!(shared_in(dir.path(), "room-2", "share-1").is_none());
+        assert!(shared_in(dir.path(), "room-1", "share-2").is_none());
+    }
+
+    #[test]
+    fn hide_sensitive_data_seals_task_epic_and_pr_numbers_as_aliases_and_masks() {
+        for kind in [Kind::Task, Kind::Epic, Kind::Message] {
+            let (target, snapshot) = with_ids(kind);
+            let seal = |visibility, hide| {
+                let redaction = redaction(visibility, hide, &None, &[], &[]);
+                let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            };
+            let page = seal(Visibility::Anyone, true);
+            let shown = strings(&page);
+            for real in ["0cajl", "squ", "1979", "2241"] {
+                assert!(
+                    !shown.contains(real),
+                    "{} sealed {real:?}: {shown}",
+                    page["kind"]
+                );
+            }
+            // Aliases go in order: the item itself, its epic, its tasks, then the marks it names.
+            let (sibling, epic) = match kind {
+                Kind::Task => ("hidden-3", "hidden-2"),
+                Kind::Epic => ("hidden-2", "hidden-3"),
+                Kind::Message => ("hidden-1", "hidden-2"),
+            };
+            assert_eq!(
+                page["text"],
+                format!(
+                    "Follows {sibling} under {epic}; see task-•••, PR #••• and yoke-is/yoke#•••."
+                )
+            );
+            assert_eq!(page["title"], "Done in task-•••");
+            let refs = page["refs"].as_array().unwrap();
+            assert_eq!(
+                (refs[0]["id"].as_str(), refs[1]["id"].as_str()),
+                (Some(sibling), Some(epic))
+            );
+            assert_eq!(refs[0]["status"], "in_progress");
+            assert_eq!(refs[0]["priority"], 2);
+            assert_eq!(refs[1]["epic"], true);
+            match kind {
+                Kind::Message => assert_eq!(page["id"], "01MAB"),
+                _ => assert_eq!(page["id"], "hidden-1"),
+            }
+            if kind == Kind::Task {
+                assert_eq!(page["parent"], epic);
+            }
+            if kind == Kind::Epic {
+                assert_eq!(page["children"], serde_json::json!([sibling]));
+            }
+            // Without Hide, and for members, the ids and numbers stay as the app shows them.
+            for (visibility, hide) in [(Visibility::Anyone, false), (Visibility::Members, true)] {
+                let shown = strings(&seal(visibility, hide));
+                for real in [
+                    "task-0cajl.1",
+                    "yoke-0cajl",
+                    "PR #1979",
+                    "yoke-is/yoke#2241",
+                ] {
+                    assert!(shown.contains(real), "hide {hide} lost {real:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn widening_or_hiding_more_seals_first_and_narrowing_or_hiding_less_patches_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -2312,6 +2526,69 @@ mod tests {
             share["visibility"] = serde_json::to_value(visibility).unwrap();
         }
         fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    /// The relay takes a link for anyone only with the level it was redacted at, which a Mac
+    /// from before Hide sensitive data never sent: it kept the refused link as pending.
+    #[test]
+    fn a_link_the_relay_refused_an_older_mac_is_made_afresh_hidden() {
+        const TEXT: &str = "Deploy with ghp_AAAAAAAAAAAAAAAAAAAAAAAA";
+        for kind in [Kind::Message, Kind::Task] {
+            for hide in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let (room, api, requests) = serve(2, |at, _| match at {
+                    0 => reply("204 No Content", ""),
+                    _ => reply("201 Created", ""),
+                });
+                let (target, mut snapshot) = item(kind, TEXT);
+                if kind == Kind::Message {
+                    snapshot.preview = Some(message_preview(TEXT));
+                }
+                older_links(dir.path(), &room, &[(target.clone(), Visibility::Anyone)]);
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+                // What it sealed: the item as it was, nothing hidden and no level said.
+                let unhidden = redaction(Visibility::Members, false, &None, &[], &[]);
+                let (plain, _) = snapshot_bytes(&target, &snapshot, &[], &unhidden).unwrap();
+                saved[0]["digest"] = fingerprint(&plain).into();
+                saved[0]["publication"] =
+                    serde_json::json!({ "status": "pending", "sealed": "b2xkZXI" });
+                fs::write(dir.path().join(FILE), saved.to_string()).unwrap();
+
+                let store = Shares::new(dir.path().into());
+                assert!(store.get(PROJECT, &target, &room).unwrap().is_none());
+                let link = store
+                    .create(
+                        PROJECT,
+                        &target,
+                        &snapshot,
+                        Visibility::Anyone,
+                        hide,
+                        &room,
+                        &api,
+                        &|| true,
+                    )
+                    .unwrap();
+                let old = "0".repeat(32);
+                let revoked = incoming(&requests);
+                assert!(revoked.starts_with("DELETE "), "{revoked}");
+                assert!(revoked.contains(&old), "{revoked}");
+                let made = incoming(&requests);
+                assert!(made.starts_with("POST "), "{made}");
+                assert!(!made.contains(&old), "the refused id is not used again");
+                assert_eq!(body(&made)["level"], if hide { "full" } else { "floor" });
+                let page = decrypt(&link, body(&made)["sealed"].as_str().unwrap());
+                assert!(!strings(&page).contains("ghp_"), "{page}");
+                assert!(link.pending.is_none() && !link.made_before);
+                let kept = store.get(PROJECT, &target, &room).unwrap().unwrap();
+                assert_eq!(kept.url, link.url);
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+                assert_eq!(saved.as_array().unwrap().len(), 1);
+                assert_eq!(saved[0]["publication"]["status"], "live");
+                assert_ne!(saved[0]["id"], old);
+            }
+        }
     }
 
     #[test]
