@@ -2328,13 +2328,16 @@ mod tests {
                     let body = format!(r#"{{"rooms":[{}],"quota":50}}"#, listed.join(","));
                     json_reply("200 OK", &body)
                 }
-                ["DELETE", p] => match p.strip_prefix("/api/rooms/") {
-                    Some(id) if rooms.iter().any(|r| *r == id) => {
-                        rooms.retain(|r| *r != id);
-                        json_reply("200 OK", "{}")
+                ["DELETE", p] => {
+                    let at = p.strip_prefix("/api/rooms/");
+                    match at.and_then(|id| rooms.iter().position(|r| *r == id)) {
+                        Some(at) => {
+                            rooms.remove(at);
+                            json_reply("200 OK", "{}")
+                        }
+                        None => json_reply("404 Not Found", r#"{"error":"no_room"}"#),
                     }
-                    _ => json_reply("404 Not Found", r#"{"error":"no_room"}"#),
-                },
+                }
                 _ => json_reply("404 Not Found", r#"{"error":"unexpected"}"#),
             }
         });
