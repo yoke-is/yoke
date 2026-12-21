@@ -706,6 +706,20 @@ pub fn send(
     }
 }
 
+/// Deploy the site in `folder` to preview `id`, sharing no room: `prepare`, then `send`.
+pub fn deploy_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    folder: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Outcome {
+    match prepare(base, token, id, folder, stopped) {
+        Ok(ready) => send(base, token, id, ready, stopped, None),
+        Err(reason) => refused(reason),
+    }
+}
+
 /// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
 /// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
@@ -1608,20 +1622,6 @@ pub(crate) mod tests {
 
     pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
-    }
-
-    /// Deploys the site in `folder` to preview `id`: `prepare`, then `send`.
-    fn deploy_at(
-        base: &str,
-        token: &Token,
-        id: &str,
-        folder: &Path,
-        stopped: &dyn Fn() -> bool,
-    ) -> Outcome {
-        match prepare(base, token, id, folder, stopped) {
-            Ok(ready) => send(base, token, id, ready, stopped, None),
-            Err(reason) => refused(reason),
-        }
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
