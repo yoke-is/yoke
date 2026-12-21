@@ -2271,7 +2271,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     let project = site_deploy::project_of(id);
     let saved = room::HostRoom::load(store.dir(), project).map_err(|_| UiError {
         kind: "failed".into(),
-        message: "Couldn't read the project's sharing room.".into(),
+        message: "Couldn't read this project's sharing details.".into(),
     })?;
     match saved {
         Some(h) if h.room.relay != relay::base() => Err(UiError {

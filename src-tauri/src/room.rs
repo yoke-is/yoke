@@ -24,7 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// What `Members::list` says when the relay no longer has the room.
-pub const ROOM_GONE: &str = "the relay no longer has this room";
+pub const ROOM_GONE: &str = "the server no longer has this shared project";
 
 /// The `from` the relay gives the host's own frames.
 pub const HOST: &str = "host";
@@ -1533,7 +1533,7 @@ impl HostRoom {
     fn open(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
         let key = room
             .sealing_key()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         Ok(HostRoom {
             path: path(app_dir, &room.project),
             room,
@@ -1589,8 +1589,9 @@ impl HostRoom {
         match std::fs::read_to_string(path(app_dir, project)) {
             Ok(s) => Ok(Some(HostRoom::open(
                 app_dir,
-                serde_json::from_str(&s)
-                    .map_err(|e| crate::seal::unreadable("the saved room", e))?,
+                serde_json::from_str(&s).map_err(|e| {
+                    crate::seal::unreadable("this project's saved sharing details", e)
+                })?,
             )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -3527,7 +3528,7 @@ impl HostRoom {
                 )],
                 Err(error),
             ),
-            (Ok(_), None) => (Vec::new(), Err("they're no longer in the room".into())),
+            (Ok(_), None) => (Vec::new(), Err("they're no longer in the project".into())),
             (Ok((dir, picture)), Some(m)) => {
                 let bead = h.canvas.as_ref().map_or("", |c| c.bead.as_str());
                 let ticket = Held {
@@ -3557,7 +3558,7 @@ impl HostRoom {
     /// The host's own cursor, sealed for every guest.
     pub fn cursor_frame(&self, c: &Cursor) -> Result<Frame, String> {
         if self.closed {
-            return Err("this project has no room".into());
+            return Err("this project isn't shared".into());
         }
         c.check()?;
         Ok(crate::canvas_room::seal_cursor(
@@ -3575,7 +3576,7 @@ impl HostRoom {
     /// A canvas part from the host's window, sealed for every guest.
     pub fn canvas_frame(&self, p: &Part) -> Result<Frame, String> {
         if self.closed {
-            return Err("this project has no room".into());
+            return Err("this project isn't shared".into());
         }
         crate::canvas_room::seal(&self.key, Sender::Host, &self.room.room, p)
     }
@@ -3977,7 +3978,7 @@ impl HostRoom {
                 .links
                 .iter()
                 .find(|l| l.role == *role)
-                .ok_or("the new room's link wasn't kept")?;
+                .ok_or("the new server's link wasn't kept")?;
             let notice = crate::dm::Sealed::Moved {
                 from: from.host.clone(),
                 to: id.clone(),
@@ -4379,7 +4380,7 @@ impl HostRoom {
             }
         }
         if self.member(member).is_none() {
-            return (Vec::new(), Err("not a member of this room".into()));
+            return (Vec::new(), Err("not a member of this project".into()));
         }
         let (frames, result) = self.admitted_now(member, sous);
         // A guest who joined by a key-less link gets the room key first, to open the rest.
@@ -4552,7 +4553,7 @@ impl HostRoom {
     /// Mark a member admitted; their waiting messages go on, or wait for the host's approval.
     fn admitted_now(&mut self, member: &str, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
         let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) else {
-            return (Vec::new(), Err("not a member of this room".into()));
+            return (Vec::new(), Err("not a member of this project".into()));
         };
         m.admitted = true;
         m.asked_again = false;
@@ -5105,7 +5106,7 @@ impl HostRoom {
         self.persist();
         match first {
             None => self.close().map_err(|e| e.to_string()),
-            Some(e) => Err(format!("the room is still open: {e}")),
+            Some(e) => Err(format!("sharing is still on: {e}")),
         }
     }
 
@@ -7898,7 +7899,10 @@ pub(crate) mod tests {
             stuck: RefCell::new(vec!["m2".into()]),
             gone: RefCell::default(),
         };
-        assert!(h.shut(&relay, false).unwrap_err().contains("still open"));
+        assert!(h
+            .shut(&relay, false)
+            .unwrap_err()
+            .contains("sharing is still on"));
         assert!(path(d.path(), "P").exists() && !h.is_closed());
         assert_eq!(
             h.room
