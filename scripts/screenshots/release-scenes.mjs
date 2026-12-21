@@ -1196,19 +1196,19 @@ export const SCENES = {
     },
   },
   'move-live': {
-    alt: 'Share, for a project on Yoke’s test server, with Move to the live server',
+    alt: 'Share, for a project shared through Yoke’s test server, with Move sharing to the live server',
     query: 'signedin=1&relay=up&testserver',
     steps: [
-      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move to the live server"))' },
-      { text: 'Move it to the live server. Everyone you let in keeps their access, with no new link.', at: '.room-note button:text-is("Move to the live server")' },
+      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move sharing to the live server"))' },
+      { text: 'Move sharing to the live server. Everyone you let in keeps their access, with no new link. The project’s tasks and chat stay on your Mac.', at: '.room-note button:text-is("Move sharing to the live server")' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('.side button.people-invite').click();
-      const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
+      const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move sharing to the live server' }) });
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();
-      return { selector: '.room-note:has(button:text-is("Move to the live server"))', pad: 90 };
+      return { selector: '.room-note:has(button:text-is("Move sharing to the live server"))', pad: 90 };
     },
   },
   'inbox-needs-you': {
