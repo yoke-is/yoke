@@ -2,7 +2,10 @@ name: Release
 
 # Builds Yoke with voice, signs it with the Developer ID certificate, notarizes and staples
 # the app and the DMG, checks Gatekeeper accepts both, and attaches the DMG to a draft
-# GitHub Release (on a tag) or to the run (on a manual run). Never runs on pull requests:
+# GitHub Release (a run started from a tag) or to the run (one started from a branch). It runs
+# only when started by hand: releases are cut on a Mac with scripts/release-local.sh, and a
+# run on every tag would wait for the release environment's approval and hold up the next.
+# Never runs on pull requests:
 # the signing secrets live in the `release` environment, and each secret is given only
 # to the steps that use it.
 #
@@ -37,8 +40,6 @@ name: Release
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
@@ -270,7 +271,7 @@ jobs:
             ${{ runner.temp }}/updater/
           if-no-files-found: error
 
-      - name: Attach the DMG to a draft release (tags only)
+      - name: Attach the DMG to a draft release (runs started from a tag only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}

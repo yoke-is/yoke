@@ -157,7 +157,7 @@ async function check(name, type, viewport, host, visitor) {
     await page.getByText('Water the lawn').first().waitFor();
     await fits(); await shot('4-board');
 
-    // They work on it: a new task, then who has it, where it stands and a comment.
+    // They work on it: a new task, then who has it, where it stands and a message about it.
     await page.getByRole('textbox', { name: 'New task' }).fill('Paint the fence');
     await page.getByRole('button', { name: 'Add task' }).click();
     await page.locator('.card').getByText('Paint the fence').click();
@@ -166,11 +166,13 @@ async function check(name, type, viewport, host, visitor) {
     await until('who has the task', async () => (await made()).assignee === 'Vera Visitor');
     await page.getByRole('combobox', { name: 'Status' }).selectOption('in_progress');
     await until('where the task stands', async () => (await made()).status === 'in_progress');
-    await page.getByRole('textbox', { name: 'Comment' }).fill('White, two coats.');
-    await page.getByRole('button', { name: 'Post', exact: true }).click();
-    const said = await until('the comment', async () => (await api(host, 'GET', `${p.at}/tasks/${(await made()).id}`)).comments.find(c => c.data.text === 'White, two coats.'));
+    // Writing about the task posts in the project chat, naming the task.
+    await page.getByRole('textbox', { name: 'Message about this task' }).fill('White, two coats.');
+    await page.locator('.drawer .discussion-box').getByRole('button', { name: 'Send', exact: true }).click();
+    const said = await until('the message about the task', async () => (await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.find(m => m.data.text?.endsWith('White, two coats.')));
+    assert.match(said.data.text, /^re: task-\S+ White, two coats\.$/);
     assert.equal(said.by, 'user_visitor');
-    // One made elsewhere shows in the open task.
+    // A comment made elsewhere shows in the open task.
     await api(host, 'POST', `${p.at}/tasks/${(await made()).id}/comments`, { text: 'Thank you.' });
     await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
