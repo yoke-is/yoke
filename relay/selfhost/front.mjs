@@ -23,7 +23,8 @@ export function serveFront({ host, port, socketPath, proxied, cert, key, origin 
   const tls = !!cert;
   const headersFor = (req) => frontHeaders(req.headers, req.socket.remoteAddress, { proxied, tls });
   // With NODE_SERVER_ORIGIN set, only its host is served, so no link the server builds names another.
-  const wrongHost = (req) => !!origin && req.headers.host !== new URL(origin).host;
+  const originHost = origin ? new URL(origin).host.toLowerCase() : "";
+  const wrongHost = (req) => !!originHost && (req.headers.host ?? "").toLowerCase() !== originHost;
   const handle = (req, res) => {
     if (wrongHost(req)) return res.writeHead(421).end();
     const headers = headersFor(req);
@@ -46,16 +47,23 @@ export function serveFront({ host, port, socketPath, proxied, cert, key, origin 
   const server = tls ? createHttps({ cert, key }, handle) : createHttp(handle);
   // A socket is joined to workerd only once workerd accepts the upgrade (101). Any other answer is passed on
   // and the connection closed, so no later request on it reaches workerd without the front's headers.
-  const answerAndClose = (client, status, rawHeaders = [], body = "") => {
+  const answerAndClose = (client, status, rawHeaders = [], body = Buffer.alloc(0)) => {
     const lines = [`HTTP/1.1 ${status}`];
     for (let i = 0; i < rawHeaders.length; i += 2) if (!HOP.has(rawHeaders[i].toLowerCase()) && rawHeaders[i].toLowerCase() !== "content-length") lines.push(`${rawHeaders[i]}: ${rawHeaders[i + 1]}`);
-    client.end(`${[...lines, `content-length: ${Buffer.byteLength(body)}`, "connection: close"].join("\r\n")}\r\n\r\n${body}`);
+    client.end(Buffer.concat([Buffer.from(`${[...lines, `content-length: ${body.length}`, "connection: close"].join("\r\n")}\r\n\r\n`), body]));
   };
   server.on("upgrade", (req, client, head) => {
     client.on("error", () => client.destroy());
     if (wrongHost(req)) return answerAndClose(client, "421 Misdirected Request");
-    const upstream = request({ socketPath, method: req.method, path: req.url, headers: headersFor(req) });
+    // The upgrade carries no body, so no framing header goes on, and its socket is never pooled.
+    const headers = headersFor(req);
+    delete headers["content-length"];
+    delete headers["transfer-encoding"];
+    const upstream = request({ socketPath, method: req.method, path: req.url, headers, agent: false });
+    const drop = () => upstream.destroy();
+    client.on("close", drop);
     upstream.on("upgrade", (answer, socket, rest) => {
+      client.off("close", drop);
       const lines = [`HTTP/1.1 101 ${answer.statusMessage}`];
       for (let i = 0; i < answer.rawHeaders.length; i += 2) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
       client.write(lines.join("\r\n") + "\r\n\r\n");
@@ -66,8 +74,11 @@ export function serveFront({ host, port, socketPath, proxied, cert, key, origin 
       socket.on("error", () => client.destroy());
     });
     upstream.on("response", (answer) => {
-      let body = "";
-      answer.on("data", (c) => (body += c)).on("end", () => answerAndClose(client, `${answer.statusCode} ${answer.statusMessage}`, answer.rawHeaders, body));
+      const parts = [];
+      let size = 0;
+      answer.on("data", (c) => (size += c.length) > 65536 ? answer.destroy() : parts.push(c));
+      answer.on("end", () => answerAndClose(client, `${answer.statusCode} ${answer.statusMessage}`, answer.rawHeaders, Buffer.concat(parts)));
+      answer.on("close", () => answer.complete || answerAndClose(client, "502 Bad Gateway"));
     });
     upstream.on("error", () => answerAndClose(client, "502 Bad Gateway"));
     upstream.end();

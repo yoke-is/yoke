@@ -143,9 +143,10 @@ async function check() {
   // refusal may come back: the connection closes, so none of the rest reaches workerd unexamined.
   const raw = await new Promise((done, no) => {
     const s = connect(port, "127.0.0.1", () => {
-      s.write(`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+      s.write(`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nContent-Length: 5\r\n\r\n`);
       for (let i = 0; i < 11; i++) s.write(`POST /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nCF-Connecting-IP: 198.51.100.${i}\r\nContent-Length: 0\r\n\r\n`);
     });
+    s.setTimeout(15_000, () => no(new Error("the refused upgrade got no answer: its Content-Length went on to workerd")));
     let got = "";
     s.on("data", (c) => (got += c)).on("close", () => done(got)).on("error", no);
   });
