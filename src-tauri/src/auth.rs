@@ -915,11 +915,15 @@ pub fn configured() -> Result<(), AuthError> {
 /// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
 /// which gives an account without a project organization its first one before OAuth consent
 /// fixes the token's grants; Clerk's own consent would return a token without one every time.
-pub fn sign_in(prepare_organization: bool) -> Result<Person, AuthError> {
+/// With `log_in` the sign-in page opens on Log in rather than Sign up.
+pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
     let hosted = prepare_organization.then(crate::relay::base);
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| crate::links::open(&sign_in_page(hosted.as_deref(), u)).map_err(|e| e.to_string()),
+        |u| {
+            crate::links::open(&sign_in_page(hosted.as_deref(), u, log_in))
+                .map_err(|e| e.to_string())
+        },
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
@@ -929,15 +933,18 @@ pub fn sign_in(prepare_organization: bool) -> Result<Person, AuthError> {
 /// `relay`'s sign-in page, which resumes it once the person is signed in with an organization.
 /// `resume`, not `redirect_url`: a development Clerk instance acts on a `redirect_url` naming its
 /// own authorize URL before the page renders, which skips the organization step.
-fn sign_in_page(relay: Option<&str>, authorize_url: &str) -> String {
-    match relay {
+/// The page opens on Log in when its address ends in `#log-in`, which a browser keeps through
+/// Clerk's redirect to it.
+fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> String {
+    let page = match relay {
         Some(relay) => format!(
             "{}/sign-in?resume={}",
             relay.trim_end_matches('/'),
             enc(authorize_url)
         ),
         None => authorize_url.to_string(),
-    }
+    };
+    page + if log_in { "#log-in" } else { "" }
 }
 
 /// The browser half of `sign_in()`. Its cancel flag is registered before anything that
@@ -1073,8 +1080,17 @@ pub(crate) mod tests {
     #[test]
     fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
         let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
-        assert_eq!(sign_in_page(None, authorize), authorize);
-        let page = sign_in_page(Some("https://relay-staging.yoke.is/"), authorize);
+        assert_eq!(sign_in_page(None, authorize, false), authorize);
+        let relay = Some("https://relay-staging.yoke.is/");
+        let page = sign_in_page(relay, authorize, false);
+        assert_eq!(
+            sign_in_page(None, authorize, true),
+            format!("{authorize}#log-in")
+        );
+        assert_eq!(
+            sign_in_page(relay, authorize, true),
+            format!("{page}#log-in")
+        );
         let (at, query) = page.split_once('?').unwrap();
         assert_eq!(at, "https://relay-staging.yoke.is/sign-in");
         let resume = query.strip_prefix("resume=").unwrap();

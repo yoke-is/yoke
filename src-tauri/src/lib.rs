@@ -31,6 +31,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+mod concierge_brief;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -70,6 +71,7 @@ mod local_web;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
+mod mention;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -86,6 +88,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_chat;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -135,6 +138,7 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
@@ -143,6 +147,7 @@ pub mod voice;
 pub mod voices;
 pub mod whatsnew;
 pub mod worker;
+pub mod worker_deploy;
 pub mod yoke_account;
 pub mod yoked;
 
@@ -250,18 +255,11 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_send",
     "room_canvas_send_for",
     "room_canvas_take",
-    // Attaching reads the host's files and screen.
-    "chat_attach",
+    // Reads the host's files.
     "chat_record",
-    "drawing_save",
     "pdf_pages",
     "reveal_file",
-    "screenshot_access",
-    "screenshot_open_settings",
-    "screenshot_request_access",
-    "screenshot_take",
     "short_clip_record",
-    "sketch_draft",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -468,6 +466,15 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
+    // inside their message, and the host's app checks their role when it comes.
+    "chat_attach",
+    "drawing_save",
+    "screenshot_access",
+    "screenshot_open_settings",
+    "screenshot_request_access",
+    "screenshot_take",
+    "sketch_draft",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",
@@ -1103,10 +1110,14 @@ async fn auth_sign_in(
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
     prepare_organization: Option<bool>,
+    log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(prepare_organization.unwrap_or(false))?;
+        let person = auth::sign_in(
+            prepare_organization.unwrap_or(false),
+            log_in.unwrap_or(false),
+        )?;
         g.signed_in();
         Ok(person)
     })
@@ -1333,7 +1344,7 @@ fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[derive(Default)]
-struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Link>>);
+struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Opened>>);
 
 /// Take an opened item link once and resolve it in this Mac's existing projects.
 #[tauri::command]
@@ -1343,8 +1354,11 @@ async fn take_shared_item_link(
     rooms: RoomsState<'_>,
     shares: ItemSharesState<'_>,
 ) -> R<Option<shared_item_link::Destination>> {
-    let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return Ok(None);
+    let link = match pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        None => return Ok(None),
+        // The window opens it only in a project it has, as it does a shared item.
+        Some(shared_item_link::Opened::Message(to)) => return Ok(Some(to)),
+        Some(shared_item_link::Opened::Item(link)) => link,
     };
     let guest = Arc::clone(guest.inner());
     let rooms = Arc::clone(rooms.inner());
@@ -1399,7 +1413,7 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
         bring_forward(&window);
     }
     keep_join_link(app, urls);
-    if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
+    if let Some(link) = urls.iter().find_map(shared_item_link::Opened::parse) {
         *app.state::<SharedItemLink>()
             .0
             .lock()
@@ -1807,7 +1821,17 @@ async fn deploy_merged_count(
 struct SiteState {
     access: Option<String>,
     local: bool,
+    /// The folder a deploy publishes, relative to the project (empty for the project folder, or
+    /// for a Worker with no assets folder); None when there is nothing to deploy.
     site: Option<String>,
+    /// With a project that deploys as its own Worker: its wrangler config's file name.
+    worker: Option<String>,
+    /// Why there is nothing to deploy, when Yoke can say more than that no site was found (a
+    /// wrangler config it can't read).
+    refused: Option<String>,
+    /// With a Worker project whose static site alone is published (the relay can't host its
+    /// Worker): its wrangler config's file name.
+    without_worker: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
     /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`).
@@ -1843,16 +1867,9 @@ async fn site_deploy_state(
         let p = preview_project(b.store(), &id)?;
         let local = p.kitchen.host == "local";
         let product = site_deploy::product_of(b.store(), &id);
-        let site = local
+        let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
-            .flatten()
-            .and_then(|folder| site_deploy::site_of(&id, &folder))
-            .map(|d| {
-                d.strip_prefix(&p.folder)
-                    .unwrap_or(&d)
-                    .display()
-                    .to_string()
-            });
+            .flatten();
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
@@ -1872,6 +1889,23 @@ async fn site_deploy_state(
                 unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
             )
         });
+        // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
+        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
+        let site_deploy::Shown {
+            site,
+            worker,
+            refused,
+            without_worker,
+        } = folder
+            .map(|f| {
+                site_deploy::shown(
+                    site_deploy::plan(&id, &f, &|| hosts),
+                    &f,
+                    std::path::Path::new(&p.folder),
+                )
+            })
+            .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1880,6 +1914,9 @@ async fn site_deploy_state(
                 .flatten(),
             local,
             site,
+            worker,
+            refused,
+            without_worker,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
             pack,
@@ -2322,7 +2359,7 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
         preview_project(b.store(), &id)?;
         let fail = || UiError {
             kind: "failed".into(),
-            message: "Couldn't open the preview. Sign in and try again.".into(),
+            message: "Couldn't open the preview. Log in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
         let (base, token) = (relay::base(), relay::clerk_token());
@@ -2892,6 +2929,7 @@ async fn chat_send(
     sketches: Option<Vec<String>>,
     unwatched: Option<bool>,
     channel: Option<String>,
+    message: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2903,6 +2941,9 @@ async fn chat_send(
         return Err(invalid(why));
     }
     let unwatched = unwatched.unwrap_or(false);
+    if message.as_deref().is_some_and(|m| !is_message_id(m)) {
+        return Err(invalid("That message id isn't one Yoke makes."));
+    }
     if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
         return Err(invalid(
             "Yoke's setup message can go only from the host, to the Concierge.",
@@ -2946,7 +2987,7 @@ async fn chat_send(
             }
         }
         // Recorded in its channel before it goes out (`channels::send_placed`).
-        let sent = channels::send_placed(b.store().dir(), &id, channel.as_deref(), |message| {
+        let send = |message: Option<String>| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
                 return match message {
                     Some(m) => t.steer_cook_with_id(b, &id, &to, cook, &text, m),
@@ -2972,10 +3013,43 @@ async fn chat_send(
                 intake,
                 message,
             )
-        })?;
+        };
+        let dir = b.store().dir();
+        let placed = |message: Option<String>| match message {
+            Some(m) => {
+                if let Some(c) = channel.as_deref() {
+                    channels::place(dir, &id, &m, c)?;
+                }
+                send(Some(m))
+            }
+            None => channels::send_placed(dir, &id, channel.as_deref(), send),
+        };
+        // A press sends once: a retry under the same id, or the same words while the first
+        // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
+        let sent = if steer || unwatched {
+            placed(None)?
+        } else {
+            let to_id = to.id.clone();
+            t.send_host_once(
+                &id,
+                &to_id,
+                cook.as_deref(),
+                &text,
+                context.as_deref(),
+                message.as_deref(),
+                || placed(message.clone()),
+            )?
+        };
         Ok(Some(sent))
     })
     .await
+}
+
+/// A message id as Yoke makes one: a ULID, 26 Crockford base-32 characters.
+fn is_message_id(m: &str) -> bool {
+    m.len() == 26
+        && m.bytes()
+            .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
@@ -4222,6 +4296,7 @@ struct SparkleView {
     projects: Vec<String>,
     /// Ticked projects whose agents' conversations may go too.
     agent_projects: Vec<String>,
+    transcript_projects: Vec<String>,
     has_key: bool,
 }
 
@@ -4335,6 +4410,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
                 agent_projects: c.sparkle_agent_projects,
+                transcript_projects: c.sparkle_transcript_projects,
                 has_key: sparkle::has_key(),
             },
         })
@@ -5514,6 +5590,7 @@ async fn room_memory(
                 notice: None,
                 key: None,
                 ask_agents: false,
+                ask_transcripts: false,
             }),
             Ok(_) => Err(library_room::OTHER_REPLY.into()),
             Err(e) => Err(library_room::memory_refusal(e)),
@@ -5527,9 +5604,11 @@ async fn room_memory(
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
@@ -5543,17 +5622,40 @@ async fn memory_read(
         let config = b.config();
         if config.no_ai_enabled {
             let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
-            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+            if let sparkle::MemoryState::Ready {
+                ask_agents,
+                ask_transcripts,
+                ..
+            } = &mut state
+            {
                 *ask_agents = config.sparkle_agents_pending(&id);
+                *ask_transcripts = config.sparkle_transcripts_pending(&id);
             }
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);
+        let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
+        // A sign-out or account change mid-read must not write into, or delete from, the
+        // folder it left; the identity is held steady while each change is made.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        let now = chat::now_ms();
+        let allowed = || b.config().sparkle_transcripts_allowed(&id);
+        let events = memory_events(&id, events, &dir, now, &hold, &allowed, || {
+            screens_of(b, &p, now, &|| stop.is_stopped())
+        });
+        let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
-            if let sparkle::MemoryState::Ready { ask_agents: a, .. } = &mut state {
+            if let sparkle::MemoryState::Ready {
+                ask_agents: a,
+                ask_transcripts: tr,
+                ..
+            } = &mut state
+            {
                 *a = ask_agents;
+                *tr = ask_transcripts;
             }
             state
         };
@@ -5573,11 +5675,6 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
-        // A sign-out or account change mid-read must not write into, or delete from, the
-        // folder it left; the identity is held steady while each change is made.
-        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
-            auth::while_user(&who, change).map_err(|e| e.to_string())
-        };
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),
@@ -5602,6 +5699,81 @@ async fn memory_read(
     .await
 }
 
+/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
+/// host allowed them (`allowed`, read from the live config as `sparkle_transcripts_allowed`).
+/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
+/// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
+/// `allowed` still says so then; the log's chunks are added in time order.
+fn memory_events(
+    id: &str,
+    mut events: Vec<chat::Event>,
+    dir: &std::path::Path,
+    now: u64,
+    hold: sparkle::Holder,
+    allowed: &dyn Fn() -> bool,
+    screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
+) -> Vec<chat::Event> {
+    if !allowed() {
+        return events;
+    }
+    if transcripts::due(dir, id, now) {
+        // A read that fails counts too, so an unreachable swarm isn't asked on every open.
+        let (read, failed) = match screens() {
+            Ok(screens) => (screens, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let mut read = Some(read);
+        let kept = hold(&mut || {
+            let screens = read.take().unwrap_or_default();
+            // An untick during the read (seconds) already deleted the log: don't write it back.
+            // Best effort: one landing between this check and the write still loses that race.
+            if !allowed() {
+                return Ok(());
+            }
+            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+        });
+        if let Some(e) = failed.or(kept.err()) {
+            applog::write(&format!(
+                "Memory: agents' sessions for {id} weren't read: {e}"
+            ));
+        }
+    }
+    events.extend(transcripts::events(dir, id));
+    events.sort_by_key(chat::Event::at);
+    events
+}
+
+/// After this long, one Memory read starts no more screen reads; the rest wait for the next.
+/// A read already under way can take the bridge's own call limit.
+const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Each of the project's agents and its whole screen, one after another, starting none after
+/// `SCREENS_FOR` or once everything is stopped; one not reached is left for the next read.
+/// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
+/// from ever being read.
+fn screens_of(
+    b: &KitchenBridge,
+    p: &store::Project,
+    now: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let until = std::time::Instant::now() + SCREENS_FOR;
+    let mut agents = b.status(p).map_err(|e| e.to_string())?.agents;
+    if !agents.is_empty() {
+        let start = (now / transcripts::MIN_GAP_MS) as usize % agents.len();
+        agents.rotate_left(start);
+    }
+    Ok(agents
+        .iter()
+        .take_while(|_| std::time::Instant::now() < until && !stopped())
+        .filter_map(|a| {
+            agents::peek(b, p, &a.name, true)
+                .ok()
+                .map(|screen| (a.name.clone(), screen.lines))
+        })
+        .collect())
+}
+
 /// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
 #[tauri::command]
 async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -5610,7 +5782,7 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
             return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
         }
         applog::write(&format!(
-            "Agents' conversations allowed to go to Sparkle for project {id}"
+            "Agents' conversations and terminal-session transcripts allowed to go to Sparkle for project {id}"
         ));
         Ok(())
     })
@@ -5655,6 +5827,7 @@ fn memory_read_in(
                 notice: None,
                 key,
                 ask_agents: false,
+                ask_transcripts: false,
             }
         }
         Err(message) => sparkle::paused(dir, id, &message),
@@ -7510,9 +7683,10 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
-/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
-/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
-/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+/// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
+/// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
+/// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
+/// last pass left it.
 #[tauri::command]
 async fn bd_mirror_now(
     b: State<'_, Bridge>,
@@ -7532,13 +7706,13 @@ async fn bd_mirror_now(
         let dir = b.store().dir();
         let path = b.local_search_path()?;
         let running = || !s.is_stopped();
-        Ok(Some(bd_mirror::mirror_project(
+        Ok(Some(bd_mirror::for_board(
             dir,
             &project,
             path,
             &bd_mirror::server_of(dir),
             &running,
-            false,
+            &chat::now_ms,
         )?))
     })
     .await
@@ -7767,7 +7941,18 @@ async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String
 
 /// Make a file the person picked readable by `id`'s agents; returns where they can read it.
 #[tauri::command]
-async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+async fn chat_attach(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+) -> R<capture::Attachment> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return blocking(&b, move |_| {
+            Ok(capture::local_picture(std::path::Path::new(&path))?)
+        })
+        .await;
+    }
     blocking(&b, move |b| {
         Ok(capture::attach(
             b,
@@ -8350,6 +8535,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
+    let brief_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(concierge_brief::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = concierge_brief::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Concierge briefs: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -8361,6 +8560,20 @@ pub fn run() {
             }
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("bd copies: {e}"));
+            }
+        })
+    };
+    // Posts and reads the chat of each moved project on its project server.
+    let project_chat_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(project_chat::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("chats on project servers: {e}"));
             }
         })
     };
@@ -8532,8 +8745,12 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
+            brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
+            project_chat_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -9192,6 +9409,222 @@ mod tests {
         }
     }
 
+    /// A Sparkle that keeps the text of every line it is sent.
+    #[derive(Default)]
+    struct RecordingSparkle(std::sync::Mutex<Vec<String>>);
+    impl crate::sparkle::Api for RecordingSparkle {
+        fn open(&self, _: &str) -> Result<String, String> {
+            Ok("cnv_1".into())
+        }
+        fn add(&self, _: &str, turns: &[crate::sparkle::Turn]) -> Result<(), String> {
+            let mut sent = self.0.lock().unwrap();
+            sent.extend(turns.iter().map(|t| t.text.clone()));
+            Ok(())
+        }
+        fn follow(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<crate::sparkle::Followed, String> {
+            Ok(crate::sparkle::Followed::default())
+        }
+    }
+
+    const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+    /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
+    /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
+    fn read_memory(
+        config: &crate::store::Config,
+        dir: &std::path::Path,
+        now: u64,
+        screen: &[String],
+    ) -> (Vec<String>, bool) {
+        let chat = vec![crate::chat::Event::Sent {
+            id: "m1".into(),
+            at: 5,
+            text: "Ship it".into(),
+            to: "p1".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Default::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        }];
+        let read = std::cell::Cell::new(false);
+        let events = super::memory_events(
+            "p1",
+            chat,
+            dir,
+            now,
+            &|change| change(),
+            &|| config.sparkle_transcripts_allowed("p1"),
+            || {
+                read.set(true);
+                Ok(vec![("eng1".into(), screen.to_vec())])
+            },
+        );
+        let api = RecordingSparkle::default();
+        super::memory_read_in(
+            &api,
+            &Vec::new,
+            None,
+            dir,
+            "p1",
+            "Search",
+            &events,
+            "",
+            std::time::Duration::ZERO,
+            &|| true,
+            &|change| change(),
+        );
+        let sent = api.0.lock().unwrap().clone();
+        (sent, read.get())
+    }
+
+    fn sent_for(config: &crate::store::Config, dir: &std::path::Path) -> (Vec<String>, bool) {
+        let screen = [
+            format!("$ export GH={SECRET}"),
+            "$ cargo test".into(),
+            "ok".into(),
+        ];
+        read_memory(config, dir, 1_000, &screen)
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_is_asked_again_only_a_minute_later() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let tries = std::cell::Cell::new(0);
+        let read = |now| {
+            super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|c| c(),
+                &|| config.sparkle_transcripts_allowed("p1"),
+                || {
+                    tries.set(tries.get() + 1);
+                    Err("ssh: timed out".into())
+                },
+            )
+        };
+        read(1_000);
+        read(30_000);
+        assert_eq!(tries.get(), 1);
+        read(61_000);
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn a_project_unticked_while_its_screens_are_read_keeps_no_session_log() {
+        let d = tempfile::tempdir().unwrap();
+        let ticked = std::cell::Cell::new(true);
+        let still = || ticked.get();
+        let events =
+            super::memory_events("p1", Vec::new(), d.path(), 1_000, &|c| c(), &still, || {
+                // The host unticks the project, which deletes the log, mid-read.
+                ticked.set(false);
+                crate::transcripts::forget(d.path(), "p1");
+                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+            });
+        assert!(events.is_empty(), "{events:?}");
+        assert!(
+            !d.path().join("memory/transcripts-p1.json").exists(),
+            "the deleted log isn't written again"
+        );
+    }
+
+    #[test]
+    fn no_screen_is_read_while_the_session_log_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        std::fs::create_dir_all(d.path().join("memory/transcripts-p1.json")).unwrap();
+        let read = std::cell::Cell::new(false);
+        super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &|| config.sparkle_transcripts_allowed("p1"),
+            || {
+                read.set(true);
+                Ok(Vec::new())
+            },
+        );
+        assert!(
+            !read.get(),
+            "no kitchen status or peek while the log can't be kept"
+        );
+    }
+
+    #[test]
+    fn a_second_memory_read_sends_only_the_sessions_new_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let first: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let (sent, _) = read_memory(&config, d.path(), 1_000, &first);
+        assert_eq!(
+            sent.len(),
+            2,
+            "the chat line and the first session chunk: {sent:?}"
+        );
+        let second: Vec<String> = ["o1", "o2", "o3", "n1", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        // Within a minute the screens aren't read again, and nothing new goes.
+        let (sent, read) = read_memory(&config, d.path(), 30_000, &second);
+        assert!(!read && sent.is_empty(), "{sent:?}");
+        let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
+        assert!(read);
+        assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn agents_sessions_go_to_memory_only_with_the_hosts_consent_and_redacted() {
+        let session = |sent: &[String]| sent.iter().any(|t| t.contains("terminal session"));
+        // Not ticked: the screens aren't even read, and only what the caller passed is sent.
+        let d = tempfile::tempdir().unwrap();
+        let (sent, read) = sent_for(&crate::store::Config::default(), d.path());
+        assert!(!read, "an unticked project's screens are never read");
+        assert!(!session(&sent), "{sent:?}");
+        // Ticked before transcripts were named: still waiting for the host's yes in Memory.
+        let d = tempfile::tempdir().unwrap();
+        let mut old: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p1"],"sparkle_agent_projects":["p1"]}"#)
+                .unwrap();
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(!read, "no screen is read before the host allows it");
+        assert_eq!(sent, ["Ship it"], "the chat goes, no session");
+        assert!(!d.path().join("memory/transcripts-p1.json").exists());
+        // The host's yes: the session goes too, with the secret redacted like chat.
+        assert!(old.allow_sparkle_agents("p1"));
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(read);
+        assert!(session(&sent), "{sent:?}");
+        assert!(sent.iter().all(|t| !t.contains(SECRET)), "{sent:?}");
+        assert!(sent.iter().any(|t| t.contains(crate::secrets::MARKER)));
+        let kept = std::fs::read_to_string(d.path().join("memory/transcripts-p1.json")).unwrap();
+        assert!(!kept.contains(SECRET), "nor is it kept on the Mac: {kept}");
+        // Unticking forgets the session log, and a later read sends none of it.
+        old.set_sparkle("p1", false);
+        crate::sparkle::forget(d.path(), "p1");
+        assert!(!d.path().join("memory/transcripts-p1.json").exists());
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(!read);
+        assert!(!session(&sent), "{sent:?}");
+    }
+
     #[test]
     fn a_read_with_the_persons_own_key_keeps_its_cache_only_in_their_folder() {
         use crate::memory_store::root;
@@ -9262,7 +9695,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, "sharing_throttled");
         assert!(!error.message.contains("429"));
-        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        let other = crate::from_room::<()>(Err("Log in again.".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 
@@ -10254,7 +10687,14 @@ mod tests {
             "session_",
             "phone_",
         ];
-        for cmd in GUEST_SAFE {
+        // A screenshot is of this Mac's own screen; a guest's travels inside their message.
+        let own_screen = [
+            "screenshot_access",
+            "screenshot_open_settings",
+            "screenshot_request_access",
+            "screenshot_take",
+        ];
+        for cmd in GUEST_SAFE.iter().filter(|c| !own_screen.contains(c)) {
             if let Some(family) = host_tools.iter().find(|f| cmd.starts_with(*f)) {
                 panic!("{cmd} is guest safe, but {family} commands use the host's own tools");
             }

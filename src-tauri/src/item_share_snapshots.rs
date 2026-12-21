@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-fn shared_text(text: &str) -> String {
+pub(crate) fn shared_text(text: &str) -> String {
     static MARKERS: OnceLock<Regex> = OnceLock::new();
     static ATTACHMENTS: OnceLock<Regex> = OnceLock::new();
     static MEDIA: OnceLock<Regex> = OnceLock::new();
