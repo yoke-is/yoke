@@ -94,7 +94,9 @@ pub struct Agent {
     #[serde(default)]
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
-    /// whether it may start agents. It never changes after.
+    /// whether it may start agents, and at what level they start. The person may change a
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
+    /// that changes what it may start, not the [`access`] it is already running with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -352,6 +354,15 @@ impl Agents {
         Ok(tag)
     }
 
+    /// Set agent `id`'s autonomy.
+    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.autonomy = Some(autonomy);
+            a.at = now_secs();
+        }
+        self.save()
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -546,6 +557,8 @@ pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
+    /// Agent `id`'s autonomy now, which the person may have changed since it started.
+    fn autonomy(&self, id: &str) -> Option<Autonomy>;
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
@@ -585,8 +598,9 @@ pub fn answer(
             json!({"agent": agent.id, "name": agent.name, "project": agent.project}),
         ),
         "start_agent" => {
-            if !may_start(agent.autonomy) {
-                let level = agent.autonomy.map_or("no level", |a| a.name());
+            let autonomy = tools.autonomy(&agent.id);
+            if !may_start(autonomy) {
+                let level = autonomy.map_or("no level", |a| a.name());
                 return Message::error(
                     id,
                     &format!("At {level}, the Concierge asks its person before starting an agent."),
