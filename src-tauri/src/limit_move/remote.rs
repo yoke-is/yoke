@@ -185,6 +185,10 @@ impl Mover for Remote<'_> {
         self.stop.is_stopped()
     }
 
+    fn mac(&self) -> String {
+        self.host.clone()
+    }
+
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         self.live().held()
     }

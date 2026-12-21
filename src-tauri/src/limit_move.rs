@@ -46,8 +46,9 @@ const RETRY_AFTER: i64 = 60 * 60;
 static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
     std::sync::Mutex::new(BTreeMap::new());
 /// When each agent the watcher let wait for its limit ([`RESETS_SOON`]) is due to work again, by
-/// project and agent. Forgotten once due, so each wait ends in at most one release.
-static WAITED: std::sync::Mutex<BTreeMap<(String, String), i64>> =
+/// the Mac it runs on ([`Mover::mac`]), project and agent. Forgotten once due, so each wait ends in
+/// at most one release.
+static WAITED: std::sync::Mutex<BTreeMap<(String, String, String), i64>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
@@ -535,6 +536,11 @@ pub trait Mover {
     }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)>;
+    /// The Mac whose agents [`Mover::read`] reads: empty for this one, else its host. The watcher
+    /// scans each Mac in turn, and a pass forgets only that Mac's waits.
+    fn mac(&self) -> String {
+        String::new()
+    }
     /// The host's switch threshold in percent; `None` when it is off.
     fn switch_at(&self) -> Option<f64> {
         None
@@ -622,18 +628,21 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let mut soon = BTreeMap::new();
     let mut reset = Vec::new();
     let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
+    let mac = m.mac();
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     // A wait ends with its pause: an agent that runs again, or a new one under its name, starts over.
-    waited.retain(|(p, n), _| {
-        cooks.iter().any(|c| {
-            (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
-        })
+    waited.retain(|(on, p, n), _| {
+        on != &mac
+            || cooks.iter().any(|c| {
+                (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
+            })
     });
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-        let key = (c.project.clone(), c.name.clone());
+        let agent = (c.project.clone(), c.name.clone());
+        let key = (mac.clone(), c.project.clone(), c.name.clone());
         let due = how == "auto" && waited.get(&key).is_some_and(|at| *at <= now);
-        if kept.contains(&key) || (leave_paused && limit_paused) {
+        if kept.contains(&agent) || (leave_paused && limit_paused) {
             c.kept = true;
         } else if due && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
             // Its own account has room again: resumed there, it keeps its conversation. Its wait
@@ -643,8 +652,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         } else if due {
             waited.remove(&key);
         } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
-            waited.insert(key.clone(), now + secs);
-            soon.insert(key, secs);
+            waited.insert(key, now + secs);
+            soon.insert(agent, secs);
             c.kept = true;
         }
     }
@@ -681,7 +690,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         if m.stopped() {
             return Ok(Outcome::Stopped);
         }
-        let key = (c.project.clone(), c.name.clone());
+        let key = (mac.clone(), c.project.clone(), c.name.clone());
         WAITED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3165,9 +3174,14 @@ mod tests {
         kept: BTreeSet<(String, String)>,
         /// Why its two agents are paused.
         reason: &'static str,
+        /// The Mac it reads ([`Mover::mac`]).
+        mac: &'static str,
     }
 
     impl Mover for Fake {
+        fn mac(&self) -> String {
+            self.mac.into()
+        }
         fn move_paused(&self) -> bool {
             self.move_paused
         }
@@ -3247,7 +3261,46 @@ mod tests {
             move_paused: true,
             kept: BTreeSet::new(),
             reason: SPEND,
+            mac: "",
         }
+    }
+
+    /// The watcher scans this Mac, then each other Mac: one Mac's pass keeps another's waits, so
+    /// an agent there still works again on its own account once its limit resets.
+    #[test]
+    fn a_pass_over_this_mac_keeps_another_macs_waits() {
+        let later = NOW + 60;
+        let resets = |f: &mut Fake, used: f64| {
+            let m = f.accts[0].view.meter.as_mut().unwrap();
+            m.windows = vec![Window {
+                name: "5h".into(),
+                used_percent: used,
+                resets_at: later,
+            }];
+        };
+        let mut there = Fake {
+            reason: WINDOW,
+            mac: "box-interleaved",
+            ..fake(false, false)
+        };
+        // This Mac's agents are paused, but not on a limit.
+        let here = Fake {
+            reason: "stopped by the person",
+            ..fake(false, false)
+        };
+        resets(&mut there, 100.0);
+        assert_eq!(move_next(&there, NOW, "auto").unwrap(), Outcome::Nothing);
+        move_next(&here, NOW, "auto").unwrap();
+        resets(&mut there, 99.0);
+        move_next(&here, later, "auto").unwrap();
+        assert_eq!(
+            move_next(&there, later, "auto").unwrap(),
+            Outcome::Released {
+                project: "p".into(),
+                cook: "eng".into()
+            }
+        );
+        assert!(there.applied.borrow().is_empty());
     }
 
     #[test]
@@ -3316,7 +3369,10 @@ mod tests {
         }
         // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
         // resumes it on its own account rather than moving it, once a wait.
-        WAITED.lock().unwrap().clear();
+        WAITED
+            .lock()
+            .unwrap()
+            .retain(|(mac, _, _), _| !mac.is_empty());
         let later = NOW + RESETS_SOON;
         let waits = |f: &mut Fake| {
             resets(f, &[(100.0, later)]);
