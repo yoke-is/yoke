@@ -113,7 +113,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
       "section",
       { class: "your-macs-section" },
       h("h2", {}, "Paired Macs"),
-      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. Signing out, or Remove this Mac in the account menu, doesn't unpair it."),
+      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved."),
       list,
       note,
       failure,

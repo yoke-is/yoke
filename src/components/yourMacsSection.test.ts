@@ -27,6 +27,7 @@ it("lists the person's Macs, online or last seen, and offers Pair while this Mac
   stop = s.stop;
   await settle();
   expect(texts(s.element)).toEqual(["StudioOnline", "AirLast seen 2 h ago"]);
+  expect(s.element.querySelector(".help")!.textContent).toContain("until you unpair it: even while Yoke is closed, after you sign out");
   const pair = s.element.querySelector<HTMLButtonElement>(".your-macs-pair")!;
   expect(shown(pair)).toBe(true);
   expect(s.element.querySelector(".your-macs-unpair")).toBeNull();

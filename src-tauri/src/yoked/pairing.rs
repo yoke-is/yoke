@@ -231,7 +231,7 @@ pub fn pair(
     }
     let hardware = hardware()?;
     confirm.confirm(&format!(
-        "pair this Mac with your Yoke account on {host}, so it can run your agents"
+        "pair this Mac with your Yoke account on {host}, so it receives your projects and can send its agents' output"
     ))?;
     let machine = machine_id(&hardware, user);
     let sig = key.sign(&pairing(user, nonce, &machine, key.public()));
