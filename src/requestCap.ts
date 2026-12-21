@@ -67,11 +67,12 @@ export function requestCapField(call: Call, project: string): HTMLElement {
   const run = async (command: string, args: Record<string, unknown>) => {
     try {
       const v = await call<RequestCapView>(command, { project, ...args });
+      reads++;
       note.textContent = "";
       show(v);
     } catch (e) {
       note.textContent = reason(e);
-      await call<RequestCapView>("request_cap", { project }).then(show, () => {});
+      await read();
     }
   };
   const change = () => {
@@ -101,14 +102,25 @@ export function requestCapField(call: Call, project: string): HTMLElement {
   input.addEventListener("change", change);
   off.addEventListener("change", change);
   undo.addEventListener("click", () => shown && void run("request_cap_undo", { expect: shown.changes }));
-  const read = () => call<RequestCapView>("request_cap", { project }).then(
-    (v) => { if (note.textContent?.startsWith("Couldn't read")) note.textContent = ""; show(v); },
-    (e) => {
-      input.disabled = off.disabled = true;
-      field.dataset.unread = "true";
-      note.textContent = `Couldn't read this limit: ${reason(e)}`;
-    },
-  );
+  // Reads can overlap (a redraw's retry, an open, a refused save's re-read): only the latest
+  // one's answer is shown.
+  let reads = 0;
+  const read = () => {
+    const mine = ++reads;
+    return call<RequestCapView>("request_cap", { project }).then(
+      (v) => {
+        if (mine !== reads) return;
+        if (note.textContent?.startsWith("Couldn't read")) note.textContent = "";
+        show(v);
+      },
+      (e) => {
+        if (mine !== reads) return;
+        input.disabled = off.disabled = true;
+        field.dataset.unread = "true";
+        note.textContent = `Couldn't read this limit: ${reason(e)}`;
+      },
+    );
+  };
   refreshers.set(field, () => void read());
   void read();
   return field;
