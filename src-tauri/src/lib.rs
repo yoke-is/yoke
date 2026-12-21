@@ -5592,18 +5592,25 @@ async fn memory_read(
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
         let now = chat::now_ms();
-        // The swarm's ids are asked of its Mac once, before any lock, and only when the host
-        // allowed sessions; each check compares them with the saved marks, so a mark saved
-        // during the read still holds.
-        let swarm = if config.sparkle_transcripts_chosen(&id) {
-            b.swarm_ids_of(&id)
+        // The swarm is named by its runtime id once, from this one copy of the project, before
+        // any lock and only when the host allowed sessions. Its screens are then read by that id
+        // alone, and each check compares it with the saved marks, so a mark saved during the
+        // read still holds and a move or a reused name can't swap the swarm that is read.
+        let read = if config.sparkle_transcripts_chosen(&id) {
+            b.memory_swarm(&p)
         } else {
-            Vec::new()
+            None
         };
+        let swarm: Vec<String> = read.iter().map(|(swarm, _)| swarm.clone()).collect();
         let allowed = || b.config().sparkle_transcripts_allowed(&id, &swarm);
-        let events = memory_events(&id, events, &dir, now, &hold, &allowed, || {
-            screens_of(b, &p, now, &|| stop.is_stopped())
-        });
+        let events = match &read {
+            Some((swarm, pinned)) => {
+                memory_events(&id, events, &dir, now, &hold, &allowed, swarm, || {
+                    screens_of(b, pinned, now, &|| stop.is_stopped())
+                })
+            }
+            None => events,
+        };
         let ask_transcripts = b.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
@@ -5645,6 +5652,7 @@ async fn memory_read(
             &host,
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
+            &allowed,
             &hold,
         );
         // What was kept for someone who is no longer signed in is never shown.
@@ -5658,12 +5666,14 @@ async fn memory_read(
     .await
 }
 
-/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them and its swarm's lead was never handed the host's iMessage (`allowed`,
-/// `KitchenBridge::sparkle_transcripts_allowed`). Only then, and at most once a minute
-/// (`transcripts::due`), are the screens read (`screens`) and taken into the transcript log,
-/// while `hold` keeps the signed-in person steady and only if `allowed` still says so then; the
-/// log's chunks are added in time order, only if `allowed` still says so after that.
+/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions of swarm
+/// `swarm` (a runtime id) only when its host allowed them and that swarm's lead was never handed
+/// the host's iMessage (`allowed`, `KitchenBridge::sparkle_transcripts_allowed`). Only then, and
+/// at most once a minute (`transcripts::due`), are the screens read (`screens`, from that swarm)
+/// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
+/// `allowed` still says so then; the log's chunks from that swarm are added in time order, only
+/// if `allowed` still says so after that.
+#[allow(clippy::too_many_arguments)]
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -5671,6 +5681,7 @@ fn memory_events(
     now: u64,
     hold: sparkle::Holder,
     allowed: &dyn Fn() -> bool,
+    swarm: &str,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
 ) -> Vec<chat::Event> {
     if !allowed() {
@@ -5690,7 +5701,7 @@ fn memory_events(
             if !allowed() {
                 return Ok(());
             }
-            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+            transcripts::capture(dir, id, swarm, screens, now).map_err(|e| e.to_string())
         });
         if let Some(e) = failed.or(kept.err()) {
             applog::write(&format!(
@@ -5702,7 +5713,7 @@ fn memory_events(
     if !allowed() {
         return events;
     }
-    events.extend(transcripts::events(dir, id));
+    events.extend(transcripts::events(dir, id, swarm));
     events.sort_by_key(chat::Event::at);
     events
 }
@@ -5755,6 +5766,7 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
 
 /// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
 /// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+/// `sessions` says, just before lines go, whether the agents' terminal sessions still may.
 #[allow(clippy::too_many_arguments)]
 fn memory_read_in(
     api: &dyn sparkle::Api,
@@ -5767,9 +5779,12 @@ fn memory_read_in(
     host: &str,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
+    sessions: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
-    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+    match sparkle::read_held(
+        api, dir, id, name, events, host, wait, still_on, sessions, hold,
+    ) {
         Ok(sparkle::Read {
             moments,
             reading,
@@ -9445,6 +9460,47 @@ mod tests {
     }
 
     #[test]
+    fn a_project_moved_out_of_a_swarm_never_sends_what_was_read_there() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let screen = |line: &str| -> Vec<String> { vec![line.into()] };
+        // Read in swarm i1 within a minute's gap, so its chunk is kept but the next read is due.
+        let kept = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &|| config.sparkle_transcripts_allowed("p1", &swarm()),
+            "i1",
+            || Ok(vec![("eng1".into(), screen("in the old swarm"))]),
+        );
+        assert_eq!(kept.len(), 1);
+        // i1's lead is then handed the host's iMessage, and the project moves to swarm i2.
+        config.hold_imessage_swarm(&swarm());
+        let moved = vec!["i2".to_string()];
+        let after = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &|| config.sparkle_transcripts_allowed("p1", &moved),
+            "i2",
+            || Ok(vec![("eng1".into(), screen("in the new swarm"))]),
+        );
+        let texts: Vec<_> = after
+            .iter()
+            .map(|e| match e {
+                crate::chat::Event::AgentChat { text, .. } => text.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(texts, ["(terminal session)\nin the new swarm"]);
+    }
+
+    #[test]
     fn a_session_log_kept_before_an_imessage_mark_landed_mid_read_isnt_sent() {
         let d = tempfile::tempdir().unwrap();
         let mut config = crate::store::Config::default();
@@ -9461,6 +9517,7 @@ mod tests {
             1_000,
             &|c| c(),
             &allowed,
+            "i1",
             || Ok(vec![("eng1".into(), screen.clone())]),
         );
         assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
@@ -9472,6 +9529,7 @@ mod tests {
             61_000,
             &|c| c(),
             &allowed,
+            "i1",
             || {
                 config.borrow_mut().hold_imessage_swarm(&swarm());
                 Ok(vec![(
@@ -9516,6 +9574,7 @@ mod tests {
             now,
             &|change| change(),
             &|| config.sparkle_transcripts_allowed("p1", &swarm()),
+            "i1",
             || {
                 read.set(true);
                 Ok(vec![("eng1".into(), screen.to_vec())])
@@ -9532,6 +9591,7 @@ mod tests {
             &events,
             "",
             std::time::Duration::ZERO,
+            &|| true,
             &|| true,
             &|change| change(),
         );
@@ -9562,6 +9622,7 @@ mod tests {
                 now,
                 &|c| c(),
                 &|| config.sparkle_transcripts_allowed("p1", &swarm()),
+                "i1",
                 || {
                     tries.set(tries.get() + 1);
                     Err("ssh: timed out".into())
@@ -9580,13 +9641,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let ticked = std::cell::Cell::new(true);
         let still = || ticked.get();
-        let events =
-            super::memory_events("p1", Vec::new(), d.path(), 1_000, &|c| c(), &still, || {
+        let events = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &still,
+            "i1",
+            || {
                 // The host unticks the project, which deletes the log, mid-read.
                 ticked.set(false);
                 crate::transcripts::forget(d.path(), "p1");
                 Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
-            });
+            },
+        );
         assert!(events.is_empty(), "{events:?}");
         assert!(
             !d.path().join("memory/transcripts-p1.json").exists(),
@@ -9608,6 +9677,7 @@ mod tests {
             1_000,
             &|c| c(),
             &|| config.sparkle_transcripts_allowed("p1", &swarm()),
+            "i1",
             || {
                 read.set(true);
                 Ok(Vec::new())
@@ -9709,6 +9779,7 @@ mod tests {
                 &events,
                 "",
                 std::time::Duration::ZERO,
+                &|| true,
                 &|| true,
                 hold,
             )
