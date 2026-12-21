@@ -23,6 +23,7 @@ import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLo
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
+import { openShortClip } from "./components/shortClip";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
 
@@ -85,6 +86,7 @@ function destinations(): PaletteEntry[] {
   if (state.role === "host") {
     for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
     action("settings", "Open Settings"); action("add-project", "Add project…");
+    action("record-short", "Record a short…", "Action", "video clip youtube shorts tiktok screen recording");
   }
   action("report", "Report a problem…", "Action", "help support");
   return entries;
@@ -212,6 +214,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
+    else if (t.action === "record-short") openShortClip();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
   }

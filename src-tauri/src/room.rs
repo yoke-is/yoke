@@ -233,6 +233,10 @@ pub struct Held {
     /// An Owner's ask to add an agent, held for the host's Approve in place of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hire: Option<HeldHire>,
+    /// An Owner's own agent, offered to the project and held for the host's Approve of its
+    /// first join, in place of a message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<HeldOffer>,
     /// When the host's app took it in and held it, in ms since the epoch. None for a message
     /// held by a version of Yoke that didn't record it, and for one that is never held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,11 +254,38 @@ pub struct HeldHire {
     pub reply: String,
 }
 
+/// An Owner's own agent, which runs on their Mac, waiting for the host's Approve of its first
+/// join.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldOffer {
+    pub name: String,
+    /// Which kind of agent it is (`OWNER_RUNTIMES`).
+    pub runtime: String,
+    /// The ask's reply key, as `HeldHire::reply`. Left out of what the window is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
+}
+
+/// An Owner's own agent the host approved to join the project. It isn't asked about again
+/// while its person stays an Owner here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnerAgent {
+    /// Its person's member id.
+    pub member: String,
+    pub name: String,
+    pub runtime: String,
+    /// When the host approved it, in ms since the epoch.
+    pub approved_at: u64,
+}
+
 impl Held {
     /// As the window shows it: without an Owner's reply key.
     pub fn for_window(&self) -> Held {
         let mut h = self.clone();
         if let Some(x) = &mut h.hire {
+            x.reply.clear();
+        }
+        if let Some(x) = &mut h.offer {
             x.reply.clear();
         }
         h
@@ -354,6 +385,9 @@ pub struct Room {
     pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
+    /// Owners' own agents the host approved to join, each under its person's member id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_agents: Vec<OwnerAgent>,
     /// The host's own replies from a shared item page that couldn't be posted in the chat yet,
     /// oldest first, at most `HOST_REPLIES_KEPT`: tried again on each tick until one goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1020,6 +1054,16 @@ pub enum OwnerAsk {
         name: String,
         backend: String,
     },
+    /// Offer the asker's own agent `name`, a `runtime` agent on their Mac, to the project. The
+    /// host approves its first join; offered again once approved, it is answered at once.
+    OfferAgent {
+        name: String,
+        runtime: String,
+    },
+    /// Take back the asker's agent `name`: a waiting offer is dropped, an approved agent removed.
+    WithdrawAgent {
+        name: String,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1046,6 +1090,9 @@ impl OwnerLog {
         });
         if let Ok(Answer::Hired(cook)) = done {
             line["undo"] = format!("retire {cook}").into();
+        }
+        if let Ok(Answer::AgentJoined(agent)) = done {
+            line["undo"] = format!("remove the agent {agent}").into();
         }
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
@@ -1145,6 +1192,10 @@ pub enum Answer {
     Jobs(Box<crate::jobs::View>),
     /// The agent the host's app started for an Owner, by name.
     Hired(String),
+    /// An Owner's own agent the host approved to join, by name.
+    AgentJoined(String),
+    /// An Owner's own agent taken back, by name.
+    AgentWithdrawn(String),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1194,6 +1245,28 @@ pub const OWNERS_HIRE: &str = "Only an Owner who has been let in can add agents"
 pub const AGENT_NAME: &str = "A name is letters, digits, - or _, with no spaces";
 /// The runtimes an Owner can add an agent on, as the host's Add agents offers them.
 const HIRE_RUNTIMES: [&str; 2] = ["claude", "codex"];
+/// The kinds of agent an Owner can bring from their own Mac.
+pub const OWNER_RUNTIMES: [&str; 5] = ["claude", "codex", "gemini", "antigravity", "grok"];
+/// Why the host turns down an offered agent from anyone but an admitted Owner.
+pub const OWNERS_OFFER: &str = "Only an Owner who has been let in can bring their own agents";
+/// Why the host turns down an offered agent of a kind it doesn't know.
+pub const NOT_AN_AGENT_KIND: &str =
+    "Owners can bring Claude Code, Codex, Gemini, Antigravity and Grok agents";
+/// Why the host turns down a second offer of an agent already waiting for Approve.
+pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Approve";
+/// Why the host turns down an offered agent while everything is stopped.
+pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
+/// Why the host turns down taking back an agent the asker hasn't offered.
+pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
+/// Why the host turns down an offered agent named as the Concierge is.
+pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick another for your agent";
+/// How many of one Owner's offers may wait for the host's Approve at once.
+const OFFERS_WAITING_MAX: usize = 20;
+/// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
+pub const OFFERS_WAITING_FULL: &str =
+    "Too many of your agents wait for the host's Approve; offer more once the host answers";
+/// How a waiting offer the Owner took back is answered.
+pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
 pub const NOT_A_RUNTIME: &str = "Owners can add Claude and Codex agents";
 /// Why the host turns down a change of the project's jobs from anyone but an admitted Owner.
@@ -1836,6 +1909,7 @@ impl HostRoom {
                 channel: None,
                 logged: false,
                 hire: None,
+                offer: None,
                 held_at: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
@@ -2047,6 +2121,7 @@ impl HostRoom {
             channel: msg.channel,
             logged: false,
             hire: None,
+            offer: None,
             held_at: Some(crate::chat::now_ms()),
         };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
@@ -2191,6 +2266,10 @@ impl HostRoom {
         let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let jobs = matches!(a.ask, OwnerAsk::Jobs { .. });
         let hire = matches!(a.ask, OwnerAsk::Hire { .. });
+        let offer = matches!(
+            a.ask,
+            OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. }
+        );
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !allowed(self) {
@@ -2204,6 +2283,8 @@ impl HostRoom {
                 OWNERS_JOBS
             } else if hire {
                 OWNERS_HIRE
+            } else if offer {
+                OWNERS_OFFER
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
             } else if people {
@@ -2315,6 +2396,7 @@ impl HostRoom {
                         channel: channel.clone(),
                         logged: false,
                         hire: None,
+                        offer: None,
                         held_at: None,
                     };
                     let refused = self.channel_refusal(member, &asked);
@@ -2443,6 +2525,55 @@ impl HostRoom {
                 OwnerAsk::Hire { name, backend } => {
                     return self.start_hire(member, id, reply, name, backend, sous);
                 }
+                // An Owner's own agent runs on their Mac under their login; the host approves its
+                // first join only, and an approved one is answered at once from then on.
+                OwnerAsk::OfferAgent { name, .. } if crate::agents::check_cook(name).is_err() => {
+                    (Vec::new(), Err(AGENT_NAME.into()))
+                }
+                OwnerAsk::OfferAgent { runtime, .. }
+                    if !OWNER_RUNTIMES.contains(&runtime.as_str()) =>
+                {
+                    (Vec::new(), Err(NOT_AN_AGENT_KIND.into()))
+                }
+                // The Concierge's handles name the host's own agent, never an Owner's.
+                OwnerAsk::OfferAgent { name, .. }
+                    if ["sous", "concierge"].contains(&name.to_ascii_lowercase().as_str()) =>
+                {
+                    (Vec::new(), Err(AGENT_NAME_RESERVED.into()))
+                }
+                OwnerAsk::OfferAgent { .. } if !self.running() => {
+                    (Vec::new(), Err(OFFER_STOPPED.into()))
+                }
+                // The host approved this name and kind; the same name as another kind asks again.
+                OwnerAsk::OfferAgent { name, runtime }
+                    if self
+                        .owner_agent(member, name)
+                        .is_some_and(|a| &a.runtime == runtime) =>
+                {
+                    let kept = self.owner_agent(member, name).map(|a| a.name.clone());
+                    (
+                        Vec::new(),
+                        Ok(Answer::AgentJoined(kept.unwrap_or_default())),
+                    )
+                }
+                OwnerAsk::OfferAgent { name, .. } if self.offer_waiting(member, name).is_some() => {
+                    (Vec::new(), Err(OFFER_WAITING.into()))
+                }
+                OwnerAsk::OfferAgent { .. }
+                    if (self.room.held.iter())
+                        .filter(|h| h.member == member && h.offer.is_some())
+                        .count()
+                        >= OFFERS_WAITING_MAX =>
+                {
+                    (Vec::new(), Err(OFFERS_WAITING_FULL.into()))
+                }
+                OwnerAsk::OfferAgent { name, runtime } => {
+                    match self.hold_offer(member, id, &reply, name, runtime) {
+                        Ok(frames) => return frames,
+                        Err(e) => (Vec::new(), Err(e)),
+                    }
+                }
+                OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -2533,6 +2664,7 @@ impl HostRoom {
                 backend: backend.into(),
                 reply: reply.encode(),
             }),
+            offer: None,
             held_at: Some(crate::chat::now_ms()),
         };
         self.enter(&held, &Approval::Pending)
@@ -2558,6 +2690,155 @@ impl HostRoom {
             return vec![self.answer(&m.id, &h.id, &reply, done)];
         }
         self.start_hire(&m.id, &h.id, reply, &x.name, &x.backend, sous)
+    }
+
+    /// Keep an Owner's offered agent for the host's Approve or Deny, entered in the project's
+    /// audit log as waiting first, as a new agent is.
+    fn hold_offer(
+        &mut self,
+        member: &str,
+        id: &str,
+        reply: &RoomKey,
+        name: &str,
+        runtime: &str,
+    ) -> Result<Vec<Frame>, String> {
+        let held = Held {
+            member: member.into(),
+            id: id.into(),
+            text: format!(
+                "Let {name}, a {} agent on their Mac, join",
+                kind_name(runtime)
+            ),
+            context: None,
+            canvas: None,
+            cook: None,
+            channel: None,
+            logged: true,
+            hire: None,
+            offer: Some(HeldOffer {
+                name: name.into(),
+                runtime: runtime.into(),
+                reply: reply.encode(),
+            }),
+            held_at: Some(crate::chat::now_ms()),
+        };
+        self.enter(&held, &Approval::Pending)
+            .map_err(|()| NOT_LOGGED.to_string())?;
+        self.room.held.push(held);
+        self.persist();
+        Ok(vec![self.ack(id, &Ack::Held)])
+    }
+
+    /// A held offer the host approved: the agent is recorded as approved for its Owner, who may
+    /// no longer be one.
+    fn release_offer(&mut self, m: &Member, h: &Held, x: &HeldOffer) -> Vec<Frame> {
+        let Some(reply) = RoomKey::decode(&x.reply) else {
+            let error = "the ask's reply key isn't one".to_string();
+            return vec![self.finish(&m.id, &h.id, Ack::Refused { error })];
+        };
+        let ask = OwnerAsk::OfferAgent {
+            name: x.name.clone(),
+            runtime: x.runtime.clone(),
+        };
+        let done = if m.role != RoomRole::Owner {
+            Err(OWNERS_OFFER.to_string())
+        } else {
+            // Approved again as another kind: the record takes the kind the host saw last.
+            (self.room.owner_agents)
+                .retain(|a| !(a.member == m.id && a.name.eq_ignore_ascii_case(&x.name)));
+            self.room.owner_agents.push(OwnerAgent {
+                member: m.id.clone(),
+                name: x.name.clone(),
+                runtime: x.runtime.clone(),
+                approved_at: crate::chat::now_ms(),
+            });
+            Ok(Answer::AgentJoined(x.name.clone()))
+        };
+        self.log_ask(&m.id, &ask, &done);
+        vec![self.answer(&m.id, &h.id, &reply, done)]
+    }
+
+    /// `member`'s approved agent called `name` (any case).
+    fn owner_agent(&self, member: &str, name: &str) -> Option<&OwnerAgent> {
+        (self.room.owner_agents.iter())
+            .find(|a| a.member == member && a.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Where `member`'s offer of an agent called `name` (any case) waits in `held`.
+    fn offer_waiting(&self, member: &str, name: &str) -> Option<usize> {
+        self.room.held.iter().position(|h| {
+            h.member == member
+                && h.offer
+                    .as_ref()
+                    .is_some_and(|x| x.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// Owners' own agents the host approved to join.
+    pub fn owner_agents(&self) -> &[OwnerAgent] {
+        &self.room.owner_agents
+    }
+
+    /// Take back `member`'s agent `name`: its waiting offer is closed in the audit log as
+    /// withdrawn and answered, and an approved one is removed.
+    fn withdraw_agent(&mut self, member: &str, name: &str) -> (Vec<Frame>, Result<Answer, String>) {
+        let mut frames = Vec::new();
+        let waiting = self.offer_waiting(member, name);
+        if let Some(at) = waiting {
+            let h = &self.room.held[at];
+            if h.logged {
+                let who = self.name_of(member);
+                let mut f = self.gate_fact(h, &Approval::WithdrawnBy { name: who.clone() });
+                f.action = format!("Withdrawn: {who} took their agent back");
+                f.actor = crate::audit::Actor::person(&Author::guest(member, &who));
+                if self.log_gate(&[f]).is_err() {
+                    return (frames, Err(NOT_LOGGED.to_string()));
+                }
+            }
+            let gone = self.room.held.remove(at);
+            let error = OFFER_WITHDRAWN.into();
+            frames.push(self.finish(member, &gone.id, Ack::Refused { error }));
+        }
+        let approved = self.room.owner_agents.len();
+        (self.room.owner_agents)
+            .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
+        if waiting.is_none() && approved == self.room.owner_agents.len() {
+            return (frames, Err(NO_OFFERED_AGENT.into()));
+        }
+        self.persist();
+        (frames, Ok(Answer::AgentWithdrawn(name.into())))
+    }
+
+    /// Remove `member`'s approved agent `name`: the undo of the host's Approve. False when it
+    /// isn't one.
+    pub fn remove_owner_agent(&mut self, member: &str, name: &str) -> bool {
+        let before = self.room.owner_agents.len();
+        (self.room.owner_agents)
+            .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
+        let removed = before != self.room.owner_agents.len();
+        if removed {
+            self.persist();
+        }
+        removed
+    }
+
+    /// Drop the approved agents of anyone no longer an Owner here: removed, gone, or given
+    /// another role.
+    fn drop_unowned_agents(&mut self) {
+        let members = &self.room.members;
+        (self.room.owner_agents).retain(|a| {
+            members
+                .iter()
+                .any(|m| m.id == a.member && m.role == RoomRole::Owner)
+        });
+    }
+
+    /// Whether everything is running: not while the host pressed Stop. A room with no folder
+    /// above it has no stop file to read, so it counts as stopped.
+    fn running(&self) -> bool {
+        self.rooms_parent().is_some_and(|dir| {
+            matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
     }
 
     /// An Owner's ask answered, sealed with its reply key.
@@ -3818,6 +4099,8 @@ impl HostRoom {
                 asked_again: false,
             }),
         }
+        // Someone the relay now gives another role than Owner brings no agents of their own.
+        self.drop_unowned_agents();
         if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
             if admitted && !old.is_empty() {
                 let names = self.room.member_names.entry(id.into()).or_default();
@@ -4201,10 +4484,11 @@ impl HostRoom {
         use crate::audit::{hash, Actor, Fact};
         let name = self.name_of(&h.member);
         // A new agent held for Approve is the agent the entry is about.
-        let agent = match (&h.hire, h.cook.as_deref()) {
-            (Some(x), _) => x.name.as_str(),
-            (None, None | Some("sous")) => "Concierge",
-            (None, Some(cook)) => cook,
+        let agent = match (&h.hire, &h.offer, h.cook.as_deref()) {
+            (Some(x), _, _) => x.name.as_str(),
+            (None, Some(x), _) => x.name.as_str(),
+            (None, None, None | Some("sous")) => "Concierge",
+            (None, None, Some(cook)) => cook,
         };
         let host = |name: &str| {
             Actor::person(&Author {
@@ -4213,13 +4497,18 @@ impl HostRoom {
             })
         };
         // What the host approves: an agent working on a message, or a new agent being added.
-        let (asked, to, doing) = match &h.hire {
-            Some(_) => (
+        let (asked, to, doing) = match (&h.hire, &h.offer) {
+            (Some(_), _) => (
                 format!("to add {agent}"),
                 format!("to add {agent}"),
                 format!("adding {agent}"),
             ),
-            None => (
+            (None, Some(_)) => (
+                format!("to let their agent {agent} join"),
+                format!("to let their agent {agent} join"),
+                format!("their agent {agent} joining"),
+            ),
+            (None, None) => (
                 agent.to_string(),
                 format!("to {agent}"),
                 format!("{agent} working on this"),
@@ -4305,6 +4594,10 @@ impl HostRoom {
                 frames.extend(self.release_hire(&m, &h, x, sous));
                 continue;
             }
+            if let Some(x) = &h.offer {
+                frames.extend(self.release_offer(&m, &h, x));
+                continue;
+            }
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -4337,9 +4630,9 @@ impl HostRoom {
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
     /// host's Approve (`passes`).
     fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
-        // A new agent goes only on the host's own Approve.
+        // A new agent, or an Owner's own joining, goes only on the host's own Approve.
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
-            .filter(|h| h.hire.is_none())
+            .filter(|h| h.hire.is_none() && h.offer.is_none())
             .filter(|h| {
                 self.member(&h.member)
                     .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer)
@@ -4397,6 +4690,13 @@ impl HostRoom {
             let ask = OwnerAsk::Hire {
                 name: x.name,
                 backend: x.backend,
+            };
+            self.log_ask(member, &ask, &Err(DECLINED.into()));
+        }
+        if let Some(x) = gone.offer {
+            let ask = OwnerAsk::OfferAgent {
+                name: x.name,
+                runtime: x.runtime,
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
@@ -4522,6 +4822,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.drop_unowned_agents();
     }
 
     /// The host's name for the project's audit log, as `config.json` has it.
@@ -4563,6 +4864,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.drop_unowned_agents();
         self.persist();
         Ok(())
     }
@@ -5734,6 +6036,17 @@ fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost 
     SharedHost { name, photo, user }
 }
 
+/// How an Owner's agent's kind (`OWNER_RUNTIMES`) reads.
+fn kind_name(runtime: &str) -> &'static str {
+    match runtime {
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "antigravity" => "Antigravity",
+        "grok" => "Grok",
+        _ => "Claude Code",
+    }
+}
+
 /// A new room's key and record. `shown`: the thread's length now; what was
 /// said before the room opened stays the host's.
 pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize) -> Room {
@@ -5749,6 +6062,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         members: Vec::new(),
         member_names: BTreeMap::new(),
         held: Vec::new(),
+        owner_agents: Vec::new(),
         host_replies: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
