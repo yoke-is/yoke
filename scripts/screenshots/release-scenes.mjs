@@ -1523,10 +1523,10 @@ export const SCENES = {
     },
   },
   'autonomy-from-settings': {
-    alt: 'An agent’s row, open, saying its autonomy is YOLO, from Settings',
+    alt: 'An agent’s Autonomy, following Settings at YOLO',
     steps: [
-      { text: 'An agent with no level of its own follows Settings → Autonomy.', at: 'aside.panel .agent-autonomy:has-text("YOLO, from Settings")' },
-      { text: 'To give one agent its own level, use its ⋯ menu.', at: 'button[aria-label="More for app"]' },
+      { text: 'An agent with no level of its own follows Settings → Autonomy.', at: '.dialog .autonomy-form label.follow-settings' },
+      { text: 'At YOLO, other people’s requests go straight to it.', at: '.dialog .autonomy-form .help' },
     ],
     run: async ({ page }) => {
       await page.evaluate(() => localStorage.setItem('yoke-mock-risk-levels', JSON.stringify({ ask_before_merging_at: 'very-high', autonomy: 'yolo', low: 'a', medium: 'b', high: 'c', very_high: 'd' })));
@@ -1537,12 +1537,12 @@ export const SCENES = {
         await Promise.all(state.projects.map((p) => refreshProject(p.id)));
       });
       await view(page, 'chat');
-      const row = page.locator('aside.panel li.agent', { has: page.locator('button[aria-label="More for app"]') }).first();
-      await row.waitFor();
-      if (!(await row.locator('.agent-autonomy').count())) await row.locator('button[aria-label="Details for app"]').click();
-      await row.locator('.agent-autonomy', { hasText: 'YOLO, from Settings' }).waitFor();
-      await row.hover();
-      return { selector: 'aside.panel li.agent:has(.agent-autonomy)', pad: 60 };
+      const more = page.locator('button[aria-label="More for app"]').first();
+      await page.locator('li.agent', { has: more }).first().hover();
+      await more.click();
+      await page.locator('[role="menu"]').getByText('Autonomy', { exact: true }).click();
+      await page.locator('.dialog .autonomy-form label.follow-settings', { hasText: 'Follow Settings (YOLO)' }).waitFor();
+      return { selector: '.dialog:has(.autonomy-form)', pad: 24 };
     },
   },
   'person-panel': {
