@@ -1631,6 +1631,8 @@ const GITHUB_SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct SyncOutcome {
     pub issues: usize,
     pub github: Option<GithubSync>,
+    /// bd's `Error:` line from a sync that still finished, such as one issue it couldn't move.
+    pub noted: Option<String>,
 }
 
 /// The counts `bd github sync` prints on its summary lines; a line it leaves out is 0.
@@ -1674,33 +1676,27 @@ fn github_counts(stdout: &str) -> Option<GithubSync> {
     seen.then_some(counts)
 }
 
-/// Why bd stopped, in its own words: the first `Error:` line it printed, or its JSON `error`.
-fn github_stop_reason(out: &crate::exec::Output) -> Option<String> {
+/// bd's first `Error:` line, in its own words.
+fn error_line(out: &crate::exec::Output) -> Option<String> {
     let text = format!("{}\n{}", out.stderr, out.stdout);
-    let line = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Error:").map(str::to_string))
-        .or_else(|| json_error(&out.stdout))?;
-    let line = line.trim();
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("Error:"))?;
+    tidy(line)
+}
+
+/// The `error` text of a JSON answer, when stdout is one JSON value (pretty-printed or not).
+fn json_error(stdout: &str) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(stdout.trim()).ok()?;
+    tidy(v.get("error")?.as_str()?)
+}
+
+/// One trimmed line of at most 200 characters, or None for an empty one.
+fn tidy(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     let mut reason: String = line.chars().take(200).collect();
     if line.chars().count() > 200 {
         reason.push('…');
     }
-    (!reason.is_empty()).then_some(reason)
-}
-
-/// The `error` of a JSON answer, printed whole (pretty-printed too) or on a line of its own.
-fn json_error(stdout: &str) -> Option<String> {
-    std::iter::once(stdout)
-        .chain(stdout.lines())
-        .find_map(|text| {
-            let v = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
-            match v.get("error")? {
-                serde_json::Value::Null => None,
-                serde_json::Value::String(e) => Some(e.clone()),
-                e => Some(e.to_string()),
-            }
-        })
+    Some(reason)
 }
 
 /// A wait as a person says it: "2 minutes", "1 minute", "3 seconds".
@@ -1712,7 +1708,11 @@ fn spoken(wait: Duration) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<Option<GithubSync>> {
+fn github_sync(
+    b: &KitchenBridge,
+    project: &Project,
+    wait: Duration,
+) -> Result<(Option<GithubSync>, Option<String>)> {
     let argv = bd_argv(project, &["github", "sync", "--json"])?;
     let out = match b.run(
         &project.kitchen.host,
@@ -1745,19 +1745,19 @@ fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<O
         }
     };
     // A run that exits 0 stops only on an error bd answers as JSON: an `Error:` line about one
-    // issue doesn't undo what the rest of the sync moved.
-    let reason = if out.success() {
+    // issue doesn't undo what the rest of the sync moved, and is told beside its counts.
+    let stop = if out.success() {
         json_error(&out.stdout).map(Some)
     } else {
-        Some(github_stop_reason(&out))
+        Some(error_line(&out).or_else(|| json_error(&out.stdout)))
     };
-    if let Some(reason) = reason {
+    if let Some(reason) = stop {
         return Err(BridgeError::Refused(match reason {
             Some(reason) => format!("GitHub sync stopped: {reason}"),
             None => "GitHub sync stopped before it finished. Check bd github status.".into(),
         }));
     }
-    Ok(github_counts(&out.stdout))
+    Ok((github_counts(&out.stdout), error_line(&out)))
 }
 
 /// The Linear Board already writes through. Its sync is a fresh scoped read.
@@ -1785,14 +1785,15 @@ fn sync_within(
             "Tracker changed or Yoke stopped. Refresh your Board.".into(),
         ));
     }
-    let github = if tracker == storage::Tasks::Beads {
+    let (github, noted) = if tracker == storage::Tasks::Beads {
         github_sync(b, &project, wait)?
     } else {
-        None
+        (None, None)
     };
     Ok(SyncOutcome {
         issues: list(b, &project)?.len(),
         github,
+        noted,
     })
 }
 
@@ -3452,6 +3453,7 @@ mod tests {
                     pushed: 4,
                     conflicts: 1,
                 }),
+                noted: None,
             }
         );
 
@@ -3472,7 +3474,8 @@ mod tests {
             sync(long).unwrap(),
             SyncOutcome {
                 issues: 2,
-                github: None
+                github: None,
+                noted: None,
             }
         );
 
@@ -3493,15 +3496,34 @@ mod tests {
             );
         }
 
-        // On exit 0 an `Error:` line about one issue keeps the counts of what moved.
+        // On exit 0 an `Error:` line about one issue keeps the counts of what moved, and is told.
         answer_with("echo 'Error: issue 7 has no title' >&2\necho '✓ Pushed 4 issues'\nexit 0\n");
         assert_eq!(
-            sync(long).unwrap().github,
-            Some(GithubSync {
-                pushed: 4,
-                ..GithubSync::default()
-            })
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: Some(GithubSync {
+                    pushed: 4,
+                    ..GithubSync::default()
+                }),
+                noted: Some("issue 7 has no title".into()),
+            }
         );
+
+        // A JSON record about one issue among other output doesn't stop a sync that finished, and
+        // an empty or non-text error isn't shown as a reason.
+        answer_with(
+            "echo '{\"id\":\"t-9\",\"error\":\"skipped\"}'\necho '✓ Pushed 1 issue'\nexit 0\n",
+        );
+        assert_eq!(sync(long).unwrap().github.map(|g| g.pushed), Some(1));
+        for body in ["{\"error\":\"\"}", "{\"error\":{\"code\":7}}"] {
+            answer_with(&format!("echo '{body}'\nexit 1\n"));
+            let plain = sync(long).unwrap_err().to_string();
+            assert!(
+                plain.contains("GitHub sync stopped before it finished. Check bd github status."),
+                "{body}: {plain}"
+            );
+        }
 
         // bd's own reason, from its `Error:` line, not a warning before it.
         answer_with(

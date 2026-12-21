@@ -22,6 +22,10 @@ describe("syncDoneWords", () => {
   it("keeps the plain wording for a tracker with no GitHub counts", () => {
     expect(syncDoneWords("Linear sync", { issues: 7, github: null })).toBe("Linear sync complete. 7 issues on this Board.");
   });
+  it("tells an error Beads reported in a sync that still finished", () => {
+    expect(syncDoneWords("GitHub sync", { issues: 2, github: { pulled: 0, created: 0, updated: 0, pushed: 4, conflicts: 0 }, noted: "issue 7 has no title" }))
+      .toBe("Synced with GitHub: pushed 4 issues. 2 issues on this Board. Beads also reported an error: issue 7 has no title");
+  });
 });
 
 describe("lastSyncLine", () => {
@@ -31,8 +35,10 @@ describe("lastSyncLine", () => {
   });
   it("adds the day to a sync from an earlier day", () => {
     const at = new Date(2026, 11, 20, 14, 41).getTime();
-    expect(syncClock(at, new Date(2026, 11, 20, 23, 0).getTime(), "en-US")).toBe("2:41 PM");
-    expect(syncClock(at, new Date(2026, 11, 21, 9, 0).getTime(), "en-US")).toBe("Dec 20, 2:41 PM");
+    // ICU puts a narrow no-break space before PM in some versions and a plain one in others.
+    const clock = (now: Date) => syncClock(at, now.getTime(), "en-US").replace(/\s/g, " ");
+    expect(clock(new Date(2026, 11, 20, 23, 0))).toBe("2:41 PM");
+    expect(clock(new Date(2026, 11, 21, 9, 0))).toBe("Dec 20, 2:41 PM");
   });
 });
 

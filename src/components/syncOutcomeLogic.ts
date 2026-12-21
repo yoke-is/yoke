@@ -1,7 +1,8 @@
 /** What `sync_project_tasks` answers: the Board's issue count after the sync and, for a GitHub
  *  sync, what Beads reported moving each way. */
 export type GithubSync = { pulled: number; created: number; updated: number; pushed: number; conflicts: number };
-export type SyncOutcome = { issues: number; github: GithubSync | null };
+/** `noted` is bd's `Error:` line from a sync that still finished. */
+export type SyncOutcome = { issues: number; github: GithubSync | null; noted?: string | null };
 
 /** The last sync of a project, as the Board shows it beside its sync button until the next one. */
 export type LastSync = { at: number; words: string; failed: boolean };
@@ -10,6 +11,11 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 
 /** The outcome of a sync that finished, in words. */
 export function syncDoneWords(label: string, outcome: SyncOutcome): string {
+  const noted = outcome.noted ? ` Beads also reported an error: ${outcome.noted}` : "";
+  return syncedWords(label, outcome) + noted;
+}
+
+function syncedWords(label: string, outcome: SyncOutcome): string {
   const board = `${count(outcome.issues, "issue")} on this Board.`;
   const g = outcome.github;
   if (!g) return `${label} complete. ${board}`;
