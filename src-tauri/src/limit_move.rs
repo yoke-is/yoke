@@ -640,7 +640,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         return Ok(Outcome::Stopped);
     }
     let (mut cooks, mut accts, me) = m.read()?;
-    remember_limits(m, &cooks, &mut accts, now)?;
+    remember_limits(m, &cooks, &mut accts, now);
     let kept = m.kept()?;
     let leave_paused = how == "auto" && !m.move_paused();
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
@@ -790,8 +790,12 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
 /// still runs on the old one, whose limit refuses the agents. Each account's meter in `accts`
 /// (and its other name's, [`twin`]) gets the remembered window. A pause whose window Yoke didn't
 /// read (a spend cap or credit balance) isn't remembered: those are read per account anyway.
-fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64) -> Result<()> {
-    let before = m.full_until()?;
+/// A record that can't be read or written costs only what it remembers, never the pass.
+fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64) {
+    let before = m.full_until().unwrap_or_else(|e| {
+        eprintln!("yoke: couldn't read which logins are full: {e}");
+        BTreeMap::new()
+    });
     let mut until: BTreeMap<String, i64> = before
         .iter()
         .filter(|(_, end)| **end > now)
@@ -811,7 +815,9 @@ fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64
         *at = (*at).max(end);
     }
     if until != before {
-        m.set_full_until(&until)?;
+        if let Err(e) = m.set_full_until(&until) {
+            eprintln!("yoke: couldn't record which logins are full: {e}");
+        }
     }
     let twins: Vec<(String, i64)> = until
         .iter()
@@ -839,7 +845,6 @@ fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64
             });
         }
     }
-    Ok(())
 }
 
 /// [`Mover::full_until`] of the Mac `host` names (`""` for this one).
@@ -5720,7 +5725,38 @@ mod tests {
         personal.view.mac_login = true;
         let mut accts = vec![mac, personal, acct("w", "Work", Some(100.0))];
         let cooks = [cook("eng", Some("w"), Some(WINDOW), Some(me()))];
-        remember_limits(&l, &cooks, &mut accts, NOW).unwrap();
+        remember_limits(&l, &cooks, &mut accts, NOW);
         assert_eq!(pick(&cooks, &accts, Some(&me()), NOW), None);
+    }
+
+    #[test]
+    fn a_bad_record_of_full_logins_doesnt_stop_a_move() {
+        struct Broken(Logins);
+        impl Mover for Broken {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                self.0.read()
+            }
+            fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+                Err(failed("limit-full-until.json isn't JSON"))
+            }
+            fn set_full_until(&self, _: &BTreeMap<String, i64>) -> Result<()> {
+                Err(failed("the disk is full"))
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        let l = Broken(Logins::new(
+            &[("w", 100.0, NOW + 86_400), ("s", 10.0, NOW + 86_400)],
+            &[("eng", "w")],
+        ));
+        move_next(&l, NOW, "auto").unwrap();
+        assert_eq!(*l.0.moves.borrow(), vec!["eng w->s"]);
     }
 }
