@@ -284,6 +284,11 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// Every agent as it is saved, without looking at what runs.
+    pub fn saved(&self) -> impl Iterator<Item = &Agent> {
+        self.by_id.values()
+    }
+
     /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.

@@ -2310,6 +2310,7 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
         drop: (Duration::from_millis(50), Duration::from_secs(1)),
         unread: (Duration::from_millis(300), Duration::from_secs(10)),
         steady: Duration::from_secs(60),
+        ..Default::default()
     };
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -2672,14 +2673,16 @@ fn verify(key: &super::key::NodeKey, message: &str, sig: &Value) {
         .expect("signed this challenge");
 }
 
-/// The next binary frame on a data connection: its header line, and how many bytes follow.
-fn part(ws: &mut ServerSide) -> (Value, usize) {
+/// The next binary frame on a data connection: its header line, how many bytes follow, and the
+/// acknowledgement relay/src/nodeData.ts sends for it, which counts the whole frame.
+fn part(ws: &mut ServerSide) -> (Value, usize, Value) {
     loop {
         if let tungstenite::Message::Binary(b) = ws.read().unwrap() {
             let nl = b.iter().position(|&c| c == b'\n').expect("a header line");
             let header: Value = serde_json::from_slice(&b[..nl]).unwrap();
             assert!(nl <= 1024, "the header fits the server's slack");
-            return (header, b.len() - nl - 1);
+            let ack = json!({"type": "ack", "bytes": b.len()});
+            return (header, b.len() - nl - 1, ack);
         }
     }
 }
@@ -2777,7 +2780,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     );
 
     // The output goes in 1 MiB parts, the next only once the last is acknowledged.
-    let (h, bytes) = part(&mut wire);
+    let (h, bytes, ack) = part(&mut wire);
     assert_eq!(
         (
             h["type"].as_str(),
@@ -2788,11 +2791,13 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         (Some("output"), Some("a1"), Some(project.as_str()), Some(0))
     );
     assert_eq!((h["bytes"].as_u64(), bytes), (Some(1 << 20), 1 << 20));
-    post(&mut wire, json!({"type": "ack", "bytes": bytes}));
-    let (h, _) = part(&mut wire);
+    post(&mut wire, ack);
+    let (h, ..) = part(&mut wire);
     assert_eq!(h["offset"].as_u64(), Some(1 << 20), "{h}");
     assert_eq!(
-        super::data::Sent::read(&n.dir).agents["a1"],
+        super::data::Sent::read(&n.dir, &super::pairing::Paired::read(&n.dir, &key).unwrap())
+            .agents["a1"]
+            .bytes,
         1 << 20,
         "what the server acknowledged is saved"
     );
@@ -2827,13 +2832,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     // Stop everything: the data connection closes, and sends nothing until Resume.
     let r = c.ask("s2", "stop", json!({"agents_only": true}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        match wire.read() {
-            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
-            Ok(_) => assert!(Instant::now() < until, "the data connection stays open"),
-        }
-    }
+    closes(&mut wire);
     l.set_nonblocking(true).unwrap();
     std::thread::sleep(Duration::from_millis(800));
     assert!(l.accept().is_err(), "no data connection while stopped");
@@ -2853,14 +2852,14 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     let mut offset = 1 << 20;
     let total = fs::metadata(&out).unwrap().len();
     while offset < total {
-        let (h, bytes) = part(&mut wire);
+        let (h, bytes, ack) = part(&mut wire);
         assert_eq!(
             (h["agent"].as_str(), h["offset"].as_u64()),
             (Some("a1"), Some(offset))
         );
         assert!(bytes <= 1 << 20, "parts never pass the relay's 1 MiB");
         offset += bytes as u64;
-        post(&mut wire, json!({"type": "ack", "bytes": bytes}));
+        post(&mut wire, ack);
     }
     wire.get_ref()
         .set_read_timeout(Some(Duration::from_millis(800)))
@@ -2872,6 +2871,182 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
     data.join().unwrap();
+}
+
+/// A node paired with a stand-in server, following one project, where agent `a1` has written
+/// `text`; its data connection runs until this is dropped.
+struct DataNode {
+    n: Node,
+    c: Client,
+    key: Arc<super::key::NodeKey>,
+    l: std::net::TcpListener,
+    server: String,
+    project: String,
+    out: PathBuf,
+    quit: Arc<AtomicBool>,
+    data: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DataNode {
+    fn new(home: &Path, text: &str) -> DataNode {
+        let n = node(home, Arc::default(), Timing::default());
+        let key = Arc::new(super::key::for_test());
+        n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+        let (l, server) = stand_in_server();
+        let mut c = Client::connected(&n);
+        let project = "a".repeat(32);
+        let r = c.ask("f1", "node.follow", json!({"projects": [project]}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        pair_with(&mut c, "p1", &server, &key.id());
+        let out = n.shared.lock().agents.output("a1");
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        fs::write(&out, text).unwrap();
+        let mut d = DataNode {
+            n,
+            c,
+            key,
+            l,
+            server,
+            project,
+            out,
+            quit: Arc::default(),
+            data: None,
+        };
+        d.begin();
+        let (s, q) = (d.n.shared.clone(), d.quit.clone());
+        let waits = super::uplink::Waits {
+            drop: (Duration::from_millis(50), Duration::from_millis(100)),
+            quiet: Duration::from_millis(500),
+            ..Default::default()
+        };
+        // one-shot: ends when `quit` is set.
+        d.data = Some(std::thread::spawn(move || {
+            super::data::data_with(&s, &q, waits)
+        }));
+        d
+    }
+
+    /// Record `a1` as spawned, as a start does.
+    fn begin(&mut self) {
+        let start = serde_json::from_value(json!({"name": "a1", "project": self.project,
+            "folder": "/", "prompt": "work", "autonomy": "teammate"}))
+        .unwrap();
+        self.n.shared.lock().agents.begin("a1", &start).unwrap();
+    }
+
+    fn sign_in(&self, nonce: &str) -> ServerSide {
+        data_sign_in(&self.l, &self.key, &self.server, nonce)
+    }
+}
+
+impl Drop for DataNode {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+        let ended = self.data.take().unwrap().join();
+        assert!(ended.is_ok() || std::thread::panicking());
+    }
+}
+
+/// Where the next part starts, and how much it carries; it is acknowledged.
+fn takes(ws: &mut ServerSide) -> (u64, usize) {
+    let (h, bytes, ack) = part(ws);
+    post(ws, ack);
+    (h["offset"].as_u64().unwrap(), bytes)
+}
+
+#[test]
+fn output_counts_as_sent_only_once_the_server_acknowledges_the_whole_part() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    // Answers that don't acknowledge the part: the connection drops at once, and the part goes
+    // again on the next one.
+    let wrong = [
+        json!({"type": "ack", "bytes": 4}),
+        json!({"type": "ack"}),
+        json!({"type": "ack", "bytes": 1 << 20}),
+        json!({"type": "error", "error": "storage"}),
+    ];
+    for (i, answer) in wrong.into_iter().enumerate() {
+        let mut ws = d.sign_in(&format!("nonce-{i}"));
+        let (h, bytes, _) = part(&mut ws);
+        assert_eq!(
+            (h["offset"].as_u64(), bytes),
+            (Some(0), 10),
+            "before {answer}"
+        );
+        post(&mut ws, answer);
+        closes(&mut ws);
+    }
+    let mut ws = d.sign_in("nonce-right");
+    assert_eq!(takes(&mut ws), (0, 10));
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(&d.out).unwrap();
+    f.write_all(b"abc").unwrap();
+    assert_eq!(takes(&mut ws), (10, 3), "only what is new");
+}
+
+#[test]
+fn output_goes_from_the_start_again_after_a_new_pairing() {
+    let home = tempfile::tempdir().unwrap();
+    let mut d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    // Paired again with the same server, account and key: the server may have lost what it had.
+    pair_with(&mut d.c, "p2", &d.server, &d.key.id());
+    let mut ws = d.sign_in("nonce-2");
+    assert_eq!(takes(&mut ws), (0, 10), "paired again");
+    // Unpaired first, which makes a new key.
+    let r = d.c.ask("u1", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    d.key = d.n.shared.lock().signer().unwrap();
+    pair_with(&mut d.c, "p3", &d.server, &d.key.id());
+    let mut ws = d.sign_in("nonce-3");
+    assert_eq!(takes(&mut ws), (0, 10), "unpaired and paired");
+}
+
+#[test]
+fn a_replaced_output_file_goes_from_its_start() {
+    let home = tempfile::tempdir().unwrap();
+    let mut d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    fs::write(&d.out, "new").unwrap();
+    assert_eq!(takes(&mut ws), (0, 3), "shorter than what was sent");
+    // Another agent under the same id, whose output is as long.
+    d.begin();
+    assert_eq!(takes(&mut ws), (0, 3), "another agent's output");
+    // Every part was acknowledged, so nothing goes again.
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
+    while let Ok(m) = ws.read() {
+        assert!(!matches!(m, tungstenite::Message::Binary(_)), "sent again");
+        if matches!(m, tungstenite::Message::Ping(_)) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_data_connection_that_answers_no_ping_is_opened_again() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "");
+    // Nothing reads this end, so no ping is answered.
+    let _silent = d.sign_in("nonce-1");
+    let mut ws = d.sign_in("nonce-2");
+    // Reading answers pings: this one stays, well past when a silent one is given up.
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => panic!("closed though it answered"),
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("{e}"),
+            Ok(_) => {}
+        }
+    }
 }
 
 #[test]
