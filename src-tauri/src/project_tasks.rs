@@ -1,13 +1,16 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
 //! some other way is put back to what the server says, and named. The app doesn't move a project
-//! yet; it uses only [`moved`] and [`remember`], so agents save memories once one has moved.
+//! yet; for one that has moved, it keeps bd's copy current (`bd_mirror`) and sends the Board's
+//! writes ([`board`]) and agents' memories ([`remember`]) to the server.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub mod board;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -81,6 +84,10 @@ impl From<Refusal> for String {
     }
 }
 
+/// Said when the server doesn't take the sign-in Yoke sent.
+pub(crate) const SIGN_IN_AGAIN: &str =
+    "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
+
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
@@ -128,9 +135,7 @@ impl Server for Project {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
-                    return Err(unasked(
-                        "The project server didn't take Yoke's sign-in (401).".into(),
-                    ));
+                    return Err(unasked(SIGN_IN_AGAIN.into()));
                 }
                 // A timeout or a busy server is worth asking again, like a 5xx.
                 Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
@@ -1033,20 +1038,25 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
     Ok(Project::new(&saved.relay, &saved.room, token))
 }
 
-/// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
-/// when `text` is none. `id` names the write, so the same request sent again is run once. A refusal
-/// keeps the server's code, so a caller can tell one it named from no answer at all.
+/// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or
+/// forgets the memory under `key` when `text` is none. `id` names the write, so the same request
+/// sent again is run once. A refusal keeps the server's code, so a caller can tell one it named
+/// from no answer at all.
 pub fn remember(
     server: &dyn Server,
     id: &str,
-    agent: &str,
+    agent: Option<&str>,
     key: &str,
     text: Option<&str>,
 ) -> Result<(), Refusal> {
-    let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
+    let mut body = json!({ "id": id, "key": key, "text": text });
+    if let Some(agent) = agent {
+        body["agent"] = json!(agent);
+    }
     match server.ask("POST", "/memories", Some(body)) {
         Ok(_) => Ok(()),
         Err(r) => Err(Refusal {
+            code: r.code.clone(),
             why: match r.code.as_deref() {
                 Some("no_memory") => format!("No memory is saved under mem-{key}."),
                 Some("bad_text") => "The project server can't keep a memory that long.".into(),
@@ -1054,9 +1064,8 @@ pub fn remember(
                 Some("tasks_not_here") => {
                     "This project's memories aren't on its server yet.".into()
                 }
-                _ => r.why,
+                _ => board::words(r),
             },
-            code: r.code,
         }),
     }
 }

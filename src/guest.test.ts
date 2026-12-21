@@ -60,11 +60,115 @@ describe("the web app's first screen", () => {
     await loadPerson();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
-    expect(empty.querySelector("textarea[name=link]")).not.toBeNull();
+    expect([...empty.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
     app.state.projects = [{ id: "r", name: "Rocket" }];
     const listed = welcome(() => {});
     expect(listed.querySelector(".web-no-projects")).toBeNull();
     expect(listed.textContent).toContain("Rocket");
+  });
+});
+
+describe("the web app's start page", () => {
+  const start = vi.fn();
+  /** Presses the button that reads `label` on the page as it is drawn now. */
+  const press = (label: string) => {
+    const b = [...welcome(start).querySelectorAll("button")].find((x) => (x.querySelector("strong")?.textContent ?? x.textContent) === label);
+    if (!b) throw new Error(`no ${label} button`);
+    b.click();
+  };
+  const choices = () => [...welcome(start).querySelectorAll(".web-choice strong")].map((b) => b.textContent);
+  const signIn = async (name: string | null) => {
+    platform.browser = true;
+    Object.assign(app.state, { role: "fresh" });
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? (name && { user_id: "u", name, email: "", org: null, org_name: null }) : true);
+    await (await import("./signin")).loadPerson();
+  };
+  beforeEach(() => { start.mockReset(); sessionStorage.clear(); });
+
+  it("opens on Create project and Join project, with no invite box until Join", async () => {
+    await signIn(null);
+    expect(choices()).toEqual(["Create project", "Join project"]);
+    expect(welcome(start).querySelector("textarea[name=link]")).toBeNull();
+    press("Join project");
+    const join = welcome(start);
+    expect(join.querySelector("textarea[name=link]")).not.toBeNull();
+    expect(join.querySelector(".web-invited")?.textContent).toContain("Sign up or log in with the address you were invited at to see the project.");
+    expect([...join.querySelectorAll(".web-invited button")].map((b) => b.textContent)).toEqual(["Sign up or log in"]);
+    press("Back");
+    expect(choices()).toEqual(["Create project", "Join project"]);
+  });
+
+  it("asks On my Mac or Hosted; On my Mac ends at the download", async () => {
+    await signIn(null);
+    press("Create project");
+    expect(choices()).toEqual(["On my Mac", "Hosted"]);
+    expect(welcome(start).textContent).toContain("Just you. You can move it to a server later to share it.");
+    press("On my Mac");
+    const mac = welcome(start).querySelector<HTMLAnchorElement>(".web-start-mac a")!;
+    expect([mac.textContent, mac.href]).toEqual(["Download Yoke for Mac", "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg"]);
+  });
+
+  it("under Hosted asks On yoke.is or On my own Yoke server, which says where to make one", async () => {
+    await signIn(null);
+    press("Create project");
+    press("Hosted");
+    expect(choices()).toEqual(["On yoke.is", "On my own Yoke server"]);
+    press("On my own Yoke server");
+    const own = welcome(start).querySelector(".web-start-own")!;
+    expect(own.textContent).toContain("This web app makes projects on yoke.is only. Make one on your own Yoke server from Yoke for Mac, connected to that server.");
+    expect(own.querySelector("a")?.textContent).toBe("Download Yoke for Mac");
+  });
+
+  it("On yoke.is asks a signed-out person to sign up or log in, and brings them back to naming it", async () => {
+    await signIn(null);
+    press("Create project");
+    press("Hosted");
+    press("On yoke.is");
+    expect(welcome(start).querySelector("input[name=project-name]")).toBeNull();
+    press("Sign up or log in");
+    // The sign-in step draws the page again before it leaves for the sign-in page.
+    welcome(start);
+    expect(Number(sessionStorage.getItem("yoke.web.createAfterSignIn"))).toBeGreaterThan(0);
+    // Back from the sign-in page: a new page load, drawn once before it knows who is signed in.
+    vi.resetModules();
+    ({ welcome } = await import("./guest"));
+    platform.browser = true;
+    welcome(start);
+    await signIn("Sam Rivera");
+    expect(welcome(start).querySelector("input[name=project-name]")).not.toBeNull();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+  });
+
+  it("starts from the two choices after a sign-in long after leaving for it", async () => {
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now() - 31 * 60_000));
+    await signIn("Sam Rivera");
+    expect(choices()).toEqual(["Create project", "Join project"]);
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+  });
+
+  it("makes the named project on yoke.is and opens it, or says why not", async () => {
+    await signIn("Sam Rivera");
+    press("Create project");
+    press("Hosted");
+    press("On yoke.is");
+    let answer: () => Promise<unknown> = async () => { throw { kind: "project", message: "Too many tries just now. Wait a minute and try again." }; };
+    app.call.mockImplementation(async (cmd: string, args?: { name?: string }) => cmd === "web_create_project" ? (expect(args).toEqual({ name: "Garden" }), answer()) : cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
+    const submit = () => {
+      const form = welcome(start).querySelector<HTMLFormElement>("form.web-start-yoke")!;
+      const name = form.querySelector<HTMLInputElement>("input[name=project-name]")!;
+      name.value = "Garden";
+      name.dispatchEvent(new Event("input"));
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+    submit();
+    await vi.waitFor(() => expect(welcome(start).querySelector(".web-start-yoke .error")?.textContent).toBe("Too many tries just now. Wait a minute and try again."));
+    expect(start).not.toHaveBeenCalled();
+    // The name typed stays for the next try.
+    expect(welcome(start).querySelector<HTMLInputElement>("input[name=project-name]")!.value).toBe("Garden");
+    answer = async () => view({ room: "g", name: "Sam Rivera", admitted: true, access: "owner" });
+    submit();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(app.state.selected).toBe("g");
   });
 });
 
@@ -114,6 +218,7 @@ describe("guest banner", () => {
     for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
       app.state.joined = view(out);
       expect([out, leave()]).toEqual([out, ["Leave project"]]);
+      expect([...guestBanner()!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     }
     app.state.joined = view({ admitted: true, host_online: false });
     expect(leave()).toEqual([]);
@@ -409,6 +514,7 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
     expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
