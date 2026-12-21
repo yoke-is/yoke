@@ -57,6 +57,7 @@ mod item_shares;
 pub mod jobs;
 pub mod keychain;
 pub mod keywrap;
+pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -246,6 +247,7 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
+    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -2493,9 +2495,10 @@ async fn kitchen_status(
         );
     }
     let stop = Arc::clone(s.inner());
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let mut st = b.status(&project)?;
+        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(revive_error)?;
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(
@@ -2515,6 +2518,38 @@ async fn kitchen_status(
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
+    })
+    .await
+}
+
+/// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
+/// kitchen's words as the message, which the window puts in details).
+fn revive_error(down: kitchen_revive::Down) -> UiError {
+    match down {
+        kitchen_revive::Down::Error(e) => e.into(),
+        kitchen_revive::Down::Starting => UiError {
+            kind: "restarting".into(),
+            message: "This project's agents are starting again.".into(),
+        },
+        kitchen_revive::Down::Failed(problem) => UiError {
+            kind: "restart_failed".into(),
+            message: problem,
+        },
+    }
+}
+
+/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
+#[tauri::command]
+async fn retry_kitchen_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<String>> {
+    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
+    blocking(&b, move |b| {
+        let kitchen = b.store().get_project(&id)?.kitchen;
+        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
     })
     .await
 }
@@ -8888,6 +8923,7 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
+            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
