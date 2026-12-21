@@ -5708,4 +5708,19 @@ mod tests {
         assert!(full_until(&store, "").unwrap().is_empty());
         assert_eq!(full_until(&store, "mini").unwrap()["a"], 9);
     }
+
+    #[test]
+    fn a_full_login_stays_full_under_its_other_name() {
+        let l = Logins::new(&[], &[]);
+        l.set_full_until(&BTreeMap::from([("claude-default".to_string(), NOW + 600)]))
+            .unwrap();
+        let mut mac = acct("claude-default", "This Mac's Claude login", None);
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("p", "Personal", None);
+        personal.view.mac_login = true;
+        let mut accts = vec![mac, personal, acct("w", "Work", Some(100.0))];
+        let cooks = [cook("eng", Some("w"), Some(WINDOW), Some(me()))];
+        remember_limits(&l, &cooks, &mut accts, NOW).unwrap();
+        assert_eq!(pick(&cooks, &accts, Some(&me()), NOW), None);
+    }
 }
