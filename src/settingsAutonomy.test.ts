@@ -30,7 +30,6 @@ it("saves YOLO with deployment override, shows YOLO-ish and restores it on reloa
  await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
  const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
  slider.value='4';slider.dispatchEvent(new Event('input'));
- expect(slider.style.getPropertyValue('--at')).toBe('1');
  const deploy=el.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!;
  expect(deploy.checked).toBe(true);deploy.checked=false;deploy.dispatchEvent(new Event('change'));
  expect(el.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish');
@@ -42,6 +41,7 @@ it("saves YOLO with deployment override, shows YOLO-ish and restores it on reloa
  closeSettings();el.remove();const fresh=f.open();
  await vi.waitFor(()=>expect(fresh.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish'));
  expect(fresh.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!.checked).toBe(false);
+ expect(fresh.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!.style.getPropertyValue('--at')).toBe('1');
 });
 it("preserves a legacy Very high threshold without silently enabling deploys",async()=>{
  const f=fixture({ask_before_merging_at:'very-high'}),el=f.open();
