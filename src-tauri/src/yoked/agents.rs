@@ -790,8 +790,10 @@ pub(super) fn stop_listing(
     let Some(a) = a else {
         return Ok((Outcome::NotFound, true));
     };
-    if matches!(a.life, Life::Unconfirmed | Life::Starting) {
-        return Ok((Outcome::Unconfirmed, true));
+    match a.life {
+        Life::Starting => return Ok((Outcome::Unconfirmed, true)),
+        Life::Unconfirmed => return stop_unconfirmed(a, grace, listed),
+        _ => {}
     }
     let Some(pid) = a.pid else {
         return Ok((Outcome::AlreadyFinished, true));
@@ -818,4 +820,55 @@ pub(super) fn stop_listing(
         true
     };
     Ok((Outcome::AlreadyFinished, ended))
+}
+
+/// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
+/// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
+/// did; an agent saved before each spawn had a tag of its own is left alone, since its bare id
+/// could be another agent's.
+fn stop_unconfirmed(
+    a: &Agent,
+    grace: Duration,
+    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
+    let Some(tag) = a.tag.as_deref() else {
+        return Ok((Outcome::Unconfirmed, true));
+    };
+    // With no listing nothing would seem to carry the tag, and the agent would be recorded as
+    // stopped while it runs.
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // One end takes every process carrying the tag; another pass catches one that started
+    // between the snapshot and the freeze. One that outlives its end isn't tried again.
+    let mut tried = std::collections::BTreeSet::new();
+    // What an end left running, untagged ones in the session included, which no later listing
+    // by tag would see.
+    let mut all_ended = true;
+    loop {
+        let Some(p) = procs
+            .iter()
+            .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
+        else {
+            let outcome = if tried.is_empty() {
+                Outcome::Unconfirmed
+            } else {
+                Outcome::Cancelled
+            };
+            return Ok((outcome, all_ended));
+        };
+        // Ended from the leader of its session when that carries the tag too, as the agent's own
+        // process does, so what is still in that session goes with it, as for a running agent.
+        let root = procs
+            .iter()
+            .find(|l| l.pid == p.sid && l.tag() == Some(tag) && !tree::zombie(l.pid))
+            .map_or(p.pid, |l| l.pid);
+        if !tried.insert(root) || tried.len() > 50 {
+            return Ok((Outcome::Cancelled, false));
+        }
+        all_ended &= tree::end(root, Some(tag), grace);
+        // Something was ended, so a listing that fails now can't say nothing of it is left.
+        match tree::listed().filter(|p| !p.is_empty()) {
+            Some(next) => procs = next,
+            None => return Ok((Outcome::Cancelled, false)),
+        }
+    }
 }

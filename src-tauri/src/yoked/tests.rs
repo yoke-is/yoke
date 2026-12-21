@@ -1,4 +1,8 @@
 //! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
+//!
+//! Run one copy of these tests at a time on a Mac. Their agents carry fixed tags and process
+//! names, so a second copy finds and stops the first's processes. To stress one test, repeat it
+//! alone by its full path (`-- --exact yoked::tests::NAME`; a bare NAME matches no test).
 
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
@@ -1618,6 +1622,26 @@ fn own_sleep(dir: &Path) -> PathBuf {
     copy
 }
 
+/// A copy of `program` in `dir` as `name`, signed as this Mac's own so its environment can be read.
+/// Its bytes go into a new file: a clone keeps the original's attributes, which `codesign` at times
+/// refuses ("Attribute not found").
+fn own_copy(dir: &Path, program: &str, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let copy = dir.join(name);
+    fs::write(&copy, fs::read(program).unwrap()).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("codesign")
+            .args(["-f", "-s", "-"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    }
+    copy
+}
+
 #[test]
 fn a_second_own_sleep_leaves_one_already_running() {
     use std::os::unix::fs::MetadataExt;
@@ -2367,6 +2391,195 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
     assert_eq!(n.shared.lock().follow.projects[&a], 0);
     l.set_nonblocking(true).unwrap();
     assert!(l.accept().is_err(), "the connection stayed up");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+/// A paired node following `projects`, its connection signed in to the stand-in server and
+/// running with `unread` as its wait before attaching again a project the server couldn't read.
+fn following(
+    home: &Path,
+    projects: &[&str],
+    unread: (Duration, Duration),
+) -> (
+    Node,
+    Client,
+    ServerSide,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let n = node(home, Arc::new(StandInKitchen::default()), Timing::default());
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let r = c.ask("f1", "node.follow", json!({ "projects": projects }));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread,
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+    let ws = sign_in(&l, &key, "nonce-1");
+    (n, c, ws, quit, up)
+}
+
+/// The next frame that isn't a ping, answering each ping so the node keeps the connection.
+fn answered(ws: &mut ServerSide) -> Value {
+    loop {
+        let f = frame(ws);
+        if f["type"] != "ping" {
+            return f;
+        }
+        post(ws, json!({"type": "pong"}));
+    }
+}
+
+/// Answer pings until `until`, failing on any other frame.
+fn only_pings(ws: &mut ServerSide, until: Instant, why: &str) {
+    while Instant::now() < until {
+        let f = frame(ws);
+        assert_eq!(f["type"], "ping", "{why}: {f}");
+        post(ws, json!({"type": "pong"}));
+    }
+}
+
+#[test]
+fn a_project_unfollowed_in_its_wait_is_attached_at_once_when_followed_again() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, mut c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    // Its 4 s wait is under way: unfollow it, and once the node has taken that in, follow it again.
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(300),
+        "`a` waits",
+    );
+    let r = c.ask("f2", "node.follow", json!({"projects": []}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    wait_for("the unfollow taken in", &|| {
+        n.shared.lock().uplink["projects"]
+            .as_object()
+            .is_some_and(|p| p.is_empty())
+    });
+    let asked = Instant::now();
+    let r = c.ask("f3", "node.follow", json!({ "projects": [a] }));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "followed again, `a` was attached after {took:?}: the wait it had when unfollowed went with it"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, _c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(300),
+        "`a` waits",
+    );
+    // Both changes reach the connection as one, as two `node.follow` calls can between two of
+    // its looks: made under one lock, it never sees `a` unfollowed.
+    let asked = Instant::now();
+    {
+        let dir = home.path().join("yoked");
+        let mut s = n.shared.lock();
+        s.follow.set(&dir, &[]).unwrap();
+        s.follow.set(&dir, std::slice::from_ref(&a)).unwrap();
+        s.refollow = true;
+    }
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "followed again, `a` was attached after {took:?}: the wait it had when unfollowed went with it"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (_n, _c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_millis(1500), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let failed = Instant::now();
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    // A late second answer for `a`, which isn't attached while it waits: no new wait from it.
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(200),
+        "`a` waits",
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = failed.elapsed();
+    assert!(
+        took < Duration::from_millis(2600),
+        "`a` was attached again after {took:?}, not its first 1.5 s wait"
+    );
     let _ = ws.close(None);
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
@@ -3279,6 +3492,176 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     assert!(other, "Stop ended the process that has the agent's old pid");
 }
 
+/// An agent saved as `unconfirmed` (the node stopped while it was starting), with `tag` saved
+/// and no pid, in `home`'s roster.
+fn unconfirmed(home: &Path, id: &str, tag: Option<&str>) {
+    let dir = home.join("yoked/agents");
+    fs::create_dir_all(&dir).unwrap();
+    let mut a = json!({"id": id, "name": id, "project": "p1", "folder": "/", "runtime": "claude",
+        "life": "unconfirmed", "at": 1});
+    if let Some(tag) = tag {
+        a["tag"] = json!(tag);
+    }
+    fs::write(dir.join("agents.json"), json!({ id: a }).to_string()).unwrap();
+}
+
+/// A process started with `tag` as its `YOKE_AGENT`, leading a session of its own, as an agent's
+/// spawn does.
+fn tagged_sleep(home: &Path, tag: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(own_sleep(home));
+    cmd.arg("60").env(super::tree::AGENT_VAR, tag);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let child = cmd.spawn().unwrap();
+    // spawn returns once the child is forked; its tag can be read only once it has exec'd.
+    let pid = child.id() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::tag_of(pid).as_deref() != Some(tag) {
+        assert!(Instant::now() < until, "{tag} never showed on its process");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
+}
+
+#[test]
+fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-ran";
+    // Of this test run alone, so another checkout's run of it can't end this one's processes.
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let mut spawned = tagged_sleep(home.path(), tag);
+    let guard = Kill(spawned.id() as i32);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.get(id).unwrap().life, Life::Unconfirmed);
+    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let survived = spawned.try_wait().unwrap().is_none();
+    let _ = spawned.kill();
+    let _ = spawned.wait();
+    // Reaped: its pid may belong to someone else now.
+    std::mem::forget(guard);
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(
+        !survived,
+        "what an unconfirmed agent's spawn started outlived Stop"
+    );
+}
+
+#[test]
+fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
+    use super::agents::{self, Agents, Outcome};
+    use std::os::unix::process::CommandExt;
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-session";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let shell = own_copy(home.path(), "/bin/bash", "own-bash");
+    let sleep = own_sleep(home.path());
+    // The agent leads its session; one process it started is tagged, and one, like an Apple
+    // program whose environment can't be read, carries no tag and was left by the subshell that
+    // started it: no longer the agent's descendant, but still in its session.
+    let script = format!(
+        "(env -u {var} {sleep} 60 & echo $! > untagged.pid); {sleep} 60 & echo $! > tagged.pid; wait",
+        var = super::tree::AGENT_VAR,
+        sleep = sleep.display()
+    );
+    let mut cmd = std::process::Command::new(&shell);
+    cmd.args(["-c", &script])
+        .current_dir(home.path())
+        .env(super::tree::AGENT_VAR, tag);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut leader = cmd.spawn().unwrap();
+    let guard = Kill(-(leader.id() as i32));
+    let untagged = pid_in(&home.path().join("untagged.pid"));
+    pid_in(&home.path().join("tagged.pid"));
+    // Only once the subshell has exited is the untagged one outside the agent's descendants, and
+    // only once it has exec'd is its environment its own.
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::listed()
+        .unwrap_or_default()
+        .iter()
+        .find(|p| p.pid == untagged)
+        .is_none_or(|p| p.ppid != 1)
+    {
+        assert!(Instant::now() < until, "the subshell never left its child");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let survived = super::tree::running(untagged);
+    let _ = leader.wait();
+    drop(guard);
+    if survived {
+        unsafe { libc::kill(untagged, libc::SIGKILL) };
+    }
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(
+        !survived,
+        "Stop left an untagged process in the agent's session"
+    );
+}
+
+#[test]
+fn stop_of_an_agent_that_may_not_have_started_ends_nothing_when_processes_cant_be_listed() {
+    use super::agents::{self, Agents, UNLISTED};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-unlisted";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    // Nothing would seem to carry its tag, and the node would record it as stopped while it runs.
+    for listed in [None, Some(Vec::new())] {
+        let refused =
+            agents::stop_listing(after.get(id), Duration::from_millis(500), || listed).unwrap_err();
+        assert_eq!(refused, UNLISTED);
+    }
+}
+
+#[test]
+fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
+    use super::agents::{self, Agents, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    // Nothing carries its tag: it never spawned, or what it spawned has ended.
+    unconfirmed(
+        home.path(),
+        "t-unconfirmed-none",
+        Some("t-unconfirmed-none.t1"),
+    );
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let outcome =
+        agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500)).unwrap();
+    assert_eq!(outcome, (Outcome::Unconfirmed, true));
+    // Saved before each spawn had a tag of its own: its bare id could be another agent's, here or
+    // on another node, so a process carrying it is left alone.
+    let id = "t-unconfirmed-untagged";
+    unconfirmed(home.path(), id, None);
+    let mut other = tagged_sleep(home.path(), id);
+    let guard = Kill(other.id() as i32);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let outcome = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let alive = other.try_wait().unwrap().is_none();
+    drop(guard);
+    let _ = other.wait();
+    assert_eq!(outcome, (Outcome::Unconfirmed, true));
+    assert!(
+        alive,
+        "Stop ended a process by a bare id another agent may share"
+    );
+}
+
 #[test]
 fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     use super::agents::{self, Agents, Life};
@@ -3661,6 +4044,37 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     let r = body(&c.ask("s2", "stop", json!({"agents_only": true})));
     assert_eq!(r["ok"], true, "{r:?}");
     assert!(!super::tree::running(pid), "the agent still runs");
+}
+
+#[test]
+fn the_node_records_stopped_an_agent_that_may_not_have_started_once_nothing_of_it_is_left() {
+    let home = tempfile::tempdir().unwrap();
+    // Nothing carries either one's tag; only the first was saved with a tag of its own.
+    unconfirmed(home.path(), "t-gone", Some("t-gone.t1"));
+    let roster = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&roster).unwrap()).unwrap();
+    let mut untagged = saved["t-gone"].clone();
+    untagged["id"] = json!("t-untagged");
+    untagged.as_object_mut().unwrap().remove("tag");
+    saved["t-untagged"] = untagged;
+    fs::write(&roster, saved.to_string()).unwrap();
+    let n = agent_node(home.path());
+    let mut c = Client::connected(&n);
+    let life = |c: &mut Client, id: &str| {
+        let list = c.ask("l", "agent.list", json!({}));
+        let agents = body(&list)["agents"].as_array().unwrap().clone();
+        agents.into_iter().find(|a| a["id"] == id).unwrap()["life"].clone()
+    };
+
+    let r = c.ask("s1", "agent.stop", json!({"agent": "t-gone"}));
+    assert_eq!(body(&r)["result"], "unconfirmed", "{r:?}");
+    // Its Stop has nothing more to end, so it isn't offered again.
+    assert_eq!(life(&mut c, "t-gone"), "stopped");
+
+    // Its bare id could be another agent's, so Stop can't tell whether anything of it is left.
+    let r = c.ask("s2", "agent.stop", json!({"agent": "t-untagged"}));
+    assert_eq!(body(&r)["result"], "unconfirmed", "{r:?}");
+    assert_eq!(life(&mut c, "t-untagged"), "unconfirmed");
 }
 
 #[test]

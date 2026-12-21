@@ -70,6 +70,7 @@ mod local_web;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
+mod mention;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -86,6 +87,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_chat;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -8371,6 +8373,20 @@ pub fn run() {
             }
         })
     };
+    // Posts and reads the chat of each moved project on its project server.
+    let project_chat_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(project_chat::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("chats on project servers: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -8543,6 +8559,8 @@ pub fn run() {
             brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
+            stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
+            project_chat_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
