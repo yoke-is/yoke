@@ -296,9 +296,12 @@ fn shown_label(accts: &[Listed], id: &str) -> String {
 /// first, an unread one counted as empty, and among equals the one with fewest agents, so they
 /// spread over every login; a saved account that is the same login as an earlier
 /// signed-in one isn't counted again), never one whose monthly spend cap is as full as a
-/// window without room, nor one whose agents are paused on a limit too, and never
-/// one whose signed-in email changed from the one Yoke first saw there (someone
-/// else's login). With `switch_at` set, room also means under that threshold, so a
+/// window without room, nor one whose agents are paused on a limit too or that refused an agent
+/// on a limit not yet reset ([`remember_limits`]), and never a saved folder login whose
+/// signed-in email changed from the one Yoke first saw there (someone else's login; this Mac's
+/// own login takes a new sign-in as the person's choice). A remembered limit only keeps agents
+/// from moving to a login: whether an agent already working there moves goes by what the login
+/// reports ([`reported_fullness`]). With `switch_at` set, room also means under that threshold, so a
 /// moved agent never lands where it would be moved again. An agent on an account Yoke hasn't
 /// saved stays: Yoke can't tell how full that one is, or move the agent back to it.
 pub fn pick_at(
@@ -320,7 +323,7 @@ pub fn pick_at(
         accts
             .iter()
             .find(|a| a.view.account.id == id)
-            .and_then(|a| fullness(a, now))
+            .and_then(|a| reported_fullness(a, now))
     };
     let mut over: Vec<(&Cook, f64)> = match switch_at {
         Some(at) => cooks
@@ -839,12 +842,24 @@ fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64
             .any(|w| w.used_percent >= 100.0 && w.resets_at >= end)
         {
             meter.windows.push(crate::accounts::Window {
-                name: "limit".into(),
+                name: REMEMBERED.into(),
                 used_percent: 100.0,
                 resets_at: end,
             });
         }
     }
+}
+
+/// The name of a window [`remember_limits`] adds to a login's meter.
+const REMEMBERED: &str = "remembered limit";
+
+/// [`fullness`] by what the login itself reported, without a limit [`remember_limits`] added.
+fn reported_fullness(a: &Listed, now: i64) -> Option<f64> {
+    let mut a = a.clone();
+    if let Some(m) = a.view.meter.as_mut() {
+        m.windows.retain(|w| w.name != REMEMBERED);
+    }
+    fullness(&a, now)
 }
 
 /// [`Mover::full_until`] of the Mac `host` names (`""` for this one).
@@ -5766,5 +5781,51 @@ mod tests {
         ));
         move_next(&l, NOW, "auto").unwrap();
         assert_eq!(*l.0.moves.borrow(), vec!["eng w->s"]);
+    }
+
+    #[test]
+    fn an_agent_working_on_a_login_its_old_account_filled_keeps_working() {
+        struct Switching(Logins);
+        impl Mover for Switching {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn switch_at(&self) -> Option<f64> {
+                Some(90.0)
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                self.0.read()
+            }
+            fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+                self.0.full_until()
+            }
+            fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+                self.0.set_full_until(until)
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        let week = NOW + 7 * 86_400;
+        // This Mac's login refused an agent on its old account's week, then the person signed it
+        // in to another account, where eng now works at 9%.
+        let l = Switching(Logins::new(
+            &[
+                ("claude-default", 9.0, week),
+                ("w", 100.0, week),
+                ("s", 40.0, week),
+            ],
+            &[("eng", "claude-default"), ("qa", "w"), ("ops", "s")],
+        ));
+        l.set_full_until(&BTreeMap::from([("claude-default".to_string(), week)]))
+            .unwrap();
+        for _ in 0..4 {
+            move_next(&l, NOW, "auto").unwrap();
+        }
+        // Eng keeps working; qa, paused on Work, goes to Spare, not to the remembered login.
+        assert_eq!(*l.0.moves.borrow(), vec!["qa w->s"]);
     }
 }
