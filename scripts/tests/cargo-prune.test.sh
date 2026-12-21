@@ -53,7 +53,7 @@ left() { (cd "$debug" && ls -d build/*/* incremental/* 2>/dev/null | sed -E 's/(
 fresh; unit 1 5; incremental aaa 4; unit 2 3; unit 3 2; incremental bbb 1
 out=$(prune)
 expect "the output unused longest goes first, compiled and incremental alike" "build/app/3 incremental/app-bbb" "$(left)"
-expect "and it says what it removed" yes "$(echo "$out" | grep -q 'cargo-prune: removed 3 old build outputs' && echo yes)"
+expect "and it says what it removed" yes "$(echo "$out" | grep -q 'cargo-prune: removed 0 object files of replaced builds and 3 old outputs' && echo yes)"
 expect "the slots are given back" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
 expect "nothing is left half-removed" "" "$(ls -d "$debug/.pruned" 2>/dev/null)"
 
@@ -69,14 +69,42 @@ expect "the exit status is still cargo's" "7|build/app/3 build/app/4" "$st|$(lef
 
 fresh; unit 1 9; unit 2 8; unit 3 7; unit 4 6
 touch -a "$debug/build/app/1111111111111111/fingerprint/lib-app" # as cargo's reading it does
-touch -a -t "$(date -v-2H +%Y%m%d%H%M)" "$debug/build/app/1111111111111111/fingerprint/lib-app"
+touch -a -t "$(date -v-1H +%Y%m%d%H%M)" "$debug/build/app/1111111111111111/fingerprint/lib-app"
 touch -a "$debug/build/app/2222222222222222/out/app.d" # as cargo-warm.py's does
 prune >/dev/null
 expect "a build that found output fresh counts as use, and reading its .d file doesn't" "build/app/1 build/app/4" "$(left)"
 
+# A file that keeps a name elsewhere frees nothing.
+fresh; unit 1 9; unit 2 8; unit 3 7; unit 4 6; ln "$debug/build/app/1111111111111111/out/libapp.rlib" "$debug/app"
+prune >/dev/null
+expect "removing goes on until the space is really free" "build/app/4" "$(left)"
+
+fresh; unit 1 9; unit 2 8; unit 3 7; unit 4 6; ln "$debug/build/app/1111111111111111/out/libapp.rlib" "$debug/build/app/1111111111111111/out/again"
+aged "$debug/build/app/1111111111111111" 9; prune >/dev/null
+expect "a file with both names in one output is free when that goes" "build/app/3 build/app/4" "$(left)"
+fresh; unit 1 8; unit 2 0; unit 3 7; unit 4 6; incremental aaa 9
+ln "$debug/incremental/app-aaa/s-1/dep-graph.bin" "$debug/build/app/2222222222222222/out/app.a.1111111.rcgu.o"
+sleep 0.1; touch "$debug/build/app/2222222222222222/fingerprint/invoked.timestamp"; prune >/dev/null
+expect "a replaced object that keeps a name in incremental/ is free when that goes" "build/app/2 build/app/4" "$(left)"
+
+# Checkouts share an output, and each rebuild leaves the objects of the one before.
+fresh; unit 1 9; unit 2 0; now="$debug/build/app/2222222222222222"
+data "$now/out/app.a.1111111.rcgu.o"; data "$now/out/app.a.2222222.rcgu.o"; data "$now/out/notes.o"
+sleep 0.1; touch "$now/fingerprint/invoked.timestamp"; sleep 0.1; data "$now/out/app.a.3333333.rcgu.o"
+aged "$debug/build/app/1111111111111111" 9; touch -t "$(date -v-9d +%Y%m%d%H%M)" "$now/out/app.a.3333333.rcgu.o"
+out=$(YOKE_CARGO_MAX_GIB=0.014 prune) # 18 MiB held; 12 left without the replaced objects, over four fifths of 14.3
+expect "objects of replaced builds go from output in use a moment ago" "app.a.3333333.rcgu.o app.d libapp.rlib notes.o" "$(ls "$now/out" | paste -sd' ' -)"
+expect "and it counts them" yes "$(echo "$out" | grep -q 'removed 2 object files of replaced builds and 1 old outputs' && echo yes)"
+fresh; unit 1 9; unit 2 0; now="$debug/build/app/2222222222222222"
+data "$now/out/app.a.1111111.rcgu.o"; data "$now/out/app.a.2222222.rcgu.o"; sleep 0.1; touch "$now/fingerprint/invoked.timestamp"
+exec 8< "$now/out/libapp.rlib"; prune >/dev/null
+expect "but not from output a process has open" "build/app/2 4" "$(left) $(ls "$now/out" | wc -l | tr -d ' ')"
+exec 8<&-; unit 1 9; prune >/dev/null
+expect "and when that is enough, no whole output goes" "build/app/1 build/app/2 2" "$(left) $(ls "$now/out" | wc -l | tr -d ' ')"
+
 fresh; unit 1 0; unit 2 0; unit 3 0; unit 4 0
 out=$(prune)
-expect "output used in the last hour stays, even over the limit" "build/app/1 build/app/2 build/app/3 build/app/4" "$(left)"
+expect "output used in the last ten minutes stays, even over the limit" "build/app/1 build/app/2 build/app/3 build/app/4" "$(left)"
 expect "and it says the folder is still over" yes "$(echo "$out" | grep -q 'is still over its 0.01 GiB limit' && echo yes)"
 
 # rustc hard-links its objects from incremental/ into build/.
@@ -117,6 +145,19 @@ prune >/dev/null
 expect "output a process has open stays, by its other name and as its folder too" "build/app/1 build/app/2 build/app/3" "$(left)"
 exec 8<&- 9<&-; kill $inside; wait $inside 2>/dev/null
 
+# lsof may give either name of a file that has two, so its number is checked as well.
+out=$(python3 - "$(dirname "$script")/cargo-prune.py" "$debug/build/app/2222222222222222" <<'EOS'
+import importlib.util, os, pathlib, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("cargo_prune", sys.argv[1])
+prune = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prune)
+output = prune.Output(pathlib.Path(sys.argv[2]))
+print(prune.busy(output, set(), {os.stat(f"{sys.argv[2]}/out/libapp.rlib").st_ino}), prune.busy(output, set(), {0}))
+EOS
+)
+expect "a file open under a name outside its output is found by its number" "True False" "$out"
+
 # A test run holds its slot, but not cargo's lock.
 hold() { mkdir -p "$YOKE_CARGO_SLOT_DIR/0"; sleep "$1" & holder=$!; printf '%s\n%s\ntests\n' "$holder" "$(ps -o lstart= -p $holder)" > "$YOKE_CARGO_SLOT_DIR/0/owner"; }
 all="build/app/1 build/app/2 build/app/3 build/app/4"
@@ -127,6 +168,13 @@ expect "and only that build's slot is still taken" 0 "$(ls "$YOKE_CARGO_SLOT_DIR
 kill $holder; wait $holder 2>/dev/null; hold 3
 YOKE_CARGO_PRUNE_WAIT=30 prune >/dev/null
 expect "it waits for that build to finish" "build/app/3 build/app/4" "$(left)"
+for i in 1 2 3 4 5; do unit $i 5; done; rm -rf "${YOKE_CARGO_SLOT_DIR:?}"; hold 4; mkdir "$tmp/queued"
+YOKE_CARGO_PRUNE_WAIT=30 prune > "$tmp/pruned" & pruner=$!
+until [ -f "$YOKE_CARGO_SLOT_DIR/.prune" ]; do sleep 0.1; done
+for i in 1 2 3 4 5 6; do YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" YOKE_SLOTS=2 bash "$(dirname "$script")/slot.sh" -- sh -c "sleep 1; ls '$debug/build/app' | wc -l > '$tmp/queued/$i'" 2>/dev/null & done
+wait $pruner
+expect "it gets a slot ahead of the builds already queueing" "0 2" "$(ls "$tmp/queued" | wc -l | tr -d ' ') $(ls "$debug/build/app" | wc -l | tr -d ' ')"
+kill $(jobs -p) 2>/dev/null; wait 2>/dev/null
 
 fresh; unit 1 9; unit 2 8; unit 3 7; unit 4 6; mkdir -p "$YOKE_CARGO_SLOT_DIR"
 sleep 60 & holder=$!
@@ -172,9 +220,18 @@ YOKE_CARGO_MAX_GIB=0.00001 bash "$script" build >/dev/null 2>&1
 expect "a running test binary stays, and the rest goes" "$(dirname "$(dirname "$binary")")" "$(ls -d "$debug"/build/app/*)"
 touch "$GO"; wait $running
 expect "and it finishes" 0 "$?"
-unset YOKE_CARGO
+only_prune=$YOKE_CARGO; unset YOKE_CARGO
 bash "$script" test > "$tmp/ran" 2>&1; st=$?
 expect "the next build makes what went again" "0|yes" "$st|$(grep -q 'waits ... ok' "$tmp/ran" && echo yes)"
+
+for i in 2 3 4 5; do echo "pub fn one() -> u8 { $i / $i }" > src/lib.rs; cargo test --no-run >/dev/null 2>&1; done
+objects() { find "$debug/build" -name '*.rcgu.o' | wc -l | tr -d ' '; }
+many=$(objects); binary=$(cargo test --no-run 2>&1 | sed -nE 's/.*Executable tests\/slow.rs \((.*)\)/\1/p')
+out=$(YOKE_CARGO="$only_prune" YOKE_CARGO_MAX_GIB=0.00001 bash "$script" build 2>&1)
+expect "rebuilds leave objects that go" yes "$([ "$(objects)" -lt "$many" ] && [ "$(objects)" -gt 0 ] && echo "$out" | grep -Eq 'removed [1-9][0-9]* object files of replaced builds and 0 old' && echo yes || echo "no: $many, now $(objects): $out")"
+expect "and cargo builds nothing again without them" "" "$(cargo test --no-run 2>&1 | grep Compiling)"
+missing=$(nm -ap "$binary" | awk '$5 == "OSO" {print $6}' | sed 's/(.*//' | grep 'rcgu.o$' | while IFS= read -r o; do [ -e "$o" ] || echo "$o"; done)
+expect "nor is an object missing that the binary names for debugging" "" "$missing"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

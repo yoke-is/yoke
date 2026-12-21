@@ -11,8 +11,8 @@
 # Afterwards it notes when the machine's load passed its core count, since a timing test that
 # failed may only have been slow. Like slot.sh it never blocks for good, and its exit status is
 # cargo's. A new checkout's first build starts from the third-party crates another checkout compiled
-# (scripts/cargo-warm.py). After a build, a build folder over its size limit loses the output that
-# was used longest ago (scripts/cargo-prune.py).
+# (scripts/cargo-warm.py). After a build, a build folder over its size limit loses the object files
+# of builds since replaced, then the output that was used longest ago (scripts/cargo-prune.py).
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Keep a shared Rust build folder under a size limit, removing what was used longest ago.
+"""Keep a shared Rust build folder under a size limit, removing what no build needs, then what was
+used longest ago.
 
 scripts/cargo-slot.sh runs `cargo-prune.py CARGO` after a build, while it still holds its slot.
 Cargo never deletes a checkout's old output, and with many checkouts sharing one folder that
 output is nearly all of it.
 
-What it may remove, all under <build folder>/debug:
-- build/<package>/<hash>, for the workspace's own packages. Third-party crates stay, even one that
-  shares a name with ours: they are small, and everything is rebuilt without them.
-- incremental/<crate>-<hash>
-Cargo rebuilds either if it is needed again. Nothing used in the last hour goes, nor anything a
-process has open, and no symlink is followed.
+What it may remove, all under <build folder>/debug and in this order:
+- The object files (*.rcgu.o) of builds since replaced, in build/<package>/<hash>/out. rustc gives
+  every build's objects new names and leaves the old ones, and checkouts that share a folder also
+  share a <hash>, so these are most of the space. Nothing reads them again.
+- Whole outputs, the longest unused first, which cargo makes again if they are needed:
+  build/<package>/<hash> and incremental/<crate>-<hash>. None used in the last ten minutes goes.
+Only the workspace's own packages count. Third-party crates stay, even one that shares a name with
+ours: they are small, and everything is rebuilt without them. Nothing in an output that a process
+has open goes, and no symlink is followed.
 
 It works only while no build or test run can be using the folder: it takes every cargo slot,
 because `cargo test` gives up cargo's own lock while its tests run; it stops if a cargo is running
@@ -39,7 +43,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GIB = 1 << 30
-SPARE_SECONDS = 3600
+SPARE_SECONDS = 600
 COMPILERS = {"cargo", "cargo-clippy", "clippy-driver", "rustc", "rustdoc"}
 
 
@@ -103,15 +107,42 @@ class Output:
     def __init__(self, path):
         self.path = path
         self.links = {}
+        self.objects = []
         self.used = path.lstat().st_mtime
         for name, s in files(path):
             count, blocks, names = self.links.get(s.st_ino, (0, s.st_blocks * 512, s.st_nlink))
             self.links[s.st_ino] = (count + 1, blocks, names)
             self.used = max(self.used, s.st_mtime)
+            if name.endswith(".rcgu.o"):
+                self.objects.append((name, s.st_ino, s.st_ctime_ns))
             # Cargo reads a unit's fingerprint each time it finds the unit fresh. The .d files don't
             # count: cargo-warm.py reads them too.
             if not name.endswith(".d"):
                 self.used = max(self.used, s.st_atime)
+
+    def superseded(self):
+        """The objects that were there before the latest build of this output began. Naming an object
+        sets its ctime, as does removing another of its names, so one can look newer than it is and
+        stay a build longer, and none can look older."""
+        try:
+            began = (self.path / "fingerprint/invoked.timestamp").lstat().st_mtime_ns
+        except FileNotFoundError:
+            return []
+        return [(name, inode) for name, inode, changed in self.objects if changed < began]
+
+
+class Space:
+    """How much the folder holds as files go: a file's blocks come free with its last name."""
+
+    def __init__(self, held):
+        self.held = held
+        self.gone = {}
+
+    def remove(self, output, inode, names=1):
+        _, blocks, links = output.links[inode]
+        self.gone[inode] = self.gone.get(inode, 0) + names
+        if self.gone[inode] == links:
+            self.held -= blocks
 
 
 def outputs(debug, packages, warm):
@@ -164,7 +195,9 @@ def owner(slot):
 def every_slot(wait):
     """Hold all the cargo slots, the one this build has included."""
     pool, count = Path(os.environ["YOKE_SLOT_DIR"]), int(os.environ["YOKE_SLOTS"])
-    env = {**os.environ, "YOKE_SLOT_TIMEOUT": str(wait)}
+    # Builds queue for slots too, trying once a second. This tries more often, or on a busy Mac it
+    # would seldom get one.
+    env = {**os.environ, "YOKE_SLOT_TIMEOUT": str(wait), "YOKE_SLOT_RETRY": "0.1"}
     mine = {int(env.pop("YOKE_SLOT_HELD", None) or 0)}
     holders = []
 
@@ -217,29 +250,39 @@ def remove(debug, packages, limit, warm):
     if going.is_symlink():
         raise Skip(f"{going} is a symlink")
     shutil.rmtree(going, ignore_errors=True)
-    before = left = size(debug)
+    space = Space(size(debug))
+    before, enough = space.held, limit * 0.8
     paths, inodes = in_use(debug)
-    names, removed = {}, 0
+    idle = [o for o in outputs(debug, packages, warm) if not busy(o, paths, inodes)]
+    objects = removed = 0
+    for output in idle:
+        for name, inode in output.superseded():
+            os.unlink(name)
+            space.remove(output, inode)
+            objects += 1
+    if space.held > enough:
+        # Read again without those objects, and count links from there.
+        idle = [Output(o.path) for o in idle]
+        space = Space(space.held)
     going.mkdir()
     try:
-        for output in outputs(debug, packages, warm):
-            if left <= limit * 0.8:
+        for output in idle:
+            if space.held <= enough:
                 break
-            if time.time() - output.used < SPARE_SECONDS or busy(output, paths, inodes):
+            if time.time() - output.used < SPARE_SECONDS:
                 continue
-            output.path.rename(going / f"{removed}-{output.path.name}")
-            shutil.rmtree(going / f"{removed}-{output.path.name}")
+            leaving = going / f"{removed}-{output.path.name}"
+            output.path.rename(leaving)
+            shutil.rmtree(leaving)
             removed += 1
-            for inode, (count, blocks, links) in output.links.items():
-                names[inode] = names.get(inode, links) - count
-                if names[inode] <= 0:
-                    left -= blocks
+            for inode, (names, _, _) in output.links.items():
+                space.remove(output, inode, names)
     finally:
         shutil.rmtree(going, ignore_errors=True)
-    if removed:
-        say(f"removed {removed} old build outputs from {debug}: {before / GIB:.1f} GiB, now {left / GIB:.1f}")
-    if left > limit:
-        say(f"{debug} is still over its {limit / GIB:g} GiB limit; the rest is in use, was used in the last hour, or isn't this project's to remove")
+    if objects or removed:
+        say(f"removed {objects} object files of replaced builds and {removed} old outputs from {debug}: {before / GIB:.1f} GiB, now {space.held / GIB:.1f}")
+    if space.held > limit:
+        say(f"{debug} is still over its {limit / GIB:g} GiB limit; the rest is in use, was used in the last ten minutes, or isn't this project's to remove")
 
 
 def main(cargo):
