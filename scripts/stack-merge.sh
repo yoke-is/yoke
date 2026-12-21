@@ -7,9 +7,10 @@
 # added and your branch then edited conflicts with the squashed copy of the same lines. This
 # merges MAIN, then re-merges each conflicted file, and each file your branch changed, with the base
 # PR's last head (BASE_HEAD, e.g. `gh pr view N --json headRefOid -q .headRefOid`) as the base,
-# which leaves only your own edits on top of main. A file git merged with no conflict can still
-# hold the base PR's lines twice, when the old fork point lets git read them as two inserts. A
-# file that still conflicts is left with markers for you to resolve.
+# which leaves only your own edits on top of main, and deletes again each file your branch deleted.
+# A file git merged with no conflict can still hold the base PR's lines twice, when the old fork
+# point lets git read them as two inserts. A file that still conflicts is left with markers for
+# you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Exit: 0 merged and checked; 1 conflicts left, or the check failed;
@@ -81,6 +82,17 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   # Each file git left conflicted, then each file your branch changed that git merged on its own.
   while IFS= read -r -d '' f; do
     clash=0; [ -n "$(git --literal-pathspecs ls-files -u -- "$f")" ] && clash=1
+    # A file the base PR added and your branch deleted is absent at the old fork point, so git
+    # takes main's squashed copy as a fresh add and brings it back.
+    if ! git cat-file -e "$mine:$f" 2>/dev/null; then
+      [ -n "$(git --literal-pathspecs ls-files -- "$f")" ] || continue
+      if [ "$(git rev-parse -q --verify "$main_sha:$f" || true)" = "$(git rev-parse -q --verify "$base:$f" || true)" ]; then
+        git --literal-pathspecs rm -q -f -- "$f"; echo "kept deleted, as your branch has it: $f"
+      else
+        left+=("$f (your branch deleted it and main changed it since the base PR: keep it, or git rm it)")
+      fi
+      continue
+    fi
     # Only a plain file is re-merged: a symlink's blob is its target, and writing the result
     # would write through the link.
     if [ -L "$f" ] || ! git --literal-pathspecs ls-tree "$mine" -- "$f" | grep -qE '^100(644|755) blob'; then
@@ -109,7 +121,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --name-only "$base" "$mine"; } | sort -zu)
+  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --no-renames --name-only "$base" "$mine"; } | sort -zu)
   [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"

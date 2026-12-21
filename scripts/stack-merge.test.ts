@@ -24,7 +24,7 @@ function flaggedLines(stdout: string, dir: string) {
 
 // main, then a base PR that adds a function (with a review fix pushed after the stack branched),
 // a stack that edits that function, the base squash-merged, and another PR landing on main.
-function fixture(otherPr: Record<string, string>, reviewFix = "  a") {
+function fixture(otherPr: Record<string, string>, reviewFix = "  a", baseAdds: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
   const commit = (changes: Record<string, string>) => {
@@ -41,7 +41,7 @@ function fixture(otherPr: Record<string, string>, reviewFix = "  a") {
   commit({ "board.ts": start, "mock.ts": "mock\n", "src/keep.ts": "keep\n" });
   git("switch", "-qc", "base");
   const withFn = lines("top", "fn() {", "  a", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom");
-  commit({ "board.ts": withFn });
+  commit({ "board.ts": withFn, ...baseAdds });
   git("switch", "-qc", "stack");
   commit({ "board.ts": withFn.replace("  b\n", "  b, mine\n") });
   git("switch", "-q", "base");
@@ -266,6 +266,41 @@ it("refuses to start over uncommitted changes, leaving them and HEAD as they wer
     expect(run.stdout).toContain("commit or set aside your changes first");
     expect(git("rev-parse", "HEAD")).toBe(before);
     expect(readFileSync(join(dir, "mock.ts"), "utf8")).toBe("half done\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["deleted", ["rm", "-q", "dev/slider.check.mjs"], "D\tdev/slider.check.mjs"],
+  ["renamed", ["mv", "dev/slider.check.mjs", "dev/moved.check.mjs"], "A\tdev/moved.check.mjs\nD\tdev/slider.check.mjs"],
+])("keeps gone a file the base PR added and the stack %s", (_, move, gone) => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" }, "  a", { "dev/slider.check.mjs": "check\n" });
+  try {
+    git(...move);
+    git("commit", "-qm", "drop the check");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("kept deleted, as your branch has it: dev/slider.check.mjs");
+    expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.status).toBe(0);
+    expect(git("ls-files", "dev/slider.check.mjs")).toBe("");
+    expect(git("diff", "--no-renames", "--name-status", "main", "HEAD")).toBe(`M\tboard.ts\n${gone}`);
+    expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("leaves for a person a file the stack deleted that another PR then changed on main", () => {
+  const { dir, git, baseHead } = fixture({ "dev/slider.check.mjs": "check, other PR\n" }, "  a", { "dev/slider.check.mjs": "check\n" });
+  try {
+    git("rm", "-q", "dev/slider.check.mjs");
+    git("commit", "-qm", "drop the check");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("  dev/slider.check.mjs (your branch deleted it and main changed it since the base PR: keep it, or git rm it)");
+    expect(readFileSync(join(dir, "dev/slider.check.mjs"), "utf8")).toBe("check, other PR\n");
+    expect(git("rev-parse", "MERGE_HEAD")).toBe(git("rev-parse", "main"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
