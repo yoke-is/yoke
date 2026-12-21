@@ -8404,15 +8404,23 @@ pub fn run() {
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let said = std::sync::Mutex::new(Vec::new());
         presence::PresenceLoop::new(bd_mirror::EVERY, move || {
             let running = || !s.is_stopped();
             if !running() {
                 return;
             }
             // Of an account deleted before Yoke quit, or whose records couldn't be saved then.
-            if let Ok(still) = server_move::no_moves() {
-                for why in server_move::settle(b.store().dir(), || for_settling(&b), &still) {
-                    applog::write(&format!("after an account was deleted: {why}"));
+            let dir = b.store().dir();
+            if server_move::to_settle(dir) {
+                if let Ok(still) = server_move::no_moves() {
+                    let now = server_move::settle(dir, || for_settling(&b), &still);
+                    let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+                    // Said once, not every 30 seconds while it lasts.
+                    for why in now.iter().filter(|why| !said.contains(why)) {
+                        applog::write(&format!("after an account was deleted: {why}"));
+                    }
+                    *said = now;
                 }
             }
             if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {

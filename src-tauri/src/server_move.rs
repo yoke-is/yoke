@@ -275,7 +275,7 @@ const UNSURE: &str = "Yoke couldn't confirm whether the project server finished 
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
 const REOPENED: &str = "This project isn't on the project server, and bd on this Mac takes writes again. The project can be moved now.";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
-const ERASED: &str = "The account that moved the project was deleted, with anything the project server held of the project. bd on this Mac takes writes again";
+const ERASED: &str = "The account behind the project's move was deleted, with anything the project server held of the project. bd on this Mac takes writes again";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
 
 /// The server, asked nothing more once everything is stopped. After the finish, which alone is asked
@@ -356,12 +356,16 @@ impl Deleted<'_> {
         (theirs || self.rooms.contains(&binding.room)) && same(&binding.relay, self.relay)
     }
 
-    /// Whether a record still says a project is where it was erased. One marked `nothing_there` is
-    /// opened with Finish the move.
+    /// Whether a record still says a project is where it was erased, or can't be read and may. One
+    /// marked `nothing_there` is opened with Finish the move.
     fn unsettled(&self) -> bool {
-        let read = |id: &String| read(self.dir, id).ok().flatten();
-        let all = recorded(self.dir).unwrap_or_default();
-        (all.iter().filter_map(read)).any(|b| self.erased(&b) && !b.nothing_there)
+        let Ok(all) = recorded(self.dir) else {
+            return true;
+        };
+        all.iter().any(|id| match read(self.dir, id) {
+            Ok(b) => b.is_some_and(|b| self.erased(&b) && !b.nothing_there),
+            Err(_) => true,
+        })
     }
 
     fn open_one(&self, id: &str) -> Result<(), String> {
@@ -380,14 +384,11 @@ impl Deleted<'_> {
         // A pass over the copy shuts bd first, so none may run between these. The record says first
         // that nothing is there: if it then can't be cleared, no later pass shuts bd again.
         crate::bd_mirror::between_passes(|| {
-            let listed = match &self.projects {
-                Ok(all) => Ok(all.iter().find(|p| p.id == id)),
-                Err(e) => Err(e),
-            };
-            let name = match listed {
-                Ok(Some(p)) => p.name.as_str(),
-                _ => id,
-            };
+            let all = self.projects.as_ref().map_err(|e| {
+                format!("bd for a project that moved may still be read-only: Yoke couldn't read its list of projects ({e}). Yoke keeps trying while it's open.")
+            })?;
+            let listed = all.iter().find(|p| p.id == id);
+            let name = listed.map_or(id, |p| p.name.as_str());
             binding.moved = None;
             binding.nothing_there = true;
             write(self.dir, id, &binding).map_err(|e| {
@@ -397,7 +398,7 @@ impl Deleted<'_> {
                 format!("bd for {name} may still be read-only ({why}). To open it, press Finish the move in its Project details.")
             };
             // A project no longer on this Mac's list has no bd here to open.
-            if let Some(p) = listed.map_err(|e| shut(e))? {
+            if let Some(p) = listed {
                 let bd = Bd {
                     folder: p.folder.clone().into(),
                     path: self.path.clone(),
@@ -445,6 +446,11 @@ fn deleted(dir: &Path) -> Result<Vec<Erased>, String> {
     Ok(all.unwrap_or_default())
 }
 
+/// Whether `settle` has anything to do.
+pub fn to_settle(dir: &Path) -> bool {
+    dir.join(DELETED).exists()
+}
+
 /// Opens what `Deleted::open` does for every account noted as gone, whichever run of Yoke deleted
 /// it. The note stays while any record can't be settled, so that calling this again finishes it.
 pub fn settle(dir: &Path, here: impl FnOnce() -> Here, still: &NoMoves) -> Vec<String> {
@@ -479,8 +485,9 @@ pub fn settle(dir: &Path, here: impl FnOnce() -> Here, still: &NoMoves) -> Vec<S
 }
 
 /// Runs `delete`, which says through what it is given once the account is gone, and only then
-/// `open`. The account is noted first, so that `settle` can finish should Yoke quit. `open` runs after `delete` returned: a pass over a bd copy may be waiting for the sign-in
-/// `delete` holds, and `open` waits for that pass.
+/// `open`. The account is noted first, so that `settle` can finish should Yoke quit. `open` runs
+/// after `delete` returned: a pass over a bd copy may be waiting for the sign-in `delete` holds, and
+/// `open` waits for that pass.
 pub fn with_account(
     dir: &Path,
     account: Erased,
@@ -607,8 +614,9 @@ impl Move<'_> {
             crate::applog::write(&format!("chat of {}: {e}", self.project.name));
         }
         binding.moved = Some((self.now)());
-        // The server finishes a move for the project's creator only.
-        binding.owner = binding.owner.or(self.owner.clone());
+        // The server finishes a move, or says it did, to the project's creator only: whoever tried
+        // before, it is theirs.
+        binding.owner = self.owner.clone().or(binding.owner);
         write(self.dir, &self.project.id, &binding).map_err(|e| {
             format!("The project is on its project server, but not everything here knows yet. Press Finish the move. {e}")
         })?;

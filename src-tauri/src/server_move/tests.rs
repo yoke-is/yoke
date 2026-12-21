@@ -497,10 +497,15 @@ fn a_try_again_signed_in_as_someone_else_keeps_bd_shut_and_whose_it_is() {
         assert!(!rig.bd_takes_writes());
         assert_eq!(keep_room(rig.dir(), ID).unwrap_err(), MAYBE_KEPT);
     }
-    // Once the server lets Ada finish, it is Ada's.
+    // Once the server lets Ada finish, it is Ada's, though Bo had tried first.
+    let mut binding = read(rig.dir(), ID).unwrap().unwrap();
+    binding.owner = Some("user_bo".into());
+    write(rig.dir(), ID, &binding).unwrap();
     rig.owner.set("user_ada");
     let moved = rig.run(&Fake::default()).unwrap();
     assert_eq!(moved.owner.as_deref(), Some("user_ada"));
+    assert!(rig.deleted("user_bo", "https://yoke.is", &[]).is_empty());
+    assert!(!rig.bd_takes_writes());
 }
 
 #[test]
@@ -805,7 +810,8 @@ fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone()
     };
     let said = open(Err("projects.json is torn".into()));
     assert!(said[0].contains("projects.json is torn"), "{said:?}");
-    assert!(read(app.path(), ID).unwrap().unwrap().nothing_there);
+    assert!(said[0].contains("keeps trying"), "{said:?}");
+    assert!(read(app.path(), ID).unwrap().unwrap().moved.is_some());
     assert!(open(Ok(Vec::new())).is_empty());
     assert_eq!(read(app.path(), ID).unwrap(), None);
     // No bd was opened for it, so its log doesn't say one was.
@@ -878,9 +884,13 @@ fn a_deletion_yoke_couldnt_finish_is_finished_later() {
     use std::os::unix::fs::PermissionsExt;
     let Some(rig) = Rig::new() else { return };
     rig.run(&Fake::default()).unwrap();
+    let listed = Cell::new(true);
     let settled = || {
         let here = || Here {
-            projects: Ok(vec![rig.project.clone()]),
+            projects: match listed.get() {
+                true => Ok(vec![rig.project.clone()]),
+                false => Err("torn".into()),
+            },
             path: rig.bd.path.clone(),
             by: Actor::agent("Ada"),
             now: 5,
@@ -911,6 +921,23 @@ fn a_deletion_yoke_couldnt_finish_is_finished_later() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("still read-only"), "{said:?}");
     assert!(!rig.bd_takes_writes());
+
+    // Nor does one that can't be read, or a list of projects that can't, end the trying.
+    let shut = |said: Vec<String>| {
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!rig.bd_takes_writes());
+        assert!(to_settle(rig.dir()));
+    };
+    let whole = std::fs::read(path(rig.dir(), ID)).unwrap();
+    std::fs::write(path(rig.dir(), ID), "{").unwrap();
+    shut(settled());
+    std::fs::write(path(rig.dir(), ID), whole).unwrap();
+    mode(0o000);
+    shut(settled());
+    mode(0o700);
+    listed.set(false);
+    shut(settled());
+    listed.set(true);
 
     assert!(settled().is_empty());
     assert!(rig.bd_takes_writes());

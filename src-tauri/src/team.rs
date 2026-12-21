@@ -853,6 +853,9 @@ mod tests {
         let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
         assert!(why.contains(crate::server_move::KEPT), "{why}");
         assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        crate::server_move::forget_move(rig.bridge.store().dir(), &p.id);
+        undo(&rig.bridge, &a.id).unwrap();
+        assert!(rig.bridge.store().get_project(&p.id).is_err());
     }
 }
 
