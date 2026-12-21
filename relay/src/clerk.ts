@@ -23,6 +23,9 @@ export interface ClerkEnv {
   CLERK_ALT_MAC_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
+  /** The issuers, separated by spaces or commas, whose verified addresses count for an email domain
+   *  a project is open to. Unset, or naming neither instance, none do. */
+  CLERK_DOMAIN_ISSUERS?: string;
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
@@ -48,6 +51,13 @@ export function askedOf(env: ClerkEnv, issuer: string | undefined): string | und
   return trimmed(instanceFor(env, issuer).CLERK_ISSUER);
 }
 
+/** Whether the addresses of someone signed in with `issuer` count for email domains: only when the
+ *  server's settings name that issuer, whichever instance it is, and never for an unknown one. */
+export function countsForDomains(env: ClerkEnv, issuer: string | undefined): boolean {
+  if (!issuer || askedOf(env, issuer) !== trimmed(issuer)) return false;
+  return (env.CLERK_DOMAIN_ISSUERS ?? "").split(/[\s,]+/).some((i) => i !== "" && trimmed(i) === trimmed(issuer));
+}
+
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
 export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
   return instanceFor(env, issuer).CLERK_SECRET_KEY;
@@ -66,7 +76,7 @@ export interface Person {
   /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
   verified?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
-   *  Only `profile` gives these. */
+   *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
   domains?: string[];
 }
 
@@ -76,11 +86,14 @@ const MAILBOX_PROOF = new Set(["email_code", "email_link", "from_oauth_google"])
 
 type ClerkAddress = { id: string; email_address: string; verification?: { status?: string; strategy?: string } | null };
 
+/** Clerk's reserved test addresses, which reach no mailbox. */
+const TEST_ADDRESS = /\+clerk_test.*@/isu;
+
 /** The domains, in the form `emailDomain.ts` stores, of a user's addresses verified by a mailbox proof. */
 export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[] {
   const out = new Set<string>();
   for (const a of addresses ?? []) {
-    if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "")) continue;
+    if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "") || TEST_ADDRESS.test(a.email_address)) continue;
     const d = addressDomain(a.email_address);
     if (d) out.add(d);
   }
@@ -266,7 +279,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
   const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: verifiedDomains(data.email_addresses) };
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: countsForDomains(settings, issuer) ? verifiedDomains(data.email_addresses) : [] };
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, inviteAddress, membership, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, inviteAddress, membership, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -594,10 +594,14 @@ export class Room extends DurableObject<RoomEnv> {
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
-    // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they stay.
+    // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they
+    // stay. So they do when the instance asked can't say: one that doesn't count for domains, or not the
+    // one that knew them here.
     const via = this.sql.exec<{ domain: string | null }>("SELECT domain FROM members WHERE id = ?", user).toArray()[0]?.domain;
     if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
-      if (!gone()) await this.leftDomain(user, via);
+      if (gone()) return null;
+      if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new ClerkUnavailable("another instance's word on a domain");
+      await this.leftDomain(user, via);
       return null;
     }
     // A refusal keeps its instance too, so the next preview check asks the same one.
