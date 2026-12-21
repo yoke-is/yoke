@@ -87,10 +87,9 @@ const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
 /** One project can have a share on each of two servers. */
 const sameProject = (a: OwnedRoom, b: OwnedRoom) => a.room === b.room || (a.project !== null && a.project === b.project);
 
-/** What a read of every server says about a Stop sharing of `r` that got no clear answer. */
+/** What a read of every server without `r` in it says of a Stop sharing of it that got no clear answer. */
 function outcome(r: OwnedRoom, now: OwnedRoom[]): string {
   const name = capital(nameOf(r));
-  if (now.some((x) => x.room === r.room)) return `${name} is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem.`;
   // Another share of it: Stop sharing this one may well have worked.
   if (now.some((x) => sameProject(x, r))) return `${name} is still shared: it's in the list below.`;
   return `${name} is no longer shared.`;
@@ -113,6 +112,8 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
   let deleting: string | null = null;
   /** Each Stop sharing that got no clear answer, by room, until a read of every server tells. */
   const unsure = new Map<string, OwnedRoom>();
+  /** The ones the last read listed. The server may still finish such a stop, so they stay unsure. */
+  let still = new Set<string>();
   /** What the last such read told. */
   let outcomes: string[] = [];
 
@@ -151,6 +152,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     if (overtaken) return void read();
     if (failure) {
       problems = [failure];
+      still = new Set();
       stale = loaded;
     } else show(answer);
     if (problems.some((p) => PASSING.test(p)) && retries < RETRY_GAPS_MS.length && connectionsRunning()) {
@@ -175,9 +177,9 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     // room from it doesn't tell of one shared from another Mac: that row stays, to press again.
     const untold = (x: OwnedRoom) => x.test_server && x.project === null && unsure.has(x.room) && !now.some((n) => n.test_server);
     const kept = rooms.filter((x) => (unread(x, problems) || untold(x)) && !now.some((n) => n.room === x.room || (n.project !== null && n.project === x.project)));
-    // A room this read lists is still shared. That it is gone takes a read of every server: a
-    // moved project has a share on each of two.
-    const told = [...unsure.values()].filter((u) => (!problems.length && !untold(u)) || now.some((x) => x.room === u.room));
+    still = new Set(now.map((x) => x.room).filter((room) => unsure.has(room)));
+    // That one is gone takes a read of every server: a moved project has a share on each of two.
+    const told = problems.length ? [] : [...unsure.values()].filter((u) => !still.has(u.room) && !untold(u));
     if (told.length) {
       outcomes = [...new Set([...outcomes, ...told.map((u) => outcome(u, now))])];
       // Why a later press was refused still matters while the room is there to press again.
@@ -195,6 +197,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     deleting = r.room;
     confirming = null;
     refused = null;
+    still.delete(r.room);
     outcomes = [];
     status = "";
     clearTimeout(timer);
@@ -283,7 +286,9 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     }) : null;
     const lines = [...new Set(problems.map((p) => listProblem(p, stale)))];
     const kids: [string, string][] = [];
-    const unconfirmed = [...unsure.values()].map((u) => `Yoke couldn't confirm whether ${nameOf(u)} stopped being shared. ${problems.length || reading ? "The list shows what is still shared once Yoke can read it again." : "Press Stop sharing again to make sure."}`);
+    const unconfirmed = [...unsure.values()].map((u) => still.has(u.room)
+      ? `${capital(nameOf(u))} is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem.`
+      : `Yoke couldn't confirm whether ${nameOf(u)} stopped being shared. ${problems.length || reading ? "The list shows what is still shared once Yoke can read it again." : "Press Stop sharing again to make sure."}`);
     for (const l of new Set([...unconfirmed, ...outcomes, ...(status ? [status] : [])])) kids.push(["notice", l]);
     for (const l of lines) kids.push(["notice", l]);
     if (problems.length && stale && rooms.length) kids.push(["help", "This list may be out of date."]);

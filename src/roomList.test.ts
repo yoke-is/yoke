@@ -626,6 +626,54 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.querySelectorAll("li")).toHaveLength(1);
   });
 
+  it("takes back still listed when a later read no longer lists the project", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE, TEST]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    // The server finishes the stop only after this read, and the test server can't be read yet.
+    await h.answer(h.reads[1], listed([HERE], [unread(UNREACHABLE, "Yoke's test server")]));
+    expect(el.textContent).toContain("Website is still listed as shared");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[2], listed([TEST]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    expect(el.textContent).not.toContain("still listed");
+  });
+
+  it("takes back why a press was refused once the project is gone", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el);
+    await h.fail(h.deletes[1], "Sharing is busy right now.");
+    await h.answer(h.reads.at(-1)!, listed([HERE], [unread(UNREACHABLE, "Yoke's test server")]));
+    expect(el.textContent).toContain("Sharing is busy right now.");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads.at(-1)!, listed([]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    expect(el.textContent).not.toContain("Sharing is busy right now.");
+  });
+
+  it("keeps a test server project it saw listed when that server is no longer asked", async () => {
+    const far = { ...TEST, room: "aaaabbbbccccddddeeeeffff00001111", project: null, name: null };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([far, TEST]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([far, TEST]));
+    expect(el.textContent).toContain("That project is still listed as shared");
+    await stopSharing(el, 1);
+    await h.answer(h.deletes[1], null);
+    await h.answer(h.reads[2], listed([]));
+    expect(el.querySelectorAll("li")).toHaveLength(1);
+    expect(el.textContent).toContain("Press Stop sharing again to make sure.");
+  });
+
   it("keeps an unconfirmed stop in view while another project is stopped", async () => {
     const h = byHand();
     const el = await mount(h.call);
