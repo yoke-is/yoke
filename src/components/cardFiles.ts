@@ -30,9 +30,10 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
   if (!adding.has(key)) failed.delete(key);
   const reasons = failed.get(key) ?? new Map<string, string>();
   failed.set(key, reasons);
+  // A file's reason is its latest try's: trying it again takes the old one away. Once per
+  // batch, so of two files with one name, the one that failed still says so.
+  for (const f of files) reasons.delete(f.name);
   for (const f of files) {
-    // A file's reason is its latest try's: a retry that works takes it away.
-    reasons.delete(f.name);
     if (f.size > MAX_BYTES) {
       reasons.set(f.name, `${f.name} is too big for the Library (25 MB at most).`);
       continue;

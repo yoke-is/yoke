@@ -59,9 +59,9 @@ describe("library logic", () => {
 
   it("searches titles, text and addresses for every word", () => {
     const items = [item({ id: "a", title: "Launch plan" }), item({ id: "b", kind: "text", excerpt: "the launch is Tuesday" }), item({ id: "c", kind: "url", url: "https://yoke.is/plan", excerpt: "https://yoke.is/plan" })];
-    expect(matching(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
-    expect(matching(items, "LAUNCH").map((i) => i.id)).toEqual(["a", "b"]);
-    expect(matching(items, "plan yoke").map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "", () => "").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(matching(items, "LAUNCH", () => "").map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "plan yoke", () => "").map((i) => i.id)).toEqual(["c"]);
   });
 
   it("previews each kind by what it holds", () => {
@@ -226,7 +226,7 @@ describe("items on a card", () => {
     const items = [at("a", 1, "yoke-e1"), at("b", 3, "yoke-e1"), at("c", 2, "yoke-t2"), at("d", 4)];
     expect(cardItems(items, "yoke-e1").map((i) => i.id)).toEqual(["b", "a"]);
     expect(cardItems(items, "yoke-e9")).toEqual([]);
-    expect(matching(items, "yoke-t2").map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "yoke-t2", () => "").map((i) => i.id)).toEqual(["c"]);
     // As its pill names it, too, and only by its own kind.
     const name = (id: string) => (id === "yoke-e1" ? "epic-e1" : "task-t2");
     expect(matching(items, "task-t2", name).map((i) => i.id)).toEqual(["c"]);

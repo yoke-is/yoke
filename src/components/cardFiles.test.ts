@@ -163,5 +163,12 @@ describe("a card's Files", () => {
     first.answer({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
     await a;
   });
+
+  it("of two files with one name in a batch, the one that failed still says so", async () => {
+    const { addToCard, cardFiles } = await import("./cardFiles");
+    app.call.mockRejectedValueOnce({ kind: "invalid", message: "No." }).mockResolvedValueOnce({ id: "i2", title: "a.png", card: "yoke-t1", added_at: 2 });
+    await addToCard(p, "yoke-t1", [file("a.png"), file("a.png")]);
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".card-files-error")!.textContent).toBe("Couldn't add a.png: No.");
+  });
 });
 

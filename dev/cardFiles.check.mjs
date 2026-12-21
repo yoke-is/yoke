@@ -41,6 +41,11 @@ try {
   assert.equal(await row("epic-plan.png").locator(".lib-card .pill-id").textContent(), epic);
   assert.equal(await row("task-sketch.png").locator(".lib-card .pill-id").textContent(), task);
   await page.locator("main.library").screenshot({ path: `${out}/card-files-library.png` });
+  // Search finds an item by the name its card's pill shows.
+  await page.locator("main.library input.lib-search").fill(task);
+  await row("epic-plan.png").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".lib-item").count(), 1);
+  assert.equal(await row("task-sketch.png").count(), 1);
   console.log("epic", epic, "task", task);
   assert.deepEqual(errors, []);
   console.log(`Screenshots: ${out}/card-files-epic.png ${out}/card-files-task.png ${out}/card-files-library.png`);
