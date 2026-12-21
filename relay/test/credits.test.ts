@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { importPKCS8, SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
+import { beforeAll, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
 import { CreditAccount, SIGNUP_UNITS, UNITS_PER_CREDIT } from "../src/credits";
 
@@ -122,5 +122,63 @@ describe("credit HTTP access", () => {
     for (const method of ["POST", "PUT", "DELETE", "PATCH"]) expect((await call(a, "", method)).status).toBe(405);
     for (const cursor of ["0", "-1", "1.5", "9007199254740992", "oops"]) expect((await call(a, `?before=${cursor}`)).status).toBe(400);
     expect((await call(a, "?before=2")).status).toBe(200);
+  });
+});
+
+describe("the sign-up grant", () => {
+  // The relay's own instance is the test config's; the second stands in for another one it also takes.
+  const ALT = { CLERK_ALT_ISSUER: "https://clerk.second.test", CLERK_ALT_AUDIENCE: "yoke-desktop-second" };
+  let altKey: CryptoKey;
+  let settings: Env;
+  beforeAll(async () => {
+    const pair = await generateKeyPair("RS256", { extractable: true });
+    altKey = pair.privateKey;
+    settings = { ...env, ...ALT, CLERK_ALT_JWT_KEY: await exportSPKI(pair.publicKey) } as unknown as Env;
+  });
+  const altToken = (user: string) => new SignJWT({ client_id: ALT.CLERK_ALT_AUDIENCE })
+    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(user)
+    .setIssuer(ALT.CLERK_ALT_ISSUER).setExpirationTime("1h").sign(altKey);
+  const read = async (auth: string) => {
+    const res = await worker.fetch(new Request("https://relay.test/api/credits", { headers: { authorization: `Bearer ${auth}` } }), settings);
+    expect(res.status).toBe(200);
+    return res.json() as Promise<{ balance_units: number; entries: { operation: string; delta_units: number }[] }>;
+  };
+
+  it("gives a new account signed in with the server's main instance 100 credits", async () => {
+    const first = await read(await token("user_grant_main"));
+    expect(first.balance_units).toBe(100_000_000);
+    expect(first.entries).toEqual([expect.objectContaining({ operation: "signup", delta_units: 100_000_000 })]);
+  });
+
+  it("gives a new account signed in with the second instance none, and none later either", async () => {
+    const first = await read(await altToken("user_grant_second"));
+    expect(first.balance_units).toBe(0);
+    expect(first.entries).toEqual([expect.objectContaining({ operation: "signup", delta_units: 0 })]);
+    expect((await read(await altToken("user_grant_second"))).balance_units).toBe(0);
+    const spend = await worker.fetch(new Request("https://relay.test/api/speech/charge", {
+      method: "POST",
+      headers: { authorization: `Bearer ${await altToken("user_grant_second")}`, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "01JZ0000000000000000000000", chars: 10 }),
+    }), { ...settings, ROOMS_RL: { limit: async () => ({ success: true }) } } as unknown as Env);
+    expect(spend.status).toBe(402);
+  });
+
+  it("gives an account first used through another route none when its sign-in is the second instance's", async () => {
+    const spend = await worker.fetch(new Request("https://relay.test/api/speech/charge", {
+      method: "POST",
+      headers: { authorization: `Bearer ${await altToken("user_grant_speech")}`, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "01JZ0000000000000000000001", chars: 10 }),
+    }), { ...settings, ROOMS_RL: { limit: async () => ({ success: true }) } } as unknown as Env);
+    expect(spend.status).toBe(402);
+    expect((await read(await altToken("user_grant_speech"))).balance_units).toBe(0);
+  });
+
+  it("leaves an existing balance as it is, whichever instance the person signs in with now", async () => {
+    const opened = await read(await token("user_grant_existing"));
+    expect(opened.balance_units).toBe(100_000_000);
+    await env.CREDITS.get(env.CREDITS.idFromName("user_grant_existing")).debit({ operation: "spent", amount_units: 7_000_000, feature: "memory" });
+    const later = await read(await altToken("user_grant_existing"));
+    expect(later.balance_units).toBe(93_000_000);
+    expect(later.entries.map((e) => [e.operation, e.delta_units])).toEqual([["spent", -7_000_000], ["signup", 100_000_000]]);
   });
 });
