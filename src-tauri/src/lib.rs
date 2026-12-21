@@ -90,6 +90,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_channels;
 pub mod project_chat;
 pub mod project_tasks;
 pub mod pull_requests;
@@ -3151,9 +3152,11 @@ async fn channel_add(
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
+        let server = server.as_deref();
         let author = b.host_author().name;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, people, &author)?;
+        let (channel, view) =
+            project_channels::add(b.store().dir(), &id, server, &name, agents, people, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -3169,9 +3172,11 @@ async fn channel_people(
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
+        let server = server.as_deref();
         let author = b.host_author().name;
-        let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        let (view, before) =
+            project_channels::set_people(b.store().dir(), &id, server, &channel, people, &author)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3187,9 +3192,11 @@ async fn channel_agents(
     agents: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
+        let server = server.as_deref();
         let author = b.host_author().name;
-        let (view, before) = channels::set_agents(b.store().dir(), &id, &channel, agents, &author)?;
+        let (view, before) =
+            project_channels::set_agents(b.store().dir(), &id, server, &channel, agents, &author)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3199,10 +3206,12 @@ async fn channel_agents(
 #[tauri::command]
 async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
-        Ok(channels::remove(
+        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
+        let server = server.as_deref();
+        Ok(project_channels::remove(
             b.store().dir(),
             &id,
+            server,
             &channel,
             &b.host_author().name,
         )?)
@@ -8869,8 +8878,11 @@ pub fn run() {
             }
         })
     };
-    // Posts and reads the chat of each moved project on its project server.
+    // Posts and reads the chat of each moved project on its project server, and tells the window,
+    // once there is one, when its channels change.
+    let chat_window = Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
     let project_chat_loop = {
+        let window = Arc::clone(&chat_window);
         let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
@@ -8878,7 +8890,13 @@ pub fn run() {
             if !running() {
                 return;
             }
-            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running) {
+            let changed = |project: &str| {
+                if let Some(app) = window.get() {
+                    use tauri::Emitter;
+                    drop(app.emit("channels-changed", project));
+                }
+            };
+            if let Err(e) = project_chat::tick(&b, &t, &|id| g.hosts(id), &running, &changed) {
                 applog::write(&format!("chats on project servers: {e}"));
             }
         })
@@ -9056,6 +9074,7 @@ pub fn run() {
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
+            drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
