@@ -6637,10 +6637,16 @@ pub(crate) mod tests {
         pub moved: std::cell::Cell<bool>,
         /// How many more times `on_server` says no before the move finishes.
         pub moves_after: std::cell::Cell<Option<u32>>,
+        /// How many more times `on_server` says yes before it says no again.
+        pub moved_for: std::cell::Cell<Option<u32>>,
     }
 
     impl Sous for FakeSous {
         fn on_server(&self) -> bool {
+            if let Some(n) = self.moved_for.get() {
+                self.moved_for.set(Some(n.saturating_sub(1)));
+                return n > 0;
+            }
             match self.moves_after.get() {
                 Some(0) => self.moved.set(true),
                 Some(n) => self.moves_after.set(Some(n - 1)),
@@ -7187,6 +7193,33 @@ pub(crate) mod tests {
         }
         // Before the first check, between the two, and as it is delivered.
         assert_eq!(moved, 3);
+    }
+
+    #[test]
+    fn a_message_refused_in_a_pass_isnt_sent_later_in_it_when_the_server_check_says_no() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        for (seq, id) in [(1, "c1"), (2, "c2")] {
+            let hi = serde_json::json!({ "text": id });
+            h.on_frame(send(&h, seq, "m1", id, hi), &sous, &sam());
+        }
+        // Moved for the check of the first and the refusal of both; then the folder can't be read.
+        sous.moved_for.set(Some(3));
+        let approved = Approval::ApprovedBy { name: "AD".into() };
+        let (out, told) = h.release(|_| Some(approved.clone()), &sous);
+        assert!(!sous.on_server(), "it says no by the end");
+        assert!(
+            matches!(
+                &acks(&h, &out)[..],
+                [Ack::Refused { .. }, Ack::Refused { .. }]
+            ),
+            "{out:?}"
+        );
+        assert_eq!(told.unwrap_err(), HELD_MOVED);
+        assert!(sous.sent.borrow().is_empty(), "refused, so never sent");
+        assert!(h.room.held.is_empty());
     }
 
     #[test]
