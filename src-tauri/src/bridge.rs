@@ -6,6 +6,7 @@
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
+use crate::builder_index;
 use crate::chat::{display_name, Author, Role};
 use crate::exec::{self, ExecError, Output, Spec};
 use crate::preamble;
@@ -329,6 +330,8 @@ pub struct KitchenBridge {
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
+    /// Each project's `bd list` now running, which other reads of it wait on.
+    pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -385,6 +388,7 @@ impl KitchenBridge {
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
+            bead_list_runs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -706,6 +710,81 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turn the Builder Index report on or off (from Settings → Integrations); the choice changes
+    /// only once its config write succeeds. Turning it on with the username and key already set
+    /// is the person's consent; turning it off withdraws it.
+    pub fn set_builder_index(&self, on: bool, keys: &dyn builder_index::Keys) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index switch wasn't changed.".into(),
+            ));
+        }
+        // Asked before the lock: a Keychain read can be slow.
+        let has_key = on && keys.exists().unwrap_or(false);
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = on;
+        if on {
+            builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
+        } else {
+            next.builder_index_consented_at = None;
+        }
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
+    /// Save the Builder Index username, and the API key when one is given (an empty `key`
+    /// keeps the saved one). The key goes to the Keychain only; saving both while the switch is
+    /// on is the person's consent.
+    pub fn set_builder_index_account(
+        &self,
+        username: &str,
+        key: &str,
+        keys: &dyn builder_index::Keys,
+    ) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't saved.".into(),
+            ));
+        }
+        let username = builder_index::check_username(username).map_err(BridgeError::Invalid)?;
+        let key = if key.trim().is_empty() {
+            None
+        } else {
+            Some(builder_index::check_key(key).map_err(BridgeError::Invalid)?)
+        };
+        if let Some(k) = &key {
+            keys.set(k).map_err(BridgeError::Failed)?;
+        }
+        let has_key = key.is_some() || keys.exists().unwrap_or(false);
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        builder_index::save_username(&mut next, username, has_key, crate::limit_move::now_secs());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
+    /// first, and nothing else changes if it can't.
+    pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't forgotten.".into(),
+            ));
+        }
+        keys.delete().map_err(BridgeError::Failed)?;
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = false;
+        next.builder_index_username = None;
+        next.builder_index_consented_at = None;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Let the watcher move agents paused on a limit, or not (from Settings).
     pub fn set_move_paused(&self, on: bool) -> Result<bool> {
         if !self.persist {
@@ -860,21 +939,11 @@ impl KitchenBridge {
         let (first, rest) = argv
             .split_first()
             .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
-        let program = self.tool(host, first)?;
         let cwd = cwd.unwrap_or("/");
-        if host == LOCAL {
-            let tools = self.tools(LOCAL)?;
-            let path = local_path(&tools);
-            return exec::run(Spec {
-                program: &program,
-                args: rest,
-                cwd: Path::new(cwd),
-                path: &path,
-                stdin: None,
-                timeout,
-            })
-            .map_err(|e| exec_error(&program, e));
+        if let Some(run) = self.detached(host, cwd, argv)? {
+            return run(timeout);
         }
+        let program = self.tool(host, first)?;
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
         let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
@@ -901,6 +970,37 @@ impl KitchenBridge {
             return Err(BridgeError::MissingTool(format!("{program} on {host}")));
         }
         Ok(out)
+    }
+
+    /// What [`run`](Self::run) runs on this Mac, as a command a thread can own and run after this
+    /// call returns. `None` for another host, whose commands go over this bridge's ssh.
+    pub(crate) fn detached(
+        &self,
+        host: &str,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<Option<impl FnOnce(Duration) -> Result<Output> + Send + 'static>> {
+        if host != LOCAL {
+            return Ok(None);
+        }
+        self.no_guest()?;
+        let (first, rest) = argv
+            .split_first()
+            .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
+        let program = self.tool(host, first)?;
+        let path = local_path(&self.tools(LOCAL)?);
+        let (rest, cwd) = (rest.to_vec(), PathBuf::from(cwd));
+        Ok(Some(move |timeout| {
+            exec::run(Spec {
+                program: &program,
+                args: &rest,
+                cwd: &cwd,
+                path: &path,
+                stdin: None,
+                timeout,
+            })
+            .map_err(|e| exec_error(&program, e))
+        }))
     }
 
     /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
@@ -2232,6 +2332,64 @@ impl KitchenBridge {
         })
     }
 
+    /// Whether the normal background connection reaches a worker Mac yet, and if not which
+    /// first-contact step is missing, with the address and host key name ssh checked it by.
+    pub(crate) fn worker_reach(
+        &self,
+        host: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<WorkerReach> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return Err(BridgeError::Invalid("Choose another Mac.".into()));
+        }
+        let ssh = self.ssh_program();
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let mut last = (host.to_string(), None::<String>);
+        let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            last = (address.to_string(), alias.map(str::to_string));
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some("true\n"),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+        });
+        let (address, alias) = last;
+        let step = match reached {
+            Ok(_) => ReachStep::Ready,
+            Err(e) if host_key_unconfirmed_error(&e) => ReachStep::HostKey,
+            Err(BridgeError::Unreachable(d)) if d.contains("Permission denied") => ReachStep::Login,
+            Err(BridgeError::Unreachable(_)) => ReachStep::Unreachable,
+            Err(e) => return Err(e),
+        };
+        Ok(WorkerReach {
+            step,
+            address,
+            alias,
+        })
+    }
+
+    /// The ssh program the bridge runs.
+    pub(crate) fn ssh_program(&self) -> String {
+        self.config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into())
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -2670,7 +2828,11 @@ rm -f "$pending"
 );
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
-  p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
+  p=''
+  # Yoke's own kitchen comes first where worker setup installed it, beside one too old to use.
+  own="$HOME/.local/share/yoke-worker/shim/kitchen"
+  [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -f "${own%/shim/kitchen}/bin/kitchen" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
+  [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
     for d in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
@@ -2962,6 +3124,26 @@ exit "$rc"
 "#,
         plain = remote_script(cwd, argv),
     )
+}
+
+/// Which first-contact step a worker Mac still needs before Yoke's background calls reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachStep {
+    Ready,
+    /// ssh refused the Mac's host key: none saved for it, or a different one.
+    HostKey,
+    /// The Mac answered but doesn't let this Mac's SSH key log in.
+    Login,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerReach {
+    pub step: ReachStep,
+    /// The address ssh dialled (a short name may have become `<name>.local`).
+    pub address: String,
+    /// The `HostKeyAlias` Yoke gave ssh for it, if any.
+    pub alias: Option<String>,
 }
 
 /// One ssh run at an address, with the host key alias to check it under, within a timeout.
@@ -3834,6 +4016,27 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
         rig
     }
 
+    #[test]
+    fn a_tests_kitchen_cases_answer_first_and_hand_every_other_call_on() {
+        let rig = Rig::new();
+        rig.kitchen_cases("  ls) echo 'from the test' ;;\n  move) exit 3 ;;\n  status) exit 99 ;;");
+        let run = |args: &[&str]| {
+            std::process::Command::new(rig.dir.path().join("kitchen"))
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let ls = run(&["ls"]);
+        assert_eq!(String::from_utf8_lossy(&ls.stdout), "from the test\n");
+        assert_eq!(run(&["move", "--help"]).status.code(), Some(3));
+        let status = run(&["status"]);
+        assert!(status.status.success());
+        assert!(String::from_utf8_lossy(&status.stdout).contains("\"agents\""));
+        assert!(fs::read_to_string(rig.dir.path().join("kitchen.log"))
+            .unwrap()
+            .contains("move"));
+    }
+
     /// The mDNS rig's stand-in host finds the rig's own runtimes even when the outer login
     /// shell is zsh and an installed `kitchen` comes first on PATH, as on a cook's Mac.
     #[test]
@@ -4329,6 +4532,8 @@ if [ "$1" = ticket ]; then
   [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
+# A `kitchen-hook` script (`Rig::kitchen_cases`) answers first; its exit 99 hands the call on.
+if [ -e {dir}/kitchen-hook ]; then sh {dir}/kitchen-hook "$@"; rc=$?; [ $rc -eq 99 ] || exit $rc; fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
@@ -4403,6 +4608,8 @@ if [ "$host" = bare ]; then
   : >{home}/bare-asked; exit 0
 fi
 shift
+# A fake Mac keeps its kitchen under its own HOME, not the test runner's KITCHEN_HOME.
+unset KITCHEN_HOME
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
@@ -4429,6 +4636,18 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
+        }
+
+        /// Arms of a `case "$1" in` the fake kitchen tries before its own, so a test overrides a
+        /// subcommand without editing the script. A call no arm matches, or one whose arm ends in
+        /// `exit 99`, goes on to the rig's own arms. `$(dirname "$0")` is the rig's folder. Each
+        /// call replaces the earlier arms.
+        pub(crate) fn kitchen_cases(&self, arms: &str) {
+            fs::write(
+                self.dir.path().join("kitchen-hook"),
+                format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
+            )
+            .unwrap();
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -6408,6 +6627,169 @@ esac
     }
 
     #[test]
+    fn the_builder_index_switch_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        assert!(!bridge.config().builder_index, "off by default");
+        assert!(!bridge.store().load_config().unwrap().builder_index);
+        assert!(bridge.set_builder_index(true, &keys).unwrap());
+        assert!(bridge.config().builder_index);
+        assert!(bridge.store().load_config().unwrap().builder_index);
+        assert!(!bridge.set_builder_index(false, &keys).unwrap());
+        assert!(!bridge.store().load_config().unwrap().builder_index);
+    }
+
+    #[test]
+    fn builder_index_consent_needs_the_switch_the_username_and_the_key() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        let ready = || builder_index::ready(&bridge.store().load_config().unwrap(), &keys);
+
+        // Switched on before any account: no consent.
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        // A username alone isn't enough.
+        bridge.set_builder_index_account("ada", "", &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        // Saving the key while it's on completes the set.
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key_1", &keys)
+            .unwrap();
+        assert_eq!(ready(), Ok(()));
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+
+        // Off withdraws consent; on again, with both saved, gives it again.
+        bridge.set_builder_index(false, &keys).unwrap();
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        assert_eq!(ready(), Err(builder_index::Skip::Off));
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Ok(()));
+
+        // With the switch on and a key saved, saving another username is the person's own act
+        // that completes the set: consent is recorded for it.
+        bridge.set_builder_index_account("lin", "", &keys).unwrap();
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("lin"));
+        assert!(saved.builder_index_consented_at.is_some());
+        assert_eq!(ready(), Ok(()));
+
+        // Saving while off gives no consent; the empty key field keeps the saved key.
+        bridge.set_builder_index(false, &keys).unwrap();
+        bridge
+            .set_builder_index_account("grace", "", &keys)
+            .unwrap();
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("grace"));
+        assert_eq!(saved.builder_index_consented_at, None);
+    }
+
+    #[test]
+    fn the_builder_index_key_never_reaches_the_config_file() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account(" ada ", " bi_fake_secret_9 ", &keys)
+            .unwrap();
+        let text = std::fs::read_to_string(bridge.store().dir().join("config.json")).unwrap();
+        assert!(!text.contains("bi_fake_secret_9"), "{text}");
+        assert!(
+            text.contains("\"builder_index_username\": \"ada\""),
+            "{text}"
+        );
+        assert_eq!(
+            keys.key.lock().unwrap().as_deref(),
+            Some("bi_fake_secret_9")
+        );
+    }
+
+    #[test]
+    fn a_bad_builder_index_account_saves_nothing() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        assert!(bridge
+            .set_builder_index_account("", "bi_fake_key", &keys)
+            .is_err());
+        assert!(bridge
+            .set_builder_index_account("ada", "bi fake key", &keys)
+            .is_err());
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+
+        // A Keychain that refuses the key leaves the username unsaved too.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        let e = bridge
+            .set_builder_index_account("ada", "bi_fake_key", &broken)
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("bi_fake_key"), "{e}");
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+    }
+
+    #[test]
+    fn forgetting_builder_index_deletes_the_key_and_resets_the_account() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key", &keys)
+            .unwrap();
+        assert_eq!(builder_index::ready(&bridge.config(), &keys), Ok(()));
+
+        // A Keychain that can't delete the key forgets nothing.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        assert!(bridge.forget_builder_index(&broken).is_err());
+        assert_eq!(
+            bridge.config().builder_index_username.as_deref(),
+            Some("ada")
+        );
+
+        bridge.forget_builder_index(&keys).unwrap();
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        let saved = bridge.store().load_config().unwrap();
+        assert!(!saved.builder_index);
+        assert_eq!(saved.builder_index_username, None);
+        assert_eq!(saved.builder_index_consented_at, None);
+        assert_eq!(
+            builder_index::ready(&saved, &keys),
+            Err(builder_index::Skip::Off)
+        );
+    }
+
+    #[test]
     fn moving_paused_agents_defaults_off_and_is_saved() {
         let rig = Rig::new();
         let bridge = &rig.bridge;
@@ -6662,6 +7044,113 @@ esac
         assert!(started.elapsed() >= Duration::from_secs(45));
         assert!(started.elapsed() > CALL_TIMEOUT);
         assert_eq!(beads[0].title, "Remote bead");
+    }
+
+    #[test]
+    fn callers_of_one_project_share_one_running_bead_list() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "3").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        // The 1 s read starts the run; the three that wait up to `READ_TIMEOUT` come after it.
+        let (beads, short) = std::thread::scope(|s| {
+            let short = s.spawn(|| {
+                let answer = crate::beads::list_within(&rig.bridge, &p, Duration::from_secs(1));
+                (answer, started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let readers: Vec<_> = (0..3)
+                .map(|_| s.spawn(|| crate::beads::list(&rig.bridge, &p)))
+                .collect();
+            let beads: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+            (beads, short.join().unwrap())
+        });
+        assert!(
+            matches!(short.0, Err(BridgeError::Timeout(_))),
+            "{:?}",
+            short.0
+        );
+        assert!(
+            short.1 < Duration::from_secs(3),
+            "the 1 s caller didn't wait for the 3 s run: {:?}",
+            short.1
+        );
+        for b in &beads {
+            assert_eq!(b.as_ref().unwrap()[0].title, "Remote bead");
+        }
+        let lists = rig
+            .calls()
+            .iter()
+            .filter(|c| c.first().is_some_and(|a| a == "list"))
+            .count();
+        assert_eq!(lists, 1, "four callers, one bd list");
+        fs::write(noms.join("manifest"), "root-2").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count(),
+            2,
+            "a read after the shared run, of a changed store, runs bd again"
+        );
+    }
+
+    #[test]
+    fn reads_of_a_store_whose_writes_cant_be_seen_each_run_bd() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        std::thread::scope(|s| {
+            let first = s.spawn(|| crate::beads::list(&rig.bridge, &p));
+            std::thread::sleep(Duration::from_millis(300));
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            first.join().unwrap().unwrap();
+        });
+        let lists = rig
+            .calls()
+            .iter()
+            .filter(|c| c.first().is_some_and(|a| a == "list"))
+            .count();
+        assert_eq!(
+            lists, 2,
+            "with no store key, a read can't tell it missed a write"
+        );
+    }
+
+    #[test]
+    fn a_read_after_a_write_doesnt_share_a_bead_list_started_before_it() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let lists = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count()
+        };
+        std::thread::scope(|s| {
+            let before = s.spawn(|| crate::beads::list(&rig.bridge, &p));
+            std::thread::sleep(Duration::from_millis(300));
+            fs::write(noms.join("manifest"), "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists(), 2, "the read after the write ran bd itself");
     }
 
     #[test]

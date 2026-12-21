@@ -205,6 +205,41 @@ describe("sendMessage", () => {
     }
   });
 
+  it("names in the composer exactly who each draft is sent to", async () => {
+    const { agents } = await import("./agents");
+    const { draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    let calls: [string, string | null][] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push([args.to, args.cook ?? null]);
+      return null;
+    });
+    // Each draft, the composer's line for it, and the sends it makes.
+    const table: [string, string[], [string, string | null][]][] = [
+      ["@AP and @Dragon, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, look at the release.", [], [["fan-home", null]]],
+      ["@Dragon look at the release.", ["dragon"], [["fan-home", "dragon"]]],
+      ["@ph-1 and @Mira, look at the release.", ["ph-1", "Mira"], [["fan-remote", "ph-1"], ["fan-remote", null]]],
+      ["@Mira look at the release.", ["Mira"], [["fan-remote", null]]],
+      ["@ph-1", [], []],
+      ["What's next?", [], [["fan-home", null]]],
+    ];
+    try {
+      for (const [text, line, sends] of table) {
+        calls = [];
+        const named = draftRecipients(fanHome as never, text);
+        await sendMessage(fanHome as never, text);
+        expect([text, named, calls]).toEqual([text, line, sends]);
+      }
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
   it("sends a button's request in General while a channel of chosen agents is on screen, and typed words in that channel", async () => {
     const { agents } = await import("./agents");
     const { sendMessage, tellConcierge } = await import("./chat");
@@ -418,6 +453,36 @@ describe("sendMessage", () => {
       expect(chat.sendError.get(fanHome.id)).toContain("dragon");
       expect(chat.sendError.get(fanHome.id)).toContain("Agent unavailable.");
     } finally { app.call.mockReset(); }
+  });
+
+  it("answers a Plow alias or a bare @agent in the composer and sends nothing to the swarm for it", async () => {
+    const { chat, draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = chat.bots;
+    chat.bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    const cmds: string[] = [];
+    app.call.mockImplementation(async (cmd: string) => {
+      cmds.push(cmd);
+      return cmd === "get_settings" ? { bots: chat.bots } : null;
+    });
+    const refused = async (text: string, context?: string) => {
+      chat.sendError.delete(fanHome.id);
+      return [await sendMessage(fanHome as never, text, context), chat.sendError.get(fanHome.id)];
+    };
+    try {
+      expect(draftRecipients(fanHome as never, "@grok ask @Dragon")).toEqual([]);
+      expect(await refused("@grok")).toEqual([false, "Say something after @grok."]);
+      expect(await refused("@grok hi", "> picked")).toEqual([false, "A selection goes to a Concierge, not @grok. Ask @grok from the chat."]);
+      const asked = cmds.length;
+      expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the toolbar."]);
+      expect(cmds.slice(asked)).toEqual(["get_settings"]);
+      expect(await refused("@ph-1")).toEqual([false, "Say something after @ph-1."]);
+      expect(cmds).not.toContain("chat_send");
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
+      app.call.mockReset();
+    }
   });
 
   it("spells a saved memory's compact id as its key in what the agents get", async () => {

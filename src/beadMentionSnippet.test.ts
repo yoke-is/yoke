@@ -14,3 +14,16 @@ it("cuts a snippet between words, so a message id at either end is whole or left
     for (const seen of ids(found.snippet)) expect(seen.replace(/^…/, "").replace(/[^\w-]+$/, "")).toBe(id);
   }
 });
+
+it("leaves out a long run with no spaces beside the id rather than cutting into it", async () => {
+  const { beadMentions } = await import("./thread");
+  const snippet = (text: string) =>
+    beadMentions([{ id: "m1", at: 1, text, label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] } as never], "demo-1")[0].snippet;
+  const path = "/Users/sam/Projects/app/" + "nested/".repeat(20) + "build.log";
+  const url = "https://example.com/" + "a".repeat(150);
+  // The words cut to the id itself; the row's expand control shows the whole message.
+  expect(snippet(`${path} demo-1 ${url}`)).toBe("…demo-1…");
+  expect(snippet(`see ${path} demo-1 ${url}`)).toBe("…demo-1…");
+  // A run that fits keeps its place beside the id, whole.
+  expect(snippet(`see build.log demo-1 at ${url}`)).toBe("see build.log demo-1 at…");
+});
