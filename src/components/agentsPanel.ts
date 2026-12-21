@@ -5,7 +5,8 @@ import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
+import { elapsed, oldestWaiting } from "../thread";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -309,6 +310,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
+  // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
+  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;
+  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(Date.now() - oldest) }, elapsed(oldest)));
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -370,6 +374,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
     h("span", { class: "who" }, head, keepsName ? null : closedPill, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
+    waited,
     opened || keepsName ? pill : null,
     more?.menu,
     owner,

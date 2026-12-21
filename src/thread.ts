@@ -243,6 +243,17 @@ export function waitingSince(t: Turn): number {
   return Math.max(t.at, t.askedAgain?.at ?? 0);
 }
 
+/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
+const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+
+/** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
+ *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
+ *  in its queue. */
+export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
+}
+
 /** "45 s", "1 min 12 s", "1 h 3 min". */
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
