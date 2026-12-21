@@ -2,7 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async (..._a: unknown[]): Promise<unknown> => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
-vi.mock("../app", () => app);
+// Each test's `app.call` answers agent_prompts with the prompts alone: every screen was read.
+const call = async (cmd: string, args: unknown) => {
+  const r = await app.call(cmd, args);
+  return cmd === "agent_prompts" && Array.isArray(r) ? { prompts: r, unread: [] } : r;
+};
+vi.mock("../app", () => ({ ...app, call }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const ask = {
@@ -181,6 +186,63 @@ describe("an agent waiting at a prompt", () => {
     app.call.mockImplementation(async () => []);
     await readPrompts(p as never, busySous as never);
     expect(prompts.note.has("p")).toBe(false);
+  });
+});
+
+describe("an agent whose screen can't be read", () => {
+  const bea = { ...ask, id: "pbea", agent: "bea" };
+  const tip = { ...ask, id: "ptip", agent: "cy", optional: true };
+  const held = (name: string) => ({ name, role: "eng", state: "busy", active: "t", blocked: { reason: "needs approval: Bash" } });
+  const all = { kitchen_id: "k", agents: [...busySous.agents, held("bea"), held("cy")] };
+  const read = (prompts: unknown[], unread: string[]) => app.call.mockImplementation(async () => ({ prompts, unread }));
+
+  it("keeps its real prompt with no note, drops its tip at once, and still closes one that left a readable screen", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const shown = () => prompts.open.get("p")?.map((x) => x.id);
+    read([ask, bea, tip], []);
+    await readPrompts(p as never, all as never);
+    read([], ["sous", "cy"]);
+    await readPrompts(p as never, all as never);
+    expect(shown()).toEqual(["pabc", "pbea"]);
+    await readPrompts(p as never, all as never);
+    expect(shown()).toEqual(["pabc"]);
+    expect(prompts.note.get("p")).toBe("bea's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
+    prompts.note.clear();
+    for (let i = 0; i < 5; i++) await readPrompts(p as never, all as never);
+    expect(shown()).toEqual(["pabc"]);
+    expect(prompts.note.has("p")).toBe(false);
+    // Readable again and gone: two misses close it, none of them from before.
+    read([], []);
+    await readPrompts(p as never, all as never);
+    expect(shown()).toEqual(["pabc"]);
+    await readPrompts(p as never, all as never);
+    expect(shown()).toBeUndefined();
+  });
+
+  it("closes its prompt after two reads once the swarm no longer lists it", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.open.set("p", [bea]);
+    read([], ["sous", "bea", "cy"]);
+    await readPrompts(p as never, all as never);
+    const left = { kitchen_id: "k", agents: [...busySous.agents] };
+    read([], ["sous"]);
+    await readPrompts(p as never, left as never);
+    expect(prompts.open.get("p")).toEqual([bea]);
+    await readPrompts(p as never, left as never);
+    expect(prompts.open.has("p")).toBe(false);
+  });
+
+  it("doesn't count as having seen an answered prompt go", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async () => "pressed");
+    await answerPrompt(p as never, ask, 1);
+    read([], ["sous"]);
+    await readPrompts(p as never, busySous as never);
+    // The screen still shows the old prompt: it was never seen gone, so it stays hidden.
+    read([ask], []);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.has("p")).toBe(false);
   });
 });
 
