@@ -362,6 +362,20 @@ impl Agents {
         Ok(tag)
     }
 
+    /// Record that an unconfirmed agent did start: `leader`, which carries its tag and leads a
+    /// session, runs. From then on it is known by that session as well as by its tag, so a Stop
+    /// that leaves part of the session running isn't followed by one that finds nothing.
+    pub fn found(&mut self, id: &str, leader: &tree::Proc) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.life = Life::Running;
+            a.pid = Some(leader.pid);
+            a.started = Some(leader.start);
+            a.boot = tree::boot_id().map(str::to_owned);
+            a.at = now_secs();
+        }
+        self.save()
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -754,24 +768,38 @@ pub(super) fn stop_listing(
     // the session runs it is still this agent's; a pid given out since is told by its start.
     // Once it isn't, what was started for the agent is ended from one of those processes, never
     // from the old pid, whose process and session are someone else's now.
-    let ended = if a.session_runs(&procs) {
-        tree::end(pid, Some(a.tag()), grace)
-    } else if let Some(root) = tagged_root(&procs, a.tag()) {
-        tree::end(root, Some(a.tag()), grace)
+    let root = if a.session_runs(&procs) {
+        Some(pid)
     } else {
-        true
+        tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
-    Ok((Outcome::AlreadyFinished, ended))
+    let Some(root) = root else {
+        return Ok((Outcome::AlreadyFinished, true));
+    };
+    // One still listed as running is by what it left, though its own process has ended.
+    let outcome = if a.life == Life::Running {
+        Outcome::Cancelled
+    } else {
+        Outcome::AlreadyFinished
+    };
+    Ok((outcome, tree::end(root, Some(a.tag()), grace)))
+}
+
+/// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own
+/// tag and leads its session.
+pub fn leader_of<'a>(a: &Agent, procs: &'a [tree::Proc]) -> Option<&'a tree::Proc> {
+    let tag = a.tag.as_deref().filter(|_| a.life == Life::Unconfirmed)?;
+    tagged_root(procs, tag).filter(|p| p.pid == p.sid)
 }
 
 /// The process to end what carries `tag` from, in `procs`, if any runs: the leader of its session
 /// when that carries the tag too, as the agent's own process does, so what is still in that session
 /// goes with it, as for a running agent.
-fn tagged_root(procs: &[tree::Proc], tag: &str) -> Option<i32> {
-    let carries = |p: &&tree::Proc| p.tag() == Some(tag) && !tree::zombie(p.pid);
-    let p = procs.iter().find(carries)?;
-    let leader = procs.iter().filter(|l| l.pid == p.sid).find(carries);
-    Some(leader.unwrap_or(p).pid)
+fn tagged_root<'a>(procs: &'a [tree::Proc], tag: &str) -> Option<&'a tree::Proc> {
+    let carries = |p: &tree::Proc| p.tag() == Some(tag) && !tree::zombie(p.pid);
+    let p = procs.iter().find(|p| carries(p))?;
+    let leader = procs.iter().find(|l| l.pid == p.sid && carries(l));
+    Some(leader.unwrap_or(p))
 }
 
 /// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
@@ -796,7 +824,7 @@ fn stop_unconfirmed(
     // by tag would see.
     let mut all_ended = true;
     loop {
-        let Some(root) = tagged_root(&procs, tag) else {
+        let Some(root) = tagged_root(&procs, tag).map(|p| p.pid) else {
             let outcome = if tried.is_empty() {
                 Outcome::AlreadyFinished
             } else {

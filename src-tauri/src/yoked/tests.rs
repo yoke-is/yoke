@@ -3329,35 +3329,115 @@ fn global_stop_counts_no_agent_it_found_nothing_of() {
 }
 
 #[test]
-fn an_agent_a_stop_left_running_isnt_recorded_as_stopped() {
+fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     use super::agents::{Life, Outcome};
-    // One that ran: its own process has ended, and something in its session outlived the Stop.
+    // It ran: its own process's end is recorded, and something in its session outlived the Stop.
     let home = tempfile::tempdir().unwrap();
-    let pid = survivor(home.path(), "sleep 60\n");
+    let pid = survivor(home.path(), "sleep 60 & sleep 60\n");
     let guard = Kill(-pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
     let a = n.shared.lock().agents.get("a1").cloned().unwrap();
-    n.shared
-        .lock()
-        .agents
-        .set("a1", Life::Exited, None, None)
-        .unwrap();
+    let set = |life| n.shared.lock().agents.set("a1", life, None, None).unwrap();
+    set(Life::Exited);
     super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
-    let after = life_of(&mut c, "a1");
+    assert_eq!(
+        life_of(&mut c, "a1"),
+        "running",
+        "its row must keep its Stop"
+    );
+    // Its own process has ended; the next Stop finds what is left and says it stopped it.
+    // SAFETY: kill only sends a signal, to a process the test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::running(pid) {
+        assert!(Instant::now() < until, "the leader never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(life_of(&mut c, "a1"), "running", "its session still runs");
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     drop(guard);
-    assert_eq!(after, "running", "its row must keep its Stop");
-    super::record_stop(&n.shared, &a, Outcome::Cancelled, true);
-    assert_eq!(life_of(&mut c, "a1"), "stopped");
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    let saved = || n.shared.lock().agents.get("a1").unwrap().life.clone();
+    assert_eq!(saved(), Life::Stopped);
+    // An earlier Stop that failed and answers only now changes nothing.
+    super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    assert_eq!(saved(), Life::Stopped);
+    // One saved as running of which nothing is left had ended by itself.
+    set(Life::Running);
+    let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
+    assert_eq!(saved(), Life::Exited);
+}
 
-    // One that may not have started stays that, with its Stop.
+#[test]
+fn an_agent_found_to_have_started_is_known_by_its_session_from_then_on() {
+    use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();
-    unconfirmed(home.path(), "t-left", Some("t-left.t1"));
+    let id = "t-unconfirmed-found";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let shell = own_copy(home.path(), "/bin/bash", "own-bash");
+    let script = format!(
+        "env -u {} {} 60 & echo $! > untagged.pid; wait",
+        super::tree::AGENT_VAR,
+        own_sleep(home.path()).display()
+    );
+    let mut cmd = std::process::Command::new(&shell);
+    cmd.args(["-c", &script])
+        .current_dir(home.path())
+        .env(super::tree::AGENT_VAR, tag);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut leader = cmd.spawn().unwrap();
+    let guard = Kill(-(leader.id() as i32));
+    let untagged = pid_in(&home.path().join("untagged.pid"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::tag_of(untagged).is_some() {
+        assert!(Instant::now() < until, "it never dropped its tag");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
-    let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
-    super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
-    assert_eq!(life_of(&mut c, "t-left"), "unconfirmed");
+    let a = n.shared.lock().agents.get(id).cloned().unwrap();
+    super::confirmed(&n.shared, a);
+    // As after a Stop that ended only the leader: nothing left carries the tag.
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    assert_eq!(life_of(&mut c, id), "running", "its session still runs");
+    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    let survived = super::tree::running(untagged);
+    drop(guard);
+    assert!(!survived, "Stop lost what was left, and answered {r:?}");
+    assert_eq!(life_of(&mut c, id), "stopped");
+}
+
+#[test]
+fn global_stop_names_the_agents_it_didnt_end() {
+    let said = |stopped, still: &[&str], may: &[&str]| {
+        super::stopped_text("Suspended 1 kitchens.".into(), stopped, still, may)
+    };
+    assert_eq!(
+        said(2, &[], &[]),
+        (true, "Suspended 1 kitchens. Stopped 2 agents.".into())
+    );
+    assert_eq!(
+        said(1, &["Atlas", "Birch"], &["Cedar"]),
+        (
+            false,
+            "Suspended 1 kitchens. Still running: Atlas, Birch. May still be running: Cedar."
+                .into()
+        )
+    );
+    assert_eq!(
+        super::stopped_text(String::new(), 0, &[], &["Cedar"]),
+        (false, "May still be running: Cedar.".into())
+    );
 }
 
 #[test]

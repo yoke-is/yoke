@@ -186,22 +186,13 @@ pub fn run(
             } else {
                 server::run("stop", shared.kitchen.as_ref())
             };
-            if still.is_empty() && may.is_empty() {
-                // One that may not have started counts only when Stop found something of it.
-                let found = ended.iter().filter(|(a, outcome)| {
-                    a.life == Life::Running || outcome.as_deref() == Some("cancelled")
-                });
-                let text = format!("{text} Stopped {} agents.", found.count());
-                (state, text.trim_start().to_string())
-            } else {
-                let mut text = text;
-                for (what, names) in [("Still running", still), ("May still be running", may)] {
-                    if !names.is_empty() {
-                        text.push_str(&format!(" {what}: {}.", names.join(", ")));
-                    }
-                }
-                (State::Failed, text.trim_start().to_string())
-            }
+            // An agent counts only when Stop found something of it to end.
+            let stopped = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
+                .count();
+            let (all, text) = stopped_text(text, stopped, &still, &may);
+            (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
     }
@@ -289,7 +280,7 @@ pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
-/// fails only when some process of the agent still runs.
+/// fails when some process of the agent still runs, or when the node can't tell or can't save it.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
@@ -303,6 +294,7 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         }
         found
     };
+    let found = found.map(|a| confirmed(shared, a));
     let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
         Ok(stopped) => stopped,
         Err(why) => return (State::Failed, why.into()),
@@ -319,23 +311,74 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     }
 }
 
+/// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
+fn confirmed(shared: &Shared, a: Agent) -> Agent {
+    if a.life != Life::Unconfirmed {
+        return a;
+    }
+    let procs = tree::snapshot();
+    let Some(leader) = agents::leader_of(&a, &procs) else {
+        return a;
+    };
+    let mut s = shared.lock();
+    // Another Stop may have recorded it meanwhile.
+    if s.agents
+        .get(&a.id)
+        .is_some_and(|now| now.life == Life::Unconfirmed)
+    {
+        if let Err(e) = s.agents.found(&a.id, leader) {
+            eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+        }
+    }
+    s.agents.get(&a.id).cloned().unwrap_or(a)
+}
+
 /// Record what a Stop of `a` did. It is stopped only once nothing of it is left: until then its row
 /// keeps its Stop. One that may not have started is stopped too once nothing carries its tag, so
 /// its Stop isn't offered again for nothing.
 fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
-    let unsure = a.life == Life::Unconfirmed;
-    let stopped = outcome == Outcome::Cancelled || (unsure && outcome == Outcome::AlreadyFinished);
-    if !stopped {
-        return;
-    }
     let mut s = shared.lock();
-    if ended {
-        let _ = s.agents.set(&a.id, Life::Stopped, None, None);
-    } else if !unsure {
-        // Its own process's end may have been recorded meanwhile, while something it started runs.
-        let _ = s.agents.set(&a.id, Life::Running, None, None);
+    let life = match (outcome, &a.life, ended) {
+        (Outcome::Cancelled, _, true) => Life::Stopped,
+        (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
+        // Nothing of it was left to end: it had ended by itself.
+        (Outcome::AlreadyFinished, Life::Running, true) => Life::Exited,
+        // Its own process's end may have been recorded meanwhile, while something it started
+        // runs. A later Stop that ended everything stands.
+        (Outcome::Cancelled, Life::Running, false)
+            if s.agents
+                .get(&a.id)
+                .is_some_and(|now| now.life != Life::Stopped) =>
+        {
+            Life::Running
+        }
+        _ => return,
+    };
+    let stopped = life == Life::Stopped;
+    if let Err(e) = s.agents.set(&a.id, life, None, None) {
+        eprintln!("yoked: couldn't save agent {}: {e}", a.id);
     }
-    let _ = s.record(json!({"kind": "agent.stopped", "agent": a.id, "name": a.name, "project": a.project, "ended": ended}));
+    if stopped {
+        let _ = s.record(
+            json!({"kind": "agent.stopped", "agent": a.id, "name": a.name, "project": a.project}),
+        );
+    }
+}
+
+/// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
+/// stopped, or, failing, which still run or may.
+fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+    let mut text = text;
+    let all = still.is_empty() && may.is_empty();
+    if all {
+        text.push_str(&format!(" Stopped {stopped} agents."));
+    }
+    for (what, names) in [("Still running", still), ("May still be running", may)] {
+        if !names.is_empty() {
+            text.push_str(&format!(" {what}: {}.", names.join(", ")));
+        }
+    }
+    (all, text.trim_start().to_string())
 }
 
 /// Why a start fails whose agent was stopped while it started.
