@@ -1,6 +1,5 @@
 // What the Library view decides, apart from the DOM.
 
-import { beadLabel } from "./boardLogic";
 
 export type LibraryKind = "file" | "text" | "url" | "audio";
 
@@ -73,13 +72,13 @@ export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
 
-/** Items whose title, text, address or card contains every word of `query`, case ignored. */
-export function matching(items: LibraryItem[], query: string): LibraryItem[] {
+/** Items whose title, text, address or card contains every word of `query`, case ignored. A card
+ *  is found by its id and by `cardName`, the name its pill shows (task-… or epic-…). */
+export function matching(items: LibraryItem[], query: string, cardName?: (id: string) => string): LibraryItem[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items.filter((i) => {
-    // A card is found by its id and by the name its pill shows (task-… or epic-…).
-    const card = i.card ? `${i.card}\n${beadLabel(i.card, false)}\n${beadLabel(i.card, true)}` : "";
+    const card = i.card ? `${i.card}\n${cardName?.(i.card) ?? ""}` : "";
     const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${card}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });

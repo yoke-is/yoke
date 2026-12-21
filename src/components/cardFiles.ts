@@ -11,11 +11,12 @@ import { roleIn } from "../role";
 import { icon } from "./icons";
 import { keptInLibrary, libraryItemsIn, libraryTile } from "./libraryView";
 
-/** Uploads under way and the last failure, by project and card. */
+/** Uploads under way, and why each file that last failed did, by project and card. */
 const adding = new Map<string, string[]>();
-const failed = new Map<string, string>();
+const failed = new Map<string, Map<string, string>>();
 
 const slot = (project: string, card: string) => `${project}\n${card}`;
+const why = (key: string) => [...(failed.get(key)?.values() ?? [])].join(" ");
 
 /** Only the host adds here: an invited person's add goes over the room, which carries no card. */
 function mayAdd(p: Project): boolean {
@@ -25,12 +26,15 @@ function mayAdd(p: Project): boolean {
 /** Add `files` to the Library on card `card`, one at a time; each kept one shows on the card. */
 export async function addToCard(p: Project, card: string, files: readonly File[]): Promise<void> {
   const key = slot(p.id, card);
-  const problems: string[] = [];
   // An earlier reason stays while another add is still going: it is that add's.
   if (!adding.has(key)) failed.delete(key);
+  const reasons = failed.get(key) ?? new Map<string, string>();
+  failed.set(key, reasons);
   for (const f of files) {
+    // A file's reason is its latest try's: a retry that works takes it away.
+    reasons.delete(f.name);
     if (f.size > MAX_BYTES) {
-      problems.push(`${f.name} is too big for the Library (25 MB at most).`);
+      reasons.set(f.name, `${f.name} is too big for the Library (25 MB at most).`);
       continue;
     }
     adding.set(key, [...(adding.get(key) ?? []), f.name]);
@@ -41,7 +45,7 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
       // A Library whose read failed holds no list to put it in: read it again, so it shows.
       if (!Array.isArray(libraryItemsIn(p))) libraryItemsIn(p, true);
     } catch (e) {
-      problems.push(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
+      reasons.set(f.name, `Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
     } finally {
       const left = [...(adding.get(key) ?? [])];
       left.splice(left.indexOf(f.name), 1);
@@ -49,7 +53,6 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
       else adding.delete(key);
     }
   }
-  if (problems.length) failed.set(key, [failed.get(key), ...problems].filter(Boolean).join(" "));
   render();
 }
 
@@ -57,7 +60,7 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
 export function cardFilesKey(p: Project, card: string): string {
   const items = libraryItemsIn(p);
   const key = slot(p.id, card);
-  return JSON.stringify([Array.isArray(items) ? cardItems(items, card).map((i) => [i.id, i.title]) : items, adding.get(key) ?? [], failed.get(key) ?? ""]);
+  return JSON.stringify([Array.isArray(items) ? cardItems(items, card).map((i) => [i.id, i.title]) : items, adding.get(key) ?? [], why(key)]);
 }
 
 /** The card's Files: a tile for each item added on it, and for the host a way to add more, by
@@ -70,7 +73,7 @@ export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement 
   const key = slot(p.id, card);
   const kind = epic ? "epic" : "task";
   const busy = adding.get(key) ?? [];
-  const why = failed.get(key);
+  const reason = why(key);
   const input = h("input", { type: "file", multiple: "", class: "card-files-input", hidden: "", "aria-hidden": "true", tabindex: "-1" }) as HTMLInputElement;
   input.addEventListener("change", () => {
     const files = Array.from(input.files ?? []);
@@ -88,7 +91,7 @@ export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement 
     mine.length ? h("div", { class: "card-files-tiles" }, ...mine.map((i) => libraryTile(p, i))) : null,
     !mine.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.`) : null,
     status,
-    why ? h("p", { class: "error card-files-error", role: "alert" }, why) : null,
+    reason ? h("p", { class: "error card-files-error", role: "alert" }, reason) : null,
     may ? h("div", { class: "card-files-actions" }, add, input) : null);
   if (may) {
     section.addEventListener("dragover", (e) => {

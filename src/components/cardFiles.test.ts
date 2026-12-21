@@ -149,5 +149,19 @@ describe("a card's Files", () => {
     const { cardFiles } = await import("./cardFiles");
     expect(cardFiles(p, "yoke-t1", false)!.querySelector<HTMLElement>("button.card-files-add")!.dataset.focusKey).toBe("card-files-add:p:yoke-t1");
   });
+
+  it("a file that works on a retry takes its earlier reason away", async () => {
+    const { addToCard, cardFiles } = await import("./cardFiles");
+    const first = held<Item>();
+    app.call.mockReturnValueOnce(first.promise).mockRejectedValueOnce({ kind: "invalid", message: "No." }).mockResolvedValueOnce({ id: "i2", title: "b.png", card: "yoke-t1", added_at: 2 });
+    const a = addToCard(p, "yoke-t1", [file("a.png")]);
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledOnce());
+    await addToCard(p, "yoke-t1", [file("b.png")]);
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".card-files-error")!.textContent).toBe("Couldn't add b.png: No.");
+    await addToCard(p, "yoke-t1", [file("b.png")]);
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".card-files-error")).toBeNull();
+    first.answer({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
+    await a;
+  });
 });
 

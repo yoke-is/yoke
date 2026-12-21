@@ -227,8 +227,10 @@ describe("items on a card", () => {
     expect(cardItems(items, "yoke-e1").map((i) => i.id)).toEqual(["b", "a"]);
     expect(cardItems(items, "yoke-e9")).toEqual([]);
     expect(matching(items, "yoke-t2").map((i) => i.id)).toEqual(["c"]);
-    // As its pill names it, too.
-    expect(matching(items, "task-t2").map((i) => i.id)).toEqual(["c"]);
-    expect(matching(items, "epic-e1").map((i) => i.id)).toEqual(["a", "b"]);
+    // As its pill names it, too, and only by its own kind.
+    const name = (id: string) => (id === "yoke-e1" ? "epic-e1" : "task-t2");
+    expect(matching(items, "task-t2", name).map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "epic-e1", name).map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "epic", name).map((i) => i.id)).toEqual(["a", "b"]);
   });
 });
