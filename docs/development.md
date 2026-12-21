@@ -30,7 +30,8 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release
 
 It builds with voice, signs, checks the signature, notarizes the DMG, staples the app and the DMG,
 and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/release.yml) does the
-same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
+same on a GitHub-hosted Mac when started by hand (from a `v*` tag, it attaches the DMG to that
+release's draft); a tag alone starts no run. Its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
