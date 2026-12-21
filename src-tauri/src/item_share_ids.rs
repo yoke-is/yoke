@@ -41,27 +41,29 @@ impl Ids {
                 aliases.push((id.to_string(), alias));
             }
         }
-        let mut prefixes = prefixes(aliases.iter().map(|(id, _)| id.as_str()));
-        prefixes.extend(
+        let mut known = prefixes(aliases.iter().map(|(id, _)| id.as_str()));
+        known.extend(
             project
                 .into_iter()
                 .filter(|p| !p.is_empty())
                 .map(String::from),
         );
-        prefixes.sort();
-        prefixes.dedup();
-        let heads = if prefixes.is_empty() {
-            r"[a-z][a-z0-9]*".to_string()
+        known.sort();
+        known.dedup();
+        // With no prefix known, a head may run over hyphens, so `non-blocking-yoke-zo7py` and a
+        // hyphenated prefix are one id-shaped word.
+        let heads = if known.is_empty() {
+            r"[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*".to_string()
         } else {
             let mut words = vec!["task".to_string(), "epic".to_string()];
-            words.extend(prefixes.iter().map(|p| regex::escape(p)));
+            words.extend(known.iter().map(|p| regex::escape(p)));
             words.join("|")
         };
         let pattern = Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*"))
             .expect("valid pattern");
         Ids {
             aliases,
-            prefixes,
+            prefixes: known,
             epics: Vec::new(),
             pattern,
         }
@@ -100,9 +102,21 @@ impl Ids {
         for m in self.pattern.find_iter(text) {
             let before = text[..m.start()].chars().next_back();
             let after = &text[m.end()..];
-            // The same boundaries the page draws pills by (withPills in shared-item-client.js).
-            if before.is_some_and(|c| c.is_alphanumeric() || "_./:-".contains(c))
-                || after.starts_with(|c: char| c.is_alphanumeric() || "_-/".contains(c))
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            // A task- or epic- label keeps the page's pill boundaries (withPills in
+            // shared-item-client.js), so a path or `my-task-list` stays; an id in the project's
+            // own form is hidden wherever it stands outside a word, since a missed one leaks.
+            let head = m
+                .as_str()
+                .split('-')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let label = head == "task" || head == "epic";
+            if before.is_some_and(word)
+                || after.starts_with(word)
+                || (label && before.is_some_and(|c| "./:-".contains(c)))
+                || (label && after.starts_with(['-', '/']))
             {
                 continue;
             }
@@ -192,7 +206,7 @@ mod tests {
 
     #[test]
     fn words_that_only_look_like_ids_stay() {
-        let text = "re-use, covid-19, src/task-1.ts, https://x.test/yoke-0cajl, my-task-list, yoke-is/yoke, task-12";
+        let text = "re-use, covid-19, src/task-1.ts, my-task-list, yoke-is/yoke, task-12";
         assert_eq!(ids().text(text), text);
     }
 
@@ -231,6 +245,23 @@ mod tests {
             ids.text("see yoke-zo7py, then a sign-off"),
             "see task-•••, then a task-•••"
         );
+    }
+
+    #[test]
+    fn an_id_after_a_hyphenated_word_or_with_a_hyphenated_prefix_is_hidden() {
+        assert_eq!(
+            Ids::new([], ["yoke"]).text("a non-blocking-yoke-zo7py fix"),
+            "a non-blocking-task-••• fix"
+        );
+        assert_eq!(
+            Ids::new([], ["my-proj"]).text("see my-proj-abc12."),
+            "see task-•••."
+        );
+        assert_eq!(
+            Ids::new([], []).text("a non-blocking-yoke-zo7py fix"),
+            "a task-••• fix"
+        );
+        assert_eq!(Ids::new([], []).text("see my-proj-abc12."), "see task-•••.");
     }
 
     #[test]

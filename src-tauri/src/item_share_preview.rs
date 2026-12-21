@@ -231,6 +231,18 @@ mod tests {
     }
 
     #[test]
+    fn with_no_prefix_known_an_id_shaped_word_is_still_hidden() {
+        let preview = build(
+            "Dragon",
+            "Fixed non-blocking-yoke-zo7py.",
+            people(),
+            &Ids::new([], []),
+        )
+        .unwrap();
+        assert_eq!(preview.text, "Fixed task-•••.");
+    }
+
+    #[test]
     fn is_one_readable_line_with_nothing_unseen() {
         let preview = build(
             "AP",

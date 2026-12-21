@@ -986,7 +986,8 @@ fn snapshot_bytes(
     let mut id = snapshot.id.clone();
     let hidden = (level == Level::Full).then(|| {
         let own = (snapshot.kind != Kind::Message).then_some(snapshot.id.as_str());
-        // Only what the page draws as a pill gets an alias; an epic's `children` all have one.
+        // Only what the page draws as a pill gets an alias. Each of an epic's `children` has a
+        // pill (`snapshot_from_beads` takes them from `refs`); one without would go.
         let ids = crate::item_share_ids::Ids::new(
             own.into_iter()
                 .chain(more.parent.as_deref())
@@ -1003,7 +1004,12 @@ fn snapshot_bytes(
             id = ids.alias(&snapshot.id);
         }
         more.parent = more.parent.as_deref().map(|p| ids.alias(p));
-        more.children = more.children.iter().map(|c| ids.alias(c)).collect();
+        more.children = more
+            .children
+            .iter()
+            .map(|c| ids.alias(c))
+            .filter(|c| c.starts_with("hidden-"))
+            .collect();
         for r in &mut more.refs {
             r.id = ids.alias(&r.id);
         }
@@ -2295,6 +2301,19 @@ mod tests {
         let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
         let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["text"], "Ask about task-•••, PR •••.");
+    }
+
+    #[test]
+    fn with_the_tracker_unread_an_id_shaped_word_is_still_hidden() {
+        // No pills and no prefixes: what a message gets when its project's tasks can't be read.
+        let (target, snapshot) = item(
+            Kind::Message,
+            "Ask about non-blocking-yoke-zo7py and #1979.",
+        );
+        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["text"], "Ask about task-••• and #•••.");
     }
 
     #[test]
