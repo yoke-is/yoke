@@ -2403,6 +2403,9 @@ mod tests {
             format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1")
         );
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
+        let told = crate::node_server::TOLD.lock().unwrap();
+        let told = told.iter().any(|t| t.as_path() == d.path());
+        assert!(told, "the node is told what this Mac still hosts");
     }
 
     /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.
