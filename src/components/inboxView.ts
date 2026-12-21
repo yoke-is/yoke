@@ -46,7 +46,7 @@ function savedFilter(): InboxFilter {
   return picked;
 }
 
-/** The filter for this visit when a project's red count opened the Inbox: that project's items,
+/** The filter for this visit when the Inbox was opened on one project: that project's items,
  *  whatever was picked before. Leaving the Inbox ends it, and the pick stays as it was. */
 let visit: InboxFilter | null = null;
 
@@ -254,7 +254,7 @@ function reviewMerge(a: MergeAsk) {
   });
 }
 
-/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
+/** Each of the host's projects' open tasks labelled needs-you, as `needsYouTasks` counts them.
  *  A task an unhandled Hands item stands for is listed there, with its steps, and not again here;
  *  one listed as blocked news is listed once, as that. */
 function tasksNeedingYou(): { project: string; id: string }[] {
@@ -377,7 +377,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
         h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.offer ? `${x.held.text}. It runs on their Mac, on their login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
         h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
-        why ? h("p", { class: "room-note", role: "alert" }, why) : null,
+        why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
       );
     })),
   );

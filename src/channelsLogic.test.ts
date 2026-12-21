@@ -1,6 +1,6 @@
 import { channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -33,12 +33,6 @@ describe("channels", () => {
 
   it("shows the whole thread in General before channels are read", () => {
     expect(inChannel(turns, ONLY_GENERAL, GENERAL)).toEqual(turns);
-  });
-
-  it("falls back to General when the chosen channel is gone", () => {
-    expect(shownChannel(view, launch.id)).toBe(launch.id);
-    expect(shownChannel(view, "c-removed")).toBe(GENERAL);
-    expect(shownChannel(view, undefined)).toBe(GENERAL);
   });
 
   it("counts what waits on the person in each channel", () => {

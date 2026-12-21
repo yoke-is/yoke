@@ -8,6 +8,7 @@ import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
 import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
+import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
 import { previewAccess, previewLogin } from "./deployAccess";
@@ -170,6 +171,7 @@ const handler = {
     if (sharedItem && request.method === "GET") {
       return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
     }
+    if (pathname.startsWith("/m/") && request.method === "GET") return messageLinkPage(pathname.slice(3), request.headers.get("user-agent"));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);

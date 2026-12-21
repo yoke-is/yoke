@@ -10,6 +10,7 @@ fn want() -> Want<'static> {
         effort: None,
         resume: None,
         access: Access::Edit,
+        tools: &[],
     }
 }
 

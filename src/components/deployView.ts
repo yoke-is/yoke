@@ -5,7 +5,7 @@ import { stop } from "../stop";
 import { button, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
-import type { Project } from "../logic";
+import { plainSentence, type Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
@@ -153,7 +153,7 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     render();
     call("deploy_note_save", { id: p.id, text }).then(
       () => { state.draft = undefined; refresh(); },
-      (e) => { state.saveError = (e as { message?: string })?.message ?? String(e); },
+      (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
   save.disabled = !!state.saving;
@@ -172,7 +172,7 @@ function changeNote(p: Project, state: Loaded, refresh: () => void, text: string
   render();
   call("deploy_note_save", { id: p.id, text, ...(previous === null ? {} : { previous }) }).then(
     () => { state.editing = undefined; state.undo = undo === undefined ? undefined : { was: undo, left }; refresh(); },
-    (e) => { state.changeError = (e as { message?: string })?.message ?? String(e); },
+    (e) => { state.changeError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
   ).finally(() => { state.changing = false; render(); });
 }
 

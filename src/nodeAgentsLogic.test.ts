@@ -11,11 +11,13 @@ describe("nodeLife", () => {
 });
 
 describe("stoppable", () => {
-  it("offers Stop while the agent runs or is starting", () => {
+  it("offers Stop while the agent runs, is starting, or may have started", () => {
     const a = { id: "a1", name: "Atlas", at: 1 };
-    expect(stoppable({ ...a, life: "running" })).toBe(true);
-    expect(stoppable({ ...a, life: "starting" })).toBe(true);
-    for (const life of ["exited", "stopped", "unconfirmed"]) expect(stoppable({ ...a, life })).toBe(false);
+    for (const life of ["running", "starting"]) expect(stoppable({ ...a, life })).toBe(true);
+    expect(stoppable({ ...a, life: "unconfirmed", tag: "a1.t1" })).toBe(true);
+    // Saved before each spawn had a tag of its own: Stop can't find what it left.
+    expect(stoppable({ ...a, life: "unconfirmed" })).toBe(false);
+    for (const life of ["exited", "stopped"]) expect(stoppable({ ...a, life })).toBe(false);
   });
 });
 

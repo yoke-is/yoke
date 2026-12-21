@@ -56,7 +56,7 @@ export function blogSettingsSection(call: Call): HTMLElement {
           status.textContent = msg(e);
         }
         await draw();
-      })()))));
+      })(), "danger"))));
   }
 
   el.append(

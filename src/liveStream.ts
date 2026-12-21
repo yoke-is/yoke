@@ -69,7 +69,7 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
     }
     element.append(
       h("span", { class: "live-stream-badge" }, h("span", { class: "live-stream-dot", "aria-hidden": "true" }), status.label),
-      button(status.stop, () => void stop(), "btn live-stream-stop"),
+      button(status.stop, () => void stop(), "btn danger live-stream-stop"),
     );
   };
   const listening = new AbortController();

@@ -183,7 +183,7 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
@@ -219,7 +219,7 @@ function say(line: string) {
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */

@@ -5,7 +5,7 @@
 import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { plainSentence, plainWords, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
 import { codeBlock } from "./codeSnippet";
@@ -21,6 +21,7 @@ interface Session {
 /** Project id → its connected sessions, once read. */
 const sessions = new Map<string, Session[]>();
 const reading = new Set<string>();
+const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 /** The session disconnected last, offered back in the panel. */
 let gone: { project: string; name: string } | null = null;
 
@@ -55,12 +56,12 @@ async function change(cmd: "session_connect" | "session_disconnect", p: Project,
 
 async function connect(p: Project, name: string) {
   const err = await change("session_connect", p, name);
-  if (err) showNotice(`Couldn't connect ${name}: ${err.message}`);
+  if (err) showNotice(`Couldn't connect ${name}: ${why(err)}`);
 }
 
 async function disconnect(p: Project, name: string) {
   const err = await change("session_disconnect", p, name);
-  if (err) showNotice(`Couldn't disconnect ${name}: ${err.message}`);
+  if (err) showNotice(`Couldn't disconnect ${name}: ${why(err)}`);
 }
 
 function shellWord(word: string): string {
@@ -105,7 +106,7 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
   // refusal (Stop, a name) says why in the core's own words.
   void call<string>("session_launch", { project: p.id, name }).then(show, (e: Partial<UiError> | undefined) => {
     command.textContent = e?.kind && e.kind !== "failed" && e.message
-      ? e.message
+      ? plainSentence(call, e, { from: p.kitchen.host, failed: "Yoke couldn't make the setup command." })
       : local
         ? "Couldn't find Yoke’s session helper path."
         : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
@@ -138,14 +139,14 @@ export function connectSessionForm(p: Project): HTMLFormElement {
     out.replaceChildren(h("p", { class: "muted" }, `Connecting ${n}…`));
     const err = await change("session_connect", p, n);
     add.disabled = false;
-    if (err) return say(err.message);
+    if (err) return say(plainSentence(call, err, { from: "the project's Mac", failed: `Yoke couldn't connect ${n}.` }));
     name.value = "";
     const instructions = sessionSetup(p, n);
     const undo = button("Undo", async () => {
       const failed = await change("session_disconnect", p, n);
       if (!setup.contains(instructions)) return;
       if (!failed) setup.replaceChildren();
-      say(failed ? failed.message : `Disconnected ${n}.`);
+      say(failed ? plainSentence(call, failed, { from: "the project's Mac", failed: `Yoke couldn't disconnect ${n}.` }) : `Disconnected ${n}.`);
     }, "link");
     say(`Connected ${n}. Agents in this project can address it as @${n}. `, undo);
     setup.replaceChildren(instructions);

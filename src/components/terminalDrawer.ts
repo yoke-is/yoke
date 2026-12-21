@@ -9,7 +9,7 @@ import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide
 import { call, render } from "../app";
 import { h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
-import type { Project } from "../logic";
+import { plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
@@ -153,7 +153,7 @@ async function start(tab: Tab) {
   } catch (err) {
     if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
-    tab.term.write(`\x1b[2mCouldn't start your shell: ${(err as { message?: string }).message ?? String(err)}\x1b[0m\r\n`);
+    tab.term.write(`\x1b[2mCouldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}\x1b[0m\r\n`);
   } finally {
     tab.markStarted();
   }

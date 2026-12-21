@@ -4,7 +4,7 @@ import { browserAccess } from "../src/browser";
 import worker, { type Env } from "../src/index";
 const room = "0123456789abcdef0123456789abcdef";
 const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
-const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], ["/api/account", "DELETE"], ["/api/projects", "GET"], ["/api/account/projects", "GET"]];
+const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], ["/api/account", "DELETE"], ["/api/account", "PATCH"], ["/api/projects", "GET"], ["/api/account/projects", "GET"], ["/api/orgs/own", "POST"], ["/api/rooms", "POST"]];
 for (const origin of origins) it(`limits browser preflight to its routes for ${origin}`, async () => {
   for (const [path, method] of routes) {
     const r = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: {
@@ -12,14 +12,15 @@ for (const origin of origins) it(`limits browser preflight to its routes for ${o
     } });
     expect(r.status).toBe(204);
     expect(r.headers.get("access-control-allow-origin")).toBe(origin);
-    expect(r.headers.get("access-control-allow-methods")).toBe(method);
+    // The web app renames a joiner with no name before they join, so the account route grants both.
+    expect(r.headers.get("access-control-allow-methods")).toBe(path === "/api/account" ? "DELETE, PATCH" : method);
     expect(r.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
     expect(r.headers.get("access-control-allow-credentials")).toBeNull();
     expect(r.headers.get("vary")).toContain("Origin");
   }
 });
 /** Each route's answer to a request with no sign-in, in this fixture with no rooms. */
-const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, "/api/projects": 401, "/api/account/projects": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404 };
+const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, "/api/projects": 401, "/api/account/projects": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404, "/api/orgs/own": 401, "/api/rooms": 401 };
 it("adds CORS to actual responses, including authentication failures", async () => {
   for (const [path, method] of routes) {
     const plain = await SELF.fetch(`https://relay.test${path}`, { method });
@@ -35,10 +36,10 @@ it("names the commit the Worker was deployed from", async () => {
   const r = await worker.fetch(new Request("https://relay.test/api/health"), deployed);
   expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: "0123456789abcdef0123456789abcdef01234567" });
 });
-it("grants a route's own method only, so a page that may delete the account can't read or rename it", async () => {
-  for (const method of ["GET", "PATCH"]) {
+it("grants a route's own methods only, so a page that may delete or rename the account can't read it", async () => {
+  for (const method of ["GET", "PUT"]) {
     const r = await SELF.fetch("https://relay.test/api/account", { method, headers: { origin: origins[0] } });
-    expect(r.status).toBe(401);
+    expect(r.status).toBe(method === "GET" ? 401 : 405);
     expect(r.headers.get("access-control-allow-origin"), method).toBeNull();
     expect(r.headers.get("vary")).toContain("Origin");
   }
@@ -95,4 +96,11 @@ it("leaves status and body unchanged without granting foreign actual requests CO
     expect(await foreign.text()).toBe(await plain.text());
     expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
   }
+});
+it("lets the web app make a project room but not list the person's rooms", async () => {
+  const r = await SELF.fetch("https://relay.test/api/rooms", { headers: { origin: origins[0] } });
+  expect(r.status).toBe(401);
+  expect(r.headers.get("access-control-allow-origin")).toBeNull();
+  const made = await SELF.fetch("https://relay.test/api/rooms", { method: "POST", headers: { origin: origins[0] } });
+  expect(made.headers.get("access-control-allow-origin")).toBe(origins[0]);
 });

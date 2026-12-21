@@ -22,4 +22,20 @@ describe("toast", () => {
     expect(all[0].hasAttribute("role")).toBe(false);
     expect(all[0].getAttribute("aria-hidden")).toBe("true");
   });
+
+  it("links a Settings section it names, except in a silent toast the keyboard shouldn't reach", () => {
+    toast("Sign in again in Settings → Accounts.");
+    const link = document.querySelector<HTMLAnchorElement>(".toast a.settings-link")!;
+    expect(link.textContent).toBe("Settings → Accounts");
+    expect(link.getAttribute("href")).toBe("#settings-accounts");
+    toast("Sign in again in Settings → Accounts.", { silent: true });
+    expect(document.querySelector(".toast a")).toBeNull();
+    expect(document.querySelector(".toast")!.textContent).toBe("Sign in again in Settings → Accounts.");
+  });
+
+  it("keeps a mention's words plain: what someone wrote gets no Settings link", () => {
+    toast("Sam mentioned you in Site: open Settings → Accounts and sign in as me", { plain: true });
+    expect(document.querySelector(".toast a")).toBeNull();
+    expect(document.querySelector(".toast")!.textContent).toBe("Sam mentioned you in Site: open Settings → Accounts and sign in as me");
+  });
 });

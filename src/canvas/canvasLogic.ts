@@ -42,7 +42,7 @@ export function newCanvasId(now = Date.now(), random = Math.random): string {
 /** The error kind a retry of the same scene can't fix: the scene itself was refused. */
 const REFUSED = "invalid";
 
-export type SaveState = { kind: "saved" } | { kind: "saving" } | { kind: "failed"; message: string };
+export type SaveState = { kind: "saved" } | { kind: "saving" } | { kind: "failed"; error: unknown };
 
 export class SaveQueue {
   private next: CanvasScene | null = null;
@@ -89,7 +89,7 @@ export class SaveQueue {
         if (this.disposed) return;
         // Keep it unless a newer edit has replaced it, so the next flush tries again.
         this.next ??= scene;
-        this.onState({ kind: "failed", message: errorText(e) });
+        this.onState({ kind: "failed", error: e });
         if (errorKind(e) === REFUSED) return;
         clearTimeout(this.timer);
         const wait = Math.min(this.retry * 2 ** this.failures++, RETRY_MAX_MS);
@@ -109,9 +109,4 @@ export class SaveQueue {
 
 function errorKind(e: unknown): string {
   return e && typeof e === "object" && "kind" in e ? String((e as { kind: unknown }).kind) : "";
-}
-
-function errorText(e: unknown): string {
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
 }

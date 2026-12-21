@@ -1,0 +1,62 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const checks = readdirSync("dev").filter((file) => file.endsWith(".check.mjs") && readFileSync(join("dev", file), "utf8").includes("webBuild()"));
+
+let dir: string;
+const at = (path: string, seconds: number) => utimesSync(join(dir, path), seconds, seconds);
+// A folder with everything the web build reads, all written before the build.
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "yoke-web-build-age-"));
+  for (const folder of ["src/web", "src-tauri", "public", "scripts", "dist-web"]) mkdirSync(join(dir, folder), { recursive: true });
+  const read = ["src/web/main.ts", "public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "tsconfig.json", "package.json", "package-lock.json", "src-tauri/agent-names.txt"];
+  for (const file of [...read, "dist-web/index.html"]) writeFileSync(join(dir, file), "");
+  for (const path of [...read, "src/web", "src", "public"]) at(path, 1000);
+  at("dist-web/index.html", 2000);
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function run(...args: string[]) {
+  const result = spawnSync(process.execPath, args, { cwd: dir, encoding: "utf8", timeout: 20_000 });
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+const helper = ["--input-type=module", "-e", `import { webBuild } from ${JSON.stringify(resolve("dev/webBuild.mjs"))}; console.log(webBuild());`];
+
+describe("the web app's browser checks", () => {
+  it("covers the six that read the build", () => {
+    expect(checks).toEqual(expect.arrayContaining(["webArrival", "webMacBanner", "webPhoneTaps", "webProject", "webShell", "webStart"].map((name) => `${name}.check.mjs`)));
+  });
+
+  it.each(checks)("%s stops when src/ changed after the build", (check) => {
+    at("src/web/main.ts", 3000);
+    const { status, output } = run(resolve("dev", check));
+    expect(status).toBe(1);
+    expect(output).toBe("dist-web is out of date: src/web/main.ts changed after it was built. Run npm run build:web, then this check again.\n");
+  });
+
+  it("stop when there is no build", () => {
+    rmSync(join(dir, "dist-web/index.html"));
+    const { status, output } = run(...helper);
+    expect(status).toBe(1);
+    expect(output).toBe("dist-web has no web build. Run npm run build:web, then this check again.\n");
+  });
+
+  it.each(["public/icon.svg", "web.html", "vite.web.config.ts", "vite.config.ts", "scripts/web-bundle-origin.ts", "tsconfig.json", "package.json", "package-lock.json", "src-tauri/agent-names.txt"])("stop when %s changed after the build", (file) => {
+    at(file, 3000);
+    expect(run(...helper)).toMatchObject({ status: 1, output: expect.stringContaining(`${file} changed after it was built`) });
+  });
+
+  it("stop when a source file was deleted after the build", () => {
+    rmSync(join(dir, "src/web/main.ts"));
+    expect(run(...helper)).toMatchObject({ status: 1, output: expect.stringContaining("src/web changed after it was built") });
+  });
+
+  it("use a build newer than everything it was made from", () => {
+    const { status, output } = run(...helper);
+    expect(status).toBe(0);
+    expect(output.trim().endsWith("dist-web")).toBe(true);
+  });
+});

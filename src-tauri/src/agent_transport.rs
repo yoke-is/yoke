@@ -155,6 +155,7 @@ impl Transport for Ssh<'_> {
                 &message.id,
                 &message.from.project,
                 threads,
+                false,
             )
             .map(|sent| sent.ticket_id())
     }

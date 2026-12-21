@@ -38,7 +38,11 @@ expect true .github/workflows/ci.yml
 expect true scripts/notary.sh
 expect true scripts/tests/notary.test.sh
 expect true src/voice/voiceLog.json
-expect true AGENTS.md
+# The Rust tests embed no AGENTS.md: the Linux web job checks it (scripts/agents-md.test.ts).
+expect false AGENTS.md
+expect false AGENTS.md src/main.ts docs/ci.md
+expect true AGENTS.md src-tauri/src/lib.rs
+expect true AGENTS.md test-fixtures/agents-md-command.sh
 expect true test-fixtures/secret-redaction.json
 expect true package-lock.json
 expect true package.json

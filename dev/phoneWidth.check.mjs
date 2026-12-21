@@ -50,10 +50,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const card = page.locator('main.board .card:not(.epic-card)').first();
     await card.waitFor();
     await fits('board');
-    // Nothing inside the Board scrolls sideways either: Epics and every lane sit on screen.
+    // Nothing inside the Board scrolls sideways either: every lane sits on screen.
     const board = await page.evaluate((w) => {
       const main = document.querySelector('main.board .board-main');
-      const boxes = [...document.querySelectorAll('main.board :is(.epics, .lane)')].map((el) => {
+      const boxes = [...document.querySelectorAll('main.board .lane')].map((el) => {
         const r = el.getBoundingClientRect();
         return { name: el.querySelector('h3')?.textContent ?? el.className, left: Math.round(r.left), right: Math.round(r.right) };
       });
@@ -62,7 +62,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     console.log(`${name} board columns:`, JSON.stringify(board));
     assert.equal(board.sideways, 0, `${name}: the Board scrolls sideways by ${board.sideways}px`);
     assert.deepEqual(board.off, [], `${name}: Board columns off screen`);
-    assert.ok(board.count >= 5, `${name}: found ${board.count} Board columns`);
+    assert.ok(board.count >= 4, `${name}: found ${board.count} Board columns`);
 
     await card.click();
     const drawer = page.locator('.drawer');

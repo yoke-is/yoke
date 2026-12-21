@@ -122,7 +122,7 @@ it("a merge Only you can do also stands for keeps its Mark handled here, and is 
   expect(world.handled).toHaveBeenCalledOnce();
 });
 
-it("the red count's project is shown whatever filter was picked, and Show all projects brings the rest back", async () => {
+it("a project the Inbox opens on is shown whatever filter was picked, and Show all projects brings the rest back", async () => {
   localStorage.setItem("yoke.inbox.filter", JSON.stringify({ priorities: [0], project: "q" }));
   const view = await inbox();
   const titles = () => [...view.inboxView().querySelectorAll(".merge-ask-title, .inbox-item .inbox-text")].map(text);

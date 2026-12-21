@@ -93,8 +93,8 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "id" | "titl
   return { title: `${told.length} tasks changed`, body: blockedFirst.map((t) => line(t.change)).join("\n") };
 }
 
-/** Under Informed, who is really told when the task is blocked or done: the host here, `guests`,
- *  those let into the project, in their own Yoke, and `agents`, the project's agents other than
+/** Under Informed, who is really told when the task is blocked or done: `guests`, those let into
+ *  the project, in their own Yoke, and `agents`, the project's agents other than
  *  its Concierge (each by its handle and its display name), by a line from Yoke, under the name the
  *  list has. Anyone else (someone who has left, the Concierge, or an agent no longer in the
  *  project) is named as not told; while the agents aren't known yet (`agents` null), no one but a
@@ -103,7 +103,6 @@ export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], acco
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const audience = [host, ...guests];
   const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames, host) }));
-  const hostTold = !!arciName(host).trim() && recipients.some(({ person }) => person === host);
   const told: string[] = [];
   const others: string[] = [];
   for (const { entry, person } of recipients) {
@@ -117,7 +116,6 @@ export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], acco
   }
   const named = (ns: readonly string[]) => ns.length > 2 ? `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}` : ns.join(" and ");
   const parts = [
-    hostTold ? "You're told here when it's blocked or done." : null,
     told.length ? `Yoke tells ${named(told)} in chat when it's blocked or done.` : null,
     others.length ? `${named(others)} ${others.length === 1 ? "isn't" : "aren't"} told.` : null,
   ].filter(Boolean);

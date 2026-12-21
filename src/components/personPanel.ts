@@ -168,6 +168,11 @@ export function personPanelOpen(project: string, who: Author): boolean {
   return open?.project === project && open.key === keyOf(who);
 }
 
+/** Whether someone's panel is open beside project `project`. */
+export function personPanelShown(project: string): boolean {
+  return open?.project === project;
+}
+
 export function closePersonPanel(): void {
   open = null;
   render();

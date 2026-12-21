@@ -14,13 +14,13 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?hooli&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  await page.locator('.board-view .epic').first().waitFor();
+  await page.locator('.board-view .lane .epic-card').first().waitFor();
   // The epic whose card stacks the most tasks in one status column.
-  const index = await page.$$eval('.board-view .epic', (epics) => {
+  const index = await page.$$eval('.board-view .lane .epic-card', (epics) => {
     const most = epics.map((e) => Math.max(0, ...[...e.querySelectorAll('.status-col')].map((c) => c.querySelectorAll('.task-bar').length)));
     return most.indexOf(Math.max(...most));
   });
-  await page.locator('.board-view .epic').nth(index).click();
+  await page.locator('.board-view .lane .epic-card').nth(index).click();
   const board = page.locator('.drawer .epic-board.titled');
   await board.waitFor();
   await page.waitForTimeout(300);

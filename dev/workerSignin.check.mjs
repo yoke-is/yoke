@@ -21,7 +21,7 @@ try {
   await macs.getByRole('button', { name: 'Add a Mac' }).click();
   const setup = macs.locator('#mac-setup');
   await setup.locator('.worker-mac input').first().check();
-  await setup.locator('input[placeholder="/Users/you/projects/app"]').fill('/Users/drodio/Projects/shop-app');
+  await setup.getByLabel('Project folder on that Mac').fill('/Users/drodio/Projects/shop-app');
   await setup.getByRole('button', { name: 'Check this Mac' }).click();
   await setup.getByRole('button', { name: 'Set up this Mac' }).click();
   await setup.getByRole('button', { name: /^Sign in to Claude/ }).click();

@@ -257,6 +257,20 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
   }, 60_000);
 
+  it("doesn't take a node_modules link to a file for installed packages", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "relay/node_modules"));
+    write(dir, { "src/price.ts": "export const price = 3;", "relay/src/room.ts": "export const room = 2;" });
+    const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    expect(stdout).not.toContain("ui:");
+    const helper = realpathSync(join(dir, "helper/node-modules"));
+    expect(stdout).toContain(`\nnode_modules is there but isn't a folder of packages (it leads to ${helper}), so the UI tests can't load. Remove it (rm node_modules)`);
+    expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
+    expect(stdout).toContain("Failed: UI tests, relay tests");
+    expect(status).toBe(1);
+  }, 60_000);
+
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {
     const dir = checkout({ "src-tauri/Cargo.toml": readFileSync(fileURLToPath(new URL("../src-tauri/Cargo.toml", import.meta.url)), "utf8") });
     const named = (...tests: string[]) => {
@@ -303,6 +317,12 @@ describe("on a real checkout", () => {
     const bare = run();
     expect(bare.stdout).toContain("run `npm ci` in relay/, then this again");
     expect(bare.stdout).not.toContain("ln -s");
+    // A twin whose relay/node_modules is a link to a file has no packages to share.
+    const filed = `${dir}-filed`;
+    made.push(filed);
+    git(dir, "worktree", "add", "-q", "--detach", filed, "main");
+    symlinkSync(join(filed, "package.json"), join(filed, "relay/node_modules"));
+    expect(run().stdout).not.toContain("ln -s");
 
     git(dir, "worktree", "add", "-q", "--detach", twin, "main");
     mkdirSync(shared);
@@ -312,6 +332,11 @@ describe("on a real checkout", () => {
     expect(linked.stdout).toContain("\nFailed: relay tests\n");
     expect(linked.stdout.slice(linked.stdout.lastIndexOf("\nFailed:"))).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
     expect(linked.status).toBe(1);
+
+    // With a node_modules of its own that is a link to a file, the twin link comes after removing it.
+    symlinkSync(join(dir, "package.json"), join(dir, "relay/node_modules"));
+    const filedHere = run();
+    expect(filedHere.stdout).toContain(`Remove it (rm relay/node_modules), then run \`npm ci\` in relay/ and this again. Or, once it's removed, link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(shared)}' relay/node_modules`);
   }, 60_000);
 
   it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {

@@ -2,12 +2,14 @@ name: Cache warm-up
 
 # Merge groups run on temporary refs whose caches no later run can restore, and GitHub delays or
 # drops scheduled runs on this repository, so main's caches are warmed here: after each merge
-# group passes CI, for only the legs (macOS, and Linux clippy) whose cache on main is missing or
-# stale. This runs no tests; CI already tested the commit.
+# lands on main, for only the legs (macOS, and Linux clippy) whose cache on main is missing or
+# stale. This runs no tests; the merge queue already tested the commit.
+# It runs on push, not on workflow_run of CI: GitHub gives workflow_run (a low-trust trigger) only
+# read access to main's cache, so a warm-up started that way built the caches and couldn't save them
+# ('the effective cache-mode 'read' does not permit writes'). A push to main is trusted and may write.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +23,6 @@ concurrency:
 
 jobs:
   plan:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

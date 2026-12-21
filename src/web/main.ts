@@ -1,6 +1,6 @@
 import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
-import { createWebClient, takeSignInInvite } from "./client";
+import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
@@ -36,6 +36,10 @@ function browserFile(args: Record<string, unknown>) {
 }
 
 async function bootWeb() {
+  // Taken before anything that can fail or be left waiting, so an abandoned sign-in leaves nothing
+  // for whoever uses this tab next.
+  const invite = takeSignInInvite(sessionStorage);
+  const link = takeSignInLink(sessionStorage);
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
@@ -61,22 +65,26 @@ async function bootWeb() {
     location.replace("/");
   });
 
-  if (startsOnArrival(arrival)) {
+  // Only Back from the sign-in page is the same person returning to the link they had.
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  const returned = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward" ? invite ?? link : null;
+  if (returned) client.restoreInvite(returned);
+  else if (startsOnArrival(arrival)) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
 
   let resumeJoin: string | null = null;
   if (callback) {
-    const invite = takeSignInInvite(env.session);
     const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
       resumeJoin = invite;
-      sharedItem = invite ? null : item;
+      sharedItem = invite || link ? null : item;
+      client.restoreInvite(link);
     } catch {
       notice("Sign-in didn't finish. Try signing in again.");
-      client.restoreInvite(invite);
+      client.restoreInvite(invite ?? link);
     }
   }
 

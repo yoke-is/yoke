@@ -67,7 +67,7 @@ function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
           showNotice(`${a.name} didn't stop: ${(e as UiError).message}`);
         }
         await load(p.id);
-      }, "btn node-agent-row-stop")
+      }, "btn danger node-agent-row-stop")
     : null;
   return h(
     "li",

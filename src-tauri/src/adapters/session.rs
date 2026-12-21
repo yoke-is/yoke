@@ -57,6 +57,14 @@ impl Session {
         Vec::new()
     }
 
+    /// The answer to tool call `id`.
+    pub fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
+        if self.broken {
+            return Vec::new();
+        }
+        self.protocol.answer(id, reply)
+    }
+
     /// Whether the agent can take no more, so a message to it goes nowhere.
     pub fn broken(&self) -> bool {
         self.broken

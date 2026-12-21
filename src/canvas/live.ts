@@ -9,6 +9,7 @@ import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
+import { plainWords } from "../logic";
 import { canvasBrief, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
@@ -85,7 +86,11 @@ function hostRoom(id: string, call: Call): CanvasRoom {
         if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new Error("that canvas isn't added to its task");
         return call<string | null>("canvas_load", { id, ...k });
       },
-      (doc, scene, empty) => saveShared(id, call, doc, scene, empty),
+      (doc, scene, empty) =>
+        saveShared(id, call, doc, scene, empty).catch((e) => {
+          plainWords(call, e); // for its log line: the room words the failure itself
+          throw e;
+        }),
       problem,
       true,
       (bead) => added(id, call, bead),

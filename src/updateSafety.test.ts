@@ -57,8 +57,8 @@ describe("window update safety", () => {
     const canvas = document.createElement("div"); canvas.className = "canvas-host"; document.body.append(canvas);
     expect(updateSafety().editing).toBe(true);
   });
-  it("protects task comments and live-terminal input even when they are not focused", () => {
-    const input = document.createElement("textarea"); input.name = "comment"; input.value = "not sent"; document.body.append(input);
+  it("protects a task's unsent discussion message and live-terminal input even when they are not focused", () => {
+    const input = document.createElement("textarea"); input.name = "discussion"; input.value = "not sent"; document.body.append(input);
     expect(updateSafety().draft).toBe(true); input.value = ""; expect(updateSafety().draft).toBe(false);
   });
 });

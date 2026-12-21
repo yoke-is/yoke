@@ -266,6 +266,8 @@ pub fn shared_message(
     match project_beads(bridge, project) {
         Ok((name, beads)) => {
             snapshot.more.project = shown_name(&name);
+            snapshot.more.id_prefixes =
+                crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str()));
             Ok(message_from_beads(snapshot, &beads))
         }
         Err(_) => {
@@ -346,6 +348,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
             children,
             task_counts,
             refs,
+            id_prefixes: crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str())),
         },
     })
 }

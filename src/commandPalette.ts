@@ -10,7 +10,7 @@ import { icon } from "./components/icons";
 import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { knownMentions, showInChat } from "./components/chatView";
-import { channelsOf, choose, hasChannels } from "./components/channelsPanel";
+import { channelsOf, hasChannels, showChannel } from "./components/channelsPanel";
 import { openPerson } from "./components/directoryOpen";
 import { channelTag } from "./channelsLogic";
 import { personKey } from "./directoryLogic";
@@ -204,7 +204,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "person") openPerson(t.project, t.person);
-  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); choose(t.project, t.channel); }
+  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); showChannel(t.project, t.channel); }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
   else if (t.kind === "inbox") searchInbox(t.query);

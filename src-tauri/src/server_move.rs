@@ -428,9 +428,15 @@ impl Move<'_> {
 /// Keeps a record that `project` moved, for a test of what a moved project does.
 #[cfg(test)]
 pub(crate) fn keep_moved(dir: &Path, project: &str) {
+    keep_moved_to(dir, project, "room");
+}
+
+/// [`keep_moved`], to the server in `room`.
+#[cfg(test)]
+pub(crate) fn keep_moved_to(dir: &Path, project: &str, room: &str) {
     let binding = Binding {
         relay: crate::relay::base(),
-        room: "room".into(),
+        room: room.into(),
         by: "Ada".into(),
         asked: 1,
         moved: Some(2),

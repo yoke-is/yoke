@@ -1,3 +1,4 @@
 .wrangler/
 dist/
 dist-prod/
+dist-selfhost/

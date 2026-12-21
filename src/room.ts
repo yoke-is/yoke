@@ -55,6 +55,8 @@ export interface Held {
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
   held_at?: number;
+  /** Why it waits though its agent would take it: that agent took its day's requests from other people. */
+  capped?: string;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -696,9 +698,19 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
-/** For a room on Yoke's test server: what moving it does, and the button that does it, which
- *  asks once more since a move can't be undone. */
+/** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
+  return h(
+    "div",
+    { class: "room-note" },
+    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    moveControls(p),
+  );
+}
+
+/** The button that moves `p`'s room to the live server, which asks once more since a move can't
+ *  be undone. */
+function moveControls(p: Project): HTMLElement {
   const busy = moving.has(p.id);
   // The second press stays offered only briefly, so a later visit never finds it armed.
   const ask = () => {
@@ -718,12 +730,26 @@ function moveCard(p: Project): HTMLElement {
       )
     : button(busy ? "Moving…" : "Move to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
-  return h(
-    "div",
-    { class: "room-note" },
-    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
-    controls,
-  );
+  return controls;
+}
+
+/** For a task that asks the host to move `p` to the live server: the Share card's move button,
+ *  which says so once the room has moved. Null while the room is unread (reading it), or for a
+ *  room that was never on the test server. */
+export function liveServerMove(p: Project): HTMLElement | null {
+  const key = liveServerMoveKey(p);
+  if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
+  if (key === "unread" || key === "none") return null;
+  return key === "moved" ? h("span", { class: "muted" }, "Moved to the live server.") : moveControls(p);
+}
+
+/** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell
+ *  when to draw it again. */
+export function liveServerMoveKey(p: Project): "unread" | "none" | "movable" | "confirming" | "moving" | "moved" {
+  const r = rooms.get(p.id);
+  if (r === undefined) return "unread";
+  if (!r || !(r.movable || r.moved)) return "none";
+  return moving.has(p.id) ? "moving" : confirmingMove.has(p.id) ? "confirming" : r.movable ? "movable" : "moved";
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
@@ -843,6 +869,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
@@ -939,7 +966,7 @@ export function waitingCards(p: Project): HTMLElement[] {
         "div",
         { class: "options" },
         withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
-        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
       ),
     ),
   )];

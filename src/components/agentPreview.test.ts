@@ -54,8 +54,7 @@ describe("an agent row's live preview", () => {
     // happy-dom lays nothing out: every element gets a visible box unless a test says otherwise.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 300, width: 300, height: 600 } as DOMRect);
   });
-  afterEach(async () => {
-    (await import("./agentPreview")).stopPreviews();
+  afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     el?.remove();
@@ -272,6 +271,20 @@ describe("an agent row's live preview", () => {
     await panel();
     expect(preview("app").closest("button.peek")!.getAttribute("aria-pressed")).toBe("true");
     expect(preview("rev").closest("button.peek")!.hasAttribute("aria-pressed")).toBe(false);
+    closeLive();
+  });
+
+  it("starts an open row's line with a monitor icon that opens the agent's live view", async () => {
+    await panel();
+    const { pollPreviews } = await import("./agentPreview");
+    await pollPreviews();
+    await panel();
+    const icon = preview("app").parentElement!.firstElementChild!;
+    // Lucide's monitor: a screen on a stand.
+    expect([icon.tagName.toLowerCase(), [...icon.children].map((c) => c.tagName.toLowerCase())]).toEqual(["svg", ["rect", "line", "line"]]);
+    icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const { liveCook, closeLive } = await import("./liveView");
+    expect(liveCook()).toEqual({ project: "p", cook: "app" });
     closeLive();
   });
 
