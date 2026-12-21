@@ -60,6 +60,7 @@ describe("the web app's first screen", () => {
     await loadPerson();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
     expect([...empty.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
     app.state.projects = [{ id: "r", name: "Rocket" }];
     const listed = welcome(() => {});
@@ -218,6 +219,7 @@ describe("guest banner", () => {
     for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
       app.state.joined = view(out);
       expect([out, leave()]).toEqual([out, ["Leave project"]]);
+      expect([...guestBanner()!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     }
     app.state.joined = view({ admitted: true, host_online: false });
     expect(leave()).toEqual([]);
@@ -317,6 +319,81 @@ describe("welcome", () => {
     first.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "https://yoke.is/join/r#k=x";
     const again = welcome(() => {});
     expect(again.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("https://yoke.is/join/r#k=x");
+  });
+});
+
+describe("joining with no name on the account", () => {
+  const link = "https://yoke.is/join/studio/owner/0123456789abcdef0123456789abcdef#i=secret&w=token";
+  const nameless = { user_id: "u1", name: "", email: "sam@example.com", org: null, org_name: null };
+  const joins = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_join");
+  async function submitJoin(person: object) {
+    let account = person;
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return account;
+      if (cmd === "auth_set_name") return (account = { ...account, name: args.name! });
+      if (cmd === "guest_join") return view({ room: "0123456789abcdef0123456789abcdef" });
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "fresh" });
+    const form = welcome(() => {}).querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = link;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r));
+  }
+
+  it("asks for a name and keeps it on the account before the invite is used", async () => {
+    await submitJoin(nameless);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.textContent).toContain("Add your name to join");
+    expect(joins()).toEqual([]);
+    const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
+    const form = dialog.querySelector("form")!;
+    // An address is what the host would have seen as no name, so it isn't taken.
+    name.value = "sam@example.com";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(dialog.querySelector("[role=alert]")!.textContent).toContain("not an email address");
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
+    name.value = "  Sam   Rivera ";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(joins()).toHaveLength(1));
+    const order = app.call.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd === "auth_set_name" || cmd === "guest_join");
+    expect(order).toEqual(["auth_set_name", "guest_join"]);
+    expect(app.call.mock.calls.find(([cmd]) => cmd === "auth_set_name")![1]).toEqual({ expectedUser: "u1", name: "Sam Rivera" });
+    expect(joins()[0][1]).toEqual({ link, name: "Sam Rivera" });
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("joins nothing when the person closes it, and asks again on the next Join", async () => {
+    await submitJoin(nameless);
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(joins()).toEqual([]);
+    await submitJoin(nameless);
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("says why when the name can't be saved, and stays open to try again", async () => {
+    await submitJoin(nameless);
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_set_name") throw { kind: "account", message: "Your name couldn't be changed. Try another." };
+      return undefined;
+    });
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(dialog.querySelector("[role=alert]")!.textContent).toBe("Your name couldn't be changed. Try another."));
+    expect(dialog.isConnected).toBe(true);
+    expect(joins()).toEqual([]);
+  });
+
+  it("joins at once with an account that has a name", async () => {
+    await submitJoin({ ...nameless, name: "Sam Rivera" });
+    await vi.waitFor(() => expect(joins()).toHaveLength(1));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
   });
 });
 
@@ -513,6 +590,7 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
     expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
