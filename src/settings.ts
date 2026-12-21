@@ -21,6 +21,7 @@ import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
 import { blogSettingsSection } from "./blogSettings";
+import { serverSection } from "./serverSettings";
 import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
 import { talkKeySection } from "./talkKeySettings";
@@ -680,6 +681,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      serverSection(call),
       phone,
       roomList,
       h(

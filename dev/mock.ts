@@ -3279,6 +3279,22 @@ mockIPC(async (cmd, args) => {
       return mockThumb();
     case "share_image":
       return null;
+    // Settings → Server: any https address answers with a sign-in on its own clerk subdomain.
+    case "server_get":
+      return { chosen: mockServer.at(-1) ?? null, overridden_by: null };
+    case "server_check": {
+      const address = String(a.address).trim().replace(/\/+$/, "");
+      if (!/^https:\/\/[^/]+$/.test(address)) throw { kind: "account", message: "Use an address that starts with https:// (http:// works only for localhost or 127.0.0.1)." };
+      return { address, issuer: `https://clerk.${new URL(address).host}`, client_id: "mac" };
+    }
+    case "server_set": {
+      const was = mockServer.at(-1) ?? null;
+      mockServer.push(a.choice as never);
+      return was;
+    }
+    case "server_undo":
+      mockServer.pop();
+      return mockServer.at(-1) ?? null;
     // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
     case "blog_list":
       return mockBlogs();
@@ -3633,6 +3649,8 @@ function hands(): { items: { id: string; project: string; source: string; need: 
   ] : [] };
 }
 
+/** The server choices made in Settings → Server, oldest first; Undo takes the last one off. */
+const mockServer: ({ address: string; issuer: string; client_id: string } | null)[] = [];
 let blogs: { id: string; name: string; url: string; can_undo: boolean }[] | null = null;
 function mockBlogs() {
   blogs ??= params.has("blogs") ? [{ id: "blog-1", name: "Team blog", url: "https://example.com/api/mcp/", can_undo: true }] : [];
