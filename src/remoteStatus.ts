@@ -46,6 +46,9 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
     }
     if (isUnreachable(st)) {
       if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };
+      // The core's advice when a Mac's Bonjour name found nothing (`not_found_advice`).
+      if (/isn't online on your tailnet/i.test(st.message)) return { label: "Address not found", action: `This Mac may be on another network. Check that ${where} is awake and signed in to Tailscale.` };
+      if (/may be on another network/i.test(st.message)) return { label: "Address not found", action: `This Mac may be on another network than ${where}. Join the same network, or turn on Tailscale on both Macs.` };
       if (/could not resolve|name or service|nodename/i.test(st.message)) return { label: "Address not found", action: `Check the saved address for ${where}.` };
       if (st.kind === "timeout" || /timed out/i.test(st.message)) return { label: "Connection timed out", action: `Check that ${where} is awake and online.` };
       if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
