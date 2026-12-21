@@ -92,6 +92,50 @@ pub(crate) mod tests {
         assert!(!library(b, id).exists(), "Library left behind for {id}");
     }
 
+    #[test]
+    fn removing_unasked_forgets_memory_and_an_empty_library_but_keeps_one_with_items() {
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let add = |name: &str| {
+            b.store()
+                .add_project(
+                    name,
+                    &format!("/Users/test/{name}"),
+                    crate::store::KitchenRef {
+                        host: "local".into(),
+                        name: "k".into(),
+                    },
+                )
+                .unwrap()
+        };
+        let (empty, held, other) = (add("empty"), add("held"), add("other"));
+        seed(b, &empty.id, false);
+        seed(b, &held.id, true);
+        seed(b, &other.id, true);
+
+        super::remove_unasked(b, &empty.id).unwrap();
+        assert!(b.store().get_project(&empty.id).is_err());
+        assert_forgotten(b, &empty.id);
+
+        super::remove_unasked(b, &held.id).unwrap();
+        assert!(b.store().get_project(&held.id).is_err());
+        assert!(
+            !b.config().sparkle_projects.iter().any(|p| p == &held.id),
+            "Memory still on for the held project"
+        );
+        for f in memory_files(b, &held.id) {
+            assert!(!f.exists(), "left behind: {}", f.display());
+        }
+        let items = crate::library::Library::of(b.store().dir(), &held.id)
+            .unwrap()
+            .list()
+            .unwrap();
+        assert_eq!(items.len(), 1, "the only copy of its pasted text");
+
+        assert!(b.store().get_project(&other.id).is_ok());
+        assert_kept(b, &other.id, true);
+    }
+
     /// Everything [`seed`] gave project `id` is still there.
     pub(crate) fn assert_kept(b: &KitchenBridge, id: &str, held: bool) {
         assert!(
