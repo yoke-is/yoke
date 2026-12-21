@@ -8439,9 +8439,9 @@ pub fn run() {
         let (streams, resumed) = (Arc::clone(&live_streams), Arc::clone(&stop));
         stop.subscribe(move |_| {
             let (streams, stop) = (Arc::clone(&streams), Arc::clone(&resumed));
-            // one-shot: one try at each stream's pause or resume, and at each stop still owed. It
-            // reads whether everything is stopped when it runs, so a Stop and a Resume close
+            // It reads whether everything is stopped when it runs, so a Stop and a Resume close
             // together leave the streams as the later one asks.
+            // one-shot: one try at each stream's pause or resume, and at each stop still owed
             std::thread::spawn(move || {
                 let stopped = || stop.is_stopped();
                 if streams.retry_once(&stopped, stream_api_at) {
