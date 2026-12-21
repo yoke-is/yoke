@@ -2,7 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
-import { roleLabel } from "./room";
+import { isShared, roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
@@ -24,7 +24,7 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
-import { askJoinName } from "./components/joinName";
+import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -270,7 +270,8 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
   joinError = null;
   render();
   try {
-    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    const room = await redeemNamed(invite);
+    if (!room) return;
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -295,6 +296,27 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
     busy = false;
     render();
   }
+}
+
+/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
+ *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
+async function redeemNamed(invite: string): Promise<GuestView | null> {
+  const join = () => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+  try {
+    return await join();
+  } catch (e) {
+    if ((e as UiError).kind !== "name_needed") throw e;
+    if (!(await askJoinName(saveName))) return null;
+    return await join();
+  }
+}
+
+/** Someone whose account has no name opened project `id`, shared with others: ask for one, each time
+ *  they open it, and let them go on without it. */
+export async function askNameOnOpen(id: string): Promise<void> {
+  if (busy || askingName() || !needsName(signedInPerson())) return;
+  if (!isGuestIn(id) && !isShared(id)) return;
+  await askJoinName(saveName, ALREADY_IN);
 }
 
 /** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */

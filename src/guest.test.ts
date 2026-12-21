@@ -446,6 +446,109 @@ describe("joining with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).toBeNull();
     expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
   });
+  /** Join with `link` as `person`, the relay answering each guest_join with the next of `answers`. */
+  async function joinAnswered(person: object, answers: (() => unknown)[]) {
+    let account = person;
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return account;
+      if (cmd === "auth_set_name") return (account = { ...account, name: args.name! });
+      if (cmd === "guest_join") return answers.shift()!();
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "fresh" });
+    const form = welcome(() => {}).querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = link;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r));
+  }
+  const refused = () => {
+    throw { kind: "name_needed", message: "Add your name to your account before you join: people in the project see it." };
+  };
+  const joined = () => view({ room: "0123456789abcdef0123456789abcdef" });
+
+  it("asks when the relay finds no name it can show, then uses the same link", async () => {
+    // A name this Mac read earlier, gone from the account since.
+    await joinAnswered({ ...nameless, name: "Sam" }, [refused, joined]);
+    const dialog = await vi.waitFor(() => document.querySelector<HTMLDialogElement>("dialog.join-name")!);
+    expect(joins()).toHaveLength(1);
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(joins()).toHaveLength(2));
+    const order = app.call.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd === "auth_set_name" || cmd === "guest_join");
+    expect(order).toEqual(["guest_join", "auth_set_name", "guest_join"]);
+    expect(joins()[1][1]).toEqual({ link, name: "Sam Rivera" });
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).toBeNull());
+  });
+
+  it("joins nothing more when the person closes it after the relay asked", async () => {
+    await joinAnswered({ ...nameless, name: "Sam" }, [refused, joined]);
+    const dialog = await vi.waitFor(() => document.querySelector<HTMLDialogElement>("dialog.join-name")!);
+    dialog.querySelector<HTMLButtonElement>(".join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect(joins()).toHaveLength(1);
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("asks for a name that is only invisible characters, as the relay counts it", async () => {
+    await submitJoin({ ...nameless, name: "\u200b\u2800" });
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+    expect(joins()).toEqual([]);
+  });
+});
+
+describe("opening a shared project with no name on the account", () => {
+  const nameless = { user_id: "u1", name: "", email: "sam@example.com", org: null, org_name: null };
+  async function signIn(person: object) {
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return person;
+      if (cmd === "auth_set_name") return { ...person, name: args.name! };
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "guest", joined: view({ room: "r" }) });
+    return (await import("./guest")).askNameOnOpen;
+  }
+
+  it("asks each time, and Not now leaves them in the project", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    void askNameOnOpen("r");
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.querySelector("h2")!.textContent).toBe("Add your name");
+    expect(dialog.textContent).toContain("can't tell who you are");
+    dialog.querySelector<HTMLButtonElement>(".join-name-cancel")!.click();
+    expect(dialog.querySelector(".join-name-cancel")!.textContent).toBe("Not now");
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_leave")).toBe(false);
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("keeps the name they type on their account", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const saved = askNameOnOpen("r");
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.querySelector(".join-name-save")!.textContent).toBe("Save");
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await saved;
+    expect(app.call.mock.calls.find(([cmd]) => cmd === "auth_set_name")![1]).toEqual({ expectedUser: "u1", name: "Sam Rivera" });
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("asks nobody with a name, and nothing about a project shared with no one", async () => {
+    let askNameOnOpen = await signIn({ ...nameless, name: "Sam" });
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    askNameOnOpen = await signIn(nameless);
+    Object.assign(app.state, { role: "host", joined: null });
+    void askNameOnOpen("mine");
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
 });
 
 describe("welcome without the relay", () => {

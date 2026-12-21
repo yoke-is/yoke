@@ -1,17 +1,35 @@
 /** Whether a joiner has a name the project's people can see, before an invite lets them in. */
 
-/** The relay hides a name that holds an email address (`personName` in relay/src/text.ts) and the
- *  host then sees "Someone with no name"; this is the same test. */
+/** The relay hides a name that holds an email address, or one with nothing in it anyone can see
+ *  (`personName` in relay/src/text.ts), and the host then sees "Someone with no name"; this is the
+ *  same test. */
 const ADDRESS = /[^\s@]+@[^\s@]+/;
+const DRAWS_NOTHING = /[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const SEEN = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
-/** The name to show for `name`: empty when it is blank or holds an email address. */
+/** The name to show for `name`: empty when it holds nothing anyone can see, or an email address. */
 export function usableName(name: string): string {
   const clean = name.trim().replace(/\s+/g, " ");
-  return ADDRESS.test(clean) ? "" : clean;
+  return ADDRESS.test(clean) || !SEEN.test(clean.replace(DRAWS_NOTHING, "")) ? "" : clean;
 }
 
 /** True when the signed-in person must add a name before joining: their account has none, or only
  *  one the relay would hide (the browser's sign-in shows the address when there is no name). */
 export function needsName(p: { name: string } | null): boolean {
   return !!p && !usableName(p.name);
+}
+
+/** How a member with no name came in, as the relay tells the project's creator: `by` is how, absent
+ *  for someone who joined before it was recorded. */
+export interface Came {
+  by?: string;
+  domain?: string;
+  at: number;
+}
+
+/** "Joined by email invite on Dec 3": what tells the project's creator who someone with no name is. */
+export function joinedLine(c: Came): string {
+  const day = new Date(c.at).toLocaleDateString([], { month: "short", day: "numeric" });
+  const how = c.by === "link" || c.by === "reusable" ? "by secret link " : c.by === "address" ? "by email invite " : c.by === "domain" && c.domain ? `through ${c.domain} ` : "";
+  return `Joined ${how}on ${day}`;
 }

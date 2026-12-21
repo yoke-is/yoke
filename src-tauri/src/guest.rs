@@ -231,7 +231,15 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
 /// Redeeming an invite on the relay as the signed-in person (`token`, a Clerk
 /// access token): their member id and the name the host sees, both from Clerk.
 pub trait Redeem {
-    fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
+    /// `asks_name`: the person is there to add a name to their account, should the relay want one
+    /// before it lets them in.
+    fn redeem(
+        &self,
+        i: &Invite,
+        name: &str,
+        token: &str,
+        asks_name: bool,
+    ) -> Result<(String, String), String>;
 }
 
 /// The id the ask for the room key goes by in `outgoing`'s sent set.
@@ -244,6 +252,9 @@ pub const REDEEM_SIGN_IN_REFUSED: &str =
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
     "This link can't let your Yoke account in. Ask the host to share the project again and send you the new link.";
+/// The relay lets nobody in whose account has no name; the window asks for one and tries again.
+pub const NAME_NEEDED: &str =
+    "Add your name to your account before you join: people in the project see it.";
 /// Any other answer the relay gave a redeem, in words; the code itself goes to the log.
 pub const JOIN_FAILED: &str =
     "Yoke couldn't join this project just now. Try again, or ask the host for a new link.";
@@ -251,16 +262,26 @@ pub const JOIN_FAILED: &str =
 pub struct RelayRedeem;
 
 impl Redeem for RelayRedeem {
-    fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String> {
+    fn redeem(
+        &self,
+        i: &Invite,
+        name: &str,
+        token: &str,
+        asks_name: bool,
+    ) -> Result<(String, String), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .build();
         // The relay takes the name from Clerk; `name` is only what older relays wanted.
+        let mut body = serde_json::json!({"invite": i.secret, "name": name});
+        if asks_name {
+            body["asks_name"] = true.into();
+        }
         let r = agent
             .post(&url)
             .set("Authorization", &format!("Bearer {token}"))
-            .send_json(serde_json::json!({"invite": i.secret, "name": name}));
+            .send_json(body);
         let v: serde_json::Value = match r {
             Ok(r) => r.into_json().map_err(|_| JOIN_FAILED.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
@@ -277,6 +298,7 @@ impl Redeem for RelayRedeem {
                     (403, "not_member") => NOT_LET_IN.into(),
                     // From a relay older than the one that lets a removed person back in on a reusable link.
                     (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
+                    (409, "name_needed") => NAME_NEEDED.into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, "room_unavailable") => crate::relay::ROOM_UNAVAILABLE.into(),
@@ -726,7 +748,7 @@ impl GuestRoom {
         if clean.is_empty() {
             return Err("Pick a name the host will see.".into());
         }
-        let (member, name) = relay.redeem(&i, &clean, &token()?)?;
+        let (member, name) = relay.redeem(&i, &clean, &token()?, true)?;
         let key_ask = i
             .key
             .is_none()
@@ -2357,7 +2379,8 @@ pub fn follow(
     }
     // A sign-in that can't be read now is tried again, like a relay that can't be reached.
     let member = match token() {
-        Ok(t) => redeem.redeem(&invite, &name, &t),
+        // Nobody is there to add a name: someone already in follows the project as before.
+        Ok(t) => redeem.redeem(&invite, &name, &t, false),
         Err(e) => {
             eprintln!("yoke: following the host's move, to try again: not signed in: {e}");
             return None;
@@ -3374,8 +3397,16 @@ pub(crate) mod tests {
 
     struct FakeRelay;
     impl Redeem for FakeRelay {
-        fn redeem(&self, i: &Invite, _name: &str, token: &str) -> Result<(String, String), String> {
+        fn redeem(
+            &self,
+            i: &Invite,
+            _name: &str,
+            token: &str,
+            asks_name: bool,
+        ) -> Result<(String, String), String> {
             assert_eq!((i.secret.as_str(), token), ("inv-secret", "guest-1"));
+            // Joining is the person's own act: they can add a name if the relay asks.
+            assert!(asks_name);
             Ok(("m1".into(), "Sam".into()))
         }
     }
@@ -5889,7 +5920,9 @@ pub(crate) mod tests {
         // refuse a Viewer's frame anyway is tested offline (relay tests; room.rs a_viewer_may_read_canvases_but_not_change_them_or_send_messages).
         let (_, viewer) = api.invite(crate::room::RoomRole::Viewer).unwrap();
         let again = parse_link(&secret_link(&host.lock().unwrap().room, &viewer), "").unwrap();
-        RelayRedeem.redeem(&again, "Sam", &guest_bearer).unwrap();
+        RelayRedeem
+            .redeem(&again, "Sam", &guest_bearer, false)
+            .unwrap();
         wait_for("the guest told it is a Viewer", 30, || {
             guest.lock().unwrap().j.access == crate::room::RoomRole::Viewer
         });
@@ -6670,7 +6703,13 @@ pub(crate) mod tests {
     struct Invites(bool);
 
     impl Redeem for Invites {
-        fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+        fn redeem(
+            &self,
+            _: &Invite,
+            name: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<(String, String), String> {
             self.0
                 .then(|| ("m1".into(), name.into()))
                 .ok_or_else(|| "This invite was already used.".into())
@@ -6731,7 +6770,13 @@ pub(crate) mod tests {
         /// Says it was asked, then answers only when let go.
         struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
         impl Redeem for Held {
-            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+            fn redeem(
+                &self,
+                _: &Invite,
+                name: &str,
+                _: &str,
+                _: bool,
+            ) -> Result<(String, String), String> {
                 self.0.send(()).unwrap();
                 self.1.lock().unwrap().recv().unwrap();
                 Ok(("m1".into(), name.into()))
@@ -6775,7 +6820,13 @@ pub(crate) mod tests {
         /// Says it was asked, then answers only when let go.
         struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
         impl Redeem for Held {
-            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+            fn redeem(
+                &self,
+                _: &Invite,
+                name: &str,
+                _: &str,
+                _: bool,
+            ) -> Result<(String, String), String> {
                 self.0.send(()).unwrap();
                 self.1.lock().unwrap().recv().unwrap();
                 Ok(("m1".into(), name.into()))
@@ -6893,7 +6944,13 @@ pub(crate) mod tests {
         let link = secret_link(&h.room, "inv-secret");
         struct NoRedeem;
         impl Redeem for NoRedeem {
-            fn redeem(&self, _: &Invite, _: &str, _: &str) -> Result<(String, String), String> {
+            fn redeem(
+                &self,
+                _: &Invite,
+                _: &str,
+                _: &str,
+                _: bool,
+            ) -> Result<(String, String), String> {
                 panic!("redeemed at an unknown relay")
             }
         }
@@ -7191,7 +7248,7 @@ pub(crate) mod tests {
             secret: "inv".into(),
             name: String::new(),
         };
-        let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+        let got = RelayRedeem.redeem(&invite, "typed", "tok-1", false);
         t.join().unwrap();
         assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
     }
@@ -7217,7 +7274,7 @@ pub(crate) mod tests {
                 secret: "inv".into(),
                 name: String::new(),
             };
-            let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+            let got = RelayRedeem.redeem(&invite, "typed", "tok-1", false);
             t.join().unwrap();
             assert_eq!(got, Err(want.to_string()));
         }
@@ -7237,7 +7294,7 @@ pub(crate) mod tests {
             201,
             r#"{"member":"user_ann","name":"Ann Lee","email":"a@x"}"#,
         );
-        let got = RelayRedeem.redeem(&invite(&base), "typed", "tok-1");
+        let got = RelayRedeem.redeem(&invite(&base), "typed", "tok-1", false);
         let req = t.join().unwrap();
         assert_eq!(got, Ok(("user_ann".into(), "Ann Lee".into())));
         assert!(
@@ -7248,10 +7305,33 @@ pub(crate) mod tests {
         assert!(req.contains(r#""invite":"inv""#), "{req}");
         let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
         let err = RelayRedeem
-            .redeem(&invite(&base), "typed", "tok-1")
+            .redeem(&invite(&base), "typed", "tok-1", false)
             .unwrap_err();
         t.join().unwrap();
         assert_eq!(err, NOT_LET_IN);
+    }
+
+    #[test]
+    fn joining_says_it_can_ask_for_a_name_and_a_refusal_for_none_reads_as_words() {
+        let invite = |relay: &str| Invite {
+            relay: relay.into(),
+            room: ROOM.into(),
+            key: None,
+            token: None,
+            secret: "inv".into(),
+            name: String::new(),
+        };
+        let (base, t) = http_once(409, r#"{"error":"name_needed"}"#);
+        let got = RelayRedeem.redeem(&invite(&base), "", "tok", true);
+        let req = t.join().unwrap();
+        assert_eq!(got, Err(NAME_NEEDED.to_string()));
+        assert!(req.contains(r#""asks_name":true"#), "{req}");
+        let (base, t) = http_once(201, r#"{"member":"user_ann","name":"Ann Lee"}"#);
+        RelayRedeem
+            .redeem(&invite(&base), "", "tok", false)
+            .unwrap();
+        let req = t.join().unwrap();
+        assert!(!req.contains("asks_name"), "{req}");
     }
 
     /// A room shared before project-only guests checks the host's Clerk organization, so a guest
@@ -7268,7 +7348,9 @@ pub(crate) mod tests {
         };
         let said = |status, body| {
             let (base, t) = http_once(status, body);
-            let err = RelayRedeem.redeem(&invite(&base), "", "tok").unwrap_err();
+            let err = RelayRedeem
+                .redeem(&invite(&base), "", "tok", false)
+                .unwrap_err();
             t.join().unwrap();
             err
         };
@@ -7290,7 +7372,7 @@ pub(crate) mod tests {
             assert_eq!(err, JOIN_FAILED, "{status}");
         }
         let err = RelayRedeem
-            .redeem(&invite("http://127.0.0.1:9"), "", "tok")
+            .redeem(&invite("http://127.0.0.1:9"), "", "tok", false)
             .unwrap_err();
         assert!(
             err.contains("can't reach") && !err.contains("127.0.0.1"),
@@ -10209,7 +10291,15 @@ pub(crate) mod tests {
         answer: Option<String>,
     }
     impl Redeem for MoveRelay {
-        fn redeem(&self, i: &Invite, _: &str, _: &str) -> Result<(String, String), String> {
+        fn redeem(
+            &self,
+            i: &Invite,
+            _: &str,
+            _: &str,
+            asks: bool,
+        ) -> Result<(String, String), String> {
+            // Following a move happens with nobody there to add a name.
+            assert!(!asks);
             self.redeemed
                 .borrow_mut()
                 .push((i.relay.clone(), i.room.clone(), i.secret.clone()));

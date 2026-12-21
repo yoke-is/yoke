@@ -310,12 +310,14 @@ export async function refreshProject(id: string) {
 }
 
 export function select(id: string) {
+  const opened = state.selected !== id;
   state.selected = id;
   state.mode = { kind: "view" };
   state.notice = null;
   render();
   refreshProject(id);
   ensureBeadIds(id);
+  if (opened) void import("./guest").then((g) => g.askNameOnOpen(id));
 }
 
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {
