@@ -12,7 +12,7 @@
 # failed may only have been slow. Like slot.sh it never blocks for good, and its exit status is
 # cargo's. A new checkout's first build starts from the third-party crates another checkout compiled
 # (scripts/cargo-warm.py). After a build, a build folder over its size limit loses the object files
-# of builds since replaced, then the output that was used longest ago (scripts/cargo-prune.py).
+# of builds since replaced (scripts/cargo-prune.py).
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
@@ -28,7 +28,7 @@
 #                        else the current folder, has less free space than this (default 20;
 #                        0 turns it off). A Rust build needs several GiB, and one that runs
 #                        out fails late with 'No space left on device'.
-#   YOKE_CARGO_MAX_GIB   the most the build folder's debug/ may hold before old output is removed
+#   YOKE_CARGO_MAX_GIB   the most the build folder's debug/ may hold before replaced objects are removed
 #                        (default 60; 0 turns it off)
 #   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB  the cargo to run, a load and the free
 #                        KiB to report, for tests

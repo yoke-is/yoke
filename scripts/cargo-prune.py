@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Keep a shared Rust build folder under a size limit, removing what no build needs, then what was
-used longest ago.
+"""Keep a shared Rust build folder under a size limit by removing the object files no build needs.
 
 scripts/cargo-slot.sh runs `cargo-prune.py CARGO` after a build, while it still holds its slot.
-Cargo never deletes a checkout's old output, and with many checkouts sharing one folder that
-output is nearly all of it.
+Cargo never deletes old output, and with many checkouts sharing one folder that output is nearly
+all of it.
 
-What it may remove, all under <build folder>/debug and in this order:
-- The object files (*.rcgu.o) of builds since replaced, in build/<package>/<hash>/out. rustc gives
-  every build's objects new names and leaves the old ones, and checkouts that share a folder also
-  share a <hash>, so these are most of the space. Nothing reads them again.
-- Whole outputs, the longest unused first, which cargo makes again if they are needed:
-  build/<package>/<hash> and incremental/<crate>-<hash>. None used in the last ten minutes goes.
-Only the workspace's own packages count. Third-party crates stay, even one that shares a name with
-ours: they are small, and everything is rebuilt without them. Nothing in an output that a process
-has open goes, and no symlink is followed.
+It removes, under <build folder>/debug/build/<package>/<hash>/out for the workspace's own packages,
+the object files (*.rcgu.o) of builds since replaced. rustc gives every build's objects new names
+and leaves the old ones, and checkouts that share a folder also share a <hash>, so these are most of
+the space. Nothing reads them again. It removes them only once the newest build of that output has
+finished, since until then the binary before it names them for its debug info, and never from an
+output a process has open. Third-party crates are left alone, even one that shares a name with ours.
+
+Nothing else goes, so the folder can stay over its limit; then it says so, and doesn't try again
+for an hour. Whole outputs stay because which ones a checkout still uses can't be read from the
+disk: macOS moves a file's access time only on its first read after a write, and a checkout that
+finds another's output fresh leaves that output naming the other checkout's sources.
 
 It works only while no build or test run can be using the folder: it takes every cargo slot,
 because `cargo test` gives up cargo's own lock while its tests run; it stops if a cargo is running
@@ -22,11 +23,13 @@ outside the slots; and it holds cargo's lock, so a cargo that starts meanwhile w
 have all that, it leaves the folder alone, and the next build tries again.
 
 Settings:
-  YOKE_CARGO_MAX_GIB     the limit for <build folder>/debug (default 60; 0 turns this off). Over it,
-                         the folder is brought down to four fifths of it, so most builds remove
-                         nothing.
-  YOKE_CARGO_PRUNE_WAIT  seconds to wait for the other slots (default 60)
+  YOKE_CARGO_MAX_GIB     the limit for <build folder>/debug (default 60; 0 turns this off)
+  YOKE_CARGO_PRUNE_WAIT  seconds to wait for all the other slots, in all (default 60)
+  YOKE_CARGO_PRUNE_EVERY seconds before a folder that was left over its limit is tried again
+                         (default 3600), so builds don't each wait for the slots in vain
   YOKE_CARGO_PS          `ps -axo pid=,comm=` output to use instead of the real one, for tests
+  YOKE_CARGO_LSOF, YOKE_CARGO_LSOF_SECONDS  the lsof to run and how long it may take (default 30),
+                         for tests
 """
 
 import fcntl
@@ -34,7 +37,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -43,7 +45,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GIB = 1 << 30
-SPARE_SECONDS = 600
+LSOF = os.environ.get("YOKE_CARGO_LSOF", "/usr/sbin/lsof")
+LSOF_SECONDS = float(os.environ.get("YOKE_CARGO_LSOF_SECONDS", "30"))
 COMPILERS = {"cargo", "cargo-clippy", "clippy-driver", "rustc", "rustdoc"}
 
 
@@ -102,31 +105,36 @@ def subfolders(folder, name):
 
 
 class Output:
-    """One folder cargo or rustc would make again."""
+    """One unit's output folder, build/<package>/<hash>."""
 
     def __init__(self, path):
         self.path = path
         self.links = {}
         self.objects = []
-        self.used = path.lstat().st_mtime
         for name, s in files(path):
             count, blocks, names = self.links.get(s.st_ino, (0, s.st_blocks * 512, s.st_nlink))
             self.links[s.st_ino] = (count + 1, blocks, names)
-            self.used = max(self.used, s.st_mtime)
             if name.endswith(".rcgu.o"):
                 self.objects.append((name, s.st_ino, s.st_ctime_ns))
-            # Cargo reads a unit's fingerprint each time it finds the unit fresh. The .d files don't
-            # count: cargo-warm.py reads them too.
-            if not name.endswith(".d"):
-                self.used = max(self.used, s.st_atime)
 
     def superseded(self):
-        """The objects that were there before the latest build of this output began. Naming an object
-        sets its ctime, as does removing another of its names, so one can look newer than it is and
-        stay a build longer, and none can look older."""
+        """The objects that were there before the latest build of this output began, once that build
+        finished. Cargo writes the unit's fingerprint (fingerprint/<kind>-<name> and its .json) after
+        a build that succeeded; one that fails or still runs leaves it older than invoked.timestamp
+        (a failed one rewrites it just before), and then the objects of the binary before it, which
+        that binary names for its debug info, all stay. dep-* and output-* don't count: cargo writes
+        output-*, the build's messages, after a failed build too. Naming an object sets its ctime, as does
+        removing another of its names, so one can look newer than it is and stay a build longer, and
+        none can look older."""
+        fingerprint = self.path / "fingerprint"
         try:
-            began = (self.path / "fingerprint/invoked.timestamp").lstat().st_mtime_ns
+            began = (fingerprint / "invoked.timestamp").lstat().st_mtime_ns
+            finished = max((e.stat(follow_symlinks=False).st_mtime_ns for e in os.scandir(fingerprint)
+                            if e.name != "invoked.timestamp" and not e.name.startswith(("dep-", "output-"))
+                            and e.is_file(follow_symlinks=False)), default=0)
         except FileNotFoundError:
+            return []
+        if finished < began:
             return []
         return [(name, inode) for name, inode, changed in self.objects if changed < began]
 
@@ -146,7 +154,7 @@ class Space:
 
 
 def outputs(debug, packages, warm):
-    """What may be removed, the longest unused first."""
+    """Our packages' outputs."""
     found = []
     build = debug / "build"
     if not build.is_symlink():
@@ -157,13 +165,16 @@ def outputs(debug, packages, warm):
                         found.append(Output(unit))
                 except (OSError, IndexError):
                     pass  # What it was built from can't be read, so it isn't known to be ours.
-    found += [Output(p) for p in subfolders(debug / "incremental", "[A-Za-z0-9_]+-[0-9a-z]+")]
-    return sorted(found, key=lambda o: o.used)
+    return found
 
 
 def in_use(debug):
     """The paths and the file numbers that running processes have open below a folder."""
-    lsof = subprocess.run(["/usr/sbin/lsof", "-n", "-P", "-w", "-F", "pin"], capture_output=True)
+    # Every build waits while this runs, so a stalled lsof gives up rather than holding them.
+    try:
+        lsof = subprocess.run([LSOF, "-n", "-P", "-w", "-F", "pin"], capture_output=True, timeout=LSOF_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Skip(f"lsof didn't answer in {LSOF_SECONDS:g}s") from None
     lines = os.fsdecode(lsof.stdout).splitlines()
     # lsof exits 1 for all sorts of reasons. If it lists this process, it could look.
     if f"p{os.getpid()}" not in lines:
@@ -197,7 +208,8 @@ def every_slot(wait):
     pool, count = Path(os.environ["YOKE_SLOT_DIR"]), int(os.environ["YOKE_SLOTS"])
     # Builds queue for slots too, trying once a second. This tries more often, or on a busy Mac it
     # would seldom get one.
-    env = {**os.environ, "YOKE_SLOT_TIMEOUT": str(wait), "YOKE_SLOT_RETRY": "0.1"}
+    env = {**os.environ, "YOKE_SLOT_RETRY": "0.1"}
+    deadline = time.monotonic() + wait
     mine = {int(env.pop("YOKE_SLOT_HELD", None) or 0)}
     holders = []
 
@@ -212,6 +224,8 @@ def every_slot(wait):
             raise Skip("another build is already waiting to clear it") from None
         try:
             while len(held()) < count:
+                # The wait is for all the slots together, not for each one.
+                env["YOKE_SLOT_TIMEOUT"] = str(max(0, int(deadline - time.monotonic())))
                 holder = subprocess.Popen(
                     ["bash", str(HERE / "slot.sh"), "--hold", "--label", f"clearing old output ({os.getcwd()})"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
@@ -244,50 +258,30 @@ def no_other_cargo():
 
 
 def remove(debug, packages, limit, warm):
-    # Output is renamed into here first, so a build never finds half of it. What an interrupted run
-    # left here goes now.
-    going = debug / ".pruned"
-    if going.is_symlink():
-        raise Skip(f"{going} is a symlink")
-    shutil.rmtree(going, ignore_errors=True)
+    """Removes the replaced objects; says whether the folder is now within its limit."""
     space = Space(size(debug))
-    before, enough = space.held, limit * 0.8
+    before = space.held
     paths, inodes = in_use(debug)
-    idle = [o for o in outputs(debug, packages, warm) if not busy(o, paths, inodes)]
-    objects = removed = 0
-    for output in idle:
+    objects = 0
+    for output in outputs(debug, packages, warm):
+        if busy(output, paths, inodes):
+            continue
         for name, inode in output.superseded():
             os.unlink(name)
             space.remove(output, inode)
             objects += 1
-    if space.held > enough:
-        # Read again without those objects, and count links from there.
-        idle = [Output(o.path) for o in idle]
-        space = Space(space.held)
-    going.mkdir()
-    try:
-        for output in idle:
-            if space.held <= enough:
-                break
-            if time.time() - output.used < SPARE_SECONDS:
-                continue
-            leaving = going / f"{removed}-{output.path.name}"
-            output.path.rename(leaving)
-            shutil.rmtree(leaving)
-            removed += 1
-            for inode, (names, _, _) in output.links.items():
-                space.remove(output, inode, names)
-    finally:
-        shutil.rmtree(going, ignore_errors=True)
-    if objects or removed:
-        say(f"removed {objects} object files of replaced builds and {removed} old outputs from {debug}: {before / GIB:.1f} GiB, now {space.held / GIB:.1f}")
+    if objects:
+        say(f"removed {objects} object files of replaced builds from {debug}: {before / GIB:.1f} GiB, now {space.held / GIB:.1f}")
     if space.held > limit:
-        say(f"{debug} is still over its {limit / GIB:g} GiB limit; the rest is in use, was used in the last ten minutes, or isn't this project's to remove")
+        say(f"{debug} is still over its {limit / GIB:g} GiB limit; the rest is output a build may still use")
+        return False
+    return True
 
 
 def main(cargo):
     limit = setting("YOKE_CARGO_MAX_GIB", 60) * GIB
     wait = int(setting("YOKE_CARGO_PRUNE_WAIT", 60))
+    every = setting("YOKE_CARGO_PRUNE_EVERY", 3600)
     if not limit:
         return
     about = subprocess.run([cargo, "metadata", "--format-version=1", "--no-deps", "--offline"], capture_output=True)
@@ -302,16 +296,25 @@ def main(cargo):
     now = size(debug)
     if now <= limit:
         return
+    tried = debug / ".pruned-over"
+    try:
+        if time.time() - tried.lstat().st_mtime < every:
+            return  # Tried not long ago and still over: builds would only wait for the slots again.
+    except FileNotFoundError:
+        pass
     over = f"{debug} is {now / GIB:.1f} GiB, over its {limit / GIB:g} GiB limit"
-    say(f"{over}; waiting up to {wait}s for the other build slots, to remove its oldest output")
+    tried.touch()
+    say(f"{over}; waiting up to {wait}s for the other build slots, to remove what no build needs")
     warm = cargo_warm()
     try:
         with every_slot(wait):
             no_other_cargo()
             with warm.no_cargo_building(debug):
-                remove(debug, packages, limit, warm)
+                under = remove(debug, packages, limit, warm)
     except BlockingIOError:
         raise Skip("a cargo is building in it") from None
+    if under:
+        tried.unlink(missing_ok=True)
 
 
 if __name__ == "__main__" and sys.platform == "darwin":
@@ -319,5 +322,7 @@ if __name__ == "__main__" and sys.platform == "darwin":
         main(sys.argv[1])
     except Skip as why:
         say(f"left the build folder as it is: {why}")
+    except KeyboardInterrupt:
+        say("left the build folder as it is: interrupted")
     except Exception as error:  # The build itself is done, and its result stands.
         say(f"left the build folder as it is: {type(error).__name__}: {error}")
