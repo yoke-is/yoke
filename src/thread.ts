@@ -939,8 +939,13 @@ export const CONCIERGE = "";
  * placed, so neither names anyone.
  */
 export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
-  return new Set(asksByAsker(events, viewer, reachable).keys());
+  const by = asksByAsker(events, viewer, reachable);
+  let who = askerSets.get(by);
+  if (!who) askerSets.set(by, (who = new Set(by.keys())));
+  return who;
 }
+
+const askerSets = new WeakMap<ReadonlyMap<string, readonly ChatEvent[]>, ReadonlySet<string>>();
 
 /** The questions each of askersWaiting's agents asked, oldest first: what its mark is red for. */
 export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly ChatEvent[]> {

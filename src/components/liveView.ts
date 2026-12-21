@@ -54,6 +54,8 @@ interface Live {
 }
 
 let live: Live | null = null;
+/** Brings the open live view's line about the agent's questions up to date. */
+let refreshAsks: (() => void) | null = null;
 
 export function liveCook(): { project: string; cook: string } | null {
   return live && { project: live.project.id, cook: live.cook };
@@ -168,6 +170,7 @@ function agentOf(l: Live): AgentState | undefined {
 /** The header from the last status, brief and screen. */
 function paint() {
   if (!live) return;
+  refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
@@ -339,18 +342,19 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
       }
     }),
   );
-  // Typing here is no answer to the agent's questions in the chat: once the person types, one line
-  // says where they are, and opens the chat at the oldest.
+  // Typing here is no answer to the agent's questions in the chat: while the person has words in the
+  // box, one line says where they are, as they stand now, and opens the chat at the oldest.
   const asks = h("p", { class: "live-asks-row", hidden: "" });
-  input.addEventListener("input", () => {
-    if (!asks.hidden || !input.value.trim()) return;
+  const showAsks = () => {
     const st = state.status.get(p.id);
     const a = st && typeof st === "object" && "agents" in st ? st.agents.find((x) => x.name === cook) : undefined;
-    const link = questionsLink(p, a ?? { name: cook, role: "" }, "live-asks");
-    if (!link) return;
-    asks.replaceChildren(`${who}'s questions are in the chat, so typing here doesn't answer them: `, link);
-    asks.hidden = false;
-  });
+    // Before the status is read, the Concierge goes by its kitchen name.
+    const link = input.value.trim() ? questionsLink(p, a ?? { name: cook, role: cook === "sous" ? "sous" : "" }, "live-asks", closeLive) : null;
+    asks.hidden = !link;
+    asks.replaceChildren(...(link ? [`${who}'s questions are in the chat, so typing here doesn't answer them: `, link] : []));
+  };
+  input.addEventListener("input", showAsks);
+  refreshAsks = showAsks;
   return h("footer", {}, note, asks, form);
 }
 

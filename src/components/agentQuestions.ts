@@ -18,11 +18,12 @@ export function openQuestions(p: Project, a: Pick<AgentState, "name" | "role">) 
 }
 
 /** "Waiting on your answer · 3 questions since Dec 20" as a link to the chat, or null when no
- *  question of `a`'s waits. `cls` is the line's class where it is drawn. */
-export function questionsLink(p: Project, a: Pick<AgentState, "name" | "role">, cls: string): HTMLElement | null {
+ *  question of `a`'s waits. `cls` is the line's class where it is drawn; `first` runs before
+ *  the chat opens, as the live view closes itself so the chat shows. */
+export function questionsLink(p: Project, a: Pick<AgentState, "name" | "role">, cls: string, first?: () => void): HTMLElement | null {
   const asked = questionsOf(p, a);
   if (!asked.length) return null;
-  const b = button(waitingOnYouLine(asked), () => openQuestions(p, a), `link ${cls}`);
+  const b = button(waitingOnYouLine(asked), () => (first?.(), openQuestions(p, a)), `link ${cls}`);
   b.setAttribute("title", "Open the chat at the oldest question");
   return b;
 }
