@@ -502,8 +502,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const shown = new Set(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id));
+  const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
@@ -1375,7 +1375,8 @@ function startHere(p: Project): HTMLElement | null {
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
-      : "Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects."),
+      // relayUp is also false before the first check has answered, so this can't say sharing is down.
+      : "Type below. You can invite people once Yoke connects to sharing."),
     // Until the room relay answers, an invite could only fail.
     state.relayUp ? h(
       "div",

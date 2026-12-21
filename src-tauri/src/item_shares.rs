@@ -2314,6 +2314,69 @@ mod tests {
         fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     }
 
+    /// The relay takes a link for anyone only with the level it was redacted at, which a Mac
+    /// from before Hide sensitive data never sent: it kept the refused link as pending.
+    #[test]
+    fn a_link_the_relay_refused_an_older_mac_is_made_afresh_hidden() {
+        const TEXT: &str = "Deploy with ghp_AAAAAAAAAAAAAAAAAAAAAAAA";
+        for kind in [Kind::Message, Kind::Task] {
+            for hide in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let (room, api, requests) = serve(2, |at, _| match at {
+                    0 => reply("204 No Content", ""),
+                    _ => reply("201 Created", ""),
+                });
+                let (target, mut snapshot) = item(kind, TEXT);
+                if kind == Kind::Message {
+                    snapshot.preview = Some(message_preview(TEXT));
+                }
+                older_links(dir.path(), &room, &[(target.clone(), Visibility::Anyone)]);
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+                // What it sealed: the item as it was, nothing hidden and no level said.
+                let unhidden = redaction(Visibility::Members, false, &None, &[], &[]);
+                let (plain, _) = snapshot_bytes(&target, &snapshot, &[], &unhidden).unwrap();
+                saved[0]["digest"] = fingerprint(&plain).into();
+                saved[0]["publication"] =
+                    serde_json::json!({ "status": "pending", "sealed": "b2xkZXI" });
+                fs::write(dir.path().join(FILE), saved.to_string()).unwrap();
+
+                let store = Shares::new(dir.path().into());
+                assert!(store.get(PROJECT, &target, &room).unwrap().is_none());
+                let link = store
+                    .create(
+                        PROJECT,
+                        &target,
+                        &snapshot,
+                        Visibility::Anyone,
+                        hide,
+                        &room,
+                        &api,
+                        &|| true,
+                    )
+                    .unwrap();
+                let old = "0".repeat(32);
+                let revoked = incoming(&requests);
+                assert!(revoked.starts_with("DELETE "), "{revoked}");
+                assert!(revoked.contains(&old), "{revoked}");
+                let made = incoming(&requests);
+                assert!(made.starts_with("POST "), "{made}");
+                assert!(!made.contains(&old), "the refused id is not used again");
+                assert_eq!(body(&made)["level"], if hide { "full" } else { "floor" });
+                let page = decrypt(&link, body(&made)["sealed"].as_str().unwrap());
+                assert!(!strings(&page).contains("ghp_"), "{page}");
+                assert!(link.pending.is_none() && !link.made_before);
+                let kept = store.get(PROJECT, &target, &room).unwrap().unwrap();
+                assert_eq!(kept.url, link.url);
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+                assert_eq!(saved.as_array().unwrap().len(), 1);
+                assert_eq!(saved[0]["publication"]["status"], "live");
+                assert_ne!(saved[0]["id"], old);
+            }
+        }
+    }
+
     #[test]
     fn older_links_for_anyone_that_still_show_their_text_are_listed_and_none_is_revoked() {
         let dir = tempfile::tempdir().unwrap();

@@ -179,6 +179,8 @@ jobs:
       - run: npm run typecheck
       - name: Project server on plain workerd
         run: npm run test:workerd
+      - name: Self-hosted server download, unpacked and run on workerd
+        run: npm run test:selfhost
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter
@@ -423,6 +425,7 @@ jobs:
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
+          bash scripts/tests/ios-check-signing.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh

@@ -87,3 +87,9 @@ it("shows the year for older sightings without a repeated live announcement", as
   expect(note.querySelector("time")?.textContent).toContain(String(year));
   expect(note.getAttribute("role")).not.toBe("status");
 });
+
+it("leaves a kitchen Yoke is starting again, or couldn't, to the agents panel's note", async () => {
+  const { remoteProblem } = await import("./remoteStatus");
+  expect(remoteProblem(p, { kind: "restarting", message: "This project's agents are starting again." })).toBeNull();
+  expect(remoteProblem(p, { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" })).toBeNull();
+});
