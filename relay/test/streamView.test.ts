@@ -289,10 +289,12 @@ it("rules on every field the log keeps for a task, and a new one fails until it 
 it("rules on every kind of event the log writes, and withholds one it hasn't", () =>
   withLog((log, sql) => {
     const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
-    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory"]));
+    // `stream` is ruled on whether or not the log writes it yet.
+    kinds.push("stream");
+    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream"]));
     for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
     people(log);
-    sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stream', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
+    sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'novel', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
     const task = (log.createTask({ user: HOST }, { title: "Ship it" }).body as { id: string }).id;
     // A field the log doesn't write yet, in its stored task and an event.
     sql.exec("UPDATE tasks SET task = json_set(task, '$.estimate', 'unruled-estimate') WHERE id = ?", task);
@@ -300,8 +302,29 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     const view = new StreamView(log, "s1");
     const sent = everything(view, ctx("none"));
     expect(sent).not.toContain("unruled");
-    expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "stream")).toEqual({ seq: expect.any(Number), at: 1, kind: "stream", data: {}, withheld: true });
+    expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "novel")).toEqual({ seq: expect.any(Number), at: 1, kind: "novel", data: {}, withheld: true });
     expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", data: { status: "open" } });
+  }));
+
+it("sends who can watch a stream, its Hide and its state, never which stream or anything else", () =>
+  withLog((log, sql) => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const add = (data: object) => sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stream', ?, ?)", HOST, id, JSON.stringify(data));
+    add({ visibility: "anyone", hide: true, state: "live", token_hash: "unruled-hash" });
+    add({ visibility: "members", hide: false, state: "ended" });
+    add({ visibility: "Dana Example <dana@example.com>", hide: true, state: "live" });
+    add({ visibility: "anyone", hide: "Dana Example", state: "live" });
+    for (const level of ["none", "full"] as const) {
+      const sent = new StreamView(log, "s1").since(ctx(level), 0).events;
+      const event = { seq: expect.any(Number), at: 1, kind: "stream" };
+      expect(sent).toEqual([
+        { ...event, by: HOST, data: { visibility: "anyone", hide: true, state: "live" } },
+        { ...event, by: HOST, data: { visibility: "members", hide: false, state: "ended" } },
+        { ...event, data: {}, withheld: true },
+        { ...event, data: {}, withheld: true },
+      ]);
+      expect(JSON.stringify(sent)).not.toMatch(/0123456789|unruled|Dana/);
+    }
   }));
 
 it("withholds an item the redactor can't answer for, or a field too long to give it, never its text", () =>

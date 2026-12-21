@@ -253,6 +253,8 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
   project: (p, { data }) => ({ name: p.text(data.name) }),
   member: (p, { data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.text(data.name) }) }),
   task: (p, { data }) => fields(p, data),
+  // A live stream started, changed, paused or ended. Which one, its ref, isn't sent.
+  stream: (p, { data }) => ({ visibility: known(WORD)(p, data.visibility), hide: known((v) => typeof v === "boolean")(p, data.hide), state: known(WORD)(p, data.state) }),
   comment: null,
   memory: null,
   channel_left: null,
@@ -271,7 +273,7 @@ export function projectEvent(p: Projection, e: Event): StreamEvent | null {
   try {
     const data = rule(p, e);
     // A member event is about someone: their id is its ref.
-    const ref = e.kind === "member" ? p.id(e.ref) : known(isId)(p, e.ref) as string;
+    const ref = e.kind === "member" ? p.id(e.ref) : e.kind === "stream" ? undefined : known(isId)(p, e.ref) as string;
     const by = p.id(e.by);
     return { seq: e.seq, at: e.at, kind: e.kind, ...(ref && { ref }), ...(by && { by }), ...(e.agent !== undefined && { agent: p.text(e.agent) }), data };
   } catch (err) {
