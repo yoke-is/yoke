@@ -133,6 +133,9 @@ for (const [ends, opens] of [[{ state: "paused" }, { state: "live" }], [{ visibi
     for (const n of [undefined, null, "4", 1.5, -1, 2 ** 60]) {
       expect((await call(p.host, "PATCH", s.at, { ...opens, undoes: n })).body).toEqual({ error: "bad_stream" });
     }
+    // Nor is one that says more than it should, though it names the newest.
+    const newest = await change(p.host, s.at, ends);
+    expect((await change(p.host, s.at, { ...opens, change: 7 }, newest)).body).toEqual({ error: "bad_stream" });
     expect((await call(p.host, "PATCH", s.at, { ...opens, undoes: 1e15 })).body).toEqual({ error: "late_change" });
   });
 

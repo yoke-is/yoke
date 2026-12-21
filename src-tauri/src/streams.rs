@@ -250,11 +250,9 @@ impl Saved {
                 other => return Ok(other),
             }
         }
-        let signed_in = api.sign_in();
-        if signed_in.is_err() || is_stopped() {
+        if let Err(e) = may_open(api, is_stopped, STREAM_STOPPED) {
             self.paused = known;
-            signed_in?;
-            return Err(STREAM_STOPPED.into());
+            return Err(e);
         }
         api.set_stream_paused(&self.id, false, self.pause_number)
     }
@@ -312,6 +310,23 @@ fn token_hash(token: &str) -> String {
         .filter_map(|i| u8::from_str_radix(&token[i..i + 2], 16).ok())
         .collect();
     hex(&Sha256::digest(bytes))
+}
+
+/// Whether a request that sets a stream live or widens it may go now. A Stop pressed while the
+/// server was asked, or while the sign-in is renewed here, keeps it from going, with `stopped`'s words.
+fn may_open(
+    api: &dyn StreamApi,
+    is_stopped: &dyn Fn() -> bool,
+    stopped: &str,
+) -> Result<(), String> {
+    if is_stopped() {
+        return Err(stopped.into());
+    }
+    api.sign_in()?;
+    if is_stopped() {
+        return Err(stopped.into());
+    }
+    Ok(())
 }
 
 /// Who it reaches, widest last.
@@ -695,18 +710,18 @@ impl Streams {
             match known {
                 Answer::Holds(n) => {
                     streams[at].narrow_number = Some(n);
-                    // A Stop may have been pressed while the server was asked.
-                    let signed_in = api.sign_in();
-                    let stopped = is_stopped();
-                    if (stopped || signed_in.is_err()) && number.is_none() {
-                        streams[at].visibility = Visibility::Members;
-                        streams[at].pending_visibility = None;
+                    let may = may_open(api, is_stopped, WIDEN_STOPPED);
+                    if may.is_err() {
+                        // Nothing more was sent, so what was known before still holds, or the
+                        // narrowing just made.
+                        streams[at].pending_visibility = pending;
+                        if number.is_none() {
+                            streams[at].visibility = Visibility::Members;
+                            streams[at].pending_visibility = None;
+                        }
                     }
                     self.save(&streams)?;
-                    if stopped {
-                        return Err(WIDEN_STOPPED.into());
-                    }
-                    signed_in?;
+                    may?;
                     api.set_stream_visibility(id, visibility, Some(n))?
                 }
                 other => other,
@@ -931,6 +946,8 @@ mod tests {
         /// Whether everything is stopped, for a test in which Stop is pressed during a sign-in.
         stopped: RefCell<bool>,
         stop_at_sign_in: RefCell<bool>,
+        sign_in_fails: RefCell<bool>,
+        sign_ins: RefCell<u32>,
     }
 
     impl Fake {
@@ -1077,8 +1094,12 @@ mod tests {
             Ok(self.listed.borrow().clone())
         }
         fn sign_in(&self) -> Result<(), String> {
+            *self.sign_ins.borrow_mut() += 1;
             if *self.stop_at_sign_in.borrow() {
                 *self.stopped.borrow_mut() = true;
+            }
+            if *self.sign_in_fails.borrow() {
+                return Err("signed out".into());
             }
             Ok(())
         }
@@ -1818,6 +1839,8 @@ mod tests {
         let shown = s.list("p").unwrap().remove(0);
         assert_eq!(shown.visibility, Visibility::Members);
         assert!(!shown.visibility_unconfirmed);
+        // While stopped, the Mac doesn't renew its sign-in for what it won't send.
+        assert_eq!(*api.sign_ins.borrow(), 0);
         // Resumed, both go through.
         assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
@@ -1837,7 +1860,7 @@ mod tests {
         let looks = std::cell::Cell::new(0);
         let stopped = || {
             looks.set(looks.get() + 1);
-            looks.get() > 2
+            looks.get() > 3
         };
         assert!(s.sync_paused(&stopped, |_, _| Ok(&api)));
         let states: Vec<StreamState> = s.list("p").unwrap().iter().map(|v| v.state).collect();
@@ -1867,6 +1890,48 @@ mod tests {
             Err(WIDEN_STOPPED.into())
         );
         assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!(shown.visibility, Visibility::Members);
+        assert!(!shown.visibility_unconfirmed);
+    }
+
+    #[test]
+    fn a_resume_and_a_widening_with_no_sign_in_send_nothing_and_show_what_the_server_holds() {
+        // Also after the answers to the pause and the narrowing were lost.
+        for lost in [false, true] {
+            let (_dir, s) = streams();
+            let api = Fake::default();
+            let id = start(&s, &api, Visibility::Anyone).id;
+            *api.lost.borrow_mut() = lost;
+            assert_eq!(s.sync_paused(&|| true, |_, _| Ok(&api)), lost);
+            let narrowed = s.set_visibility("p", &id, Visibility::Members, &api, &|| true);
+            assert_eq!(narrowed.is_err(), lost);
+            *api.lost.borrow_mut() = false;
+            *api.sign_in_fails.borrow_mut() = true;
+            assert!(s.sync_paused(&|| false, |_, _| Ok(&api)));
+            assert_eq!(
+                s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false),
+                Err("signed out".into())
+            );
+            assert!(api
+                .sent
+                .borrow()
+                .iter()
+                .all(|l| !l.ends_with("paused=false") && !l.ends_with("\"anyone\"")));
+            let shown = s.list("p").unwrap().remove(0);
+            assert_eq!(
+                (shown.state, shown.visibility, shown.visibility_unconfirmed),
+                (StreamState::Paused, Visibility::Members, false)
+            );
+            // Signed in again, the Resume is still owed and both go through.
+            assert!(s.pause_pending(false));
+            *api.sign_in_fails.borrow_mut() = false;
+            assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
+                .unwrap();
+            assert!(!api.paused.borrow()[&id]);
+            assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
+        }
     }
 
     #[test]
