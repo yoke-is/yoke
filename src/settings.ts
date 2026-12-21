@@ -722,7 +722,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         { class: "integrations" },
         h("h2", {}, "Integrations"),
         h("h3", {}, "Builder Index"),
-        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com. Its first report covers your last 180 days of token use, and each after it the last 7."),
         h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
         builderWaiting,
         h("label", { class: "field" }, "Username", builderUser),
