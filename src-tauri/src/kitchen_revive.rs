@@ -50,9 +50,10 @@ const BOOT_FRESH_FOR: Duration = Duration::from_secs(600);
 /// `sysctl` on a Mac, run on the Mac that runs the kitchen.
 const SYSCTL: &str = "/usr/sbin/sysctl";
 
-/// Each Mac's boot time as last read (None when it couldn't be), by (app folder, host).
-type Boots = HashMap<(PathBuf, String), (Option<u64>, Instant)>;
+/// Each Mac's boot time as last read, and when a read last failed, by (app folder, host).
+type Boots = HashMap<(PathBuf, String), (u64, Instant)>;
 static BOOTS: Mutex<Option<Boots>> = Mutex::new(None);
+static FAILED: Mutex<Option<HashMap<(PathBuf, String), Instant>>> = Mutex::new(None);
 
 /// Tests' stand-in for `sysctl`, by app folder.
 #[cfg(test)]
@@ -190,20 +191,27 @@ fn read_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
         .ok()
         .filter(|o| o.success())
         .and_then(|o| parse_boot(&o.stdout));
-    BOOTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            (b.store().dir().to_path_buf(), host.to_string()),
-            (boot, Instant::now()),
-        );
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    let failed = failed.get_or_insert_with(HashMap::new);
+    match boot {
+        Some(at) => {
+            failed.remove(&key);
+            BOOTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(key, (at, Instant::now()));
+        }
+        None => {
+            failed.insert(key, Instant::now());
+        }
+    }
     boot
 }
 
-/// The last read of `host`'s boot time within `BOOT_FRESH_FOR`, if any: Some(None) for one that
-/// failed.
-fn kept_boot(b: &KitchenBridge, host: &str) -> Option<Option<u64>> {
+/// The last good read of `host`'s boot time within `BOOT_FRESH_FOR`.
+fn kept_boot(b: &KitchenBridge, host: &str) -> Option<u64> {
     let key = (b.store().dir().to_path_buf(), host.to_string());
     BOOTS
         .lock()
@@ -212,6 +220,17 @@ fn kept_boot(b: &KitchenBridge, host: &str) -> Option<Option<u64>> {
         .and_then(|m| m.get(&key).copied())
         .filter(|(_, read)| read.elapsed() < BOOT_FRESH_FOR)
         .map(|(boot, _)| boot)
+}
+
+/// A read of `host`'s boot time failed within `BOOT_FRESH_FOR`.
+fn failed_lately(b: &KitchenBridge, host: &str) -> bool {
+    let key = (b.store().dir().to_path_buf(), host.to_string());
+    FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+        .is_some_and(|at| at.elapsed() < BOOT_FRESH_FOR)
 }
 
 /// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
@@ -223,14 +242,16 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     let dir = b.store().dir();
     // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
     // restart would make the next suspend look like one.
-    let settled = load(dir)
-        .iter()
-        .any(|s| s.is(k) && s.phase == Phase::Running && s.boot.is_some());
-    // A Running one reuses a recent read, which leaves a window of `BOOT_FRESH_FOR` after an
-    // unseen restart; a read that failed recently isn't tried again on every poll.
-    let booted = match kept_boot(b, &k.host) {
-        Some(Some(boot)) if settled => Some(boot),
-        Some(None) => None,
+    let running = load(dir)
+        .into_iter()
+        .find(|s| s.is(k) && s.phase == Phase::Running);
+    // One already Running reuses a recent read, which leaves a window of `BOOT_FRESH_FOR` after
+    // an unseen restart, and isn't asked again on every poll after a read failed: it keeps the
+    // boot it has. A new one, or one back from a reopen (which carries the boot `on_down` read),
+    // is read fresh.
+    let booted = match (&running, kept_boot(b, &k.host)) {
+        (Some(s), Some(boot)) if s.boot.is_some() => Some(boot),
+        (Some(_), _) if failed_lately(b, &k.host) => None,
         _ => read_boot(b, &k.host),
     };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -317,7 +338,10 @@ pub fn on_down(
     match seen[i].phase.clone() {
         Phase::Running => {
             let (Some(was), Some(now)) = (seen[i].boot, booted_now) else {
-                // Can't tell whether its Mac restarted: left down, and asked again next read.
+                // Can't tell whether its Mac restarted: it stays down, and is forgotten, so it is
+                // recorded afresh once it runs again.
+                seen.remove(i);
+                save(&dir, &seen);
                 return Down::Error(e);
             };
             if now <= was + RESTART_GAP {
@@ -566,7 +590,7 @@ mod tests {
         let sysctl = dir.path().join("sysctl");
         fs::write(
             &sysctl,
-            "#!/bin/sh\nroot=$(dirname \"$0\")\n[ \"$1 $2\" = \"-n kern.boottime\" ] || exit 2\nb=$(cat \"$root/boot\") || exit 1\necho \"{ sec = $b, usec = 250000 } Sun Dec 20 09:00:00 2026\"\n",
+            "#!/bin/sh\nroot=$(dirname \"$0\")\n[ \"$1 $2\" = \"-n kern.boottime\" ] || exit 2\necho read >> \"$root/sysctl.log\"\nb=$(cat \"$root/boot\") || exit 1\necho \"{ sec = $b, usec = 250000 } Sun Dec 20 09:00:00 2026\"\n",
         )
         .unwrap();
         {
@@ -725,6 +749,8 @@ mod tests {
         f.stop.wait_for_reopens();
         until("Resume reopens it", || read(&f, &k).is_ok());
         assert_eq!(f.opens(), 1, "{:?}", f.calls());
+        // Nothing holds it once resumed: the read that answers records it running again.
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
 
         // Suspended by Yoke on another path (another Mac's Stop, the node): never reopened, even
         // with nothing stopped.
@@ -896,6 +922,46 @@ mod tests {
         let boot = |name: &str| seen.iter().find(|s| s.name == name).unwrap().boot;
         assert_eq!(boot("chef"), Some(1766000000));
         assert_eq!(boot("docs"), Some(1766003600));
+    }
+
+    #[test]
+    fn a_failed_boot_read_isnt_asked_again_each_poll_and_never_keeps_an_old_boot() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
+        // The Mac restarts; its boot time can't be read when Yoke finds the swarm down.
+        f.restart();
+        fs::remove_file(f.path("boot")).unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        // Someone opens it; Yoke sees it running. Recorded with no boot time, not the old one,
+        // so its next suspend can't look like a restart.
+        fs::write(f.path("up"), "").unwrap();
+        let reads = || {
+            fs::read_to_string(f.path("sysctl.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        // Its first read records it anew, so it reads the boot time fresh; that fails too.
+        read(&f, &k).unwrap();
+        assert_eq!(load(f.b.store().dir())[0].boot, None);
+        let before = reads();
+        for _ in 0..3 {
+            read(&f, &k).unwrap();
+        }
+        assert_eq!(
+            reads(),
+            before,
+            "a failed read isn't asked again on each poll"
+        );
+        fs::remove_file(f.path("up")).unwrap();
+        fs::write(f.path("boot"), "1766003600").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
 
     #[test]
