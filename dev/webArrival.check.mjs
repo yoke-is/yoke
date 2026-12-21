@@ -90,7 +90,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [] }
 }
 
 const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
-const signedOut = page => page.getByRole('button', { name: 'Sign in', exact: true }).waitFor({ timeout: 15_000 });
+const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
 const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
 
 async function check(name, browser, viewport) {

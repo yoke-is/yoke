@@ -254,9 +254,8 @@ describe("Settings: Integrations", () => {
       expect(box.checked).toBe(false);
       expect(box.disabled).toBe(false);
       expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
-      expect(section.textContent).toContain("This version only saves your choice: it sends nothing to the Builder Index yet.");
-      expect(section.textContent).toContain("input, output and cached tokens, totalled per day and model, starting with the last 180 days");
-      expect(section.textContent).toContain("It will never send a prompt, a reply, a folder, a file name or a sign-in");
+      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
+      expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.");
       expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
 
       box.checked = true;
@@ -264,7 +263,7 @@ describe("Settings: Integrations", () => {
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("set_builder_index", { on: true });
       expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(true);
-      expect(el.textContent).toContain("Saved. Yoke will report this Mac's token use once reporting arrives in an update.");
+      expect(el.textContent).toContain("Saved. Yoke reports this Mac's token use about every two hours while this is on.");
 
       const again = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
       again.checked = false;
@@ -374,7 +373,7 @@ describe("Settings: Builder Index account", () => {
       q<HTMLButtonElement>(el, ".builder-index-forget").click();
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("forget_builder_index");
-      expect(el.textContent).toContain("Turned off. Your Builder Index username and API key are gone from this Mac.");
+      expect(el.textContent).toContain("Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').placeholder).toBe("Paste your API key");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(false);
@@ -405,10 +404,11 @@ describe("Settings: Memory", () => {
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
       // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
-      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
-      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
-      expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
+      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents \+ sessions$/);
+      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
+      expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
+      expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
+      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
@@ -425,7 +425,7 @@ describe("Settings: Memory", () => {
 
   it("says a project ticked before agent conversations were sent still sends only its chat", async () => {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], has_key: false } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], transcript_projects: [], has_key: false } };
       if (cmd === "accounts_list") return [];
       return null;
     });
@@ -437,7 +437,10 @@ describe("Settings: Memory", () => {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
       expect(label("p1")).toMatch(/chat \(approve agents in Memory\)$/);
-      expect(label("p2")).toMatch(/chat \+ agents$/);
+      expect(label("p2")).toMatch(/chat \+ agents \(approve sessions in Memory\)$/);
+      const aria = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.getAttribute("aria-label");
+      expect(aria("p1")).toMatch(/agents' conversations and their terminal sessions wait for approval in Memory$/);
+      expect(aria("p2")).toMatch(/their terminal sessions wait for approval in Memory$/);
       for (const id of ["p1", "p2"]) {
         const box = el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!;
         expect(box.getAttribute("aria-label")?.startsWith(label(id)!.trim())).toBe(true);
