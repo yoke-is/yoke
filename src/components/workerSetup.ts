@@ -1,13 +1,31 @@
 import { call } from "../app";
 import { button, h } from "../dom";
+import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, keyCopyCommand, macLabel, parentFolder, REMOTE_LOGIN_COMMAND, signinStep, workerFix, workerProblem, type NearbyMac, type WorkerContact, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
+import { codeBlock } from "./codeSnippet";
 import { copyButton } from "./copyButton";
-import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerContact, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
 function refusal(e: unknown): string | null {
   const error = e as { kind?: unknown; message?: unknown } | null;
   return error?.kind === "refused" && typeof error.message === "string" ? error.message : null;
+}
+
+/** Where Remote Login's switch is, drawn as System Settings shows it. The other two Sharing
+ *  services are named because they are the ones people turn on instead; their switches don't matter. */
+function remoteLoginPicture(): HTMLElement {
+  const row = (name: string, on: boolean) => h("div", { class: `worker-pic-row${on ? " on" : ""}` }, h("span", {}, name), on ? h("span", { class: "worker-pic-switch" }) : null);
+  return h("div", { class: "worker-pic", role: "img", "aria-label": "System Settings, General, Sharing, with Remote Login turned on" },
+    h("div", { class: "worker-pic-path" }, "System Settings › General › Sharing"),
+    row("Screen Sharing", false), row("Remote Management", false), row("Remote Login", true));
+}
+/** The fix a refusal comes with, for the Mac at `host`: nothing for one without a fix. */
+function fixFor(message: string | null, host: string): HTMLElement[] {
+  const fix = workerFix(message);
+  if (fix === "remote_login") return [remoteLoginPicture(), h("p", { class: "note" }, "Or, on that Mac, run this in Terminal. It asks for that Mac's password; if it says Terminal needs Full Disk Access, use System Settings instead."), codeBlock(REMOTE_LOGIN_COMMAND)];
+  const line = fix === "key" ? keyCopyCommand(host) : null;
+  if (line) return [h("p", { class: "note" }, "If the account name is right, let this Mac in with its key: run this once in Terminal on this Mac. It asks for that Mac's password once, so that Mac needs password sign-in on."), codeBlock(line)];
+  return [];
 }
 
 /** The form stays attached to its own operation while the Macs list in Settings refreshes. */
@@ -99,13 +117,15 @@ export function workerSetup(): HTMLElement {
         h("div", { class: "worker-browser-actions" },
           button("Use this folder", () => { folder.input.value = got.path; autoFolder = ""; madeFolder.textContent = ""; closeBrowser(); }, "btn primary"),
           button("Close", closeBrowser, "link")));
-    } catch {
+    } catch (e) {
       if (mine !== browsing) return;
       const up = path ? parentFolder(path) : null;
+      const said = refusal(e);
       browser.replaceChildren(
-        h("p", {}, path
+        h("p", {}, said ?? (path
           ? "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."
-          : "Yoke couldn't open folders on that Mac. Check that it's on with Remote Login turned on, or type the folder's path."),
+          : "Yoke couldn't open folders on that Mac. Check that it's on with Remote Login turned on, or type the folder's path.")),
+        ...fixFor(said, where),
         button("Try again", () => void openFolder(path), "link"),
         ...(up ? [button("Up one folder", () => void openFolder(up), "link")] : []),
         ...(path ? [button("Start from the home folder", () => void openFolder(""), "link")] : []),
@@ -144,6 +164,8 @@ export function workerSetup(): HTMLElement {
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
   cancel.hidden = true;
   const error = h("p", { class: "worker-error", role: "alert" });
+  /** What fixes the refusal `error` shows, when it has a fix. */
+  const fix = h("div", { class: "worker-fix" });
   /** The one-time step a Mac needs before setup can check it, while Yoke shows it. */
   let reach: WorkerContact | null = null;
   const contactBox = h("div", { class: "worker-contact", "aria-live": "polite" });
@@ -228,7 +250,7 @@ export function workerSetup(): HTMLElement {
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn danger") : null,
-      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; result.replaceChildren(); paint(); }, "link") : null,
+      !busy && !signing ? button("Choose another Mac", () => { fix.replaceChildren(); generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
@@ -248,6 +270,7 @@ export function workerSetup(): HTMLElement {
         busy = makingFolder = true;
         error.textContent = "";
         paint();
+        fix.replaceChildren();
         error.textContent = `Getting ~/Projects ready on ${mac}…`;
         try {
           // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
@@ -269,6 +292,7 @@ export function workerSetup(): HTMLElement {
           const revealed = !refusal(e) && !host.input.value.includes("@");
           if (!refusal(e)) showAddress();
           error.textContent = refusal(e) ?? ("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""));
+          fix.replaceChildren(...fixFor(refusal(e), target.host));
           paint();
           return;
         }
@@ -285,6 +309,7 @@ export function workerSetup(): HTMLElement {
     busy = !quiet;
     checking = quiet;
     error.textContent = "";
+    fix.replaceChildren();
     paint();
     if (busy) error.textContent = command === "worker_install" ? "Setting up tools on your worker Mac…" : "Checking your worker Mac…";
     const previousProvider = current?.provider;
@@ -307,6 +332,7 @@ export function workerSetup(): HTMLElement {
       if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       // A worker refusal is a complete sentence; the account hint belongs to the generic failure.
+      fix.replaceChildren(...fixFor(refusal(e), target.host));
       error.textContent = refusal(e) ?? ("This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : "")); }
     finally { if (mine === generation) { busy = false; checking = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
@@ -330,7 +356,7 @@ export function workerSetup(): HTMLElement {
     h("h3", {}, "Set up a worker Mac"),
     h("p", {}, "Yoke checks your other Mac, installs the tools it needs, and starts its agents. You only sign in."),
     h("p", { class: "note" }, "Only Yoke's setup downloads are cleaned up; your files stay put."),
-    form, check, cancel, error, contactBox, result);
+    form, check, cancel, error, fix, contactBox, result);
   firstLook = () => void look();
   return built;
 }
