@@ -646,18 +646,19 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// This Mac's own agents that may still run, across its projects: each one's name and kind,
-/// once per name. A Concierge stays with its own project. A node that isn't running runs none;
-/// one that doesn't answer gives None, so nothing is offered or said of how its agents stand.
-pub fn read_own_agents(home: &Path) -> Option<Vec<(String, String)>> {
+/// What this Mac's node says of its agents, as `agent.list` gives them: None when the node isn't
+/// running or doesn't answer, so nothing is offered or said of how its agents stand without
+/// its word. It isn't started to say so.
+pub fn read_node_agents(home: &Path) -> Option<Value> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
-        Ok(body) => Some(own_of(&body["agents"])),
-        Err(e) if e == NOT_RUNNING => Some(Vec::new()),
+        Ok(mut body) => Some(body.remove("agents").unwrap_or(Value::Null)),
         Err(_) => None,
     }
 }
 
-fn own_of(agents: &Value) -> Vec<(String, String)> {
+/// Of `agents`, as [`read_node_agents`] gives them, this Mac's own that may still run, across its
+/// projects: each one's name and kind, once per name. A Concierge stays with its own project.
+pub fn own_of(agents: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for a in agents.as_array().into_iter().flatten() {
         let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
@@ -1363,6 +1364,16 @@ mod tests {
         assert!(e.starts_with("couldn't copy the node"), "{e}");
         assert_eq!(mac.asked(), "replace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn the_nodes_agents_are_read_only_from_a_node_that_answers() {
+        let agents = json!([{"name": "scout", "runtime": "claude", "life": "unconfirmed"}]);
+        let mac = Mac::running(VERSION, agents.clone());
+        assert_eq!(read_node_agents(mac.home.path()), Some(agents));
+        // No node: nothing is known of its agents, not that none runs.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(read_node_agents(none.path()), None);
     }
 
     #[test]

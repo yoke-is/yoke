@@ -3070,7 +3070,7 @@ impl HostRoom {
     }
 
     /// Drop the approved agents of anyone no longer an Owner here: removed, gone, or given
-    /// another role.
+    /// another role. What they last said of their agents goes too.
     fn drop_unowned_agents(&mut self) {
         let members = &self.room.members;
         (self.room.owner_agents).retain(|a| {
@@ -3078,6 +3078,11 @@ impl HostRoom {
                 .iter()
                 .any(|m| m.id == a.member && m.role == RoomRole::Owner)
         });
+        let owners: Vec<String> = (self.room.members.iter())
+            .filter(|m| self.is_owner(&m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        (self.owner_heard).retain(|m| owners.iter().any(|o| o == m));
     }
 
     /// Whether everything is running: not while the host pressed Stop. A room with no folder
@@ -8158,6 +8163,30 @@ pub(crate) mod tests {
     /// The key token `h` keeps for the invite `id`, if any.
     pub(crate) fn key_token(h: &HostRoom, id: &str) -> Option<String> {
         h.room.key_tokens.get(id).cloned()
+    }
+
+    #[test]
+    fn what_a_removed_owner_last_said_of_their_agents_is_forgotten() {
+        use crate::owner_status::{report, AgentLife, Life};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let owner = h.room.members.iter_mut().find(|m| m.id == "m1").unwrap();
+        owner.role = RoomRole::Owner;
+        let alive = [AgentLife {
+            name: "scout".into(),
+            state: Life::Running,
+        }];
+        let room = h.room.room.clone();
+        let f = report(&h.key, &room, &alive);
+        assert!((h.owner_heard).take(&h.key, &room, "m1", f.body.as_deref().unwrap(), 1));
+        let approved = [("m1".to_string(), "scout".to_string())];
+        assert_eq!(h.owner_heard.heard(&approved).len(), 1);
+        h.revoke("m1", &sam()).unwrap();
+        assert!(
+            h.owner_heard.heard(&approved).is_empty(),
+            "an old report would show again were they let back in"
+        );
     }
 
     pub(crate) fn sam() -> FakeMembers {

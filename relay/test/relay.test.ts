@@ -1691,6 +1691,36 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("takes an Owner's report on their agents only as presence, and only from a let-in Owner", async () => {
+    const r = await createRoom();
+    const o = await guest(r, { name: "Sam", access: "owner" });
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const oc = await authed(r.room, o.token);
+    const cc = await authed(r.room, c.token);
+    const report = "owner-agents.sealed";
+    oc.send({ type: "presence", body: report });
+    expect(await host.next()).toEqual({ v: 1, from: o.member, type: "presence", body: report });
+    expect(await cc.next()).toEqual({ v: 1, from: o.member, type: "presence", body: report });
+    cc.send({ type: "presence", body: report });
+    expect(await cc.next()).toEqual({ v: 1, type: "error", error: "owner_only" });
+    host.send({ type: "presence", body: report });
+    expect(await host.next()).toEqual({ v: 1, type: "error", error: "owner_only" });
+    // Under any other type it would be kept in the backlog.
+    for (const [ws, type] of [[oc, "yjs"], [oc, "send"], [cc, "yjs"], [host, "event"]] as const) {
+      ws.send({ type, body: report });
+      expect(await ws.next(), type).toEqual({ v: 1, type: "error", error: "reserved" });
+    }
+    // An Owner made a Collaborator, still let in, can't send one any more.
+    expect((await redeem(r.room, await invite(r, "collaborator"), o.token)).status).toBe(201);
+    expect(await oc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: true });
+    expect(await host.next()).toMatchObject({ type: "member", member: o.member, role: "collaborator" });
+    oc.send({ type: "presence", body: report });
+    expect(await oc.next()).toEqual({ v: 1, type: "error", error: "owner_only" });
+    await host.quiet();
+    await cc.quiet();
+  });
+
   it("a Viewer, let in or not, may ask the host for the room key, and send nothing else that way", async () => {
     const r = await createRoom();
     const waiting = await guest(r, { name: "Vi", access: "viewer", admit: false });

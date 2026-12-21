@@ -1161,10 +1161,11 @@ impl GuestRoom {
             .collect()
     }
 
-    /// Says how this Mac's agents that the host approved stand: running when `running` (this
-    /// Mac's own agents that may still run) names them, else ended. Only from an admitted Owner
-    /// with an approved agent; the report goes with the next frames out and is never saved.
-    pub fn report_lives(&mut self, running: &[String]) {
+    /// Says how this Mac's agents that the host approved stand, by `node`, this Mac's agents as
+    /// its node lists them ([`crate::owner_status::lives`]). Only from an admitted Owner with an
+    /// approved agent the node can say something of; the report goes with the next frames out
+    /// and is never saved.
+    pub fn report_lives(&mut self, node: &serde_json::Value) {
         if !self.may_offer() {
             return;
         }
@@ -1175,9 +1176,10 @@ impl GuestRoom {
         if approved.is_empty() {
             return;
         }
+        let lives = crate::owner_status::lives(&approved, node);
         let room = self.j.room.clone();
-        let report = crate::owner_status::report(&self.key, &room, &approved, running);
-        self.status_out = Some(report);
+        self.status_out =
+            (!lives.is_empty()).then(|| crate::owner_status::report(&self.key, &room, &lives));
     }
 
     /// Another person's report on their own agents, as the relay says `from` sent it. Opened
@@ -3025,14 +3027,15 @@ fn session(
         if greeted && offered.is_none_or(|t| t.elapsed() >= OFFER_EVERY) {
             offered = Some(Instant::now());
             if lock().may_offer() {
-                // The same read says how the approved ones stand, as often (`owner_status::EVERY`).
-                let mine = crate::node_local::read_own_agents(&crate::store::home());
+                // The same read says how the approved ones stand, as often. Without the node's
+                // word, nothing is said of them.
+                let node = crate::node_local::read_node_agents(&crate::store::home());
+                let mine = node.as_ref().map(crate::node_local::own_of);
                 if lock().offer_mine(mine.as_deref().unwrap_or_default()) {
                     changed();
                 }
-                if let Some(mine) = mine {
-                    let running: Vec<String> = mine.into_iter().map(|(name, _)| name).collect();
-                    lock().report_lives(&running);
+                if let Some(node) = &node {
+                    lock().report_lives(node);
                 }
             }
         }
@@ -8858,8 +8861,13 @@ pub(crate) mod tests {
                 .filter(is_report)
                 .collect()
         };
+        let running = |names: &[&str]| -> serde_json::Value {
+            (names.iter())
+                .map(|n| serde_json::json!({"name": n, "life": "running"}))
+                .collect()
+        };
         // Nothing is said before the host lets Sam in as an Owner.
-        g.report_lives(&["scout".into()]);
+        g.report_lives(&running(&["scout"]));
         assert!(reports(&mut g).is_empty());
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
@@ -8871,7 +8879,7 @@ pub(crate) mod tests {
         assert!(g.offer_mine(&mine));
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         // Nothing is said of agents still waiting for the host's Approve.
-        g.report_lives(&["scout".into(), "probe".into()]);
+        g.report_lives(&running(&["scout", "probe"]));
         assert!(reports(&mut g).is_empty());
         let held_id = |h: &HostRoom, name: &str| {
             (h.room.held.iter())
@@ -8890,9 +8898,14 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
 
+        // Nothing is said of an agent the node can't yet say runs or ended.
+        for life in ["starting", "unconfirmed"] {
+            g.report_lives(&serde_json::json!([{"name": "scout", "life": life}]));
+            assert!(reports(&mut g).is_empty(), "{life}");
+        }
         // Sam's report names only the approved agent, as running or ended, in a frame the
         // relay never stores.
-        g.report_lives(&[]);
+        g.report_lives(&running(&[]));
         let out = reports(&mut g);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].seq, None);
@@ -8908,14 +8921,14 @@ pub(crate) mod tests {
             serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
             serde_json::json!({"v": 1, "agents": [{"name": "scout", "state": "ended"}]})
         );
-        let running = |name: &str| AgentLife {
+        let alive = |name: &str| AgentLife {
             name: name.into(),
             state: Life::Running,
         };
         // Kim isn't an Owner yet: their report isn't opened at all.
         let kim = h.room.members.iter_mut().find(|m| m.id == "m2").unwrap();
         kim.role = Collaborator;
-        let kims = report(&g.key, ROOM, &["scout".into()], &["scout".into()]);
+        let kims = report(&g.key, ROOM, &[alive("scout")]);
         for f in relayed(vec![kims.clone()], "m2", &mut seq) {
             assert!(h.on_frame(f, &sous, &relay).is_empty());
         }
@@ -8930,12 +8943,7 @@ pub(crate) mod tests {
         assert!(h.took_report());
         assert!(h.owner_heard().is_empty());
         // Sam's report can't add an agent: one the host never approved is left out.
-        let sams = report(
-            &g.key,
-            ROOM,
-            &["scout".into(), "ghost".into()],
-            &["scout".into(), "ghost".into()],
-        );
+        let sams = report(&g.key, ROOM, &[alive("scout"), alive("ghost")]);
         for f in relayed(vec![sams], "m1", &mut seq) {
             assert!(h.on_frame(f, &sous, &relay).is_empty(), "nothing goes back");
         }
@@ -8944,7 +8952,7 @@ pub(crate) mod tests {
         assert_eq!(heard.len(), 1);
         assert_eq!(
             (heard[0].member.as_str(), &heard[0].agents),
-            ("m1", &vec![running("scout")])
+            ("m1", &vec![alive("scout")])
         );
         // An Owner the host made something else stops showing.
         let sam = h.room.members.iter_mut().find(|m| m.id == "m1").unwrap();
@@ -8962,8 +8970,13 @@ pub(crate) mod tests {
         let kim_says = report(
             &g.key,
             ROOM,
-            &["wren".into(), "scout".into()],
-            &["wren".into()],
+            &[
+                alive("wren"),
+                AgentLife {
+                    name: "scout".into(),
+                    state: Life::Ended,
+                },
+            ],
         );
         for f in relayed(vec![kim_says.clone()], "m2", &mut seq) {
             g.on_frame(f, Instant::now());
