@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -795,6 +795,19 @@ describe("messages that wait on the person's answer", () => {
     expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
     expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+  });
+
+  it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
+    expect(askersWaiting([paused], HOST, new Set()).size).toBe(0);
+    expect([...askersWaiting([paused, asked], HOST, new Set())]).toEqual([CONCIERGE]);
+    // The note still waits on the person in the chat, and only their own word clears it.
+    const settled: ChatEvent = { type: "posted", id: "o2", at: 3, file: "o2.md", text: "Done.\n<!-- yoke:resolved msg-y1 -->" };
+    expect(waitingOnYou([paused, settled], HOST, new Set())).toBe(1);
+    expect([agentsPaused([paused, settled], new Set()), agentsPaused([asked], new Set()), agentsPaused([paused, sent("n", 4)], new Set())]).toEqual([true, false, false]);
+    // A guest's message doesn't let the agents go on.
+    expect(agentsPaused([paused, sent("g", 4, { id: "g", name: "Guest", role: "guest" })], new Set())).toBe(true);
   });
 
   it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {

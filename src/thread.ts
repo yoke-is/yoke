@@ -914,13 +914,23 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
     const agent = recipients.get(e.id);
     return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
   }
-  if (e.type === "posted") return `agent|${CONCIERGE}`;
+  if (e.type === "posted") return isPauseNote(e) ? undefined : `agent|${CONCIERGE}`;
   if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
   if (e.type === "agent_chat") {
     const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
     return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
   }
   return undefined;
+}
+
+/** Whether `e` is Yoke's own note that it holds the agents' thread until the host writes. It is stored
+ *  as a post, like the Concierge's, under a file name only Yoke gives (`agent_outbox_with_transport`
+ *  in src-tauri/src/chat/agent.rs). */
+const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && e.file.startsWith("agent-thread-paused-");
+
+/** Whether Yoke holds the project's agents' thread until the host writes, by its note in the chat. */
+export function agentsPaused(events: ChatEvent[], reachable: ReadonlySet<string>): boolean {
+  return events.some(isPauseNote) && waitingAsks(events, HOST, reachable).some(isPauseNote);
 }
 
 /** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
@@ -934,7 +944,8 @@ export const CONCIERGE = "";
 
 /**
  * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
- * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts. A bot's
+ * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts, but not for
+ * Yoke's own note that the agents' thread is paused (`agentsPaused`). A bot's
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
@@ -955,7 +966,9 @@ function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
   for (const e of waitingAsks(events, viewer, reachable)) {
-    if (e.type === "posted") who.add(CONCIERGE);
+    if (e.type === "posted") {
+      if (!isPauseNote(e)) who.add(CONCIERGE);
+    }
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
       const asked = to.get(e.id);
