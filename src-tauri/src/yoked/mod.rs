@@ -241,9 +241,13 @@ fn node_pairing(
         }
         "node.paired" => {
             let key = key?;
-            // Each confirmed pairing is saved at most once, whatever the answer.
-            let pending = shared.lock().pending_pair.take();
-            pairing::paired(&key, &dir, pending, params).map(|p| p.node)
+            // Each confirmed pairing is saved at most once. Only its own save spends it: a request
+            // for another server, account or node, or a save that fails, leaves it for the right
+            // one. Held across the check and the save, so two at once can't both save it.
+            let mut s = shared.lock();
+            let p = pairing::paired(&key, &dir, s.pending_pair.as_ref(), params)?;
+            s.pending_pair = None;
+            Ok(p.node)
         }
         _ => {
             // The server revoked the old key, and never takes it again: pairing again needs a
@@ -267,35 +271,67 @@ fn node_pairing(
 /// wait and say so, and try again every `every`. Any other failure (a Keychain not yet ready
 /// at boot) is tried again too, less often.
 pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
-    let mut said = false;
-    let mut last_failure = String::new();
+    key_loop_with(shared, every, quit, &mut key::NodeKey::load, &mut |m| {
+        eprintln!("yoked: {m}")
+    });
+}
+
+/// [`key_loop`] with the read and the log passed in. Each change of what the read says is
+/// logged once, so a failure that comes back after the Keychain was locked is logged again.
+/// `quit` is seen within [`QUIT_CHECK`] of being set, however long the wait.
+pub fn key_loop_with(
+    shared: &Shared,
+    every: Duration,
+    quit: &AtomicBool,
+    load: &mut dyn FnMut() -> Result<key::NodeKey, key::KeyError>,
+    say: &mut dyn FnMut(&str),
+) {
+    let mut last_said = String::new();
+    let mut tell = |m: &str| {
+        if m != last_said {
+            say(m);
+            last_said = m.to_string();
+        }
+    };
     while !quit.load(Ordering::SeqCst) {
-        match key::NodeKey::load() {
+        let read = load();
+        let mut s = shared.lock();
+        // An unpair while the Keychain was read put a new key in place: the one read is the old,
+        // revoked key, and nothing here replaces the new one.
+        if matches!(s.node_key, server::KeyState::Ready(_)) {
+            return;
+        }
+        let (wait, said) = match read {
             Ok(k) => {
-                let mut s = shared.lock();
                 s.set_key(k.public().to_string());
                 s.node_key = server::KeyState::Ready(Arc::new(k));
                 return;
             }
             Err(key::KeyError::Locked) => {
-                if !said {
-                    eprintln!("yoked: {}", server::LOCKED);
-                    said = true;
-                }
-                shared.lock().node_key = server::KeyState::Locked;
-                std::thread::sleep(every);
+                s.node_key = server::KeyState::Locked;
+                (every, server::LOCKED.to_string())
             }
             Err(key::KeyError::Failed(e)) => {
-                if e != last_failure {
-                    eprintln!("yoked: {e}");
-                    last_failure = e.clone();
-                }
-                shared.lock().node_key = server::KeyState::Failed(e);
-                std::thread::sleep(every * 4);
+                s.node_key = server::KeyState::Failed(e.clone());
+                (every * 4, e)
             }
+        };
+        // Said off the lock, which a slow stderr would otherwise hold.
+        drop(s);
+        tell(&said);
+        let until = std::time::Instant::now() + wait;
+        while !quit.load(Ordering::SeqCst) {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(QUIT_CHECK));
         }
     }
 }
+
+/// How often [`key_loop`]'s wait looks at `quit`.
+pub const QUIT_CHECK: Duration = Duration::from_millis(100);
 
 /// `agent.autonomy {agent, autonomy}`: set a running Concierge's autonomy level. Raising it asks
 /// the person's Touch ID or password every time, with the node unlocked while they answer, so an
