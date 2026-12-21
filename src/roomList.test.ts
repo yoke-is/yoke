@@ -142,7 +142,7 @@ describe("room list", () => {
     el = await mount(call);
     await stopSharing(el);
     expect(el.textContent).toContain(
-      "Couldn't stop sharing Website, so it's still shared: Sharing is busy right now.",
+      "Stop sharing didn't go through for Website: Sharing is busy right now.",
     );
     expect(el.querySelectorAll("li")).toHaveLength(2);
   });
@@ -477,7 +477,7 @@ describe("Stop sharing that gets no clear answer", () => {
     await stopSharing(el);
     await h.fail(h.deletes[0], UNREACHABLE);
     expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
-    expect(el.textContent).not.toContain("Couldn't stop sharing");
+    expect(el.textContent).not.toContain("didn't go through");
     expect(el.textContent).not.toContain("so it's still shared");
     expect(h.reads).toHaveLength(2);
     // The list can't be read either: what happened stays unknown.
@@ -491,7 +491,7 @@ describe("Stop sharing that gets no clear answer", () => {
   it.each([
     [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through."],
     [[ELSEWHERE], [], "Website is no longer shared."],
-    [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still listed as shared, so Stop sharing hasn't gone through."],
+    [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still shared: it's in the list below."],
     [[TEST], [unread("The relay didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
   ])("says what the list then shows (%#)", async (rooms, unlisted, says) => {
     const h = byHand();
@@ -518,7 +518,7 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).not.toContain("no longer shared");
     await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
     await h.answer(h.reads[2], listed([LIVE]));
-    expect(el.textContent).toContain("Arcanist is still listed as shared, so Stop sharing hasn't gone through.");
+    expect(el.textContent).toContain("Arcanist is still shared: it's in the list below.");
   });
 
   it("doesn't take a row from an earlier read as proof that it is still shared", async () => {
@@ -545,8 +545,9 @@ describe("Stop sharing that gets no clear answer", () => {
   });
 
   it.each([
-    ["signed out; sign in again", "Couldn't stop sharing Website, so it's still shared: you're signed out. Log in, then try again."],
-    ["Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.", "Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted"],
+    ["signed out; sign in again", "Stop sharing didn't go through for Website: you're signed out. Log in, then try again."],
+    ["sign-in failed: couldn't reach Clerk (Dns)", "Stop sharing didn't go through for Website: sign-in failed: couldn't reach Clerk (Dns)"],
+    ["Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.", "Stop sharing didn't finish for Website: Yoke couldn't confirm that its share on Yoke's test server was deleted. Try again in a minute."],
   ])("says plainly that it didn't go through after %s", async (why, says) => {
     const h = byHand();
     const el = await mount(h.call);
@@ -555,5 +556,52 @@ describe("Stop sharing that gets no clear answer", () => {
     await h.fail(h.deletes[0], why);
     expect(el.textContent).toContain(says);
     expect(h.deletes).toHaveLength(1);
+  });
+
+  it("doesn't let a refused press answer for an earlier one it couldn't confirm", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el);
+    await h.fail(h.deletes[1], "sign-in failed: couldn't reach Clerk (Dns)");
+    expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
+    expect(el.textContent).toContain("Stop sharing didn't go through for Website this time:");
+    expect(el.textContent).not.toContain("still shared:");
+    await h.answer(h.reads.at(-1)!, listed([]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    expect(el.textContent).not.toContain("didn't go through");
+    expect(el.textContent).not.toContain("couldn't confirm");
+  });
+
+  it("keeps an unconfirmed stop in view while another project is stopped", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    const other = { ...ELSEWHERE, name: "Garden", project: "p9" };
+    await h.answer(h.reads[0], listed([HERE, other]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    await stopSharing(el, 1);
+    await h.answer(h.deletes[1], null);
+    expect(el.textContent).toContain("Stopped sharing Garden.");
+    expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
+    await h.answer(h.reads.at(-1)!, listed([]));
+    expect(el.textContent).toContain("Stopped sharing Garden.");
+    expect(el.textContent).toContain("Website is no longer shared.");
+  });
+
+  it("offers no Try again while Stop sharing is under way", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await giveUp(h);
+    expect(buttons(el, "Try again")).toHaveLength(1);
+    await stopSharing(el);
+    expect(buttons(el, "Try again")).toHaveLength(0);
   });
 });
