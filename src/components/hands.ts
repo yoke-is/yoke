@@ -1,6 +1,6 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
-import { prompts } from "../agentPrompts";
+import { realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
@@ -20,7 +20,7 @@ interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
-const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
+const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
 /** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
 export function handsCount(): number {
@@ -116,7 +116,7 @@ export function handsIn(project: string, priority: (task: string | null) => Prio
   void refreshHands();
   const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
   const p = state.projects.find(x => x.id === project);
-  const live = p && prompts.open.get(p.id)?.length ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
+  const live = p && realPrompts(p.id).length ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
   return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
 }
 
@@ -134,11 +134,11 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
   });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => handsRow(item, priority(item.project, taskOf(item))));
-  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const live = state.projects.flatMap(p => realPrompts(p.id).length && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !error) return null;
   // The count is what the filter shows.
-  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
+  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? realPrompts(p.id).length : 0), 0);
   return needsDisclosure("inbox", ONLY_YOU_TITLE, { class: "inbox-section hands" },
     h("h2", {}, ONLY_YOU_TITLE, n ? h("span", { class: "inbox-count" }, String(n)) : null),
     ...(error ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, error)] : []),
