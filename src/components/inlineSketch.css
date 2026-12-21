@@ -17,5 +17,7 @@
 .inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
 .inline-sketch.expanded > .inline-sketch-editor { flex: 1; height: auto; min-height: 0; }
 /* At the top the toast would sit over the canvas's tool row; at the bottom of the canvas, between its
-   zoom and help controls, it covers only drawing space (the note and footer take the last ~100px). */
+   bottom-left and bottom-right controls, it covers only drawing space. The offset clears the note and
+   footer under the canvas, which take a second footer row below 700px (dev/sketchSnapshotExpanded.check.mjs). */
 body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: 120px; }
+@media (max-width: 700px) { body:has(.inline-sketch.expanded) > .toast { bottom: 160px; } }

@@ -1,15 +1,17 @@
 // Headless check: a snapshot taken while the sketch is expanded over the window shows its toast on top
-// of the sketch, not hidden behind it. In Chromium and WebKit.
+// of the sketch, not hidden behind it, and over no control of the sketch. In Chromium and WebKit, in a
+// wide window and in one narrow enough that the sketch's footer wraps (1000 px tall: in a shorter one
+// the thread covers the inline sketch's header, a separate bug).
 //   python3 scripts/check-ui.py -- node dev/sketchSnapshotExpanded.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
-for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
+for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (const [width, height] of [[1280, 900], [640, 1000]]) {
   const browser = await type.launch({ headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
@@ -29,7 +31,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await sketch.getByRole('button', { name: 'Add snapshot to library', exact: true }).click();
     const toast = page.locator('.toast', { hasText: 'Kept Give the title more room.png in the Library.' });
     await toast.waitFor();
-    await page.screenshot({ path: `${out}/${engine}-${tag}-expanded-toast.png` });
+    await page.screenshot({ path: `${out}/${engine}-${width}-${tag}-expanded-toast.png` });
     // The toast lets clicks through, so hit-testing skips it; let it take hits just for this probe,
     // then ask what is painted at its centre.
     await page.addStyleTag({ content: '.toast { pointer-events: auto !important; }' });
@@ -39,14 +41,18 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     });
     assert.equal(onTop, true, 'the toast is painted over the expanded sketch');
     assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'the sketch stays expanded');
-    // It covers only drawing space: below the canvas's tool row, above the note and footer.
-    const t = await toast.boundingBox();
-    const tools = await sketch.locator('[data-testid="toolbar-freedraw"]').boundingBox();
-    const note = await sketch.locator('label:has([aria-label="Sketch note"])').boundingBox();
-    assert.ok(t.y > tools.y + tools.height, `toast top ${t.y} clears the tool row ending at ${tools.y + tools.height}`);
-    assert.ok(t.y + t.height < note.y, `toast bottom ${t.y + t.height} clears the note starting at ${note.y}`);
+    // It covers only drawing space: no visible control of the sketch (the canvas's tools, zoom, menu,
+    // undo and help, the note, Attach) lies under it.
+    const covered = await toast.evaluate((el) => {
+      const t = el.getBoundingClientRect();
+      return [...document.querySelectorAll('.inline-sketch :is(button, input, select, label, [role="button"])')]
+        .map((c) => [c, c.getBoundingClientRect()])
+        .filter(([, r]) => r.width > 0 && r.height > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top)
+        .map(([c]) => c.getAttribute('aria-label') || c.getAttribute('title') || c.textContent.trim() || c.outerHTML.slice(0, 80));
+    });
+    assert.deepEqual(covered, [], 'controls under the toast');
     assert.deepEqual(errors, []);
-    console.log(`${engine}: PASS toast over the expanded sketch`);
+    console.log(`${engine} ${width}x${height}: PASS toast over the expanded sketch, over no control`);
   } finally {
     await browser.close();
   }
