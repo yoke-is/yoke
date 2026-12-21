@@ -648,7 +648,8 @@ a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder 
 a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
-client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
+holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.

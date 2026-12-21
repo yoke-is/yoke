@@ -8,12 +8,27 @@ import { createServer as createHttps } from "node:https";
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade"]);
 
+/**
+ * The address the relay's per-address limits count a client by: an IPv4 address as itself, an IPv6 one by its
+ * /64 (`2001:db8:aa:1::`), since one client usually holds a whole /64 and could take a new address per request.
+ */
+export function clientKey(address) {
+  const plain = String(address ?? "").trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
+  const v6 = plain.replace(/%.*$/, "");
+  if (isIP(v6) !== 6) return plain;
+  // An embedded IPv4 address (`64:ff9b::198.51.100.7`) is its last 32 bits; only the first 64 matter here.
+  const [head, tail] = v6.replace(/:\d+\.\d+\.\d+\.\d+$/, ":0:0").split("::");
+  const groups = (part) => (part ? part.split(":") : []);
+  const all = tail === undefined ? groups(head) : [...groups(head), ...Array(8 - groups(head).length - groups(tail).length).fill("0"), ...groups(tail)];
+  return `${all.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::`;
+}
+
 /** The headers workerd gets for a request from `remote`: a client's own address and protocol claims replaced. */
 export function frontHeaders(headers, remote, { proxied, tls }) {
   const out = { ...headers };
-  const address = String(remote ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const claimed = String(out["cf-connecting-ip"] ?? "").trim();
   // A proxy's address counts only as one IP literal: a list or any other text would be a fresh bucket each time.
-  if (!proxied || !isIP(String(out["cf-connecting-ip"] ?? "").trim())) out["cf-connecting-ip"] = address;
+  out["cf-connecting-ip"] = clientKey(proxied && isIP(claimed) ? claimed : remote);
   if (!proxied || !out["x-forwarded-proto"]) out["x-forwarded-proto"] = tls ? "https" : "http";
   return out;
 }
