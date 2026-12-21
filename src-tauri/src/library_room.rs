@@ -758,6 +758,7 @@ mod tests {
             titled: false,
             room_adder: None,
             lead_edit: false,
+            card: None,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

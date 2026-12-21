@@ -122,9 +122,10 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
-      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
+      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g };
+      // An invited person's add goes over the room, which carries no card.
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card && !g ? { card: n.card } : {}) };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };

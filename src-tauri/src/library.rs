@@ -84,6 +84,10 @@ pub struct Item {
     /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lead_edit: bool,
+    /// The task or epic it was added on, by its tracker id: the card shows it, and the Library
+    /// labels it with that card. None for an item added in the Library or the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// The member who added a Library item over a room.
@@ -112,6 +116,7 @@ impl Item {
             titled: false,
             room_adder: None,
             lead_edit: false,
+            card: None,
         }
     }
 
@@ -170,6 +175,9 @@ pub struct NewItem {
     /// The person typed `title`. A file's name is shown to agents whatever is sent here.
     #[serde(default)]
     pub titled: bool,
+    /// The task or epic card it is added on ([`Item::card`]).
+    #[serde(default)]
+    pub card: Option<String>,
 }
 
 /// A change to an item: a new title, and for a text item new words.
@@ -472,6 +480,11 @@ impl Library {
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
         let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
         item.room_adder = room_adder;
+        item.card = match new.card.as_deref() {
+            None => None,
+            Some(card) if is_card_id(card) => Some(card.to_string()),
+            Some(_) => return Err(invalid("That task or epic can't be named.")),
+        };
         item.titled = kind != Kind::File && new.titled && !new.title.trim().is_empty();
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -1316,6 +1329,16 @@ fn first_line(s: &str) -> &str {
         .unwrap_or("")
 }
 
+/// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`
+/// and `_`, starting with a letter or digit, so it is only ever shown as a label.
+fn is_card_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
 fn is_web_address(url: &str) -> bool {
     let rest = url
         .strip_prefix("https://")
@@ -1938,6 +1961,44 @@ mod tests {
         fs::remove_file(pic).unwrap();
         let e = l.add_attachment(&events, "m1", pic, "AD", 7).unwrap_err();
         assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
+    }
+
+    #[test]
+    fn an_item_added_on_a_card_keeps_its_card_and_a_bad_one_is_refused() {
+        let (dir, l) = lib();
+        let on = |card: &str| {
+            l.add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "plan.png".into(),
+                    mime: "image/png".into(),
+                    data: Some(b64(b"png")),
+                    card: Some(card.into()),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+        };
+        let item = on("yoke-qgycs.2").unwrap();
+        assert_eq!(item.card.as_deref(), Some("yoke-qgycs.2"));
+        // It is read back with its card, as the Library and the card list it.
+        assert_eq!(l.list().unwrap()[0].card.as_deref(), Some("yoke-qgycs.2"));
+        for bad in ["", "../x", "a/b", "-x", "x y", &"a".repeat(65)] {
+            let e = on(bad).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "That task or epic can't be named.",
+                "{bad:?}"
+            );
+        }
+        // Nothing is written for a refused one.
+        assert_eq!(l.list().unwrap().len(), 1);
+        // One added elsewhere has no card, and none is written.
+        let plain = add_text(&l, "notes", "words");
+        assert_eq!(plain.card, None);
+        let raw = fs::read_to_string(dir.path().join("library/01PROJECT/items.json")).unwrap();
+        assert_eq!(raw.matches("\"card\"").count(), 1);
     }
 
     fn bo() -> RoomAdder {

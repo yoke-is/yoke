@@ -15,6 +15,7 @@ import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
+import { beadChip } from "./beadChip";
 
 const DENSITY_KEY = "yoke.library.view";
 const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
@@ -731,7 +732,9 @@ function openLink(url: string) {
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
-  return h("span", { class: "lib-meta" }, bits.join(" · "), memoryAction(p, i));
+  // Added on a task or epic: its pill names the card and opens it.
+  const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
+import { cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -217,5 +217,15 @@ describe("a list read that started before local changes", () => {
     const { items, pending } = withLocalChanges(list, changes, 2);
     expect(items.map((i) => `${i.id}:${i.title}`)).toEqual(["n:n", "a:renamed", "t:teammate's"]);
     expect(pending).toEqual(changes.slice(1));
+  });
+});
+
+describe("items on a card", () => {
+  const at = (id: string, added_at: number, card?: string) => ({ id, kind: "file" as const, title: id, mime: "", size: 1, excerpt: "", added_by: "AD", added_at, ...(card ? { card } : {}) });
+  it("lists a card's own items, newest first, and search finds them by the card", () => {
+    const items = [at("a", 1, "yoke-e1"), at("b", 3, "yoke-e1"), at("c", 2, "yoke-t2"), at("d", 4)];
+    expect(cardItems(items, "yoke-e1").map((i) => i.id)).toEqual(["b", "a"]);
+    expect(cardItems(items, "yoke-e9")).toEqual([]);
+    expect(matching(items, "yoke-t2").map((i) => i.id)).toEqual(["c"]);
   });
 });

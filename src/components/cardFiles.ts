@@ -1,0 +1,105 @@
+// A task's or epic's files: what was added on its card, kept in the project's Library with the
+// card's id, so the Library lists it under that card and the card shows it.
+import { Upload } from "lucide";
+import { call, render } from "../app";
+import { blobToBase64 } from "../base64";
+import { h } from "../dom";
+import { cardItems, MAX_BYTES, type LibraryItem } from "../libraryLogic";
+import { plainWords, type Project } from "../logic";
+import { browserGuest } from "../platform";
+import { roleIn } from "../role";
+import { icon } from "./icons";
+import { keptInLibrary, libraryItemsIn, libraryTile } from "./libraryView";
+
+/** Uploads under way and the last failure, by project and card. */
+const adding = new Map<string, string[]>();
+const failed = new Map<string, string>();
+
+const slot = (project: string, card: string) => `${project}\n${card}`;
+
+/** Only the host adds here: an invited person's add goes over the room, which carries no card. */
+function mayAdd(p: Project): boolean {
+  return !browserGuest && roleIn(p.id) === "host";
+}
+
+/** Add `files` to the Library on card `card`, one at a time; each kept one shows on the card. */
+export async function addToCard(p: Project, card: string, files: readonly File[]): Promise<void> {
+  const key = slot(p.id, card);
+  const problems: string[] = [];
+  failed.delete(key);
+  for (const f of files) {
+    if (f.size > MAX_BYTES) {
+      problems.push(`${f.name} is too big for the Library (25 MB at most).`);
+      continue;
+    }
+    adding.set(key, [...(adding.get(key) ?? []), f.name]);
+    render();
+    try {
+      const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f), card } });
+      keptInLibrary(p.id, item);
+    } catch (e) {
+      problems.push(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
+    } finally {
+      const left = [...(adding.get(key) ?? [])];
+      left.splice(left.indexOf(f.name), 1);
+      if (left.length) adding.set(key, left);
+      else adding.delete(key);
+    }
+  }
+  if (problems.length) failed.set(key, problems.join(" "));
+  render();
+}
+
+/** What the card's section shows, as a string: the Board redraws an open card when it changes. */
+export function cardFilesKey(p: Project, card: string): string {
+  const items = libraryItemsIn(p);
+  const key = slot(p.id, card);
+  return JSON.stringify([Array.isArray(items) ? cardItems(items, card).map((i) => [i.id, i.title]) : items, adding.get(key) ?? [], failed.get(key) ?? ""]);
+}
+
+/** The card's Files: a tile for each item added on it, and for the host a way to add more, by
+ *  the button or by dropping files on the section. Null when there is nothing to show or do. */
+export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement | null {
+  const items = libraryItemsIn(p);
+  const mine = Array.isArray(items) ? cardItems(items, card) : [];
+  const may = mayAdd(p);
+  if (!mine.length && !may) return null;
+  const key = slot(p.id, card);
+  const kind = epic ? "epic" : "task";
+  const busy = adding.get(key) ?? [];
+  const why = failed.get(key);
+  const input = h("input", { type: "file", multiple: "", class: "card-files-input", hidden: "", "aria-hidden": "true", tabindex: "-1" }) as HTMLInputElement;
+  input.addEventListener("change", () => {
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (files.length) void addToCard(p, card, files);
+  });
+  const add = may ? h("button", { type: "button", class: "card-files-add" }, icon(Upload, 14), "Add files") : null;
+  add?.addEventListener("click", () => input.click());
+  const status = busy.length ? h("p", { class: "muted card-files-adding", role: "status" }, `Adding ${busy.join(", ")}…`)
+    : typeof items === "string" && items !== "loading" && items !== "unread" ? h("p", { class: "error" }, `Couldn't read the Library: ${items}`)
+    : null;
+  const section = h("section", { class: "task-section card-files", "data-task-section": "files" },
+    h("h3", {}, mine.length ? `Files (${mine.length})` : "Files"),
+    mine.length ? h("div", { class: "card-files-tiles" }, ...mine.map((i) => libraryTile(p, i))) : null,
+    !mine.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.`) : null,
+    status,
+    why ? h("p", { class: "error card-files-error", role: "alert" }, why) : null,
+    may ? h("div", { class: "card-files-actions" }, add, input) : null);
+  if (may) {
+    section.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      section.classList.add("drop");
+    });
+    section.addEventListener("dragleave", () => section.classList.remove("drop"));
+    section.addEventListener("drop", (e) => {
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      section.classList.remove("drop");
+      if (!files.length) return;
+      e.preventDefault();
+      void addToCard(p, card, files);
+    });
+  }
+  return section;
+}
