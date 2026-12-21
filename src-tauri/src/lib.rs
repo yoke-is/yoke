@@ -8404,7 +8404,7 @@ pub fn run() {
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
-        let said = std::sync::Mutex::new(Vec::new());
+        let said = std::sync::Mutex::new(Vec::<String>::new());
         presence::PresenceLoop::new(bd_mirror::EVERY, move || {
             let running = || !s.is_stopped();
             if !running() {
