@@ -1149,13 +1149,33 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         let b1 = w.answer(&next, &an_agent("b1"), false);
         if ends {
             assert_eq!(b1, work::Answer::Waiting);
-            assert!(w.finish("a1", "t-1").is_err());
+            let no = w.finish("a1", "t-1").unwrap_err();
+            assert_ne!(no, "This agent doesn't have that task.");
+            let how = (crate::yoked::done::State::Done, "cancelled".to_string());
+            assert!(w.ended(&due[0].0, how).is_some());
+            let b1 = w.answer(&next, &an_agent("b1"), false);
+            assert_eq!(b1, work::Answer::Yes);
         } else {
             assert_eq!(b1, work::Answer::Yes);
             let again = w.finish("a1", "t-1").unwrap();
             assert_eq!(w.answer(&again, &a, true), work::Answer::Yes);
         }
     }
+}
+
+#[test]
+fn a_finish_refused_while_the_agent_still_has_the_task_ends_nobody() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+    w.finish("a1", "t-1").unwrap();
+    let sent = w.to_send(&|_| true).unwrap().remove(0);
+    let no =
+        json!({"type": "answer", "id": sent["id"], "status": 409, "body": {"error": "id_used"}});
+    w.answered(&no).unwrap();
+    assert!(w.due_to_end(&|_| true).is_empty());
+    assert!(held(&w.ping(&|_| true)), "it goes on having it");
 }
 
 #[test]

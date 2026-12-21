@@ -7,8 +7,8 @@
 //! process tree ends when a person stops the task, the server says another Mac has it, or no ping
 //! renewed it for nine tenths of the lease: by the time the server lets another Mac take the
 //! task, nothing here works on it, unless this Mac slept past the lease: then the tree ends as it
-//! wakes. No other agent here hears yes until it has. Only the lease and the task come from the server; what an agent
-//! may open or run stays what it was started with.
+//! wakes. No other agent here hears yes until it has. Only the lease and the task come from the
+//! server; what an agent may open or run stays what it was started with.
 
 use super::agents::{Agent, Life, Outcome};
 use super::contract::{valid_id, IDS_KEPT_DAYS, STILL_RUNNING};
@@ -110,6 +110,9 @@ struct Held {
     /// The server refused the take, so it never gave this agent the task.
     #[serde(default)]
     denied: bool,
+    /// The log has the finish.
+    #[serde(default)]
+    noted: bool,
     /// The take was sent, so the server may have run it.
     #[serde(default)]
     sent: bool,
@@ -399,6 +402,7 @@ impl Work {
                 outcome: None,
                 ask: Some(ask),
                 denied: false,
+                noted: false,
                 sent: false,
                 waiting: 1,
                 named: false,
@@ -424,7 +428,15 @@ impl Work {
         let Some((id, h)) = (self.held.iter_mut())
             .find(|(_, h)| mine(h) && if has { !h.over() } else { h.finished })
         else {
-            return Err("This agent doesn't have that task.".into());
+            let ending = |h: &&Held| h.agent == agent && h.task == task && h.ending();
+            return Err(match self.held.values().find(ending) {
+                Some(h) if h.finished => {
+                    "The task is done, but it was stopped first, so this agent is being ended."
+                        .into()
+                }
+                Some(h) => h.refused.clone().unwrap_or_else(|| GONE.into()),
+                None => "This agent doesn't have that task.".into(),
+            });
         };
         let id = id.clone();
         h.refused = None;
@@ -442,6 +454,16 @@ impl Work {
             return Err(e);
         }
         Ok(id)
+    }
+
+    /// Whether take `id` waits only for the agent that had the task before to end.
+    fn waits_for_end(&self, id: &str) -> bool {
+        (self.held.get(id)).is_some_and(|h| !h.told && !h.over() && h.renewed > 0)
+    }
+
+    /// Whether finish `id` is still to be logged; from now on it isn't.
+    fn note_finished(&mut self, id: &str) -> bool {
+        (self.held.get_mut(id)).is_some_and(|h| !std::mem::replace(&mut h.noted, true))
     }
 
     /// What call `id` has come to. Yes to a take is saved before the agent hears it, so a Stop
@@ -791,7 +813,7 @@ impl Work {
 
     /// How ending take `id`'s agent went, as `agent.stop` says it. While any of it still runs
     /// the task has no outcome, so a Stop of it isn't answered.
-    fn ended(&mut self, id: &str, (state, text): (State, String)) -> Option<Value> {
+    pub(super) fn ended(&mut self, id: &str, (state, text): (State, String)) -> Option<Value> {
         let h = self.held.get_mut(id)?;
         h.ending = false;
         if state != State::Done {
@@ -922,7 +944,10 @@ pub fn finish(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), Stri
     let id = shared.lock().work.finish(&by.id, task)?;
     let late = "The project server hasn't answered yet. It will be told the task is done; ask again to hear whether it took that.";
     wait(shared, by, &id, true, late)?;
-    let _ = shared.lock().record(json!({"kind": "work.finished", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
+    let mut s = shared.lock();
+    if s.work.note_finished(&id) {
+        let _ = s.record(json!({"kind": "work.finished", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
+    }
     Ok(())
 }
 
@@ -943,7 +968,14 @@ fn wait(
             _ if stopped => Answer::No(super::server::STOPPED.into()),
             None => Answer::No("This agent has ended.".into()),
             Some(agent) => match s.work.answer(id, &agent, finishing) {
-                Answer::Waiting if Instant::now() >= until => Answer::No(late.into()),
+                Answer::Waiting if Instant::now() >= until => Answer::No(
+                    if !finishing && s.work.waits_for_end(id) {
+                        "The agent that had the task before is still ending on this Mac, so this one doesn't have it yet. Don't start on it; ask again."
+                    } else {
+                        late
+                    }
+                    .into(),
+                ),
                 said => said,
             },
         };
