@@ -16,3 +16,6 @@
 /* Over the whole window: the editor takes every row the header, note and footer leave. */
 .inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
 .inline-sketch.expanded > .inline-sketch-editor { flex: 1; height: auto; min-height: 0; }
+/* At the top the toast would sit over the canvas's tool row; at the bottom of the canvas, between its
+   zoom and help controls, it covers only drawing space (the note and footer take the last ~100px). */
+body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: 120px; }
