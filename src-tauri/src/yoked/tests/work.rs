@@ -228,6 +228,16 @@ fn holds(s: &mut Srv, a: &mut Asker, task: &str) {
     assert_eq!(a.answer()["ok"], true, "{}", a.answer());
 }
 
+/// Read `ws` until the node closes it: it sent no `kind`.
+fn closes_without(ws: &mut ServerSide, kind: &str) {
+    while let Ok(m) = ws.read() {
+        if let tungstenite::Message::Text(t) = m {
+            let f: Value = serde_json::from_str(&t).unwrap();
+            assert_ne!(f["type"], kind);
+        }
+    }
+}
+
 fn held(f: &Value) -> bool {
     f["held"].as_array().is_some_and(|h| !h.is_empty())
 }
@@ -413,14 +423,14 @@ fn a_global_stop_ends_the_agent_and_its_take_isnt_sent_after_resume() {
     let mut r = rig();
     let mut a = r.agent("a1");
     // Connected, but the project isn't live yet, so the take waits.
-    let before = sign_in(&r.l, &r.key, "nonce-0");
+    let mut before = sign_in(&r.l, &r.key, "nonce-0");
     a.ask("take_task", json!({"task": "t-1"}));
     let f = r.n.dir.join(work::WORK_FILE);
     wait_for("the take to be saved", &|| f.exists());
     let stop = r.c.ask("x1", "stop", json!({"agents_only": true}));
     assert_eq!(body(&stop)["ok"], true, "{stop:?}");
     a.ends();
-    drop(before);
+    closes_without(&mut before, "take");
     r.c.ask("x2", "resume", json!({}));
     let mut s = r.server(LEASE, json!([]));
     for _ in 0..10 {
@@ -584,4 +594,30 @@ fn a_start_isnt_sent_again_after_a_stop_or_a_refusal() {
     });
     assert_eq!(sent, 1);
     assert!(r.unwrap_err().ends_with("no"));
+}
+
+#[test]
+fn work_ends_when_the_server_drops_the_project_or_the_node_but_not_while_it_cant_read() {
+    let mut r = rig();
+    let (mut a, mut b) = (r.agent("a1"), r.agent("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    holds(&mut s, &mut a, "t-1");
+    s.send(json!({"type": "detached", "project": r.room, "reason": "unread"}));
+    s.until("attach");
+    s.send(json!({"type": "live", "project": r.room, "seq": 0}));
+    s.find("a ping still naming it", &held);
+    assert!(a.runs(), "ended over a read that failed");
+    s.send(json!({"type": "detached", "project": r.room, "reason": "no_project"}));
+    a.ends();
+
+    let follow = json!({"projects": [r.room]});
+    r.c.ask("f2", "node.follow", follow);
+    s.until("attach");
+    s.send(json!({"type": "live", "project": r.room, "seq": 0}));
+    holds(&mut s, &mut b, "t-2");
+    let _ = s.ws.close(Some(tungstenite::protocol::CloseFrame {
+        code: 4003.into(),
+        reason: "revoked".into(),
+    }));
+    b.ends();
 }
