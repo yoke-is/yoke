@@ -157,6 +157,7 @@ describe("Settings text replacements", () => {
     await flush();
     expect(saved[2]).toEqual({ heard: "yolk", write: "Yoke" });
 
+    expect(el.querySelector('button[aria-label="Remove row 2"]')!.classList.contains("danger")).toBe(true);
     el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 2"]')!.click();
     await flush();
     expect(saved.map((r) => r.heard)).toEqual(["Drodeo", "yolk"]);
@@ -367,6 +368,7 @@ describe("Settings: Builder Index account", () => {
     try {
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("ada");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(true);
+      expect(q(el, ".builder-index-forget").classList.contains("danger")).toBe(true);
       q<HTMLButtonElement>(el, ".builder-index-forget").click();
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("forget_builder_index");
@@ -401,10 +403,11 @@ describe("Settings: Memory", () => {
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
       // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
-      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
-      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
-      expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
+      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents \+ sessions$/);
+      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
+      expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
+      expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
+      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
@@ -421,7 +424,7 @@ describe("Settings: Memory", () => {
 
   it("says a project ticked before agent conversations were sent still sends only its chat", async () => {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], has_key: false } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], transcript_projects: [], has_key: false } };
       if (cmd === "accounts_list") return [];
       return null;
     });
@@ -433,7 +436,10 @@ describe("Settings: Memory", () => {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
       expect(label("p1")).toMatch(/chat \(approve agents in Memory\)$/);
-      expect(label("p2")).toMatch(/chat \+ agents$/);
+      expect(label("p2")).toMatch(/chat \+ agents \(approve sessions in Memory\)$/);
+      const aria = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.getAttribute("aria-label");
+      expect(aria("p1")).toMatch(/agents' conversations and their terminal sessions wait for approval in Memory$/);
+      expect(aria("p2")).toMatch(/their terminal sessions wait for approval in Memory$/);
       for (const id of ["p1", "p2"]) {
         const box = el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!;
         expect(box.getAttribute("aria-label")?.startsWith(label(id)!.trim())).toBe(true);
@@ -459,6 +465,7 @@ describe("Settings: Memory", () => {
       await flush();
       expect(el.textContent).toContain("used when credits aren't available");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.classList.contains("danger")).toBe(true);
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "" });

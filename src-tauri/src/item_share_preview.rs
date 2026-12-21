@@ -3,6 +3,7 @@
 //! pastes or opens the link, so it is built here, on the Mac, with every sensitive kind hidden
 //! (Hide sensitive data at its fullest, whatever the link's audience) and then cut short.
 
+use crate::item_share_ids::Ids;
 use crate::item_shares::Mention;
 use crate::redact::{self, People};
 use crate::share_privacy::{Audience, Redaction};
@@ -42,14 +43,18 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 
 /// The preview of a message by `author` that reads `text`, or None when either comes out empty.
 /// The sender is named whoever they are; in the text, `people` names the host and the project's
-/// agents (both shown) and its people (hidden).
-pub fn build(author: &str, text: &str, people: People) -> Option<Preview> {
+/// agents (both shown) and its people (hidden), and the task, epic and PR numbers it names are
+/// masked, with `ids` the message's tasks and epics.
+pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
     let redaction = Redaction::for_link(&Audience::Anyone, true);
     // Only a key, address or the like is hidden in the name, never the name itself.
     let name = cut(&plain(&redaction.text(&unseen(author))), NAME_MAX);
     // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
     let redaction = redaction.with_people(people);
-    let text = cut(&plain(&redaction.text(&unseen(text))), TEXT_MAX);
+    let text = cut(
+        &plain(&ids.masked(&redaction.text(&unseen(text)))),
+        TEXT_MAX,
+    );
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
 }
 
@@ -92,6 +97,10 @@ fn cut(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    fn no_ids() -> Ids {
+        Ids::new([], ["yoke"])
+    }
+
     fn people() -> People {
         People {
             host: Some("Dragon".into()),
@@ -107,7 +116,7 @@ mod tests {
             "Ask Dana Whitfield at dana@example.com, call +1 415 555 0134, key {key}, \
              see https://internal.example.com/x?token=abc and /Users/dana/notes.md before Friday's demo, then ship."
         );
-        let preview = build("Dragon", &text, people()).unwrap();
+        let preview = build("Dragon", &text, people(), &no_ids()).unwrap();
         assert_eq!(preview.name, "Dragon");
         assert!(preview.text.chars().count() <= TEXT_MAX, "{}", preview.text);
         for secret in [
@@ -138,7 +147,7 @@ mod tests {
         let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
         let text = format!("{} {key}", "word ".repeat(26).trim_end());
         assert!(text.chars().count() > TEXT_MAX);
-        let preview = build("AP", &text, people()).unwrap();
+        let preview = build("AP", &text, people(), &no_ids()).unwrap();
         assert!(!preview.text.contains("sk-ant"), "{}", preview.text);
         assert!(!preview.text.contains("a1B2"), "{}", preview.text);
         assert!(preview.text.chars().count() <= TEXT_MAX);
@@ -146,18 +155,29 @@ mod tests {
 
     #[test]
     fn names_the_sender_whoever_sent_it() {
-        assert_eq!(build("AP", "Done.", people()).unwrap().name, "AP");
-        assert_eq!(build("Dragon", "Done.", people()).unwrap().name, "Dragon");
-        // An invited person, an agent that has since retired, and one shown with its handle.
-        let invited = build("Dana Whitfield", "Done.", people()).unwrap();
-        assert_eq!(invited.name, "Dana Whitfield");
-        assert_eq!(build("Lark", "Done.", people()).unwrap().name, "Lark");
         assert_eq!(
-            build("AP (@ap)", "Done.", people()).unwrap().name,
+            build("AP", "Done.", people(), &no_ids()).unwrap().name,
+            "AP"
+        );
+        assert_eq!(
+            build("Dragon", "Done.", people(), &no_ids()).unwrap().name,
+            "Dragon"
+        );
+        // An invited person, an agent that has since retired, and one shown with its handle.
+        let invited = build("Dana Whitfield", "Done.", people(), &no_ids()).unwrap();
+        assert_eq!(invited.name, "Dana Whitfield");
+        assert_eq!(
+            build("Lark", "Done.", people(), &no_ids()).unwrap().name,
+            "Lark"
+        );
+        assert_eq!(
+            build("AP (@ap)", "Done.", people(), &no_ids())
+                .unwrap()
+                .name,
             "AP (@ap)"
         );
         // A key or address in a name is still hidden.
-        let mailed = build("dana@example.com", "Done.", people()).unwrap();
+        let mailed = build("dana@example.com", "Done.", people(), &no_ids()).unwrap();
         assert_eq!(mailed.name, HIDDEN);
     }
 
@@ -171,7 +191,13 @@ mod tests {
         ]))
         .unwrap();
         let people = super::people("Dragon".into(), &who, vec!["Dana Whitfield".into()]);
-        let preview = build("Dragon", "Ask Dana Whitfield about her offer.", people).unwrap();
+        let preview = build(
+            "Dragon",
+            "Ask Dana Whitfield about her offer.",
+            people,
+            &no_ids(),
+        )
+        .unwrap();
         assert_eq!(preview.text, "Ask [hidden] about her offer.");
     }
 
@@ -179,7 +205,7 @@ mod tests {
     fn a_key_split_by_a_control_character_is_still_hidden() {
         for split in ['\u{1}', '\u{7f}', '\u{F8FF}', '\u{600}'] {
             let key = format!("ghp_ABCD{split}EFGHIJKLMNOPQRSTUVWXYZ0123");
-            let preview = build("AP", &format!("key {key} here"), people()).unwrap();
+            let preview = build("AP", &format!("key {key} here"), people(), &no_ids()).unwrap();
             assert!(
                 !preview.text.contains("ghp_"),
                 "{split:?}: {}",
@@ -194,11 +220,35 @@ mod tests {
     }
 
     #[test]
+    fn hides_task_epic_and_pr_numbers_before_cutting() {
+        let ids = Ids::new(["yoke-0cajl.1", "yoke-0cajl"], []).with_epics(["yoke-0cajl"]);
+        let text = "Shipped task-0cajl.1 for epic-0cajl in PR #1979; next yoke-squ.16.";
+        let preview = build("Dragon", text, people(), &ids).unwrap();
+        assert_eq!(
+            preview.text,
+            "Shipped task-••• for epic-••• in PR #•••; next task-•••."
+        );
+    }
+
+    #[test]
+    fn with_no_prefix_known_an_id_shaped_word_is_still_hidden() {
+        let preview = build(
+            "Dragon",
+            "Fixed non-blocking-yoke-zo7py.",
+            people(),
+            &Ids::new([], []),
+        )
+        .unwrap();
+        assert_eq!(preview.text, "Fixed task-•••.");
+    }
+
+    #[test]
     fn is_one_readable_line_with_nothing_unseen() {
         let preview = build(
             "AP",
             "First line\n\n  second\tline \u{202e}reversed\u{200b} end \u{E000}n8\u{E001} kept",
             people(),
+            &no_ids(),
         )
         .unwrap();
         // A placeholder typed into the message is no placeholder: its delimiters are dropped.
@@ -208,19 +258,22 @@ mod tests {
     #[test]
     fn cuts_long_text_at_a_word_with_an_ellipsis() {
         let text = "alpha beta gamma delta ".repeat(10);
-        let preview = build("AP", &text, people()).unwrap();
+        let preview = build("AP", &text, people(), &no_ids()).unwrap();
         assert!(preview.text.ends_with('…'));
         assert!(preview.text.chars().count() <= TEXT_MAX);
         assert!(!preview.text.trim_end_matches('…').ends_with(' '));
         let word = "x".repeat(300);
-        let long = build("AP", &word, people()).unwrap();
+        let long = build("AP", &word, people(), &no_ids()).unwrap();
         assert_eq!(long.text.chars().count(), TEXT_MAX);
-        assert_eq!(build("AP", "short", people()).unwrap().text, "short");
+        assert_eq!(
+            build("AP", "short", people(), &no_ids()).unwrap().text,
+            "short"
+        );
     }
 
     #[test]
     fn an_empty_message_has_no_preview() {
-        assert!(build("AP", " \n\t", people()).is_none());
-        assert!(build("", "words", people()).is_none());
+        assert!(build("AP", " \n\t", people(), &no_ids()).is_none());
+        assert!(build("", "words", people(), &no_ids()).is_none());
     }
 }
