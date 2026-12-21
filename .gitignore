@@ -47,5 +47,8 @@ src-tauri-ios/gen/
 .beads/proxieddb/
 *.gate.lock*
 
+# The relay's redactor, built from src-tauri/src/redact.rs (relay/redact-wasm)
+relay/src/redact.wasm
+
 # Screenshots a dev/*.check.mjs writes when run without an output folder (they default to '.')
 /*.png
