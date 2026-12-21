@@ -518,8 +518,9 @@ impl Shares {
             }
         }
         shares[at].publication = Publication::Live;
-        let _ = send_full(
-            &mut shares[at],
+        self.send_full(
+            &mut shares,
+            at,
             target,
             snapshot,
             &snapshot.who,
@@ -700,8 +701,9 @@ impl Shares {
         shares[at].pending_visibility = None;
         if let Some((snapshot, hidden)) = sent {
             let who = shares[at].who.clone();
-            let _ = send_full(
-                &mut shares[at],
+            self.send_full(
+                &mut shares,
+                at,
                 target,
                 &snapshot,
                 &who,
@@ -908,8 +910,9 @@ impl Shares {
         shares[at].digest = digest;
         shares[at].refresh_pending = false;
         shares[at].redacted = true;
-        let _ = send_full(
-            &mut shares[at],
+        self.send_full(
+            &mut shares,
+            at,
             target,
             snapshot,
             &who,
@@ -1160,40 +1163,52 @@ fn full_aad(id: &str, hidden: &str) -> Vec<u8> {
     [id.as_bytes(), &Sha256::digest(hidden.as_bytes())].concat()
 }
 
-/// For a link for anyone that hides sensitive data, seals the item as its members see it under
-/// [`full_key`] and [`full_aad`], and sends it. A relay with no place for it (an older one)
-/// keeps none, and members see the hidden copy.
-#[allow(clippy::too_many_arguments)]
-fn send_full(
-    share: &mut Saved,
-    target: &Target,
-    snapshot: &Snapshot,
-    who: &[Mention],
-    hidden: &str,
-    api: &Api,
-    may_send: &dyn Fn() -> bool,
-) -> Result<(), String> {
-    share.full_pending = false;
-    if share.visibility != Visibility::Anyone || !share.hide {
-        return Ok(());
+impl Shares {
+    /// For a link for anyone that hides sensitive data, seals the item as its members see it under
+    /// [`full_key`] and [`full_aad`], and sends it. The link's half is saved before it first goes:
+    /// the relay keeps one half per link. A relay with no place for it (an older one) keeps none,
+    /// and members see the hidden copy; any other failure leaves it to the refresh loop.
+    #[allow(clippy::too_many_arguments)]
+    fn send_full(
+        &self,
+        shares: &mut Vec<Saved>,
+        at: usize,
+        target: &Target,
+        snapshot: &Snapshot,
+        who: &[Mention],
+        hidden: &str,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) {
+        let share = &mut shares[at];
+        share.full_pending = share.visibility == Visibility::Anyone && share.hide;
+        if !share.full_pending {
+            return;
+        }
+        if share.half.is_none() {
+            let Ok(half) = random::<32>() else { return };
+            share.half = Some(B64.encode(half));
+            if self.save(shares).is_err() {
+                return;
+            }
+        }
+        let share = &mut shares[at];
+        let sent = (|| {
+            let half = B64
+                .decode(share.half.as_deref().unwrap_or_default())
+                .map_err(|_| LOCAL_READ.to_string())?;
+            let members = redaction(Visibility::Members, false, &share.host, who, &share.names);
+            let (plain, _) = snapshot_bytes(target, snapshot, who, &members)?;
+            let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
+            let sealed = seal_with(
+                &full_key(&key, &half)?,
+                &plain,
+                &full_aad(&share.id, hidden),
+            )?;
+            api.put_item_share_full(&share.id, &sealed, &B64.encode(&half), may_send)
+        })();
+        share.full_pending = sent.is_err();
     }
-    let half = match &share.half {
-        Some(half) => B64.decode(half).map_err(|_| LOCAL_READ.to_string())?,
-        None => random::<32>()?.to_vec(),
-    };
-    share.half = Some(B64.encode(&half));
-    let members = redaction(Visibility::Members, false, &share.host, who, &share.names);
-    let (plain, _) = snapshot_bytes(target, snapshot, who, &members)?;
-    let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
-    let sealed = seal_with(
-        &full_key(&key, &half)?,
-        &plain,
-        &full_aad(&share.id, hidden),
-    )?;
-    share.full_pending = true;
-    api.put_item_share_full(&share.id, &sealed, &B64.encode(&half), may_send)?;
-    share.full_pending = false;
-    Ok(())
 }
 
 /// Saves a live link to `target` as this Mac's, for tests: its key.
@@ -2716,7 +2731,12 @@ mod tests {
 
     #[test]
     fn a_full_copy_the_relay_didnt_take_is_sent_again_but_an_older_relay_is_left_alone() {
-        for (answer, again) in [("404 Not Found", false), ("503 Service Unavailable", true)] {
+        // 409: the relay holds another half for the link, so sending again would change nothing.
+        for (answer, again) in [
+            ("404 Not Found", false),
+            ("409 Conflict", false),
+            ("503 Service Unavailable", true),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let (room, api, requests) = serve_every(
                 5,
@@ -2743,7 +2763,12 @@ mod tests {
                     &|| true,
                 )
                 .unwrap();
-            let _ = (incoming(&requests), incoming(&requests));
+            let _ = incoming(&requests);
+            let first = body(&incoming(&requests));
+            // The half that went is the one this Mac keeps for the link.
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+            assert_eq!(saved[0]["half"], first["half"], "{answer}");
             // The item hasn't changed: only a full copy still owed is a reason to write.
             let wrote = store
                 .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
@@ -2751,7 +2776,9 @@ mod tests {
             assert_eq!(wrote, again, "{answer}");
             if again {
                 let _ = incoming(&requests);
-                assert!(incoming(&requests).contains("/full "));
+                let retried = incoming(&requests);
+                assert!(retried.contains("/full "));
+                assert_eq!(body(&retried)["half"], first["half"]);
             }
         }
     }

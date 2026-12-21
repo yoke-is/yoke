@@ -670,23 +670,24 @@ impl Api {
         )
     }
 
-    /// Sends a link's full copy for members. Ok(false) from a relay with no place for one.
+    /// Sends a link's full copy for members.
     pub(crate) fn put_item_share_full(
         &self,
         id: &str,
         sealed: &str,
         half: &str,
         may_send: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let body = serde_json::json!({ "sealed": sealed, "half": half });
         match self
             .item_request_at("PUT", id, "/full", may_send)?
             .send_json(body)
         {
-            Ok(response) if response.status() == 204 => Ok(true),
-            // An older relay has no such path, and a link no longer for anyone with Hide on
-            // takes no full copy: either way, members read the hidden one.
-            Err(ureq::Error::Status(404 | 405, _)) => Ok(false),
+            Ok(response) if response.status() == 204 => Ok(()),
+            // An older relay has no such path, a link no longer for anyone with Hide on takes no
+            // full copy, and one whose half the relay holds differs from this Mac's keeps none:
+            // either way members read the hidden one, and sending again changes nothing.
+            Err(ureq::Error::Status(404 | 405 | 409, _)) => Ok(()),
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(item_share_error(error)),
         }

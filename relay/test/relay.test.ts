@@ -1207,7 +1207,7 @@ describe("a link's full copy for members", () => {
     call(path(r), { method: "PUT", token: bearer, body });
   const read = (r: Room_, bearer?: string) => call(path(r), { method: "GET", token: bearer });
   const stored = (r: Room_) => runInDurableObject(stub(r.room), (_, state) =>
-    state.storage.sql.exec("SELECT full, half FROM item_shares WHERE id = ?", id).one());
+    state.storage.sql.exec("SELECT full_sealed, half FROM item_shares WHERE id = ?", id).one());
 
   it("goes only to a signed-in member, checked on every read", async () => {
     const r = await createRoom();
@@ -1241,7 +1241,7 @@ describe("a link's full copy for members", () => {
     expect((await put(r, r.hostToken, { sealed: full, half: "g".repeat(43) })).status).toBe(409);
     expect((await call(path(r, ""), { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await read(r, admitted.token)).status).toBe(404);
-    expect(await stored(r)).toEqual({ full: null, half: null });
+    expect(await stored(r)).toEqual({ full_sealed: null, half: null });
   });
 
   it("is dropped when the hidden copy or who can open the link changes", async () => {
