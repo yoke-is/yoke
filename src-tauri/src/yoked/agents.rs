@@ -356,11 +356,20 @@ impl Agents {
         self.listed = listed;
     }
 
-    /// Every agent starting or running.
+    /// Every agent starting or running: what the start budget counts. A saved `running` one that
+    /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
+    /// out only once a listing shows nothing of it runs; when the listing fails, it still counts.
+    /// The caller holds the node's lock, so an agent started meanwhile is already `starting`.
     pub fn live(&self) -> Vec<&Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any { (self.listed)() } else { None };
         self.by_id
             .values()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .filter(|a| match a.life {
+                Life::Starting => true,
+                Life::Running => procs.as_ref().is_none_or(|p| a.runs(p)),
+                _ => false,
+            })
             .collect()
     }
 

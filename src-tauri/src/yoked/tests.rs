@@ -4127,6 +4127,44 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
 }
 
 #[test]
+fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    // Found running at start-up, so no thread waits for it to end.
+    let mut agents = Agents::open(&dir).unwrap();
+    let ids = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(ids(&agents), ["a1"]);
+
+    super::tree::end(pid, None, Duration::ZERO);
+    // Still saved as running, but nothing of it runs.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert!(ids(&agents).is_empty());
+
+    // A listing that fails can't tell it ended, so it keeps its place.
+    agents.set_listing(unlisted);
+    assert_eq!(ids(&agents), ["a1"]);
+    agents.set_listing(super::tree::listed);
+
+    // An agent started at the same moment counts, before its spawn and once it runs.
+    let start: super::agents::Start = serde_json::from_value(json!({
+        "name": "a2", "project": "p1", "folder": "/", "prompt": "go",
+    }))
+    .unwrap();
+    agents.begin("a2", &start).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+    let other = tempfile::tempdir().unwrap();
+    let pid2 = survivor(other.path(), "sleep 60\n");
+    let _end2 = EndSession(pid2);
+    agents.set("a2", Life::Running, Some(pid2), None).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+}
+
+#[test]
 fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60\n");
