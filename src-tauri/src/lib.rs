@@ -196,6 +196,7 @@ const HOST_ONLY: &[&str] = &[
     "node_agents",
     "node_macs",
     "node_pair",
+    "node_paired",
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
@@ -7453,13 +7454,18 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
+        // Signed in but offline, or the Keychain refused: signing in again wouldn't help.
+        let unchecked = |e| match e {
+            auth::AuthError::SignedOut => signed_in(),
+            _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
+        };
+        let person = auth::person().map_err(unchecked)?.ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(unchecked)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
         let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Failed)?
+            .map_err(BridgeError::Refused)?
             .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
@@ -7468,13 +7474,20 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
         Ok(())
     })
     .await
+}
+
+/// Whether this Mac's node keeps a pairing with a server, for Sign out and Remove this Mac to say
+/// so: None when that can't be read. Read from the node's file, so the node needn't run.
+#[tauri::command]
+fn node_paired() -> Option<bool> {
+    yoked::pairing::Paired::kept(&yoked::contract::dir(&store::home()))
 }
 
 /// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
@@ -8889,6 +8902,7 @@ pub fn run() {
             node_agent_start,
             node_macs,
             node_pair,
+            node_paired,
             node_unpair,
             node_agent_stop,
             node_agents,

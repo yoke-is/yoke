@@ -63,6 +63,16 @@ impl Paired {
             .filter(|p| p.check().is_ok())
     }
 
+    /// Whether this Mac's node keeps a pairing, read without the node: `None` when the file is
+    /// there but can't be read. Like [`Paired::unverified`], it proves nothing to send a token on.
+    pub fn kept(dir: &Path) -> Option<bool> {
+        match std::fs::metadata(Paired::path(dir)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+            Ok(_) => Paired::unverified(dir).map(|_| true),
+        }
+    }
+
     /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
     fn message(&self) -> String {
         format!(
@@ -330,6 +340,17 @@ mod tests {
         // Each pairing asks again: one confirm never stands for the next.
         pair(&key, &yes, &uuid, &p).unwrap();
         assert_eq!(yes.asked(), 2);
+    }
+
+    #[test]
+    fn a_kept_pairing_is_yes_no_or_cant_tell() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Paired::kept(dir.path()), Some(false));
+        let saved = r#"{"server":"https://yoke.is","user":"user_abc","node":"n-0123456789abcdef"}"#;
+        std::fs::write(Paired::path(dir.path()), saved).unwrap();
+        assert_eq!(Paired::kept(dir.path()), Some(true));
+        std::fs::write(Paired::path(dir.path()), "{").unwrap();
+        assert_eq!(Paired::kept(dir.path()), None);
     }
 
     #[test]

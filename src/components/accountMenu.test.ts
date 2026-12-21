@@ -6,7 +6,7 @@ vi.mock("../app", () => app);
 const signin = vi.hoisted(() => ({
   person: null as null | { user_id: string; name: string; email: string; org: string | null; org_name: string | null },
   startSignIn: vi.fn(),
-  signOut: vi.fn(),
+  askSignOut: vi.fn(),
   openAccount: vi.fn(),
 }));
 vi.mock("../signin", () => ({
@@ -15,7 +15,7 @@ vi.mock("../signin", () => ({
   welcomeLine: () => null,
   clearWelcome: () => {},
   startSignIn: signin.startSignIn,
-  signOut: signin.signOut,
+  askSignOut: signin.askSignOut,
   openAccount: signin.openAccount,
   signInUnchecked: () => false,
   recheckSignIn: () => {},
