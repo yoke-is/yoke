@@ -2498,20 +2498,17 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
     }
 }
 
-/// Try again on a kitchen Yoke couldn't start again by itself.
+/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
 #[tauri::command]
 async fn retry_kitchen_restart(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
-) -> R<bool> {
+) -> R<Option<String>> {
     let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
     blocking(&b, move |b| {
         let kitchen = b.store().get_project(&id)?.kitchen;
-        if stop.is_stopped() || stop.suspended(&kitchen) {
-            return Ok(false);
-        }
-        Ok(kitchen_revive::retry(&bridge, &kitchen))
+        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
     })
     .await
 }

@@ -23,7 +23,8 @@ export function restartNote(p: Project, r: Restart): HTMLElement {
 
 async function tryAgain(p: Project) {
   try {
-    await call<boolean>("retry_kitchen_restart", { id: p.id });
+    const why = await call<string | null>("retry_kitchen_restart", { id: p.id });
+    if (why) showNotice(why);
   } catch (e) {
     showNotice(plainWords(call, e));
   }
