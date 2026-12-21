@@ -802,7 +802,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. With two or more Claude logins signed in this is on unless you turn it off. A replacement takes over the pending tickets and starts a new conversation under a new name, and is told to check each ticket against its pull request and the Board before acting on it, since a paused agent's queued tickets can be old. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
       macs.element,
       h(

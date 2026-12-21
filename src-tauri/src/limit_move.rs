@@ -1364,7 +1364,7 @@ pub fn handoff_text(m: &Move) -> String {
         |p| format!("had used {p}% of the usage limit of"),
     );
     format!(
-        "You take over from {cook}, which {why} account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree, beads and open PRs it was using before changing anything.",
+        "You take over from {cook}, which {why} account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree, beads and open PRs it was using before changing anything. Its tickets may be old: check each against its PR and the Board before acting on it.",
         cook = m.cook,
         from = m.from_label,
         to = m.to_label,
@@ -1868,7 +1868,7 @@ fn rehire(
             String::new()
         };
         let text = format!(
-            "{lead}Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
+            "{lead}Continue interrupted ticket {}{from}. It may be stale: check it against its PR and the Board, and what was already done, before acting.\n\n{}",
             ticket.id, ticket.text,
         );
         h.hand_off(&name, &text, Some(&ticket.short_id)).map_err(|error| {
@@ -4865,6 +4865,11 @@ mod tests {
             tickets[0]
         );
         assert!(
+            tickets[0].contains("It may be stale: check it against its PR and the Board, and what was already done, before acting."),
+            "{}",
+            tickets[0]
+        );
+        assert!(
             tickets[0]
                 .contains("Yoke couldn't move eng's open tasks to you: assign them to yourself."),
             "{}",
@@ -5922,5 +5927,8 @@ mod tests {
         assert_eq!(v["to_label"], "Work");
         assert_eq!(v["undo"], "move eng back to Main");
         assert!(handoff_text(&m).contains("Its open ticket was t1"));
+        assert!(handoff_text(&m).ends_with(
+            "Its tickets may be old: check each against its PR and the Board before acting on it."
+        ));
     }
 }
