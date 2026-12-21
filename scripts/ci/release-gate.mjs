@@ -51,9 +51,32 @@ export const FEATURES_PATHS = ["public/features.html", "public/features.css", "p
 // An entry is found by an id starting with its commit's short sha. The page as fetched must have
 // at least one, so a markup change on yoke.is fails as that, rather than as every commit missing.
 const entryId = (short) => `id="${short}`;
-export function checkChangelogPage(html) {
-  if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
+const ENTRY_ID = /(?<![\w-])id="([0-9a-f]{7}(?:[0-9a-f]{33})?(?:-[^"]*)?)"/g;
+const entryIds = (html) => [...html.matchAll(ENTRY_ID)].map((m) => m[1]);
+export function checkChangelogPage(html, where = "yoke.is/changelog") {
+  if (!entryIds(html).length) throw new Error(`${where}: no entries in the format this gate reads (an id starting with a commit's short sha)`);
   return html;
+}
+
+// yoke.is/changelog shows 50 entries a page, newest first, at /changelog?page=N, and a page past the
+// last shows the last one again. An entry on a later page is still an entry, so every page is read,
+// or a user-visible commit whose entry moved there reads as judged not user-facing. Reading stops at
+// the first page whose entries were all on earlier pages (the repeat past the end, or a redirect back
+// to one already read), so it needs no link to the next page. Every page must hold entries, and a page
+// that doesn't answer 200 stops the gate: were the site to answer 404 past its end, the gate would
+// stop on every release until this is changed, rather than read fewer pages than there are.
+export async function readChangelog(get, maxPages = 200) {
+  const pages = [], seen = new Set();
+  for (let n = 1; n <= maxPages; n++) {
+    const path = n === 1 ? "/changelog" : `/changelog?page=${n}`;
+    const { status, body } = await get(path);
+    if (status !== 200) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
+    const ids = entryIds(checkChangelogPage(body, `https://yoke.is${path}`));
+    if (ids.every((id) => seen.has(id))) return pages.join("\n");
+    for (const id of ids) seen.add(id);
+    pages.push(body);
+  }
+  throw new Error(`${CHANGELOG_URL}: more than ${maxPages} pages`);
 }
 
 // Every commit changelog-sync has handled, as an entry or as a skip: { shas: [full sha, ...] }.
@@ -265,10 +288,10 @@ async function fetchJson(url) {
   try { return await res.json(); } catch { throw new Error(`${url}: not JSON`); }
 }
 
-async function getYoke(path) {
+async function getYoke(path, redirect = "manual") {
   const url = `https://yoke.is${path}`;
   try {
-    const res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, redirect, signal: AbortSignal.timeout(30_000) });
     return { status: res.status, body: await res.text() };
   } catch (err) {
     throw new Error(`${url}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
@@ -302,14 +325,8 @@ async function main(argv) {
     if (log) writeFileSync(log, result.report + "\n");
     return result.blocked ? 1 : 0;
   }
-  let res;
-  try {
-    res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
-  } catch (err) {
-    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
-  }
-  if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
-  const changelogHtml = checkChangelogPage(await res.text());
+  // The changelog follows redirects, as a browser would; the relay-routes check reads them as answers.
+  const changelogHtml = await readChangelog((path) => getYoke(path, "follow"));
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const featuresExists = featuresOnSite();
   const result = evaluate({

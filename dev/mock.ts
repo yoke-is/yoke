@@ -196,6 +196,7 @@
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
+//   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -378,7 +379,7 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
-  ? { seq: 12, matched: Date.now(), put_back: ["yoke-a1"], only_in_bd: ["yoke-b2", "yoke-b3"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
+  ? { seq: 12, matched: Date.now(), put_back: ["yoke-7k2.4"], only_in_bd: ["yoke-7k2", "crawl-rate-cap"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
   : null;
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agents → account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
@@ -386,6 +387,9 @@ for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.
 const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
 let workerCodeFailed = false;
+/** `?worker-new-mac`: what the pretend Mac still needs before setup can check it. */
+let workerContact: "trust" | "ready" = "trust";
+let workerContactUndo: "trust"[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
@@ -1749,9 +1753,12 @@ mockIPC(async (cmd, args) => {
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
-      // On this Mac the project gets its own kitchen, named after its folder.
-      const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
+      // On this Mac the project gets its own kitchen, named after its folder; a name alone gets a
+      // new folder under ~/Projects. A simplified copy of setup::folder_for_new for dev pages:
+      // it doesn't give a taken name a -2.
+      const folder = a.folder.trim() || `/Users/me/Projects/${a.name.trim().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}._-]/gu, "").replace(/^\.+/, "") || "Project"}`;
+      const kitchen = folder.split("/").filter(Boolean).pop() ?? "project";
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
       if (a.storage) {
         const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
         p.storage = { environment, tasks, memories, chat };
@@ -1954,6 +1961,13 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
+    case "worker_contact": case "worker_trust": case "worker_contact_undo": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (!params.has("worker-new-mac")) workerContact = "ready";
+      if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "ready"; workerContactUndo = ["trust"]; }
+      if (cmd === "worker_contact_undo") { workerContactUndo = []; workerContact = "trust"; }
+      return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
+    }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     case "worker_default_folder": await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true};
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
@@ -2757,8 +2771,6 @@ mockIPC(async (cmd, args) => {
     case "set_move_paused":
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
       return a.on;
-    case "builder_index_status":
-      return localStorage.getItem(BUILDER_INDEX_KEY) === "true";
     case "set_builder_index":
       localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
       if (a.on) builderIndexConsent();
@@ -3032,6 +3044,13 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    case "fleet_read":
+      return [
+        { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },
+        { host: "studio.local", problem: null, agents: { working: 0, idle: 2, blocked: 0, other: 0 }, queued: 0, room: 6, capacity: 8, free_memory_percent: 70, idle_cpu_percent: 91, claimed: [], claims_problem: null },
+        { host: "offline.local", problem: "offline.local didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, free_memory_percent: null, idle_cpu_percent: null, claimed: null, claims_problem: null },
+      ];
     case "autoscale_kept":
       return null;
     case "autoscale_state":
@@ -3261,6 +3280,12 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    // A short, as the Mac makes it once its recording ends; Stop refuses it as the app's gate does.
+    case "short_clip_record":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a short video." };
+      // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
+      await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
+      return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
@@ -3580,7 +3605,7 @@ function hands(): { items: { id: string; project: string; source: string; need: 
   if (saved) return JSON.parse(saved);
   return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
-    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true },
   ] : [] };
 }
 

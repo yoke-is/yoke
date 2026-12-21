@@ -251,9 +251,8 @@ describe("Settings: Integrations", () => {
       expect(box.checked).toBe(false);
       expect(box.disabled).toBe(false);
       expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
-      expect(section.textContent).toContain("This version only saves your choice: it sends nothing to the Builder Index yet.");
-      expect(section.textContent).toContain("input, output and cached tokens, totalled per day and model, starting with the last 180 days");
-      expect(section.textContent).toContain("It will never send a prompt, a reply, a folder, a file name or a sign-in");
+      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
+      expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.");
       expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
 
       box.checked = true;
@@ -261,7 +260,7 @@ describe("Settings: Integrations", () => {
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("set_builder_index", { on: true });
       expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(true);
-      expect(el.textContent).toContain("Saved. Yoke will report this Mac's token use once reporting arrives in an update.");
+      expect(el.textContent).toContain("Saved. Yoke reports this Mac's token use about every two hours while this is on.");
 
       const again = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
       again.checked = false;
@@ -371,7 +370,7 @@ describe("Settings: Builder Index account", () => {
       q<HTMLButtonElement>(el, ".builder-index-forget").click();
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("forget_builder_index");
-      expect(el.textContent).toContain("Turned off. Your Builder Index username and API key are gone from this Mac.");
+      expect(el.textContent).toContain("Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').placeholder).toBe("Paste your API key");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(false);

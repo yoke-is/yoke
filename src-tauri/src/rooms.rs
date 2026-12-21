@@ -1486,6 +1486,9 @@ impl room::Members for JoinRooms {
     fn links(&self) -> Option<&dyn room::Links> {
         room::Members::links(&self.own)
     }
+    fn set_name(&self, name: &str) -> Result<bool, String> {
+        room::Members::set_name(&self.own, name)
+    }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
     /// room has them. A failed read of the project room keeps the last list; of the links room,
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
@@ -1746,7 +1749,7 @@ fn old_links_in(list: room::InviteList) -> Vec<OldLink> {
 }
 
 /// Sharing found no signed-in person (a saved session that stopped working reads as none).
-pub const SIGN_IN_FIRST: &str = "Sign in first to share this project.";
+pub const SIGN_IN_FIRST: &str = "Sign up or log in first to share this project.";
 
 /// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
 fn signed_in_org() -> Result<Option<String>, String> {

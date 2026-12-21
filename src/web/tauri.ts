@@ -189,7 +189,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
     if (room && !records.length && !await store.valid(person)) {
       if (person === sub()) { drop(); env.stale(); }
-      throw { kind: 'auth', message: 'Sign in again.' };
+      throw { kind: 'auth', message: 'Log in again.' };
     }
     verifyRooms(records);
     /** A room this browser holds the key to, on a relay it goes to. */
