@@ -1657,3 +1657,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
+
+/* Throwaway: the size container put back, to see the check go red on Linux. */
+.window > main.chat { container: chat / inline-size; }
