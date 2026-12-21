@@ -323,6 +323,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
+      this.initSenders();
       // Rooms whose counts began before the later classes existed. Counted only then: the count reads
       // every stored frame of those classes.
       if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 4").toArray().length) {
@@ -365,6 +366,37 @@ export class Room extends DurableObject<RoomEnv> {
     });
   }
 
+  /** Counts each member's frames in each class, so a full class gives up a frame of whoever holds the
+   *  most of it. `sender` repeats the frame's `from`, readable without parsing the frame. */
+  private initSenders() {
+    if (this.has("SELECT sender FROM frames LIMIT 0") && this.has("SELECT 1 FROM sender_counts LIMIT 0")) return;
+    this.ctx.storage.transactionSync(() => {
+      if (!this.has("SELECT sender FROM frames LIMIT 0")) {
+        this.sql.exec("ALTER TABLE frames ADD COLUMN sender TEXT NOT NULL DEFAULT ''");
+        this.sql.exec("UPDATE frames SET sender = coalesce(CASE WHEN json_valid(frame) THEN json_extract(frame, '$.from') END, '')");
+      }
+      this.sql.exec(`
+        CREATE INDEX IF NOT EXISTS frames_by_sender ON frames (yjs, sender, seq);
+        DROP TABLE IF EXISTS sender_counts;
+        CREATE TABLE sender_counts (yjs INTEGER NOT NULL, sender TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (yjs, sender));
+        CREATE INDEX IF NOT EXISTS sender_counts_by_n ON sender_counts (yjs, n);
+        INSERT INTO sender_counts SELECT yjs, sender, count(*) FROM frames GROUP BY yjs, sender;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_insert AFTER INSERT ON frames BEGIN
+          INSERT INTO sender_counts VALUES (new.yjs, new.sender, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_delete AFTER DELETE ON frames BEGIN
+          UPDATE sender_counts SET n = n - 1 WHERE yjs = old.yjs AND sender = old.sender;
+          DELETE FROM sender_counts WHERE yjs = old.yjs AND sender = old.sender AND n = 0;
+        END;
+        CREATE TRIGGER IF NOT EXISTS frames_sender_update AFTER UPDATE OF yjs, sender ON frames BEGIN
+          UPDATE sender_counts SET n = n - 1 WHERE yjs = old.yjs AND sender = old.sender;
+          DELETE FROM sender_counts WHERE yjs = old.yjs AND sender = old.sender AND n = 0;
+          INSERT INTO sender_counts VALUES (new.yjs, new.sender, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+        END;
+      `);
+    });
+  }
+
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
   private exists(): boolean {
     // Asked of the table itself, which reads no row: sqlite_master is scanned whole, and meta() asks
@@ -393,7 +425,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
-      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
@@ -403,6 +435,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${ADDRESS_INVITES_TABLE};
     `);
     this.initBacklog();
+    this.initSenders();
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -2030,16 +2063,24 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
+    const sender = frame.from ?? "";
     const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
       if (n < cap) {
-        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, data, yjs);
+        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs, sender) VALUES (?, ?, ?, ?, ?)", seq, now, data, yjs, sender);
       } else {
         if (n > cap) this.sql.exec("DELETE FROM frames WHERE seq IN (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT ?)", yjs, n - cap);
-        // Replace the oldest frame of this class without changing its count.
-        this.sql.exec("UPDATE frames SET seq = ?, ts = ?, frame = ? WHERE seq = (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT 1)", seq, now, data, yjs);
+        // Replace the oldest frame of whoever holds the most of this class, the sender counting this
+        // one too, so a member sending many gives up their own before anyone else's.
+        const own = this.sql.exec<{ n: number }>("SELECT n FROM sender_counts WHERE yjs = ? AND sender = ?", yjs, sender).toArray()[0]?.n ?? 0;
+        const top = this.sql.exec<{ sender: string; n: number }>("SELECT sender, n FROM sender_counts WHERE yjs = ? ORDER BY n DESC LIMIT 1", yjs).toArray()[0];
+        const victim = !top || own + 1 >= top.n ? sender : top.sender;
+        this.sql.exec(
+          "UPDATE frames SET seq = ?1, ts = ?2, frame = ?3, sender = ?4 WHERE seq = coalesce((SELECT seq FROM frames WHERE yjs = ?5 AND sender = ?6 ORDER BY seq LIMIT 1), (SELECT seq FROM frames WHERE yjs = ?5 ORDER BY seq LIMIT 1))",
+          seq, now, data, sender, yjs, victim,
+        );
       }
       this.setMeta("seq", String(seq));
     });
