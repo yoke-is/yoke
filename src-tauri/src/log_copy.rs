@@ -2,34 +2,52 @@
 //! helper. On top of `report::redact` (keys and tokens, the home folder), it hides at
 //! `redact::Level::Full` (email addresses, phone numbers, street and IP addresses, home folder
 //! names, the names of the people this Mac knows), shows each project's name as `project-N`, hides
-//! member ids, and hides any run of words that a chat message on this Mac also holds: patterns
-//! can't tell chat from a log line, but the chat itself can.
+//! member ids, and hides any run of words that a record on this Mac also holds: patterns can't
+//! tell chat from a log line, but the records themselves can. Each line is cleaned whole and only
+//! then cut, so a cut can't split something a pattern would have hidden.
 
 use crate::redact::{self, Level, People, CLOSE, OPEN};
 use regex::Regex;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, Read};
 use std::path::Path;
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
 
-/// A run this many words long that a chat message also holds is hidden.
+/// A run this many words long that a record also holds is hidden; so is a whole record of 2 to
+/// RUN-1 words.
 pub const RUN: usize = 5;
-/// Longest a log line is kept, after the timestamp; the rest is often another tool's output.
+/// Longest a log line is kept, after cleaning; the rest is often another tool's output.
 pub const LINE_CHARS: usize = 300;
-/// Files the chat scan reads at most, so one huge file can't stall a copy.
-const FILE_BYTES: u64 = 64 << 20;
-/// JSON fields that hold what people and agents wrote.
-const TEXT_KEYS: [&str; 7] = [
-    "text", "body", "words", "message", "title", "summary", "content",
-];
+/// A project name this long or longer is hidden inside longer words too (`moonbase_app`).
+const INSIDE_WORDS: usize = 4;
 
 /// What this Mac knows that the log must not show.
 #[derive(Default)]
 pub struct Known {
-    /// People's names: room members, chat authors, this Mac's account.
+    /// People's names, with each one's longer words.
     pub people: Vec<String>,
+    /// Agents' names, which stay readable: they are much of what makes a log useful.
+    pub agents: Vec<String>,
     /// Project names, in the order `project-N` numbers them.
     pub projects: Vec<String>,
+}
+
+/// One spelling for text that reads the same: composed accents, plain apostrophes and quotes,
+/// and no invisible characters, so a log line and a record that differ only there still match.
+pub fn plain(text: &str) -> String {
+    text.nfc()
+        .filter(|c| {
+            !matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+        })
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            c => c,
+        })
+        .collect()
 }
 
 fn words(text: &str) -> Vec<(usize, usize, String)> {
@@ -46,8 +64,8 @@ fn hash(ws: &[String]) -> u64 {
     h.finish()
 }
 
-/// The runs of `log` that chat holds. `want` is every run the log has; the chat is read once,
-/// keeping only those, so a large chat costs time and not memory.
+/// The runs of `log` that records hold. `want` is every run the log has; the records are read
+/// once, keeping only those, so a large data folder costs time and not memory.
 pub struct ChatMatch {
     want: HashSet<u64>,
     found: HashSet<u64>,
@@ -68,9 +86,9 @@ impl ChatMatch {
         }
     }
 
-    /// Note one message: each RUN-word run of it, or the whole of a message of 2 to RUN-1 words.
+    /// Note one record: each RUN-word run of it, or the whole of one of 2 to RUN-1 words.
     pub fn message(&mut self, text: &str) {
-        let ws: Vec<String> = words(text).into_iter().map(|w| w.2).collect();
+        let ws: Vec<String> = words(&plain(text)).into_iter().map(|w| w.2).collect();
         let runs: Vec<&[String]> = match ws.len() {
             0 | 1 => Vec::new(),
             n if n < RUN => vec![&ws[..]],
@@ -84,7 +102,7 @@ impl ChatMatch {
         }
     }
 
-    /// `log` with each run some message held shown as `[chat]`.
+    /// `log` with each run some record held shown as `[chat]`.
     pub fn hide(&self, log: &str) -> String {
         let ws = words(log);
         let lower: Vec<String> = ws.iter().map(|w| w.2.clone()).collect();
@@ -114,106 +132,114 @@ impl ChatMatch {
     }
 }
 
-/// Every text field of every JSON line or file under `dir` (threads, direct messages, a joined
-/// project's copy, memory finds), given to `each`, with the names in its `author` fields.
-pub fn read_chat(
+/// The names the data folder's records show to be people's, agents' or projects'.
+#[derive(Default)]
+pub struct Found {
+    pub people: Vec<String>,
+    pub agents: Vec<String>,
+    pub projects: Vec<String>,
+}
+
+/// Every string of every JSON file and JSON line under `dir` (threads, direct messages, rooms, a
+/// joined project's copy, memory finds, the Library's lists), whatever field holds it, given to
+/// `each`; a line or file that isn't JSON goes to `each` as text. Files are read whatever their
+/// size, a linked file too. One that can't be read is an error, so nothing it holds slips past.
+pub fn read_records(
     dir: &Path,
     each: &mut dyn FnMut(&str),
-    people: &mut Vec<String>,
+    found: &mut Found,
 ) -> std::io::Result<()> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for entry in std::fs::read_dir(&d)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            let path = entry.path();
-            if kind.is_dir() {
-                stack.push(path);
+            let path = entry?.path();
+            let linked = std::fs::symlink_metadata(&path)?.file_type().is_symlink();
+            let meta = std::fs::metadata(&path)?;
+            if meta.is_dir() {
+                // A linked folder could lead back here; its records aren't Yoke's.
+                if !linked {
+                    stack.push(path);
+                }
                 continue;
             }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !kind.is_file()
-                || !matches!(ext, "json" | "jsonl")
-                || entry.metadata()?.len() > FILE_BYTES
-            {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let values: Vec<serde_json::Value> = if ext == "json" {
-                serde_json::from_str(&text).into_iter().collect()
-            } else {
-                text.lines()
-                    .filter_map(|l| serde_json::from_str(l).ok())
-                    .collect()
-            };
-            for v in &values {
-                walk(v, each, people);
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("jsonl") => {
+                    let mut lines = std::io::BufReader::new(std::fs::File::open(&path)?);
+                    let mut line = Vec::new();
+                    while lines.read_until(b'\n', &mut line)? > 0 {
+                        let text = String::from_utf8_lossy(&line);
+                        match serde_json::from_str::<serde_json::Value>(&text) {
+                            Ok(v) => walk(&v, None, each, found),
+                            Err(_) => each(&text),
+                        }
+                        line.clear();
+                    }
+                }
+                Some("json") => {
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
+                    let text = String::from_utf8_lossy(&bytes);
+                    match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(v) => walk(&v, None, each, found),
+                        Err(_) => text.lines().for_each(&mut *each),
+                    }
+                }
+                _ => {}
             }
         }
     }
     Ok(())
 }
 
-fn walk(v: &serde_json::Value, each: &mut dyn FnMut(&str), people: &mut Vec<String>) {
+/// Whether an object with a `name` is a person's (Some(false)) or an agent's (Some(true)): a chat
+/// author, a room member, a joined project's own record.
+fn named(o: &serde_json::Map<String, serde_json::Value>, key: Option<&str>) -> Option<bool> {
+    let role = o.get("role").and_then(|r| r.as_str());
+    if role == Some("agent") {
+        return Some(true);
+    }
+    let person = key == Some("author")
+        || ["admitted", "member", "photo", "email"]
+            .iter()
+            .any(|k| o.contains_key(*k))
+        || matches!(
+            role,
+            Some("host" | "guest" | "owner" | "collaborator" | "viewer")
+        );
+    person.then_some(false)
+}
+
+fn walk(v: &serde_json::Value, key: Option<&str>, each: &mut dyn FnMut(&str), found: &mut Found) {
     match v {
-        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, each, people)),
+        serde_json::Value::String(s) => each(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, key, each, found)),
         serde_json::Value::Object(o) => {
-            for (k, v) in o {
-                match v {
-                    serde_json::Value::String(s) if TEXT_KEYS.contains(&k.as_str()) => each(s),
-                    serde_json::Value::Object(a) if k == "author" => {
-                        if let Some(name) = a.get("name").and_then(|n| n.as_str()) {
-                            let agent = a.get("role").and_then(|r| r.as_str()) == Some("agent");
-                            if !agent && !name.trim().is_empty() {
-                                people.push(name.trim().to_string());
-                            }
-                        }
-                        walk(v, each, people)
-                    }
-                    _ => walk(v, each, people),
+            let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
+            if let Some(name) = text("name").filter(|n| !n.is_empty()) {
+                match named(o, key) {
+                    Some(true) => found.agents.push(name.to_string()),
+                    Some(false) => found.people.push(name.to_string()),
+                    None => {}
                 }
+            }
+            // A Plow chat's line names who said it.
+            if text("type") == Some("bot") {
+                if let Some(from) = text("from").filter(|f| !matches!(*f, "" | "me")) {
+                    found.people.push(from.to_string());
+                }
+            }
+            // A joined project's record names the project.
+            if o.contains_key("member") {
+                if let Some(p) = text("project").filter(|p| !p.is_empty()) {
+                    found.projects.push(p.to_string());
+                }
+            }
+            for (k, v) in o {
+                walk(v, Some(k), each, found);
             }
         }
         _ => {}
     }
-}
-
-/// What the copy must hide, from this Mac's own records: each project's name, its room's
-/// members, everyone who wrote in its chat, the host's name and this Mac's account name.
-pub fn gather(
-    dir: &Path,
-    projects: &[crate::store::Project],
-    members: &dyn Fn(&str) -> Vec<String>,
-    host: Option<String>,
-) -> std::io::Result<Known> {
-    let mut people: Vec<String> = projects.iter().flat_map(|p| members(&p.id)).collect();
-    people.extend(host);
-    people.extend(account_name());
-    read_chat(dir, &mut |_| {}, &mut people)?;
-    people.sort();
-    people.dedup();
-    Ok(Known {
-        people,
-        projects: projects.iter().map(|p| p.name.clone()).collect(),
-    })
-}
-
-/// The copy, compared with every message under `dir`. A chat that can't be read stops it.
-pub fn copy_text(
-    version: &str,
-    os: &str,
-    lines: &[String],
-    known: &Known,
-    home: Option<&str>,
-    dir: &Path,
-) -> std::io::Result<String> {
-    let mut failed = None;
-    let out = text(version, os, lines, known, home, &mut |m| {
-        if let Err(e) = read_chat(dir, &mut |t| m.message(t), &mut Vec::new()) {
-            failed = Some(e);
-        }
-    });
-    failed.map_or(Ok(out), Err)
 }
 
 /// This Mac's account's full name, as macOS has it.
@@ -228,6 +254,61 @@ pub fn account_name() -> Option<String> {
         let name = name.split(',').next().unwrap_or("").trim().to_string();
         (!name.is_empty()).then_some(name)
     }
+}
+
+/// What the copy must hide, from this Mac's own records: each project's name, its room's
+/// members, everyone who wrote in its chat, a joined project's name and people, the host's name
+/// and this Mac's account name. A record that can't be read stops it.
+pub fn gather(
+    dir: &Path,
+    projects: &[crate::store::Project],
+    members: &dyn Fn(&str) -> Vec<String>,
+    host: Option<String>,
+) -> std::io::Result<Known> {
+    let mut found = Found::default();
+    read_records(dir, &mut |_| {}, &mut found)?;
+    let mut people: Vec<String> = projects.iter().flat_map(|p| members(&p.id)).collect();
+    people.extend(host);
+    people.extend(account_name());
+    people.extend(found.people);
+    let mut agents = found.agents;
+    agents.extend(projects.iter().map(|p| p.chief.clone()));
+    let mut names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    names.extend(found.projects);
+    let mut seen = HashSet::new();
+    names.retain(|n| !n.trim().is_empty() && seen.insert(plain(n.trim()).to_lowercase()));
+    Ok(Known {
+        people: spellings(people),
+        agents: tidy(agents),
+        projects: names,
+    })
+}
+
+fn tidy(names: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .into_iter()
+        .map(|n| plain(n.trim()))
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Each name and each of its words of 3 letters or more (a surname alone). The redactor adds the
+/// spellings without accents (`mention::handles`).
+fn spellings(names: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in tidy(names) {
+        let parts: Vec<String> = name
+            .split(|c: char| c.is_whitespace() || c == '-')
+            .filter(|p| p.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+            .map(str::to_string)
+            .collect();
+        out.push(name);
+        out.extend(parts);
+    }
+    tidy(out)
 }
 
 /// Each placeholder the redactor leaves as a word a reader understands.
@@ -250,26 +331,21 @@ fn readable(text: &str) -> String {
     .into_owned()
 }
 
-/// `name` in any capitals, as a whole word where it starts or ends with a letter or digit. A
-/// name of one character is left alone, as it would hide parts of other words.
-fn whole(name: &str) -> Option<Regex> {
-    let name = name.trim();
-    let edge = |c: Option<char>| {
-        if c.is_some_and(char::is_alphanumeric) {
-            r"\b"
-        } else {
-            ""
-        }
+/// Where a project's `name` shows in a log. A name of INSIDE_WORDS characters or more is found in
+/// any capitals, inside longer words too (a folder or repo named after it); a shorter one only
+/// as written and between characters that aren't letters, so it doesn't eat ordinary words.
+fn project_pattern(name: &str) -> Regex {
+    let escaped = regex::escape(name);
+    let pattern = if name.chars().count() >= INSIDE_WORDS {
+        format!("(?i)(){escaped}()")
+    } else {
+        format!(r"(^|[^\p{{L}}]){escaped}($|[^\p{{L}}])")
     };
-    (name.chars().count() > 1).then(|| {
-        let (start, end) = (edge(name.chars().next()), edge(name.chars().last()));
-        Regex::new(&format!("(?i){start}{}{end}", regex::escape(name)))
-            .expect("an escaped name is a valid pattern")
-    })
+    Regex::new(&pattern).expect("an escaped name is a valid pattern")
 }
 
-/// The log lines cleaned: cut, chat hidden, projects numbered, member ids and everything
-/// `Level::Full` hides removed. `chat` gives the messages to compare with.
+/// The log lines cleaned: chat hidden, projects numbered, member ids and everything
+/// `Level::Full` hides removed, then each line cut. `chat` gives the records to compare with.
 pub fn clean(
     lines: &[String],
     known: &Known,
@@ -277,38 +353,45 @@ pub fn clean(
     chat: &mut dyn FnMut(&mut ChatMatch),
 ) -> String {
     static MEMBER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\buser_[A-Za-z0-9]{8,}\b").unwrap());
-    let cut: Vec<String> = lines
-        .iter()
-        .map(|l| {
-            let l = crate::report::redact(l, home);
-            match l.char_indices().nth(LINE_CHARS) {
-                Some((at, _)) => format!("{}…", &l[..at]),
-                None => l,
-            }
-        })
-        .collect();
-    let mut text = cut.join("\n");
+        LazyLock::new(|| Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess)_[A-Za-z0-9]{8,}").unwrap());
+    let mut text = plain(
+        &lines
+            .iter()
+            .map(|l| crate::report::redact(l, home))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let mut matcher = ChatMatch::new(&text);
     chat(&mut matcher);
     text = matcher.hide(&text);
     // Longest first, so a project named inside another's name doesn't split it.
-    let mut projects: Vec<(usize, &String)> = known.projects.iter().enumerate().collect();
-    projects.sort_by_key(|(_, p)| std::cmp::Reverse(p.len()));
+    let mut projects: Vec<(usize, String)> = known
+        .projects
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, plain(p.trim())))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    projects.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
     for (i, name) in projects {
-        if let Some(re) = whole(name) {
-            text = re
-                .replace_all(&text, format!("project-{}", i + 1))
-                .into_owned();
-        }
+        text = project_pattern(&name)
+            .replace_all(&text, format!("${{1}}project-{}${{2}}", i + 1))
+            .into_owned();
     }
-    text = MEMBER.replace_all(&text, "[member]").into_owned();
+    text = MEMBER.replace_all(&text, "${1}[member]").into_owned();
     let people = People {
         host: None,
         names: known.people.clone(),
-        agents: Vec::new(),
+        agents: known.agents.clone(),
     };
     readable(&redact::redact(&text, Level::Full, &people))
+        .lines()
+        .map(|l| match l.char_indices().nth(LINE_CHARS) {
+            Some((at, _)) => format!("{}…", &l[..at]),
+            None => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The text Copy logs puts on the clipboard: what it holds, then the cleaned lines.
@@ -320,14 +403,14 @@ pub fn text(
     home: Option<&str>,
     chat: &mut dyn FnMut(&mut ChatMatch),
 ) -> String {
-    let body = clean(lines, known, home, chat);
+    let mut body = clean(lines, known, home, chat);
     let head = format!(
         "Yoke {version}\n{os}\n\nYoke's recent log ({} lines), cleaned on this Mac before copying: keys and tokens, \
-         email addresses, phone numbers, street and IP addresses, home folder names, people's names, member ids \
-         and words that match this Mac's chat are hidden; projects are shown as project-1, project-2 and so on.\n\n",
+         email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your \
+         projects, member ids, and runs of five or more words that match this Mac's chats are hidden; projects are \
+         shown as project-1, project-2 and so on.\n\n",
         lines.len()
     );
-    let mut body = body;
     let room = crate::report::MAX_DIAGNOSTICS.saturating_sub(head.len());
     if body.len() > room {
         let mut cut = body.len() - room;
@@ -337,6 +420,24 @@ pub fn text(
         body = body[cut..].to_string();
     }
     head + &body
+}
+
+/// The copy, compared with every record under `dir`. One that can't be read stops it.
+pub fn copy_text(
+    version: &str,
+    os: &str,
+    lines: &[String],
+    known: &Known,
+    home: Option<&str>,
+    dir: &Path,
+) -> std::io::Result<String> {
+    let mut failed = None;
+    let out = text(version, os, lines, known, home, &mut |m| {
+        if let Err(e) = read_records(dir, &mut |t| m.message(t), &mut Found::default()) {
+            failed = Some(e);
+        }
+    });
+    failed.map_or(Ok(out), Err)
 }
 
 #[cfg(test)]
@@ -352,6 +453,7 @@ mod tests {
         Known {
             people: vec!["Dana Whitfield".into(), "Hollis Quent".into()],
             projects: vec!["Moonbase".into(), "Moonbase Ops".into()],
+            ..Default::default()
         }
     }
 
@@ -440,38 +542,134 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_scan_reads_threads_direct_messages_and_their_authors() {
+    fn the_scan_reads_every_field_of_every_record_and_who_wrote_it() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("threads")).unwrap();
         std::fs::create_dir_all(d.path().join("dm/P1")).unwrap();
+        std::fs::create_dir_all(d.path().join("guest")).unwrap();
         std::fs::write(
             d.path().join("threads/P1.jsonl"),
             concat!(
-                r#"{"type":"sent","id":"A","at":1,"text":"move the launch party to thursday","author":{"name":"Rafe Odum","role":"guest"}}"#,
+                r#"{"type":"sent","id":"A","at":1,"text":"move the launch party to thursday","context":"my bank pin is the usual one","author":{"name":"Rafe Odum","role":"guest"}}"#,
                 "\n",
                 r#"{"type":"bot","id":"B","at":2,"text":"done","author":{"name":"otter","role":"agent"}}"#,
+                "\n",
+                r#"{"type":"bot","from":"Petra Vance","text":"hi"}"#,
                 "\nnot json\n"
             ),
         )
         .unwrap();
         std::fs::write(
             d.path().join("dm/P1/user_1.jsonl"),
-            r#"{"id":"m","text":"lunch at the pier tomorrow"}"#,
+            r#"{"id":"m","question":"approve deleting the staging database now"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("guest/guest.json"),
+            r#"{"joined":[{"member":"user_x","name":"Guesty McGuest","project":"Skunkworks"}]}"#,
         )
         .unwrap();
         let mut seen = Vec::new();
-        let mut people = Vec::new();
-        read_chat(d.path(), &mut |t| seen.push(t.to_string()), &mut people).unwrap();
-        seen.sort();
-        assert_eq!(
-            seen,
-            [
-                "done",
-                "lunch at the pier tomorrow",
-                "move the launch party to thursday"
-            ]
+        let mut found = Found::default();
+        read_records(d.path(), &mut |t| seen.push(t.to_string()), &mut found).unwrap();
+        for text in [
+            "move the launch party to thursday",
+            "my bank pin is the usual one",
+            "approve deleting the staging database now",
+            "not json\n",
+        ] {
+            assert!(seen.iter().any(|s| s == text), "{text} not in {seen:?}");
+        }
+        found.people.sort();
+        assert_eq!(found.people, ["Guesty McGuest", "Petra Vance", "Rafe Odum"]);
+        assert_eq!(found.agents, ["otter"]);
+        assert_eq!(found.projects, ["Skunkworks"]);
+    }
+
+    #[test]
+    fn a_record_that_cant_be_read_stops_the_copy_and_a_bad_line_doesnt_hide_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("threads")).unwrap();
+        let mut bytes = b"\xff\xfe\n".to_vec();
+        bytes.extend_from_slice(
+            br#"{"text":"the divorce papers came today finally","author":{"name":"Lia Brandt"}}"#,
         );
-        assert_eq!(people, ["Rafe Odum"]);
+        std::fs::write(d.path().join("threads/P2.jsonl"), bytes).unwrap();
+        std::fs::write(
+            d.path().join("rooms.json"),
+            r#"{"note":"layoffs planned for the berlin office"#,
+        )
+        .unwrap();
+        let lines = vec![
+            "yoke: ticket the divorce papers came today finally from Lia Brandt".to_string(),
+            "yoke: layoffs planned for the berlin office".to_string(),
+        ];
+        let known = gather(d.path(), &[], &|_| Vec::new(), None).unwrap();
+        let out = copy_text("1", "mac", &lines, &known, None, d.path()).unwrap();
+        for gone in ["divorce", "Lia", "Brandt", "layoffs", "berlin"] {
+            assert!(!out.contains(gone), "{gone} in:\n{out}");
+        }
+        let locked = d.path().join("threads/P1.jsonl");
+        std::fs::write(&locked, r#"{"text":"secret merger talks"}"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        assert!(gather(d.path(), &[], &|_| Vec::new(), None).is_err());
+        assert!(copy_text("1", "mac", &lines, &known, None, d.path()).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_hidden_by_its_surname_and_without_accents_and_a_project_inside_words() {
+        let known = Known {
+            people: spellings(vec![
+                "Dana Whitfield".into(),
+                "Zoë Ångström".into(),
+                "Mary-Jane O'Neil".into(),
+            ]),
+            agents: vec!["otter".into()],
+            projects: vec!["Moonbase".into(), "X".into()],
+        };
+        let lines = vec![
+            "yoke: Whitfield asked otter".to_string(),
+            "yoke: Zoe Angstrom joined; Ångström left".to_string(),
+            "yoke: Mary-Jane O\u{2019}Neil and O'Neil".to_string(),
+            "yoke: moonbase_app built; MoonbaseOps; moonbase2; X failed in X; Xavier".to_string(),
+        ];
+        let out = clean(&lines, &known, None, &mut |_| {});
+        for gone in [
+            "Whitfield",
+            "Zoe",
+            "Angstrom",
+            "Ångström",
+            "Neil",
+            "Mary",
+            "oonbase",
+        ] {
+            assert!(!out.contains(gone), "{gone} in:\n{out}");
+        }
+        assert!(out.contains("asked otter"), "{out}");
+        assert!(
+            out.contains("project-1_app built; project-1Ops; project-12"),
+            "{out}"
+        );
+        assert!(
+            out.contains("project-2 failed in project-2; Xavier"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_line_is_cleaned_whole_before_it_is_cut() {
+        let tail = "mail rafe.odum@globex.com from 10.20.30.40";
+        let lines = vec![format!("yoke: {}{tail}", "x".repeat(LINE_CHARS - 20))];
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        for gone in ["rafe", "odum", "globex", "10.", "10…"] {
+            assert!(!out.contains(gone), "{gone} in:\n{out}");
+        }
+        assert!(out.ends_with('…'), "{out}");
+        let lines = vec!["yoke: id=user_2xYzAbCdEfGh123x_y org_2abcdefghij".to_string()];
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        assert_eq!(out, "yoke: id=[member]_y [member]");
     }
 
     #[test]
@@ -511,7 +709,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("yoke: [name], [name] and [name] are in the room"),
+            out.contains("yoke: [chat], [name] and [name] are in the room"),
             "{out}"
         );
     }
