@@ -36,7 +36,7 @@ const DIR: &str = "project-chat";
 
 /// Said to the host when a pass here had to take the thread as it stands for what was said before
 /// the move, since some of it may have been said after.
-const CHOSE_START: &str = "This project's chat is on its project server from here on. What was said here before this line stays on this Mac, so say again anything people there need.";
+const CHOSE_START: &str = "This project's chat is on its project server from here on. What was said above this line isn't there, and an answer to something you asked above it won't be either. Say again anything people there need.";
 
 /// Where a moved project's chat stands against its server.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,8 +123,11 @@ pub fn sync(
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {
-            let held = threads.load(project).map_err(|e| e.to_string())?.len();
-            if held > 0 {
+            let events = threads.load(project).map_err(|e| e.to_string())?;
+            let held = events.len();
+            // Already said by a pass that then couldn't save its place.
+            let said = |e: &Event| matches!(e, Event::Sent { text, .. } if text == CHOSE_START);
+            if held > 0 && !events.iter().any(said) {
                 tell(threads, project, CHOSE_START)?;
             }
             Place {
@@ -154,8 +157,9 @@ struct Outgoing<'a> {
     deleted: HashSet<&'a str>,
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
-    /// Who sent each message a room guest sent here, by id. The room carries no answer after the
-    /// move, so one goes to the server, where the guest is.
+    /// Who sent each message a room guest sent here, by id, but for those answered before the move:
+    /// a later edit of such an answer stays here with it. The room carries no answer after the move,
+    /// so one goes to the server, where the guest is.
     guests: HashMap<&'a str, &'a str>,
 }
 
@@ -175,6 +179,14 @@ impl<'a> Outgoing<'a> {
         let mut posts_as = HashMap::new();
         let mut sends = HashMap::new();
         let mut guests = HashMap::new();
+        let answered: HashSet<&str> = (events.iter().take(start))
+            .filter_map(|e| match e {
+                Event::Reply {
+                    id, is_final: true, ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
         for (i, e) in events.iter().enumerate() {
             if let Event::Sent {
                 id,
@@ -188,7 +200,8 @@ impl<'a> Outgoing<'a> {
                 let group = group_id.as_deref();
                 let agent = cook.clone().unwrap_or_else(|| label.clone());
                 sends.entry(id.as_str()).or_insert((agent, group));
-                if author.role == Role::Guest && !from_server(id) {
+                if author.role == Role::Guest && !from_server(id) && !answered.contains(id.as_str())
+                {
                     guests.insert(id.as_str(), author.name.as_str());
                 }
                 let goes = i >= start
@@ -241,7 +254,16 @@ impl<'a> Outgoing<'a> {
                 let (asked, group) = self.sends.get(id.as_str())?;
                 // The guest's own message isn't there to answer, so the text says whose answer it is.
                 if let Some(guest) = self.guests.get(id.as_str()) {
-                    let text = format!("Answer to {guest}:\n\n{}", shared(text));
+                    let answer = shared(text);
+                    if answer.is_empty() {
+                        return None;
+                    }
+                    // Apart, so nothing in a name can hide the answer.
+                    let guest = match shared(guest) {
+                        name if name.is_empty() => "a guest".to_string(),
+                        name => name,
+                    };
+                    let text = format!("Answer to {guest}:\n\n{answer}");
                     return Some((
                         reply_id(id, file, *seq),
                         json!({ "text": text, "agent": asked }),

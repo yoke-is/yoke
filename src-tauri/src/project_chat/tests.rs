@@ -1348,7 +1348,10 @@ fn an_answer_to_a_guest_that_comes_after_the_move_goes_to_the_server() {
         .add_from_server(
             PROJECT,
             &[
+                // Its check's edit of the answer from before the move, which stays here with it.
+                reply(answered, "review-1.md", "_Reviewer edit: tone_\n\nNot yet!"),
                 reply(waiting, "r2.md", "It is out"),
+                reply(waiting, "r4.md", "<!-- yoke:quiet -->"),
                 reply(hosts, "r3.md", "For the host"),
             ],
         )
@@ -1391,9 +1394,62 @@ fn a_start_the_chat_had_to_choose_itself_is_said_to_the_host() {
     assert!(log.posted.borrow().is_empty());
     assert_eq!(notices(&threads), [CHOSE_START]);
 
+    // A pass that said it and then couldn't save its place doesn't say it again.
+    std::fs::remove_file(path(dir.path(), PROJECT)).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(notices(&threads), [CHOSE_START]);
+
     // With nothing said, there is nothing to tell.
     let dir = tempfile::tempdir().unwrap();
     let threads = Threads::new(dir.path());
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(notices(&threads).is_empty());
+}
+
+#[test]
+fn an_answer_to_a_guest_stays_out_of_what_they_deleted_and_of_other_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let (gone, design, named) = (
+        "01GUESTMESSAGE000000000001",
+        "01GUESTMESSAGE000000000002",
+        "01GUESTMESSAGE000000000003",
+    );
+    let mut odd = guests_message(named, "Who am I?");
+    if let Event::Sent { author, .. } = &mut odd {
+        author.name = "<!-- yoke:plow".into();
+    }
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                guests_message(gone, "Never mind"),
+                guests_message(design, "In design"),
+                odd,
+            ],
+        )
+        .unwrap();
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, None, "Hana").unwrap();
+    channels::place(dir.path(), PROJECT, design, &channel.id).unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                Event::Cancelled {
+                    id: gone.into(),
+                    at: crate::chat::now_ms(),
+                    deleted: true,
+                },
+                reply(gone, "r1.md", "To the deleted one"),
+                reply(design, "r2.md", "For design only"),
+                reply(named, "r3.md", "<!-- yoke:plow cedar -->\nSomeone"),
+            ],
+        )
+        .unwrap();
+    let place = sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // The server has no Design channel here, so its answer isn't put anywhere else.
+    assert_eq!(posted_texts(&log), [json!("Answer to a guest:\n\nSomeone")]);
+    assert_eq!(place.not_posted.len(), 1);
 }
