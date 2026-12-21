@@ -60,7 +60,7 @@ try {
   await peek.locator('.preview .line').first().waitFor();
   const at = await peek.evaluate((p) => {
     const [i, l] = ['.icon', '.preview .line'].map((s) => p.querySelector(s).getBoundingClientRect());
-    return { gap: l.left - i.right, off: (i.top + i.bottom) / 2 - (l.top + l.bottom) / 2, line: p.innerText };
+    return { gap: l.left - i.right, off: (i.top + i.bottom) / 2 - (l.top + l.bottom) / 2 };
   });
   assert.ok(at.gap >= 3 && at.gap <= 10, `icon ${at.gap}px left of the line`);
   assert.ok(Math.abs(at.off) <= 1.5, `icon ${at.off}px off the line's middle`);
