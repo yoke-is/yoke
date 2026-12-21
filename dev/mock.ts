@@ -183,6 +183,7 @@
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
+//   support=fail        Help's Create ticket fails: yoke.is support can't be reached
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
@@ -252,6 +253,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
+let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
 function namedProducts(project: string) {
@@ -2521,6 +2523,35 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+    // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
+    // Each answer of yours gets support's reply on the next read.
+    case "support_ticket_create": {
+      await new Promise((r) => setTimeout(r, 400));
+      if (params.get("support") === "fail") throw { kind: "support", message: "Support on yoke.is can't be reached right now. Try again in a few minutes." };
+      const message = String(a.message).trim();
+      mockTicket = {
+        number: 42,
+        subject: message.split("\n")[0].slice(0, 80),
+        url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef",
+        status: "awaiting_support",
+        messages: [{ role: "user", body: message, created_at: new Date().toISOString() }],
+      };
+      return mockTicket;
+    }
+    case "support_ticket_read":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (mockTicket.messages.at(-1)?.role === "user") {
+        mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
+        mockTicket.status = "awaiting_user";
+      }
+      return mockTicket;
+    case "support_ticket_send":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
+      mockTicket.status = "awaiting_support";
+      return mockTicket;
+    case "support_team":
+      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");

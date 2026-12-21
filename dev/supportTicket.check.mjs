@@ -1,0 +1,116 @@
+// Headless check: Help's Create ticket opens the ticket panel beside the chat, its box starting with
+// "I need support for...". Nothing is made until Send; then the panel says "Created ticket #42" with
+// the number (which opens the ticket's page) and a button that copies its link, and support's answer
+// shows under yours. @-mentioning someone in Yoke's support group starts a ticket to them, and nothing
+// goes into the project's chat. Failing words show in the panel and keep the draft.
+//   python3 scripts/check-ui.py -- node dev/supportTicket.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const LINK = 'https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(process.env.YOKE_MOCK_URL).origin });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+  await page.evaluate(async () => {
+    const app = await import('/src/app.ts');
+    app.setMode({ kind: 'view' });
+    app.setView('chat');
+    await (await import('/src/chat.ts')).startHelp(app.selectedProject());
+  });
+  const offers = page.locator('.help-offers').last();
+  await offers.getByRole('button', { name: 'Create ticket' }).waitFor();
+  const thread = async () => page.locator('.thread-box').innerText();
+  const before = await thread();
+  await offers.getByRole('button', { name: 'Create ticket' }).click();
+
+  const panel = page.locator('aside.ticket-panel');
+  await panel.waitFor();
+  const box = panel.locator('textarea.ticket-box');
+  assert.equal(await box.inputValue(), 'I need support for...');
+  assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'New ticket');
+  assert.equal(await panel.locator('.ticket-who-reads').innerText(), "Yoke's support team reads this on yoke.is and answers here.");
+  assert.equal(await panel.locator('.ticket-number').count(), 0, 'no number before Send');
+  await page.screenshot({ path: `${out}/ticket-1-new${tag}.png` });
+
+  await box.fill('I need support for my agents, which stopped after the update');
+  await panel.getByRole('button', { name: 'Create ticket' }).click();
+  const pill = panel.locator('button.ticket-number');
+  await pill.waitFor();
+  assert.equal((await panel.locator('.ticket-created').innerText()).replace(/\s+/g, ' '), 'Created ticket #42');
+  assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'I need support for my agents, which stopped after the update');
+  assert.equal(await box.inputValue(), '', 'the words that went are cleared');
+  assert.deepEqual(await panel.locator('.ticket-who').allInnerTexts().then((w) => w.map((x) => x.split(',')[0])), ['You']);
+  await page.screenshot({ path: `${out}/ticket-2-created${tag}.png` });
+
+  const opened = await page.evaluate(async () => {
+    window.__urls = [];
+    const mock = window.__TAURI_INTERNALS__;
+    const invoke = mock.invoke.bind(mock);
+    mock.invoke = (cmd, args, o) => { if (cmd === 'open_url') { window.__urls.push(args.url); return Promise.resolve(); } return invoke(cmd, args, o); };
+    return true;
+  });
+  assert.ok(opened);
+  await pill.click();
+  assert.deepEqual(await page.evaluate(() => window.__urls), [LINK], 'the number opens the ticket page');
+  await panel.locator('button.ticket-copy').click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), LINK);
+
+  // Support's answer arrives on the next read; an answer of yours goes into the same ticket.
+  await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+  await panel.locator('.ticket-line:not(.mine)').waitFor();
+  assert.equal(await panel.locator('.ticket-status').innerText(), 'Support answered');
+  await box.fill('Yoke 0.1.30');
+  await box.press('Enter');
+  await panel.locator('.ticket-line.mine').nth(1).waitFor();
+  assert.deepEqual(await panel.locator('.ticket-who').allInnerTexts().then((w) => w.map((x) => x.split(',')[0])), ['You', 'Support', 'You']);
+  assert.equal(await panel.locator('.ticket-status').innerText(), 'Waiting for support');
+  await page.screenshot({ path: `${out}/ticket-3-conversation${tag}.png` });
+  await page.setViewportSize({ width: 760, height: 860 });
+  await page.screenshot({ path: `${out}/ticket-4-narrow${tag}.png` });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  assert.equal(await thread(), before, 'nothing was added to the main chat');
+
+  // The @ menu offers Yoke's support group; picking a member starts a ticket to them.
+  await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  const composer = page.locator('.composer-wrap .vc-text');
+  await composer.click();
+  await composer.pressSequentially('@ada');
+  const row = page.locator('.mentions .mention-row').filter({ hasText: 'Ada Park' }).first();
+  await row.waitFor();
+  assert.match(await row.innerText(), /Yoke support/);
+  await page.screenshot({ path: `${out}/ticket-5-mention${tag}.png` });
+  await row.click();
+  await panel.waitFor();
+  assert.equal(await box.inputValue(), 'Hi Ada Park, I need support for...');
+  assert.ok(!(await composer.evaluate((el) => el.value ?? el.textContent)).includes('@ada'), 'the mention left the draft');
+  await page.screenshot({ path: `${out}/ticket-6-from-mention${tag}.png` });
+
+  // A failure says why in the panel and keeps the draft.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=fail`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+  await page.evaluate(async () => {
+    const app = await import('/src/app.ts');
+    app.setMode({ kind: 'view' });
+    app.setView('chat');
+    (await import('/src/supportTicket.ts')).startTicket(app.selectedProject(), 'I need support for...');
+  });
+  await panel.waitFor();
+  await box.fill('I need support for sign-in');
+  await panel.getByRole('button', { name: 'Create ticket' }).click();
+  await panel.locator('.ticket-error').filter({ hasText: "Support on yoke.is can't be reached right now. Try again in a few minutes." }).waitFor();
+  assert.equal(await box.inputValue(), 'I need support for sign-in');
+  await page.screenshot({ path: `${out}/ticket-7-failed${tag}.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok', { out });
+} finally {
+  await browser.close();
+}

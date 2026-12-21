@@ -136,6 +136,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 mod streams;
+pub mod support_api;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -600,6 +601,11 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "whats_new",
     "whats_new_seen",
+    // Help's support tickets and the customer success group, on yoke.is with this Mac's own sign-in.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -1228,6 +1234,76 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
         shown.ok_or_else(|| auth::AuthError::Account(unread()))
     })
     .await
+}
+
+/// The signed-in person's access token for support on yoke.is: None when no one is signed in, an
+/// error in fixed words when the sign-in couldn't be checked.
+fn support_token() -> Result<Option<String>, String> {
+    match auth::access_token() {
+        Ok(t) => Ok(Some(t)),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        Err(e) => {
+            eprintln!("yoke: support couldn't check the saved sign-in: {e}");
+            Err(SIGN_IN_UNCHECKED.into())
+        }
+    }
+}
+
+async fn on_support<T: Send + 'static>(
+    f: impl FnOnce(&std::path::Path) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = store::Store::default_dir();
+    // one-shot: one request to yoke.is the person asked for
+    tauri::async_runtime::spawn_blocking(move || f(&dir))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "support".into(),
+            message,
+        })
+}
+
+/// Help's Create ticket: a ticket on yoke.is for the signed-in person, with `message` as its first
+/// words. Its secret link stays on this Mac; the window gets the number, link and thread.
+#[tauri::command]
+async fn support_ticket_create<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    message: String,
+) -> R<support_api::Ticket> {
+    let version = app.package_info().version.to_string();
+    on_support(move |dir| {
+        let token = support_token()?;
+        support_api::create(
+            support_api::SITE,
+            dir,
+            token.as_deref(),
+            &message,
+            &version,
+            chat::now_ms(),
+        )
+    })
+    .await
+}
+
+/// A ticket this Mac made, as yoke.is has it now.
+#[tauri::command]
+async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+}
+
+/// The person's reply on a ticket this Mac made.
+#[tauri::command]
+async fn support_ticket_send(number: u64, message: String) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+}
+
+/// The customer success group, by handle and name, for @mention and direct messages.
+#[tauri::command]
+async fn support_team() -> R<Vec<support_api::Member>> {
+    on_support(|_| support_api::team(support_api::SITE, support_token()?.as_deref())).await
 }
 
 /// Change `expected_user`'s own name in their Yoke account; who they are now.
@@ -9205,6 +9281,10 @@ pub fn run() {
             updater::app_version,
             report::report_preview,
             report::report_send,
+            support_ticket_create,
+            support_ticket_read,
+            support_ticket_send,
+            support_team,
             log_ui,
             updater::update_schedule,
             updater::update_check,
