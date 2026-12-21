@@ -157,11 +157,28 @@ export class NodeHub extends DurableObject<NodeEnv> {
   private pulling = new Map<string, Promise<void>>();
   private dirty = new Set<string>();
 
-  /** A project of the person's changed. Answers whether any of their nodes follows it. */
+  /** A project of the person's changed. Answers whether any of their nodes follows it or took work in it. */
   async poke(project: string): Promise<boolean> {
-    if (!this.followers(project).length) return false;
-    await this.pull(project);
-    return true;
+    const took = this.sql.exec<{ node: string }>("SELECT node FROM work WHERE project = ? AND tell IS NULL", project).toArray();
+    const follow = this.followers(project).length > 0;
+    await Promise.all([...took.map(({ node }) => this.tellStops(node, project)), follow && this.pull(project)]);
+    return follow || took.length > 0;
+  }
+
+  /** Sends `node`, when it no longer follows `project`, the Stops it hasn't answered there: only it can
+   *  say how work it took ended. One that follows the project is sent them with its events. */
+  private async tellStops(node: string, project: string) {
+    const rooms = this.env.ROOMS;
+    const ws = this.sockets(node)[0];
+    if (!rooms || !ws || this.cursorOf(node, project)) return;
+    const { user } = ws.deserializeAttachment() as Attachment;
+    try {
+      const { stops } = await rooms.get(rooms.idFromName(project)).nodeRenew(user, node, []);
+      if (stops.length) post(ws, { type: "leases", project, lost: [], stops });
+    } catch (e) {
+      // The project's next change, or the node's next connection, asks again.
+      console.error("reading a node's Stops failed:", e);
+    }
   }
 
   /** The cursors on `project` of nodes connected now, each with its socket. */
@@ -528,6 +545,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const { ping, offline } = timing(this.env);
     post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline, lease_ms: leaseMs(this.env) });
     await this.schedule();
+    const took = this.sql.exec<{ project: string }>("SELECT project FROM work WHERE node = ? AND tell IS NULL", id).toArray();
+    await Promise.all(took.map(({ project }) => this.tellStops(id, project)));
   }
 
   /** Wakes for the earliest auth deadline, node falling silent or project to tell of a revoked node. */

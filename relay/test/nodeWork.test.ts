@@ -247,6 +247,32 @@ it("sends a Stop to a connected Mac at once", async () => {
   expect(await conn.until("leases")).toMatchObject({ stops: [{ task, fence: 1 }] });
 });
 
+it("sends a Mac the Stops of work it took in a project it no longer follows", async () => {
+  const p = await project();
+  const [now, later, away] = [await newTask(p), await newTask(p), await newTask(p)];
+  const m = await mac(p.host, p);
+  const conn = await m.open();
+  for (const t of [now, later, away]) await conn.take(t);
+  conn.send({ type: "detach", project: p.room });
+  conn.send({ type: "ping" });
+  await conn.until("pong");
+  // The project goes on telling it, not only the first time.
+  for (const t of [now, later]) {
+    await p.api(p.host, "POST", `/tasks/${t}/stop`, {});
+    const told = await conn.until("leases", (m) => (m.stops as Msg[]).some((s) => s.task === t));
+    expect(told).toMatchObject({ project: p.room, stops: [{ task: t, fence: 1 }] });
+    expect((await conn.say("stopped", { task: t, fence: 1, outcome: "cancelled" })).status).toBe(200);
+  }
+  conn.ws.close(1000);
+  // Away when it is stopped, and its lease long over when it is back.
+  await p.api(p.host, "POST", `/tasks/${away}/stop`, {});
+  await runOut(p, away);
+  const back = await m.open(false);
+  expect(await back.until("leases")).toMatchObject({ project: p.room, stops: [{ task: away, fence: 1 }] });
+  expect((await back.say("stopped", { task: away, fence: 1, outcome: "unconfirmed" })).status).toBe(200);
+  expect((await p.api(p.host, "POST", `/tasks/${away}/allow`, {})).status).toBe(200);
+});
+
 it("lets only whoever put the task here and the agent's owner stop it or allow it again", async () => {
   const p = await project();
   const [ada, bo, vi_] = [await p.member("ada"), await p.member("bo"), await p.member("vic", "viewer")];
