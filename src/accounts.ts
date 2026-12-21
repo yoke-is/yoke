@@ -338,14 +338,6 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   );
 }
 
-/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
- * Only while both read signed in, so a card that must say signed out, and a login that still
- * works beside one that doesn't, stay on screen. */
-export function shownAsSaved(a: AccountView, list: AccountView[]): boolean {
-  const signedIn = (x: AccountView) => x.logged_in && x.sign_in !== "out";
-  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
-}
-
 /** The Accounts section; refreshes every 30 s while on screen. */
 export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
   const el = h("section", { class: "accounts" });
