@@ -137,11 +137,25 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
     if batch.is_empty() || stopped() {
         return Ok(());
     }
-    // The host's iMessages, and the answers to them, stay on this Mac (`chat::host_only`).
-    let thread = std::fs::read_to_string(dir.join("threads").join(format!("{id}.jsonl")))?;
-    let events: Vec<crate::chat::Event> = (thread.lines())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
+    // The host's iMessages, and the answers to them, stay on this Mac (`chat::host_only`). Which
+    // messages those are is read from the whole thread only when the batch may hold an answer.
+    let answers: [&[u8]; 3] = [
+        b"\"type\":\"reply\"",
+        b"\"type\":\"cancelled\"",
+        b"\"type\":\"interrupted\"",
+    ];
+    let events: Vec<crate::chat::Event> = if answers
+        .iter()
+        .any(|a| batch.windows(a.len()).any(|w| w == *a))
+    {
+        let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
+        String::from_utf8_lossy(&thread)
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let lines = shareable_lines(&batch, &crate::chat::private_ids(&events));
     let shared: Vec<u8> = (lines.iter())
         .filter(|(_, keep)| *keep)
@@ -194,6 +208,28 @@ fn local_bytes(lines: &[(&[u8], bool)], shared: u64) -> u64 {
         local += len;
     }
     local
+}
+
+#[test]
+fn a_partial_acknowledgement_counts_only_the_lines_it_covers() {
+    let lines: Vec<(&[u8], bool)> = vec![
+        (b"aa\n", true),
+        (b"pp\n", false),
+        (b"bb\n", true),
+        (b"qq\n", false),
+    ];
+    assert_eq!(local_bytes(&lines, 0), 0);
+    assert_eq!(
+        local_bytes(&lines, 3),
+        6,
+        "the left-out line after the first counts too"
+    );
+    assert_eq!(
+        local_bytes(&lines, 5),
+        6,
+        "half a kept line counts for nothing"
+    );
+    assert_eq!(local_bytes(&lines, 6), 12);
 }
 
 #[test]

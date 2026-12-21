@@ -8,9 +8,9 @@
 //! owner's phone or email (`provider_key`), never a display name, counts; anyone else in a group
 //! chat is left out. Each counted message goes into the thread as the host's, marked with where it
 //! came from and when Plow says it was sent (delivery can be late and out of order), and is never
-//! handed to the Concierge twice: its uid is recorded as taken before it goes, so a crash midway
-//! loses it rather than sending it again. A chat seen for the first time only records what it
-//! holds, so turning this on doesn't replay a chat's history.
+//! handed to the Concierge twice: its uid is recorded as taken before it goes, and a send that
+//! fails before anything was queued is untaken to go next pass. History from before reading
+//! began isn't brought in, even from a chat Plow lists later.
 //!
 //! Every such message stays with the host: never shared with a room's guests or the paired phone,
 //! never sent to Memory or to chat-log storage (`chat::private_to_host`). A group chat's message
@@ -79,6 +79,10 @@ pub trait Source {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
+    /// When reading began (ISO 8601, UTC): a chat first seen later still brings in the owner's
+    /// messages sent since then, so a new chat's first message isn't lost.
+    #[serde(default)]
+    since: Option<String>,
     /// Per chat, the uids already seen (taken or not counted), newest last.
     #[serde(default)]
     chats: BTreeMap<String, VecDeque<String>>,
@@ -103,15 +107,51 @@ fn is_owner(sender: &Value, owner: &Owner) -> bool {
     matches!((&owner.key, field("provider_key")), (Some(want), Some(got)) if want == got)
 }
 
+/// Now, as ISO 8601 UTC to the second (`2026-12-21T02:00:00Z`), the form Plow's times take.
+fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// One pass: each chat's messages not yet seen, oldest first; the owner's go to `deliver` (after
-/// they are recorded as taken). Returns how many went.
+/// they are recorded as taken). A delivery that fails (nothing was queued: an unconfirmed one is
+/// noted in the thread and counts as sent) is untaken, to go next pass, and the pass goes on.
+/// Returns how many went.
 pub fn tick(
     dir: &Path,
     source: &dyn Source,
     deliver: &mut dyn FnMut(&FromImessage, &str) -> Result<()>,
 ) -> Result<usize> {
+    tick_at(dir, source, deliver, &now_iso())
+}
+
+fn tick_at(
+    dir: &Path,
+    source: &dyn Source,
+    deliver: &mut dyn FnMut(&FromImessage, &str) -> Result<()>,
+    now: &str,
+) -> Result<usize> {
     let path = dir.join(STATE);
     let mut state: State = crate::store::read_json(&path)?.unwrap_or_default();
+    let since = state.since.get_or_insert_with(|| now.to_string()).clone();
     let mut sent = 0;
     for chat in source.chats()? {
         let Some(owner) = &chat.owner else {
@@ -132,14 +172,17 @@ pub fn tick(
             .collect();
         // Oldest first by when Plow says each was sent; page order (newest first) otherwise.
         new.reverse();
-        new.sort_by(|a, b| a.sent.cmp(&b.sent));
+        // One with no time goes last.
+        new.sort_by(|a, b| (a.sent.is_none(), &a.sent).cmp(&(b.sent.is_none(), &b.sent)));
         for m in new {
             let seen = state.chats.entry(chat.uid.clone()).or_default();
             seen.push_back(m.uid.clone());
             while seen.len() > REMEMBER {
                 seen.pop_front();
             }
-            if first_time || !is_owner(&m.sender, owner) || m.body.trim().is_empty() {
+            // A chat first seen now brings in only what was sent since reading began.
+            let old = first_time && m.sent.as_deref().is_none_or(|s| s < since.as_str());
+            if old || !is_owner(&m.sender, owner) || m.body.trim().is_empty() {
                 continue;
             }
             // Taken before it goes: never twice, even after a crash or a failed send.
@@ -149,8 +192,16 @@ pub fn tick(
                 message: m.uid.clone(),
                 sent: m.sent.clone(),
             };
-            deliver(&from, &m.body)?;
-            sent += 1;
+            match deliver(&from, &m.body) {
+                Ok(()) => sent += 1,
+                Err(e) => {
+                    eprintln!("yoke: couldn't hand the host's iMessage to the lead: {e}");
+                    if let Some(seen) = state.chats.get_mut(&chat.uid) {
+                        seen.retain(|u| u != &m.uid);
+                    }
+                    crate::store::write_json(&path, &state)?;
+                }
+            }
         }
     }
     crate::store::write_json(&path, &state)?;
@@ -229,7 +280,7 @@ impl Source for PlowSource<'_> {
         }
         Ok(messages_of(&crate::bots::plow_json(
             self.b,
-            &["chat", "read", chat, "--limit", "20"],
+            &["chat", "read", chat, "--limit", "50"],
         )?))
     }
 }
@@ -303,10 +354,15 @@ mod tests {
 
     fn run(dir: &Path, f: &Fake) -> Vec<(FromImessage, String)> {
         let mut got = Vec::new();
-        tick(dir, f, &mut |from, body| {
-            got.push((from.clone(), body.to_string()));
-            Ok(())
-        })
+        tick_at(
+            dir,
+            f,
+            &mut |from, body| {
+                got.push((from.clone(), body.to_string()));
+                Ok(())
+            },
+            "2026-12-21T01:30:00Z",
+        )
         .unwrap();
         got
     }
@@ -427,18 +483,72 @@ mod tests {
     }
 
     #[test]
-    fn a_message_taken_before_a_failed_send_isnt_sent_again() {
+    fn a_failed_send_goes_next_pass_and_the_pass_goes_on() {
         let d = tempfile::tempdir().unwrap();
-        let f = fake(&["cht_one"]);
+        let f = fake(&["cht_a", "cht_b"]);
         run(d.path(), &f);
-        arrive(&f, "cht_one", from_host("m1", "hi", "2026-12-21T02:00:00Z"));
-        let failed = tick(d.path(), &f, &mut |_, _| {
-            Err(BridgeError::Failed("ticket".into()))
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "lead was away", "2026-12-21T02:00:00Z"),
+        );
+        arrive(&f, "cht_b", from_host("b1", "in b", "2026-12-21T02:00:00Z"));
+        let mut got = Vec::new();
+        tick_at(
+            d.path(),
+            &f,
+            &mut |from, body| {
+                if from.chat == "cht_a" {
+                    return Err(BridgeError::Failed("ticket".into()));
+                }
+                got.push(body.to_string());
+                Ok(())
+            },
+            "2026-12-21T02:10:00Z",
+        )
+        .unwrap();
+        assert_eq!(got, ["in b"], "the other chat's message still went");
+        let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(
+            bodies,
+            ["lead was away"],
+            "the failed one goes next pass, once"
+        );
+        assert!(run(d.path(), &f).is_empty());
+    }
+
+    #[test]
+    fn a_chat_first_seen_after_reading_began_brings_in_its_first_message() {
+        let d = tempfile::tempdir().unwrap();
+        let mut f = fake(&["cht_old"]);
+        run(d.path(), &f);
+        // A chat Plow lists only now: its first message came after reading began (01:30), and
+        // one from before that stays history.
+        f.chats.push(Chat {
+            uid: "cht_new".into(),
+            owner: Some(host()),
         });
-        assert!(failed.is_err());
+        arrive(
+            &f,
+            "cht_new",
+            from_host("n0", "before", "2026-12-21T01:00:00Z"),
+        );
+        arrive(
+            &f,
+            "cht_new",
+            from_host("n1", "hello from a new chat", "2026-12-21T02:00:00Z"),
+        );
+        let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(bodies, ["hello from a new chat"]);
+    }
+
+    #[test]
+    fn writes_now_as_plows_iso_form() {
+        let now = now_iso();
+        assert_eq!(now.len(), 20, "{now}");
         assert!(
-            run(d.path(), &f).is_empty(),
-            "taken before it went: at most once"
+            now.starts_with("20") && now.ends_with('Z') && now.as_bytes()[10] == b'T',
+            "{now}"
         );
     }
 
