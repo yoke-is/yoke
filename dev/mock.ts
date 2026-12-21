@@ -1173,7 +1173,7 @@ if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGE
   const ap = { name: "AP", project: seed[1].id };
   const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
   said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
-  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1985,8 +1985,13 @@ mockIPC(async (cmd, args) => {
       return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
-    case "worker_default_folder": await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true};
-    case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
+    // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
+    // denied.local turns down the sign-in.
+    case "worker_default_folder": case "worker_folders": {
+      if (/(^|@)off\.local$/.test(a.host)) throw { kind: "refused", message: "Remote Login is off on that Mac. Turn it on in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing don't let Yoke in." };
+      if (/(^|@)denied\.local$/.test(a.host)) throw { kind: "refused", message: "That Mac turned down the sign-in. Yoke signs in with your account name on this Mac: if yours is different there, type the address as name@address. If it's the same, that Mac doesn't accept this Mac's key yet." };
+      if (cmd === "worker_default_folder") { await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true}; }
+      const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
@@ -3326,6 +3331,8 @@ mockIPC(async (cmd, args) => {
         attachFailed = true;
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
+      // As capture.rs `local_picture`: a joined project takes pictures only, inside the message.
+      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures can be attached in a project you joined." };
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       // A PDF: a picture of its first page, as sips draws one.
