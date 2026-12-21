@@ -626,12 +626,15 @@ impl Work {
                     .filter(|_| body["task"] == h.task.as_str());
                 match fence {
                     Some(f) if status == 200 => {
-                        h.fence = Some(f);
+                        // The lease starts about now, however long ago it was asked for.
+                        (h.fence, h.at) = (Some(f), now_secs());
                         let (project, task) = (h.project.clone(), h.task.clone());
                         // The task was given out again, so whoever here had it before doesn't.
+                        // One that said it finished hears from the answer to that.
                         for old in self.held.values_mut() {
                             let same = old.project == project && old.task == task;
-                            if same && old.fence.is_some_and(|o| o < f) && !old.over() {
+                            let before = old.fence.is_some_and(|o| o < f);
+                            if same && before && !old.over() && !old.asks(Kind::Finish) {
                                 old.lose(GONE);
                             }
                         }

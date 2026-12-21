@@ -32,6 +32,7 @@ struct Rig {
     l: std::net::TcpListener,
     room: String,
     quit: Arc<AtomicBool>,
+    loops: Vec<std::thread::JoinHandle<()>>,
     _end: EndAgents,
 }
 
@@ -56,7 +57,7 @@ fn rig() -> Rig {
     let fast = (Duration::from_millis(50), Duration::from_millis(100));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
-    std::thread::spawn(move || {
+    let up = std::thread::spawn(move || {
         let waits = uplink::Waits {
             drop: fast,
             unread: fast,
@@ -66,8 +67,9 @@ fn rig() -> Rig {
     });
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
-    std::thread::spawn(move || work::work_loop(&s, &q));
+    let ends = std::thread::spawn(move || work::work_loop(&s, &q));
     Rig {
+        loops: vec![up, ends],
         _end: EndAgents(n.shared.clone()),
         home,
         n,
@@ -949,8 +951,10 @@ fn reopened(r: &mut Rig, a: &mut Asker, edit: &dyn Fn(&Path)) -> Server {
     let mut s = r.server(LEASE, json!([]));
     holds(&mut s, a, "t-1");
     r.quit.store(true, Ordering::SeqCst);
-    // Until the node's loops, which save both files, have ended.
-    std::thread::sleep(Duration::from_millis(500));
+    // Both save the files.
+    for l in r.loops.drain(..) {
+        l.join().unwrap();
+    }
     edit(&r.n.dir);
     Server::open(r.home.path(), None).unwrap()
 }
@@ -1027,6 +1031,18 @@ fn a_stop_is_never_matched_to_a_take_that_wasnt_sent() {
     w.leases(&room, &stop).unwrap();
     let sent = w.to_send(&|_| false).unwrap();
     assert_eq!(sent[0]["outcome"], "unconfirmed", "{sent:?}");
+
+    // One that was sent may have been given its lease, though a restart came before the answer.
+    let d = tempfile::tempdir().unwrap();
+    let mut w = work::Work::open(d.path()).unwrap();
+    w.take(&room, "b1", "b1", "t-1").unwrap();
+    assert_eq!(w.to_send(&|_| true).unwrap().len(), 1);
+    drop(w);
+    let mut w = work::Work::open(d.path()).unwrap();
+    w.leases(&room, &stop).unwrap();
+    let sent = w.to_send(&|_| false).unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["outcome"], "not_found", "the agent never heard");
 }
 
 #[test]
@@ -1097,7 +1113,9 @@ fn a_finish_still_unanswered_is_not_named_once_the_task_is_given_out_again() {
     renew(&mut w, &ping);
     assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
     w.finish("a1", "t-1").unwrap();
-    assert_eq!(w.to_send(&|_| true).unwrap()[0]["type"], "finish");
+    let sent = w.to_send(&|_| true).unwrap().remove(0);
+    assert_eq!(sent["type"], "finish");
+    let finish = sent["id"].clone();
     w.take(&room, "b1", "b1", "t-1").unwrap();
     given(&mut w, 9);
     let ping = w.ping(&|_| true);
@@ -1105,9 +1123,14 @@ fn a_finish_still_unanswered_is_not_named_once_the_task_is_given_out_again() {
         ping["held"],
         json!([{"project": room, "task": "t-1", "fence": 9}])
     );
+    // The server's answer says whether it had finished, and it hadn't.
+    assert!(w.due_to_end(&|_| true).is_empty());
+    let no =
+        json!({"type": "answer", "id": finish, "status": 409, "body": {"error": "stale_lease"}});
+    w.answered(&no).unwrap();
     let due = w.due_to_end(&|_| true);
     assert_eq!(due.len(), 1);
-    assert_eq!(due[0].1, "a1", "the agent whose lease is over");
+    assert_eq!(due[0].1, "a1");
 }
 
 #[test]

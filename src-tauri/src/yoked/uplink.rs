@@ -436,7 +436,7 @@ fn follow_loop(
             let s = &mut *s;
             let followed = &s.follow.projects;
             // One no longer followed has no Stops to wait for: the server says with its answer to a
-            // finish whether one came first, and refuses a take.
+            // finish whether one came first, and gives no lease there.
             let heard = |p: &str| (attached.get(p).copied()).unwrap_or(!followed.contains_key(p));
             s.work.to_send(&heard)
         }
