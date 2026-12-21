@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -25,8 +25,6 @@ const app = {
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
-// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const click = (el: Element | null) => (el as HTMLElement).click();
@@ -160,6 +158,54 @@ describe("agents panel", () => {
     }
     // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts Add agents beside the viewer's own name only: the host's, and an admitted Owner's row on top before they have agents", async () => {
+    const signin = await import("../signin");
+    const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
+    const dialogs = await import("./dialogs");
+    const open = vi.spyOn(dialogs, "openDialog").mockImplementation(() => {});
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
+    const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: mark, ops: mark };
+    for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+    const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
+      .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    const { role, joined } = app.state as { role: string; joined?: unknown };
+    const st = app.state.status.get("p");
+    const roster = st.agents;
+    try {
+      const host = await panel();
+      expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
+      (host.querySelector("button.owner-add-agent") as HTMLButtonElement).click();
+      expect(open).toHaveBeenCalledWith("bots", "p");
+      // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
+      who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
+      // In a project with no agents at all, the Owner's row is still there to add from.
+      st.agents = [];
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
+      st.agents = roster;
+      // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
+      const channels = await import("./channelsPanel");
+      const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
+      try {
+        expect(heads(await panel())).toEqual([]);
+      } finally {
+        channel.mockRestore();
+      }
+      // A Collaborator can't add agents: their own row on top has no button.
+      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+      roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+    } finally {
+      st.agents = roster;
+      Object.assign(app.state, { role, joined });
+      open.mockRestore();
+      who.mockRestore();
+    }
   });
   it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
     const signin = await import("../signin");
@@ -482,6 +528,71 @@ describe("agents panel", () => {
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
+    }
+  });
+
+  it("says a red agent waits on your answer, opens the chat at the oldest question, and says so where the person types to it", async () => {
+    const { chat } = await import("../chat");
+    const ask = (q: string) => `<!-- yoke:needs-answer -->\n${q}`;
+    const longAgo = new Date(2025, 5, 1, 3, 45).getTime();
+    chat.threads.set("p", [
+      { type: "posted", id: "o1", at: longAgo, file: "o1.md", text: ask("Which account should I bill?") },
+      { type: "posted", id: "o2", at: longAgo + 3_600_000, file: "o2.md", text: ask("Which repo goes first?") },
+    ]);
+    try {
+      const el = await panel();
+      const line = row(el, "Concierge").querySelector<HTMLButtonElement>(".agent-asks")!;
+      expect(line.textContent).toBe(`Waiting on your answer · 2 questions since ${new Date(longAgo).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+      // Only the agent it's red for says so.
+      expect(row(el, "app").querySelector(".agent-asks")).toBeNull();
+      app.select.mockClear();
+      app.setMode.mockClear();
+      app.setView.mockClear();
+      line.click();
+      expect(app.select).toHaveBeenCalledWith("p");
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Typing in the agent's own session view answers nothing: once the person types, it says where the questions are.
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "sous");
+      const live = lv.liveOverlay()!;
+      const note = live.querySelector<HTMLElement>(".live-asks-row")!;
+      expect(note.hidden).toBe(true);
+      const input = live.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(false);
+      expect(note.querySelector(".live-asks")!.textContent).toMatch(/^Waiting on your answer · 2 questions since /);
+      // More typing keeps the same link, so a press or focus on it isn't lost.
+      const link = note.querySelector(".live-asks");
+      input.value = "testing again";
+      input.dispatchEvent(new Event("input"));
+      expect(note.querySelector(".live-asks")).toBe(link);
+      // Cleared, the box says nothing more; typed again, it is back.
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+      expect(note.hidden).toBe(true);
+      input.value = "testing";
+      input.dispatchEvent(new Event("input"));
+      // Its link closes the live view, so the chat it opens shows.
+      app.setView.mockClear();
+      note.querySelector<HTMLButtonElement>(".live-asks")!.click();
+      expect(lv.liveOverlay()).toBeNull();
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Answered meanwhile, the line goes at the next keystroke.
+      lv.openLive(p as never, "sous");
+      const again = lv.liveOverlay()!;
+      const box = again.querySelector<HTMLInputElement>(".live-input")!;
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m8", at: longAgo + 5_400_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      box.value = "testing";
+      box.dispatchEvent(new Event("input"));
+      expect(again.querySelector<HTMLElement>(".live-asks-row")!.hidden).toBe(true);
+      lv.closeLive();
+      // A word from the person in the chat answers them: the row goes back to saying nothing more.
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m9", at: longAgo + 7_200_000, text: "Bill the team account.", to: "p", label: "AD" }]);
+      expect(row(await panel(), "Concierge").querySelector(".agent-asks")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
     }
   });
 
@@ -1263,7 +1374,7 @@ describe("sidebar", () => {
     app.state.projects = [p];
     expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
     const el = await side();
-    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("Hosted on this Mac · the app");
     el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
     app.setMode.mockClear();

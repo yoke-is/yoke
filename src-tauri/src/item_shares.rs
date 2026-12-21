@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const FILE: &str = "item-shares.json";
-const BAD_ROOM: &str = "This project's sharing room isn't available.";
+const BAD_ROOM: &str = "This project's sharing isn't available.";
 const NO_LINK: &str = "This item has no working share link. Create a new one to share it.";
 /// A message link sealed at one level can't be sealed at another: its text isn't kept here.
 pub const NEW_LINK: &str = "This message's link has to be made again to change that.";

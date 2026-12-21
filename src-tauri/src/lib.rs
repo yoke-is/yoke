@@ -58,6 +58,7 @@ mod item_shares;
 pub mod jobs;
 pub mod keychain;
 pub mod keywrap;
+pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -102,6 +103,7 @@ mod remote_recovery_tests;
 pub mod replacements;
 pub mod reply_review;
 pub mod report;
+pub mod request_cap;
 pub mod risk;
 pub mod room;
 pub mod rooms;
@@ -247,6 +249,7 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
+    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -366,6 +369,9 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "rename_bot_alias",
     "rename_project",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_act",
     "room_create",
     "room_delete",
@@ -2269,7 +2275,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     let project = site_deploy::project_of(id);
     let saved = room::HostRoom::load(store.dir(), project).map_err(|_| UiError {
         kind: "failed".into(),
-        message: "Couldn't read the project's sharing room.".into(),
+        message: "Couldn't read this project's sharing details.".into(),
     })?;
     match saved {
         Some(h) if h.room.relay != relay::base() => Err(UiError {
@@ -2517,9 +2523,10 @@ async fn kitchen_status(
         );
     }
     let stop = Arc::clone(s.inner());
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let mut st = b.status(&project)?;
+        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(revive_error)?;
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(
@@ -2539,6 +2546,38 @@ async fn kitchen_status(
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
+    })
+    .await
+}
+
+/// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
+/// kitchen's words as the message, which the window puts in details).
+fn revive_error(down: kitchen_revive::Down) -> UiError {
+    match down {
+        kitchen_revive::Down::Error(e) => e.into(),
+        kitchen_revive::Down::Starting => UiError {
+            kind: "restarting".into(),
+            message: "This project's agents are starting again.".into(),
+        },
+        kitchen_revive::Down::Failed(problem) => UiError {
+            kind: "restart_failed".into(),
+            message: problem,
+        },
+    }
+}
+
+/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
+#[tauri::command]
+async fn retry_kitchen_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<String>> {
+    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
+    blocking(&b, move |b| {
+        let kitchen = b.store().get_project(&id)?.kitchen;
+        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
     })
     .await
 }
@@ -6543,19 +6582,22 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
     on_rooms(r, |r| r.owned()).await
 }
 
-/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+/// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
+/// two rooms together), and forget it here.
 #[tauri::command]
 async fn room_delete(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     room: String,
+    relay: String,
 ) -> R<()> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        r.delete(&room)?;
-        // The relay deleted the room's streams with it; ending them here forgets their keys.
-        end_streams(&streams, &stop, streams.end_in_room(&room));
+        for room in r.delete(&room, &relay)? {
+            // The relay deleted the room's streams with it; ending them here forgets their keys.
+            end_streams(&streams, &stop, streams.end_in_room(&room));
+        }
         Ok(())
     })
     .await
@@ -7531,12 +7573,14 @@ async fn agent_hire(
 #[tauri::command]
 async fn node_agent_start(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
+    let unstopped = s.unstopped_since();
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
@@ -7564,6 +7608,7 @@ async fn node_agent_start(
             model.as_deref(),
             effort.as_deref(),
             level,
+            &unstopped,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
@@ -7622,6 +7667,12 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
         let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
         if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
+        }
+        // Paired, the node follows this Mac's projects on that server.
+        if let Err(e) = node_server::follow(b.store().dir(), &home) {
+            applog::write(&format!(
+                "the node wasn't told which projects to follow: {e}"
+            ));
         }
         Ok(node)
     })
@@ -7909,6 +7960,69 @@ async fn agent_autonomy_undo(
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
         Ok(agent_autonomy::undo(dir, &defs, &id, &cook, &by, expect)?)
+    })
+    .await
+}
+
+/// Only the host, whose agents they are, reads or changes a project's limit on other people's
+/// requests to them.
+fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
+    if g.hosts(project) {
+        return Ok(());
+    }
+    Err(UiError {
+        kind: "invalid".into(),
+        message: "Only the host, whose agents these are, can change this limit.".into(),
+    })
+}
+
+/// `project`'s limit on requests from other people each agent on the host's own subscription
+/// takes a day, for Project details.
+#[tauri::command]
+async fn request_cap(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
+    blocking(&b, move |b| {
+        Ok(request_cap::view(b.store().dir(), &project).map_err(bridge::BridgeError::from)?)
+    })
+    .await
+}
+
+/// Save that limit (`None`: no limit), if it has had `expect` changes.
+#[tauri::command]
+async fn request_cap_set(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    per_day: Option<u32>,
+    expect: usize,
+) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        let limit = request_cap::Limit { per_day };
+        request_cap::set(b.store().dir(), &project, limit, &by, expect)
+            .map_err(|e| bridge::BridgeError::Refused(e).into())
+    })
+    .await
+}
+
+/// Put that limit back as it was before its last change, if it has had `expect` changes.
+#[tauri::command]
+async fn request_cap_undo(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    expect: usize,
+) -> R<request_cap::View> {
+    request_cap_host(&g, &project)?;
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        request_cap::undo(b.store().dir(), &project, &by, expect)
+            .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await
 }
@@ -8235,16 +8349,27 @@ fn page_preview_open(
     ))
 }
 
+/// The id of the project a sketch command names: the project this Mac joined, when its room is
+/// `id`, which isn't kept with this Mac's own projects; else one of those. Not found otherwise.
+fn sketch_project(store: &Store, g: &guest::Guest, id: &str) -> std::io::Result<String> {
+    if !id.is_empty() && g.with(id, |_| ()).is_ok() {
+        return Ok(id.to_string());
+    }
+    Ok(store.get_project(id)?.id)
+}
+
 #[tauri::command]
 async fn sketch_draft(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
     draft: Option<sketch::Draft>,
     clear: bool,
 ) -> R<Option<sketch::Draft>> {
+    let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
-        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch::draft(b.store().dir(), &project, draft, clear)?)
     })
     .await
 }
@@ -8915,6 +9040,7 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
+            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -9131,6 +9257,9 @@ pub fn run() {
             agent_autonomy,
             agent_autonomy_set,
             agent_autonomy_undo,
+            request_cap,
+            request_cap_set,
+            request_cap_undo,
             agent_instructions_reset,
             set_default_instructions,
             instruction_scan_status,
@@ -10365,6 +10494,38 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_with_no_projects_of_its_own_keeps_and_reopens_a_sketch_of_the_joined_project() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, dir) = crate::guest::tests::guest_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let store = crate::store::Store::new(dir.clone());
+        assert!(!dir.join("projects.json").exists());
+        assert_eq!(super::sketch_project(&store, &g, room).unwrap(), room);
+        let kept = crate::sketch::Draft {
+            scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
+            note: "Move the heading".into(),
+        };
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        crate::sketch::draft(store.dir(), &id, Some(kept.clone()), false).unwrap();
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        assert_eq!(
+            crate::sketch::draft(store.dir(), &id, None, false).unwrap(),
+            Some(kept)
+        );
+        // Neither another room nor a project this Mac doesn't keep is found, nor an empty id.
+        for other in ["fedcba9876543210fedcba9876543210", ""] {
+            assert_eq!(
+                super::sketch_project(&store, &g, other).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound,
+                "{other:?}"
+            );
+        }
+        // This Mac's own project is still found once it keeps one.
+        crate::store::keep_test_project(&dir, "mine");
+        assert_eq!(super::sketch_project(&store, &g, "mine").unwrap(), "mine");
+    }
+
+    #[test]
     fn a_mac_that_hosts_runs_host_only_commands_for_its_own_projects_and_not_the_joined_one() {
         use serde_json::json;
         let d = tempfile::tempdir().unwrap();
@@ -10444,6 +10605,20 @@ mod tests {
         // A Mac that only joins has one room, whatever a message names.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
         assert_eq!(super::send_mode(&fresh, "x", "y"), Ok(Mode::Fresh));
+    }
+
+    #[test]
+    fn only_the_host_of_a_project_reads_or_changes_its_request_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        assert!(super::request_cap_host(&g, "mine").is_ok());
+        let why = super::request_cap_host(&g, crate::guest::tests::ROOM).unwrap_err();
+        assert_eq!(
+            why.message,
+            "Only the host, whose agents these are, can change this limit."
+        );
+        let fresh = crate::guest::Guest::new(d.path().join("fresh"));
+        assert!(super::request_cap_host(&fresh, "mine").is_err());
     }
 
     #[test]
