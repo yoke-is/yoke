@@ -209,7 +209,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
         // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
         // Re-attached, detached or reconnected meanwhile: the cursor isn't this read's, so read again for it.
-        if (this.stale(node, project, cursor.since, ws)) {
+        if (this.stale(node, project, cursor, ws)) {
           if (this.cursorOf(node, project)) continue;
           return;
         }
@@ -217,7 +217,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
         return post(ws, { type: "detached", project, reason: "unread" });
       }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
-      if (this.stale(node, project, cursor.since, ws)) {
+      if (this.stale(node, project, cursor, ws)) {
         if (this.cursorOf(node, project)) continue;
         return;
       }
@@ -241,10 +241,12 @@ export class NodeHub extends DurableObject<NodeEnv> {
     return this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
   }
 
-  /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
-   *  another number, detached, or reconnected while the read was out. */
-  private stale(node: string, project: string, since: number, ws: WebSocket): boolean {
-    return this.cursorOf(node, project)?.since !== since || this.sockets(node)[0] !== ws;
+  /** Whether a read from `was` for `ws` no longer answers the node's cursor: it attached again,
+   *  detached, or reconnected while the read was out. Attaching again from the same number shows in
+   *  `live`, which the node is waiting to hear again. */
+  private stale(node: string, project: string, was: { since: number; live: number }, ws: WebSocket): boolean {
+    const now = this.cursorOf(node, project);
+    return now?.since !== was.since || now.live !== was.live || this.sockets(node)[0] !== ws;
   }
 
   /** The node asks to follow `project` from `since`, the last number it has: it is sent what came

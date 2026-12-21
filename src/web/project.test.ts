@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectApi, ServerProject, type Listed } from './project';
+import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
 const listed: Listed = { project: 'p'.repeat(32), name: 'Garden', role: 'collaborator', admitted: true, host: 'Hana' };
@@ -70,6 +70,19 @@ it('sends a message again under the same id after a lost answer, and shows it on
   expect(f.texts().filter(t => t === 'hello')).toHaveLength(1);
 });
 
+it('sends a message waiting for the server to its own channel after the person is taken out of it', async () => {
+  const f = fixture(); await f.start();
+  f.net.down = true;
+  await f.p.send('our secret', undefined, undefined, 'c1');
+  f.answers['/channels'] = { channels: [{ id: 'general', name: 'General', agents: null, people: null }], seq: 9 };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'user_hana', kind: 'channel_left', ref: 'c1', data: {} });
+  await vi.waitFor(() => expect(f.p.view().channels?.channels.map(c => c.id)).toEqual(['general']));
+  f.net.down = false; f.net.refuse = { status: 404, error: 'no_channel' };
+  f.say({ type: 'hello', role: 'collaborator', admitted: true });
+  await vi.waitFor(() => expect(f.p.view().outbox).toMatchObject([{ text: 'our secret', channel: 'c1', ack: { status: 'refused' } }]));
+  expect(f.writes.map(w => w.body.channel)).toEqual(['c1', 'c1']);
+});
+
 it('keeps a refused message with the reason until it is dismissed', async () => {
   const f = fixture(); await f.start();
   f.net.refuse = { status: 404, error: 'no_channel' };
@@ -95,6 +108,12 @@ it('forgets the project, and stops trying, once the person is removed', async ()
   expect([f.p.thread(), f.p.beads(), f.p.members()]).toEqual([[], [], []]);
   await expect(f.p.send('hi')).rejects.toThrow('no longer lets');
   expect(f.sockets).toHaveLength(1);
+});
+
+it('names the server it is on, so the sidebar can say where the project is hosted', async () => {
+  const f = fixture(); await f.start();
+  expect(f.p.view().server?.at).toBe('yoke.is');
+  expect([relayHost('https://relay.example.org'), relayHost('yoke.is'), relayHost('')]).toEqual(['relay.example.org', undefined, undefined]);
 });
 
 it('names someone the relay sends with no name, and the person themselves by their own name', async () => {
