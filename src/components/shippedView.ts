@@ -94,7 +94,7 @@ function visibility(pr: Product, s: Shelf, place: "tile" | "panel", home: string
  *  address would ask them to sign in. */
 function goTo(pr: Product, s: Shelf) {
   if (pr.visibility !== "private" || pr.state !== "live") return void call("open_url", { url: pr.url }).catch(() => {});
-  const failed = `Couldn't open ${pr.name}. Sign in and try again.`;
+  const failed = `Couldn't open ${pr.name}. Log in and try again.`;
   const say = (error?: string) => { s.error = error; render(); };
   void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }

@@ -1,6 +1,7 @@
-.inline-sketch { border: 1px solid var(--rule, #dedbd2); border-radius: 6px; padding: 10px; margin-bottom: 10px; background: #fff; }
+.inline-sketch { border: 1px solid var(--rule, #dedbd2); border-radius: 6px; padding: 10px; background: #fff; display: grid; grid-template-rows: auto minmax(160px, 360px) auto auto; box-sizing: border-box; height: 100%; min-height: min-content; }
 .inline-sketch > header, .inline-sketch > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.inline-sketch-editor { position: relative; height: 340px; min-width: 0; margin: 10px 0; border: 1px solid #dedbd2; border-radius: 6px; overflow: hidden; }
+/* Its row (above) holds 340px, or less when the sketch is held shorter (the composer in styles.css), down to a size still worth drawing in. */
+.inline-sketch-editor { position: relative; min-height: 0; min-width: 0; margin: 10px 0; border: 1px solid #dedbd2; border-radius: 6px; overflow: hidden; }
 .inline-sketch > label { display: flex; align-items: center; gap: 8px; }
 .inline-sketch > label input { min-width: 0; flex: 1; font: inherit; border: 1px solid #dedbd2; border-radius: 4px; padding: 7px; }
 .inline-sketch > footer { margin-top: 8px; flex-wrap: wrap; }
@@ -21,3 +22,6 @@
    footer under the canvas, which take a second footer row below 700px (dev/sketchSnapshotExpanded.check.mjs). */
 body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: 120px; }
 @media (max-width: 700px) { body:has(.inline-sketch.expanded) > .toast { bottom: 160px; } }
+/* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps
+   them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */
+.inline-sketch-editor { isolation: isolate; }
