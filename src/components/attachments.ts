@@ -15,6 +15,7 @@ import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, roleIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
@@ -192,6 +193,9 @@ async function capture(p: Project) {
   }
 }
 
+/** What a sketch is called, attached or kept in the Library. */
+const sketchName = (draft: SketchDraft) => draft.note.trim() || "Sketch feedback";
+
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
 export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
@@ -223,6 +227,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       load: () => (seed ? Promise.resolve(seed) : load()),
       seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),
@@ -234,7 +239,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
-        image.name = draft.note.trim() || "Sketch feedback";
+        image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
