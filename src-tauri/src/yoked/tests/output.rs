@@ -516,10 +516,15 @@ fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
     let shared = d.n.shared.clone();
     let live = || shared.lock().live = Some((p.clone(), [a.clone(), b.clone()].into()));
     let listed = || listed(&shared, &p);
-    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+    let none = d.n.dir.join("nothing sent");
+    let read = |next| {
+        let mut sent = Sent::read(&none, &p);
+        read_part(&shared, &none, &p, &mut sent, 1 << 20, next).unwrap()
+    };
     live();
     let part = Part {
         agent: "b".into(),
+        tag: listed().0.tag,
         project: a.clone(),
         offset: 0,
         bytes: b"text".to_vec(),
@@ -564,7 +569,11 @@ fn a_part_listed_for_an_agent_isnt_read_from_a_later_one_with_its_id() {
     d.write("b", "the later one's");
     let later = listed();
     assert_eq!(earlier.1, later.1);
-    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+    let none = d.n.dir.join("nothing sent");
+    let read = |next| {
+        let mut sent = Sent::read(&none, &p);
+        read_part(&shared, &none, &p, &mut sent, 1 << 20, next).unwrap()
+    };
     assert_eq!(read(earlier), None, "listed for the earlier agent");
     assert_eq!(read(later).unwrap().bytes, b"the later one's");
 }
@@ -580,7 +589,11 @@ fn a_part_read_as_everything_stops_isnt_sent() {
     let p = d.cut();
     let shared = d.n.shared.clone();
     shared.lock().live = Some((p.clone(), [a.clone()].into()));
-    let read = |next| read_part(&shared, &p, &Sent::default(), 1 << 20, next).unwrap();
+    let none = d.n.dir.join("nothing sent");
+    let read = |next| {
+        let mut sent = Sent::read(&none, &p);
+        read_part(&shared, &none, &p, &mut sent, 1 << 20, next).unwrap()
+    };
 
     let next = listed(&shared, &p);
     d.c.ask("s1", "stop", json!({}));

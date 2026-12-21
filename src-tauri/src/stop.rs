@@ -230,6 +230,8 @@ pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
@@ -304,6 +306,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
@@ -414,6 +417,13 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
@@ -508,6 +518,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -896,6 +907,22 @@ impl Stop {
         drop(self.kitchen_turn.hold());
     }
 
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// reopens, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kitchen_turn.hold();
+        (!self.is_stopped() && !self.suspended(k)).then(f)
+    }
+
+    /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
+    /// kitchen job that acts on it.
+    #[cfg(test)]
+    pub(crate) fn hold_kitchen_turn(&self) -> impl Drop + '_ {
+        self.kitchen_turn.hold()
+    }
+
     #[cfg(test)]
     fn kitchen_turn_free(&self) -> bool {
         !*self.kitchen_turn.busy.lock().unwrap()
@@ -1068,6 +1095,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
+    ("retry_kitchen_restart", "start the project's agents again"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1165,6 +1193,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
@@ -1200,7 +1229,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
@@ -1423,6 +1451,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_bot_alias",
     "report_preview",
     "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_canvas_cursor",
     "room_invites",
     "room_view",

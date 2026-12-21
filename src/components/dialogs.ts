@@ -33,14 +33,16 @@ import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers
 import { jobsForm } from "./jobsDialog";
 import { auditForm } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
+import { macOverChat } from "./macOverChat";
 
-type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
+/** `over`: the project on screen when an agent's dialog opened, which another Mac's stays over. */
+type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean; over: string | null };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
   | { kind: "linear"; project: string }
   | { kind: "jobs"; project: string }
   | { kind: "audit"; project: string }
-  | { kind: "autonomy"; project: string; cook: string; shown: string }
+  | { kind: "autonomy"; project: string; cook: string; shown: string; over: string | null }
   | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
@@ -78,7 +80,7 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
 export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
   noteOpener();
-  open = { kind: "instructions", project, cook, shown, reset };
+  open = { kind: "instructions", project, cook, shown, reset, over: state.selected };
   instructionsEl = null;
   invite = null;
   render();
@@ -106,7 +108,7 @@ export function openAudit(project: string) {
 /** An agent's own autonomy, from its ⋯ menu: the owner's. */
 export function openAutonomy(project: string, cook: string, shown: string) {
   noteOpener();
-  open = { kind: "autonomy", project, cook, shown };
+  open = { kind: "autonomy", project, cook, shown, over: state.selected };
   autonomyEl = null;
   invite = null;
   render();
@@ -171,7 +173,9 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 }
 
 export function dialogOverlay(): HTMLElement | null {
-  const p = selectedProject();
+  // Another Mac's agent's Instructions and Autonomy stay over the project they were opened over.
+  const overMac = (open?.kind === "instructions" || open?.kind === "autonomy") && open.project !== state.selected && open.over === state.selected;
+  const p = open && overMac ? macOverChat(open.project) : selectedProject();
   const guest = p && isGuestIn(p.id);
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
   // Everyone in a project may read its jobs; the form itself says who may change them. An
@@ -556,7 +560,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
           } catch (e) {
             say(`${n} didn't stop: ${(e as UiError).message}`);
           }
-        }, "btn node-agent-stop");
+        }, "btn danger node-agent-stop");
         say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It shows under Agents, on this Mac's node. `, end);
         return;
       }

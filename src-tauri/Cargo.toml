@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.29"
+version = "0.1.30"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -61,6 +61,12 @@ name = "speech_render"
 harness = false
 required-features = ["voice"]
 
+# Drives the Fn talk-key monitor through NSApplication's event queue, which needs the main thread.
+[[test]]
+name = "fn_talk_key"
+harness = false
+required-features = ["voice"]
+
 [[bin]]
 name = "yoke-voice-probe"
 path = "src/bin/yoke-voice-probe.rs"
@@ -113,6 +119,7 @@ sha2 = "0.10"
 minisign-verify = "0.3"
 portable-pty = "0.9"
 tempfile = "3"
+toml = "1"
 # The @-mention handle the app gives a name: accents removed as NFD does (control.rs).
 unicode-normalization = "0.1"
 
@@ -186,6 +193,15 @@ voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2"
 [dev-dependencies]
 # The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
 muda = "0.22"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# NSApplication's event queue, for the Fn talk-key test (tests/fn_talk_key.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+] }
 
 # Hashing and unpacking the ~650 MB speech model is unusably slow unoptimized.
 [profile.dev.package.sha2]

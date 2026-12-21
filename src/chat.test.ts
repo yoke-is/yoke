@@ -300,6 +300,48 @@ describe("sendMessage", () => {
     }
   });
 
+  it("sends to the channel it was said in when the chat shows another while something is awaited", async () => {
+    const { askAgain, chat, sendMessage } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { channel?: string }[] = [];
+    let go!: (v: unknown) => void;
+    let hold = "";
+    const before = chat.bots;
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === hold) return new Promise((r) => (go = r));
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1 }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      choose(fanHome.id, "c1");
+      // Its pictures are read before it goes.
+      const again = askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id } as never);
+      choose(fanHome.id, "general");
+      await again;
+      expect(calls.map((c) => c.channel)).toEqual(["c1"]);
+      // Settings are read again before saying a Plow chat isn't set up.
+      calls.length = 0;
+      hold = "get_settings";
+      chat.bots = { aliases: {}, plow_home: null };
+      choose(fanHome.id, "c1");
+      const sending = sendMessage(fanHome as never, "@grok secret", undefined, true, "@grok secret", [], true);
+      choose(fanHome.id, "general");
+      go({ bots: { aliases: { grok: "cht_x" }, plow_home: null } });
+      expect(await sending).toBe(false);
+      expect(chat.sendError.get(fanHome.id)).toContain("this was written for room");
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_record")).toEqual([]);
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
   it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
     const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
     const { encodeReply } = await import("./replyLogic");
@@ -453,6 +495,36 @@ describe("sendMessage", () => {
       expect(chat.sendError.get(fanHome.id)).toContain("dragon");
       expect(chat.sendError.get(fanHome.id)).toContain("Agent unavailable.");
     } finally { app.call.mockReset(); }
+  });
+
+  it("answers a Plow alias or a bare @agent in the composer and sends nothing to the swarm for it", async () => {
+    const { chat, draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = chat.bots;
+    chat.bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    const cmds: string[] = [];
+    app.call.mockImplementation(async (cmd: string) => {
+      cmds.push(cmd);
+      return cmd === "get_settings" ? { bots: chat.bots } : null;
+    });
+    const refused = async (text: string, context?: string) => {
+      chat.sendError.delete(fanHome.id);
+      return [await sendMessage(fanHome as never, text, context), chat.sendError.get(fanHome.id)];
+    };
+    try {
+      expect(draftRecipients(fanHome as never, "@grok ask @Dragon")).toEqual([]);
+      expect(await refused("@grok")).toEqual([false, "Say something after @grok."]);
+      expect(await refused("@grok hi", "> picked")).toEqual([false, "A selection goes to a Concierge, not @grok. Ask @grok from the chat."]);
+      const asked = cmds.length;
+      expect(await refused("@grokky hi")).toEqual([false, "@grokky isn't set up yet. Add its Plow chat with Add agents in the toolbar."]);
+      expect(cmds.slice(asked)).toEqual(["get_settings"]);
+      expect(await refused("@ph-1")).toEqual([false, "Say something after @ph-1."]);
+      expect(cmds).not.toContain("chat_send");
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
+      app.call.mockReset();
+    }
   });
 
   it("spells a saved memory's compact id as its key in what the agents get", async () => {

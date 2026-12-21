@@ -300,10 +300,10 @@ const FAILED: &str = "Yoke couldn't pair this Mac. Try again.";
 const UNREADABLE: &str = "Yoke couldn't read your list of Macs. Try again.";
 const NOT_UNPAIRED: &str = "Yoke couldn't unpair this Mac. Try again.";
 /// What the app says when the person's sign-in can't be had.
-pub const SIGN_IN_FIRST: &str = "Sign in to Yoke first, then try again.";
+pub const SIGN_IN_FIRST: &str = "Sign up or log in to Yoke first, then try again.";
 const UNREACHABLE: &str = "Yoke couldn't reach its server. Check your connection and try again.";
 const SIGN_IN_AGAIN: &str =
-    "Yoke's server didn't accept your sign-in. Sign out, sign in again, then try again.";
+    "Yoke's server didn't accept your sign-in. Sign out, log in again, then try again.";
 const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
 const KEY_REVOKED: &str = "This Mac's node key was revoked. Unpair this Mac, then pair it again.";
 const TOO_MANY_MACS: &str = "Your account has as many Macs paired as it can hold.";
