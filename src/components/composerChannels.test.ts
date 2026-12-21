@@ -316,6 +316,40 @@ describe("spoken words, when their channel goes", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(went()).toEqual([]);
   });
+  it("said partly in another channel, with the chat back before they are heard, they wait", async () => {
+    const v = view([general, secret, other]);
+    v.channels!.placed = { m1: "c1", m9: "general" } as never;
+    app.state.joined = v;
+    draw();
+    panel.choose("p", "general");
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    panel.revealChannel("p", "m1", {});
+    panel.revealChannel("p", "m9", {});
+    draw();
+    hear!({ type: "partial", text: words } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("for secret");
+  });
+  it("refused while the mic closes for another box, they are kept with what was typed since", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    type("later");
+    const by = {};
+    const parked = composer.parkComposer(by);
+    await vi.advanceTimersByTimeAsync(10);
+    refuse({ kind: "failed", message: "no" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await parked;
+    await composer.unparkComposer(by, async () => {});
+    draw();
+    expect(box().value).toBe("Our secret later");
+  });
   it("held as someone else's and claimed after a jump, they are for where they were said", async () => {
     hear!({ type: "speaking", speaking: true } as VoiceEvent);
     hear!({ type: "partial", text: words, voice: { matched: false, score: 0.1 } } as VoiceEvent);
@@ -627,6 +661,58 @@ describe("content written in more than one channel, or after the chat moved", ()
         expect(asks()).toContain("for secret");
       }
     });
+
+  const lendOut = async () => {
+    const by = {};
+    await composer.parkComposer(by);
+    await composer.unparkComposer(by, async () => {});
+    draw();
+    await flush();
+  };
+
+  it.each(["goes", "comes back"])("a message waiting for one sent before keeps its words when the box is lent out again, and the first %s", async (how) => {
+    let settle!: () => void;
+    answer = () => new Promise((yes, no) => (settle = () => (how === "goes" ? yes(null) : no({ kind: "failed", message: "no" }))));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    await lendOut();
+    jump("m9");
+    settle();
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"]]);
+    expect(box().value).toContain("Second");
+    if (how !== "goes") expect(box().value).toContain("First");
+    expect(asks()).toContain("for secret");
+  });
+
+  it("a paste alone, sent twice around the box being lent out, goes once and sends nothing empty", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    paste(long);
+    await enter();
+    await lendOut();
+    await enter();
+    take(null);
+    await flush();
+    await flush();
+    expect(went()).toHaveLength(1);
+  });
+
+  it("a task the message is about, added in another channel, counts as written there", () => {
+    type("Our secret");
+    jump("m9");
+    panel.choose("p", "c1");
+    draw();
+    jump("m9");
+    composer.referTo(p as never, "yoke-1");
+    draw();
+    jump("m1");
+    expect(asks()).toContain("for General");
+  });
 
   it("a Viewer isn't asked where words they can't send go", () => {
     type("Our secret");

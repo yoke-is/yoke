@@ -253,7 +253,7 @@ export class VoiceController {
    *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
-  private heldTexts: { text: string; unchecked?: Unchecked; place?: string }[] = [];
+  private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -315,6 +315,9 @@ export class VoiceController {
   /** The words are about to be for somewhere else: a send asked for but not started, by a press, a
    *  pause, a spoken "send it" or a push to talk, doesn't go there. The words stay in the draft. */
   holdSend(): void {
+    // An utterance under way was said here too, and goes on elsewhere.
+    const here = this.o.place?.();
+    if (this.s.speaking && here !== undefined) this.said.at(-1)?.push(here);
     this.sendQueued = false;
     this.pttSendPending = false;
     this.command = null;
@@ -324,18 +327,23 @@ export class VoiceController {
     this.changed();
   }
 
-  /** Where each utterance not yet in the draft was said, oldest first. */
-  private said: (string | undefined)[] = [];
+  /** Where each utterance not yet in the draft was said, oldest first: more than one place when
+   *  the person moved while speaking. */
+  private said: string[][] = [];
   /** Where the latest one was said: words heard after its end are still its own. */
-  private lastSaid: string | undefined;
+  private lastSaid: string[] | null = null;
   /** The mic opened and nothing has been said since. A session that Stop ended never says its last
    *  utterance is over, and what the session before said comes before anything said in this one. */
   private newSession = false;
-  private saidIn(): string | undefined {
-    return this.said[0] ?? this.lastSaid ?? this.o.place?.();
+  private here(): string[] {
+    const place = this.o.place?.();
+    return place === undefined ? [] : [place];
   }
-  private placed(place = this.saidIn()): void {
-    if (place !== undefined) this.o.onWords?.(place);
+  private saidIn(): string[] {
+    return this.said[0] ?? this.lastSaid ?? this.here();
+  }
+  private placed(places = this.saidIn()): void {
+    for (const place of new Set(places)) this.o.onWords?.(place);
   }
 
   async init(): Promise<void> {
@@ -530,7 +538,7 @@ export class VoiceController {
     const held = this.heldTexts.pop();
     if (!held) return;
     const { text } = held;
-    this.placed(held.place);
+    this.placed(held.places);
     this.showHeld();
     this.log("held-claimed");
     this.s.draft = joinTranscript(this.s.draft, text);
@@ -727,7 +735,7 @@ export class VoiceController {
         if (e.speaking) {
           if (this.newSession) this.said = [];
           this.newSession = false;
-          this.lastSaid = this.o.place?.();
+          this.lastSaid = this.here();
           this.said.push(this.lastSaid);
           this.timer = noteSpeechResumed(this.timer);
           // Hold, don't cancel: only words (a partial) undo the command, not a cough.
@@ -747,7 +755,7 @@ export class VoiceController {
           const unchecked = e.voice.unchecked;
           if (unchecked) this.log("held-unchecked", { words: wordCount(e.text) });
           else this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
-          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}), place: this.saidIn() });
+          this.heldTexts.push({ text: e.text.trim(), ...(unchecked ? { unchecked } : {}), places: this.saidIn() });
           this.showHeld();
           break;
         }
@@ -766,7 +774,7 @@ export class VoiceController {
         this.s.interim = "";
         // One cut at 8 s goes on from where the person is now.
         if (this.said.length > 1 || !this.s.speaking) this.said.shift();
-        else this.said = [(this.lastSaid = this.o.place?.())];
+        else this.said = [(this.lastSaid = this.here())];
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");

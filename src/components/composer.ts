@@ -240,9 +240,8 @@ export function hasComposerDrafts(): boolean {
   return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
-/** The message being sent from a project: what it carries is still listed until it has gone. */
+/** A message being sent: what it carries is still listed until it has gone. */
 interface Going {
-  id: string;
   pasted: { text: string }[];
   mentions: string[];
   about?: string;
@@ -252,13 +251,14 @@ interface Going {
   returning: boolean;
   over: Promise<void>;
 }
-let going: Going | null = null;
+/** The one on its way from each project. */
+const going = new Map<string, Going>();
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
 function carries(id: string | undefined): boolean {
   if (!id) return false;
-  const g = going?.id === id ? going : null;
+  const g = going.get(id);
   const reply = replyFor(id);
   return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
     || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
@@ -291,7 +291,7 @@ onLeaving((id) => {
  *  empty, and the channel on screen for anything that came without saying. */
 function noteBox() {
   const p = current;
-  if (!built || !p || switching || restoring || (going?.id === p.id && going.returning)) return;
+  if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
   if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
   else if (!isWritten(p.id)) wroteIn(p.id);
 }
@@ -348,6 +348,8 @@ function take(b: Built, p: Project) {
   // Before the draft goes in: words put in the box can start Auto-send's countdown.
   b.vc.controller.reloadAutoSend();
   puttingBack(() => setDraft(b, drafts.get(p.id) ?? ""));
+  // The box has them now: what is kept from here on came back while it was letting go.
+  drafts.delete(p.id);
   label(b, p);
   showRef(b);
   showPastes(b);
@@ -509,7 +511,7 @@ async function switchTo(b: Built) {
       b.note.textContent = `Finishing what you said to ${old.name}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
-      if (state.projects.some((x) => x.id === old.id)) drafts.set(old.id, words);
+      keepDraft(old.id, words);
       take(b, shown);
     }
   } finally {
@@ -539,7 +541,7 @@ const mic = handover({
     if (!b) return;
     try {
       const words = await b.vc.controller.release();
-      if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
+      if (p) keepDraft(p.id, words);
     } finally {
       b.vc.destroy();
     }
@@ -552,6 +554,11 @@ export const unparkComposer = (by: object, before: () => Promise<void>) => mic.u
 /** After the window is redrawn: the composer listens only while it is on the page. */
 export function composerShown() {
   built?.vc.refreshFront();
+}
+
+/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
+function keepDraft(id: string, words: string) {
+  if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
 }
 
 /** Forget drafts of projects that are gone. */
@@ -612,6 +619,7 @@ function applyDraft(p: Project, text: string, at = 0) {
   const live = built && current?.id === p.id ? built : null;
   if (live) {
     setDraft(live, text);
+    wroteIn(p.id);
     showRef(live);
   } else {
     drafts.set(p.id, text);
@@ -763,29 +771,39 @@ function build(): Built {
       steerNext = false;
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
+      const at = handedOff;
+      /** The box let these words go while they were being sent, so only here are they still kept. */
+      const keep = (problem: string) => {
+        if (!state.projects.some((x) => x.id === p.id)) return;
+        const box = built;
+        if (box && current?.id === p.id) puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
+        if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
+      };
       // The controller sends one at a time, but one sent before the box was lent out can still be on
       // its way, with what it carries.
-      if (going) {
+      if (going.has(p.id)) {
         const from = currentChannel(p.id);
         wroteIn(p.id);
-        while (going) await going.over;
+        while (going.has(p.id)) await going.get(p.id)!.over;
         if (current?.id !== p.id || currentChannel(p.id) !== from || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
-          if (current?.id === p.id) throw { kind: "send", message };
-          drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          chat.sendError.set(p.id, message);
+          if (at === handedOff) throw { kind: "send", message };
+          keep(message);
+          render();
           return;
         }
+        // All it had was already on its way.
+        if (!text && !carries(p.id)) return;
       }
       let ok = false;
       let failed: { error: unknown } | null = null;
       const channel = currentChannel(p.id);
-      const at = handedOff;
       let mine: Going | null = null;
       let over = () => {};
       const settled = () => {
-        if (mine && going === mine) going = null;
+        if (mine && going.get(p.id) === mine) going.delete(p.id);
         over();
       };
       // Handed back, the words are still for the channel they were sent in, whatever is on screen by
@@ -801,7 +819,8 @@ function build(): Built {
       // A task picked while this is on its way is the next message's.
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
-      going = mine = { id: p.id, pasted, mentions: mentions ?? [], about, reply, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
+      mine = { pasted, mentions: mentions ?? [], about, reply, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
+      going.set(p.id, mine);
       before = "";
       // What is written while it goes is the next message's, unless it was already there.
       boxEmptied(p.id);
@@ -844,10 +863,7 @@ function build(): Built {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
-        if (state.projects.some((x) => x.id === p.id)) {
-          drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, SEND_FAILED).message);
-        }
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
         render();
         back();
         return;
@@ -856,11 +872,8 @@ function build(): Built {
         back();
         throw failed.error;
       }
-      if (at !== handedOff && built) {
-        // The box let its words go and is back on this project: only here are these still kept.
-        const box = built;
-        puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
-        if (failed) chat.sendError.set(p.id, toVoiceError(failed.error, SEND_FAILED).message);
+      if (at !== handedOff) {
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
         render();
         back();
         return;
@@ -984,6 +997,7 @@ function build(): Built {
     const at = mentionAt(text.value, caret);
     if (!at) return;
     if (c.bead && current) {
+      wroteIn(current.id);
       taskMentions.set(current.id, [...new Set([...(taskMentions.get(current.id) ?? []), c.bead])]);
       showRef(b);
     }
