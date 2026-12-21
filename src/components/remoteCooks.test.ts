@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), forgetMac: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
@@ -21,6 +21,26 @@ const cooks = [
 ];
 const brief = { tickets: { r1: "yoke-ph1: Build it", r2: "yoke-ph2: Review it", r4: "yoke-ph4: Check permissions" }, last_reports: {} };
 const beads = cooks.slice(1).map((a, i) => ({ id: `yoke-ph${i + 1}`, title: a.name, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: a.name, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }));
+
+// Every preview poll a test starts (agentPreview's 2.5 s interval), so a test can't end with one
+// running: its tick after the file's DOM is torn down throws, and fails the whole run.
+const polls = new Set<number>();
+const setInterval = window.setInterval.bind(window), clearInterval = window.clearInterval.bind(window);
+window.setInterval = ((run: TimerHandler, ms?: number, ...args: unknown[]) => {
+  const id = setInterval(run, ms, ...args);
+  if (ms === 2500) polls.add(id);
+  return id;
+}) as typeof window.setInterval;
+window.clearInterval = ((id?: number) => { if (id !== undefined) polls.delete(id); clearInterval(id); }) as typeof window.clearInterval;
+// After hooks run last-registered first, so this check runs after the stop below.
+afterEach(() => {
+  const left = [...polls];
+  for (const id of left) clearInterval(id);
+  polls.clear();
+  expect(left, "a test left the preview poll running").toEqual([]);
+});
+// Each test imports a fresh agentPreview (resetModules), so it stops its own copy's poll.
+afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
@@ -116,7 +136,6 @@ it("an open remote cook shows its live screen and ⋯ actions; a closed one read
   expect(open.querySelector('.acts button')).not.toBeNull();
   const closed = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-3"]')!;
   expect(closed.querySelector('.preview')).toBeNull();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it("a remote cook's live screen opens over the project on screen, which stays selected", async () => {
@@ -130,7 +149,6 @@ it("a remote cook's live screen opens over the project on screen, which stays se
   expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });
   // Its screen poll outlives vi.resetModules and would call app.call in later tests.
   closeLive();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it("a remote cook's Instructions select its Mac's project first, so the dialog stays open", async () => {
@@ -143,7 +161,6 @@ it("a remote cook's Instructions select its Mac's project first, so the dialog s
   expect(app.state.selected).toBe(remote.id);
   const { dialogOverlay } = await import("./dialogs");
   expect(dialogOverlay()).not.toBeNull();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it("lists no remote cooks in someone else's project: they aren't its agents", async () => {
@@ -179,6 +196,8 @@ it("loads remote ticket and task facts through existing commands, while guests i
     expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id, known: '' });
   });
   expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
+  // The reset below loads a new agentPreview, so stop this copy's poll first.
+  (await import("./agentPreview")).stopPreviews();
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';
   await view(false);
   // Long enough for any poll an earlier test left running (the live screen's) to have fired.
