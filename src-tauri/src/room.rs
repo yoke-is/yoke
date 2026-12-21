@@ -6555,10 +6555,17 @@ pub(crate) mod tests {
         pub name: RefCell<Option<String>>,
         /// The project moved to its server.
         pub moved: std::cell::Cell<bool>,
+        /// How many more times `on_server` says no before the move finishes.
+        pub moves_after: std::cell::Cell<Option<u32>>,
     }
 
     impl Sous for FakeSous {
         fn on_server(&self) -> bool {
+            match self.moves_after.get() {
+                Some(0) => self.moved.set(true),
+                Some(n) => self.moves_after.set(Some(n - 1)),
+                None => {}
+            }
             self.moved.get()
         }
         fn project_name(&self) -> Option<String> {
@@ -7074,6 +7081,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_move_that_finishes_during_an_approve_never_reads_as_maybe_sent() {
+        let mut told = Vec::new();
+        for n in 0..10 {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = false;
+            let hi = serde_json::json!({"text": "hi"});
+            h.on_frame(send(&h, 1, "m1", "c1", hi), &sous, &sam());
+            sous.moves_after.set(Some(n));
+            let result = h.approve("m1", "c1", &sous).1;
+            assert_eq!(sous.sent.borrow().len(), usize::from(result.is_ok()));
+            if let Err(e) = result {
+                assert!(!e.contains("may not have gone"), "{n}: {e}");
+                told.push(e);
+            }
+        }
+        assert!(told.len() < 10, "one moves only after the message went");
+        assert_eq!(told.last().map(String::as_str), Some(HELD_MOVED));
+    }
+
+    #[test]
     fn a_request_to_add_an_agent_still_waits_for_the_host_once_the_chat_has_moved() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -7107,6 +7136,7 @@ pub(crate) mod tests {
             |h: &HostRoom| -> Vec<String> { h.room.held.iter().map(|h| h.id.clone()).collect() };
         assert_eq!(waiting(&h), ["h1", "o1"]);
         // And the host's Approve of an offer isn't answered as if it were a message.
+        h.room.members[0].role = RoomRole::Owner;
         h.approve("m1", "o1", &sous).1.unwrap();
         assert_eq!(waiting(&h), ["h1"]);
         assert_eq!(h.room.owner_agents.len(), 1);
