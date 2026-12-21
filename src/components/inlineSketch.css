@@ -5,6 +5,10 @@
 .inline-sketch > label input { min-width: 0; flex: 1; font: inherit; border: 1px solid #dedbd2; border-radius: 4px; padding: 7px; }
 .inline-sketch > footer { margin-top: 8px; flex-wrap: wrap; }
 .inline-sketch [role="status"] { margin: 0; font-size: 12px; color: #605d54; }
+.sketch-actions { display: inline-flex; align-items: center; gap: 8px; }
+.sketch-snapshot { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.sketch-snapshot:hover:not(:disabled) { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.sketch-snapshot:disabled { opacity: 0.45; cursor: default; }
 .inline-sketch .btn { white-space: nowrap; }
 .sketch-history { display: flex; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule, #dedbd2); overflow-x: auto; }
 .sketch-history[hidden] { display: none; }

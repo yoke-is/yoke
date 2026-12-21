@@ -4,7 +4,7 @@ const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async
 vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-const { Attention, QUIET_MS, firstLine, itemsIn, tellAboutTask } = await import("./attention");
+const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
 import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
@@ -29,6 +29,18 @@ describe("firstLine", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
+  });
+  it("shows the words that start on the line after the task a message is about", () => {
+    expect(firstLine("re: epic-ep1\n- check this")).toBe("check this");
+    expect(firstLine("@otter re: epic-ep1\n> quoted\nyes")).toBe("quoted");
+    expect(firstLine("re: yoke-a1 re: yoke-b2.1\n```\ncode\n```")).toBe("code");
+    expect(firstLine("re: my-long-proj-ab12.4.1\n- check this")).toBe("check this");
+    // With no words on the next line, or words beside it, the task stays.
+    expect(firstLine("re: epic-ep1")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1\n")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1\n\nAttached:\n- /tmp/a.png")).toBe("re: epic-ep1");
+    expect(firstLine("re: epic-ep1 what next?\nmore")).toBe("re: epic-ep1 what next?");
+    expect(firstLine("re: pricing\nmore")).toBe("re: pricing");
   });
 });
 
@@ -57,6 +69,27 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  vi.unstubAllGlobals();
+});
+
+it("a host's task news shows nothing in the window, on the Board or any page, and is a banner only while Yoke is in the background", () => {
+  let front = true;
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
+  const tell = () => {
+    for (const f of [call, showNotice, toast]) f.mockClear();
+    bannerAboutTask("p", "Done: task-ab1 Ship it · Proj", "");
+    return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
+  };
+  state.mode.kind = "view";
+  state.view = "board";
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
+  state.view = "chat";
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
+  front = false;
+  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", title: "Done: task-ab1 Ship it · Proj", body: "" }]] });
+  // Nothing waits to be said once Yoke is back in front: the Inbox keeps the news.
+  front = true;
+  expect(tell()).toEqual({ line: [], note: [], banner: [] });
   vi.unstubAllGlobals();
 });
 
