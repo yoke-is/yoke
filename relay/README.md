@@ -591,17 +591,18 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start) and a `package.json` that pins workerd. The launcher binds the seven Durable Object classes with their data in
-`YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project and node timings,
-`NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to start without the
-four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses any other address
-over plain HTTP unless given `YOKE_TLS_CERT` and `YOKE_TLS_KEY` or told by `YOKE_TRUST_PROXY=1` that a proxy it runs
-serves HTTPS. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the same
-limits, counted in memory. Without `YOKE_TRUST_PROXY` the launcher drops a client's `CF-Connecting-IP`, and with no
-address to count by, each per-address limit becomes one coarse limit for all clients, ten times as high (one client
-needs that many tries to lock the rest out); the per-person limits still hold. A trusted proxy must overwrite
-`CF-Connecting-IP`, never pass a client's own through. Set `NODE_SERVER_ORIGIN` to the origin nodes dial
-(`https://yoke.example`): workerd takes any `Host` a caller sends, and behind a TLS proxy it sees `http`.
+start), `selfhost/front.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
+and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
+start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
+any other address over plain HTTP unless given `YOKE_TLS_CERT` and `YOKE_TLS_KEY` or told by `YOKE_TRUST_PROXY=1` that
+a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder private to the run, since it can't see
+a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
+certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
+client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
+client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
+takes any `Host` a caller sends.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes
