@@ -93,6 +93,10 @@ describe("openInApp", () => {
     await openInApp("codex", "hi", missing.d);
     expect(missing.copied).toEqual([]);
     expect(missing.toasts).toEqual(["Yoke couldn't open Codex. Is it installed on this Mac? Install it and sign in once, then try again"]);
+    const raw = deps(new Error());
+    raw.d.call = async () => { throw { kind: "failed", message: "command failed: open: timed out" }; };
+    await openInApp("codex", "hi", raw.d);
+    expect(raw.toasts).toEqual(["Couldn't open Codex. Try again, and use Report a problem if it keeps happening."]);
     const noCopy = deps({ prefilled: false }, true);
     await openInApp("codex", "hi", noCopy.d);
     expect(noCopy.toasts).toEqual(["Opened Codex, but Yoke couldn't copy the message. Copy it from the chat."]);

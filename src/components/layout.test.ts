@@ -507,6 +507,23 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it("puts the shown board's filters right of Board's tab, and none in Chat's bar", async () => {
+    const { buildBar } = await import("./toolbar");
+    const board = await import("../board");
+    board.boardView(p, (async () => []) as never);
+    app.state.view = "board";
+    try {
+      const sub = buildBar(p);
+      expect([...sub.children].map((c) => c.className)).toEqual(["sub-seg build-views", "board-filters"]);
+      expect([...sub.querySelectorAll(".board-filters button.filter-btn")].map((b) => b.textContent)).toEqual(["Show", "Size", "Priority", "Risk", "Not updated in"]);
+      expect(sub.querySelector(".board-filter-menu"), "no menu open until a button is pressed").toBeNull();
+    } finally {
+      app.state.view = "chat";
+      board.stopBoard();
+    }
+    expect(buildBar(p).querySelector(".board-filters")).toBeNull();
+  });
+
   it("names the project on Build only for screen readers, so the view switch sits right after the Concierge's mark, ahead of the members' circles", async () => {
     vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
     try {

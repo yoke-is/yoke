@@ -20,7 +20,8 @@ try {
   assert(texts.length > 0 && texts.every(t => /^Last update \d+ (second|minute|hour|day)s? ago$/.test(t)));
   await page.screenshot({ path: `${out}/board-age-${process.env.SHOT_TAG ?? 'after'}.png` });
   const before = await page.locator('.lane-in_progress .card').count();
-  await page.locator('.board-stale select[name="stale"]').selectOption('day');
+  await page.locator('button[name="filter-stale"]').click();
+  await page.locator('.board-filter-menu .filter-item[data-value="day"]').click();
   const kept = await page.locator('.lane-in_progress .card .card-age').allTextContents();
   console.log({ before, kept });
   assert(kept.length > 0 && kept.length < before && kept.every(t => / days? ago$/.test(t)), 'Over 1 day keeps only cards quiet for a day or more');
@@ -35,6 +36,6 @@ try {
   const guestTexts = await guestAges.allTextContents();
   console.log({ guestAges: guestTexts });
   assert(guestTexts.length > 0 && guestTexts.every(t => /^Last update \d+ (second|minute|hour|day)s? ago$/.test(t)));
-  await guest.locator('.board-stale select[name="stale"]').waitFor();
+  await guest.locator('button[name="filter-stale"]').waitFor();
   await guest.screenshot({ path: `${out}/board-age-guest-${process.env.SHOT_TAG ?? 'after'}.png` });
 } finally { await browser.close(); }
