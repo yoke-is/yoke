@@ -280,6 +280,9 @@ expect "and names just what a pass then removes" "$(comm -23 <(echo "$was") <(fi
 fresh; before=$(all); dry >/dev/null 2>&1
 expect "--dry-run leaves a folder with no slots without them" "same|" "$([ "$before" = "$(all)" ] && echo same)|$(ls -d "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 
+expect "a cargo that isn't there is said plainly" "cargo-prune: left the build folder as it is: can't find cargo; put cargo on PATH (it is usually in ~/.cargo/bin)" \
+  "$(cd "$tmp" && PATH=/usr/bin:/bin python3 "$(dirname "$script")/cargo-prune.py" --dry-run 2>&1)"
+
 # The real cargo. A test binary built days ago that cargo finds fresh, which doesn't move its access
 # time on macOS, is still there when the command that printed its path ends.
 fresh; crate="$tmp/crate"; mkdir -p "$crate/src" "$crate/tests"; cd "$crate" || exit 1

@@ -61,6 +61,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -365,6 +366,8 @@ def build_folder(cargo, args):
             env["CARGO_TARGET_DIR"] = value  # `cargo metadata` takes no --target-dir.
         else:
             ask += [flag, value]
+    if not shutil.which(cargo):
+        raise Skip(f"can't find {cargo}; put cargo on PATH (it is usually in ~/.cargo/bin)")
     about = subprocess.run([cargo, "metadata", "--format-version=1", "--no-deps", "--offline", *ask], capture_output=True, env=env)
     try:
         project = json.loads(about.stdout)
