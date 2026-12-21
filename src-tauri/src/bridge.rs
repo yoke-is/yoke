@@ -1610,10 +1610,12 @@ impl KitchenBridge {
             id,
             &project.id,
             &threads,
+            false,
         )
     }
 
-    /// Preserve recovery activity in the project that initiated the message.
+    /// Preserve recovery activity in the project that initiated the message. With `hand_off`,
+    /// the lead's preamble says how to hand a slow question to one of its researchers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_ticket_in_thread(
         &self,
@@ -1625,13 +1627,16 @@ impl KitchenBridge {
         id: &str,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+        self.send_ticket_id_with(
+            project, agent, id, text, context, author, thread, threads, hand_off,
+        )
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
@@ -1669,6 +1674,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
         )
         .map(|_| ())
     }
@@ -1792,6 +1798,7 @@ impl KitchenBridge {
         author: &Author,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -1840,6 +1847,7 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2691,6 +2699,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        hand_off: false,
     }
 }
 
