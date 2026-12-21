@@ -414,3 +414,20 @@ it("sends a sketch's id with the message, also when Help takes a message with no
   expect(sent[0].sketches).toEqual([id]);
  }finally{at.resetAttachments();chat.threads.delete("p");}
 });
+
+it("a paste that began as the host's still settles when the window becomes a guest mid-attach",async()=>{
+ const at=await import("./attachments");
+ const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+ call.mockImplementation(async(cmd:string)=>{
+  if(cmd==="drawing_save")return "/tmp/shot.png";
+  // The host leaves and joins as a guest while this file is read.
+  if(cmd==="chat_attach"){Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"owner"}});return{path:"/tmp/shot.png",name:"shot.png",image:`data:image/png;base64,${png}`};}
+  return null;
+ });
+ Object.assign(app.state,{role:"host",joined:undefined});
+ try{
+  const file=new File([Uint8Array.from(atob(png),(b)=>b.charCodeAt(0))],"shot.png");
+  const settled=await Promise.race([at.attachPngFiles(p as never,[file]).then(()=>"settled"),new Promise((r)=>setTimeout(()=>r("stuck"),2000))]);
+  expect(settled).toBe("settled");
+ }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
+});

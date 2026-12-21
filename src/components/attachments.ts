@@ -62,19 +62,22 @@ export function dropAttachments(keep: Set<string>) {
 
 /** Attach `path` to the project's next message; throws when it can't be. In a joined project
  *  the picture goes inside the message, as a pasted one does. */
-async function attach(p: Project, path: string, name?: string) {
+async function attach(p: Project, path: string, name?: string, onPasteChain = false) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name);
+  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, onPasteChain);
   keepAttachment(p, name ? { ...a, name } : a);
 }
 
 /** Attach `a`'s picture as it travels in a joined project's room: inside the message, fitted with
- *  the others to one room message, as a pasted one is. Nothing is attached once `still` says the
- *  project changed. */
-async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, still = () => true) {
+ *  the others to one room message, as a pasted one is. Nothing is attached once the project is
+ *  gone or this window no longer joins it. */
+async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, onPasteChain = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
-  // On the paste chain, so pictures from a paste and from here are fitted one batch at a time.
+  const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
+  // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
+  // already running on it fits now, as waiting on the chain would wait on itself.
+  if (onPasteChain) return keepRoomPictures(p, [picture], still);
   pasting = pasting.catch(() => {}).then(() => keepRoomPictures(p, [picture], still));
   return pasting;
 }
@@ -128,7 +131,7 @@ async function attachPngFilesNow(p: Project, picked: File[]) {
       else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;
-        await attach(p, path, name);
+        await attach(p, path, name, true);
       }
     } catch (e) {
       failed = { error: e };
