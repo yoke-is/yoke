@@ -58,6 +58,8 @@ A dev build has no Clerk settings built in by default, so it can't sign in or jo
 "Sign-in isn't available yet" until it finds them. Set `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`
 (both public; the repo's Actions variables, `gh variable list`) when you start it, or write them
 as `{"issuer": …, "client_id": …}` to `clerk.json` in the installed app's folder (or in `YOKE_DATA_DIR`).
+A release build ignores `clerk.json` and signs in with the Clerk settings it was built with; the
+two variables still override them.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 `cd src-tauri && cargo build --features dev-tools`. Then, to check the swarm bridge end to end,
