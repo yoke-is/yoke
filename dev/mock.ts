@@ -1627,6 +1627,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
     case "auth_sign_out":
+      if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_remove_mac":
     case "auth_delete_account":

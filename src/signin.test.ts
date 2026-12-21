@@ -523,6 +523,7 @@ describe("Remove this Mac and Delete account", () => {
       }
       if (cmd === "auth_sign_out") {
         if (fail) throw fail;
+        if (args?.expectedUser && args.expectedUser !== who?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
         return (who = null);
       }
       if (cmd === "auth_projects") return projects();
@@ -745,7 +746,8 @@ describe("Remove this Mac and Delete account", () => {
     click(await menu(), "Sign out");
     await settle();
     expect(signInOverlay()).toBeNull();
-    expect(calls()).toEqual(expect.arrayContaining(["node_paired", "auth_sign_out"]));
+    expect(calls()).toContain("node_paired");
+    expect(app.call).toHaveBeenCalledWith("auth_sign_out", { expectedUser: "user_1" });
     expect(personChip()).toBeNull();
   });
 
@@ -761,6 +763,7 @@ describe("Remove this Mac and Delete account", () => {
     await settle();
     await settle();
     expect(calls().filter((c) => c === "node_unpair" || c === "auth_sign_out")).toEqual(["node_unpair", "auth_sign_out"]);
+    expect(app.call).toHaveBeenCalledWith("auth_sign_out", { expectedUser: "user_1" });
     expect(signInOverlay()).toBeNull();
     expect(personChip()).toBeNull();
   });
@@ -836,6 +839,24 @@ describe("Remove this Mac and Delete account", () => {
     expect(signedInPerson()?.user_id).toBe("user_2");
     expect(dialog().textContent).toContain("A different account is signed in now. Close this and try again.");
     expect(dialog().querySelector(".pairing")!.textContent).toBe("This Mac is unpaired now.");
+  });
+
+  it("signs out only the person it opened for, even when who is signed in can't be read again", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    // Bo signs in while it unpairs, and the window can't read who is signed in.
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "node_unpair") who = BO;
+      if (cmd === "auth_person") throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+      return answer(cmd, ...rest);
+    });
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(who?.user_id).toBe("user_2");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("A different account is signed in now. Close this and try again.");
   });
 
   it("an unpair that went through but a sign-out that didn't says both", async () => {

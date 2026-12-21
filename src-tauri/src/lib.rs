@@ -1126,9 +1126,14 @@ fn auth_cancel_sign_in() {
     auth::cancel_sign_in();
 }
 
+/// Sign out here; with `expected_user`, only while that person is the one signed in.
 #[tauri::command]
-async fn auth_sign_out() -> R<()> {
-    on_auth(auth::sign_out).await
+async fn auth_sign_out(expected_user: Option<String>) -> R<()> {
+    on_auth(move || match expected_user {
+        Some(user) => auth::sign_out_as(&user),
+        None => auth::sign_out(),
+    })
+    .await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are

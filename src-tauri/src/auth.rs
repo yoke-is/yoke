@@ -494,6 +494,15 @@ impl Auth {
     /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
     /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
     /// session is still whole, so it isn't revoked either and "still signed in" stays true.
+    /// [`Auth::sign_out`], only while `expected` is who this Mac knows is signed in, so someone
+    /// who signed in after a confirmation opened isn't signed out by it. Asks Clerk nothing.
+    pub fn sign_out_as(&mut self, expected: &str) -> Result<(), AuthError> {
+        if self.local_user()? != LocalUser::Known(expected.into()) {
+            return Err(AuthError::Account(ACCOUNT_CHANGED.into()));
+        }
+        self.sign_out()
+    }
+
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         // A read the Keychain refuses only skips the revoke: clearing may still work.
         let saved = self.vault.get().ok().flatten();
@@ -971,6 +980,10 @@ pub fn person() -> Result<Option<Person>, AuthError> {
 
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
+}
+
+pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
+    with(|a| a.sign_out_as(expected))
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1854,6 +1867,22 @@ pub(crate) mod tests {
         );
         auth.forget().unwrap();
         assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_for_one_person_leaves_another_signed_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        assert_eq!(
+            auth.sign_out_as("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(vault.get().unwrap().is_some());
+        auth.sign_out_as("user_1").unwrap();
+        assert!(vault.get().unwrap().is_none());
     }
 
     #[test]

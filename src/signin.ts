@@ -257,7 +257,7 @@ function pairingLine(a: NonNullable<typeof account>): HTMLElement | null {
 /** Why an unpair failed, in the backend's words when they are written to be shown. */
 function unpairFailure(a: NonNullable<typeof account>, e: unknown): string {
   const err = e as Partial<UiError> | null;
-  const why = err && ["refused", "invalid", "stopped"].includes(err.kind ?? "") && err.message ? err.message : "Try again.";
+  const why = err && ["refused", "invalid", "stopped", "host_only"].includes(err.kind ?? "") && err.message ? err.message : "Try again.";
   return `Couldn't unpair this Mac, so Yoke didn't ${a.action === "signout" ? "sign you out" : "remove it"}. ${why}`;
 }
 
@@ -295,7 +295,7 @@ async function finishAccount(unpair = false) {
   }
   try {
     if (a.action === "delete") await call("auth_delete_account", { expectedUser: a.owner, erases: a.lost!.projects!.map((p) => p.project) });
-    else if (a.action === "signout") await call("auth_sign_out");
+    else if (a.action === "signout") await call("auth_sign_out", { expectedUser: a.owner });
     else await call("auth_remove_mac", { expectedUser: a.owner });
     person = null;
     unchecked = false;
@@ -344,7 +344,7 @@ export function openAccount(action: "remove" | "delete", owner: string) {
 export async function askSignOut(owner: string) {
   const paired = await thisMacPaired();
   if (person?.user_id !== owner) return;
-  if (paired === false) return signOut();
+  if (paired === false) return signOut(owner);
   account = { action: "signout", owner, agreed: false, busy: false, error: null, lost: null, paired };
   render();
 }
@@ -381,9 +381,10 @@ function signOutFailure(e: unknown): string {
   return (e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.";
 }
 
-export async function signOut() {
+/** `owner`: sign out only while they are the one signed in. */
+export async function signOut(owner?: string) {
   try {
-    await call("auth_sign_out");
+    await call("auth_sign_out", owner ? { expectedUser: owner } : undefined);
     person = null;
     unchecked = false;
   } catch (e) {
