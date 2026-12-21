@@ -269,6 +269,7 @@ it("someone waiting to join is a card in the host's chat with Admit and Remove, 
   await vi.waitFor(() => expect(waitingCards(p)[0].querySelector("h3 .member-avatar img")?.getAttribute("src")).toBe("data:waiting"));
   const buttons = [...cards[0].querySelectorAll("button")];
   expect(buttons.map((b) => b.textContent)).toEqual(["Admit Wren Ito", "Remove"]);
+  expect(buttons.map((b) => b.classList.contains("danger"))).toEqual([false, true]);
   buttons[0].click();
   await vi.waitFor(() => expect(waitingCards(p)).toEqual([]));
   expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });
