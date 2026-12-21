@@ -203,6 +203,12 @@ async function check(name, browser, viewport) {
       await page.screenshot({ path: `${out}/${name}-${size}-${file}.png` });
       await box(page).evaluate((el) => { el.value = el.dataset.link; delete el.dataset.link; });
     };
+    // The link reaches the box a moment after the page is drawn, so give it that long to show.
+    const empty = async (page, when) => {
+      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(1000);
+      assert.equal(await box(page).count(), 0, when);
+    };
     const kept = (seen, when) => assert.ok(!seen.sent.some(text => text.includes(key) || text.includes(secret)), `${when}: the secret left the page`);
     for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
       const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
@@ -257,13 +263,13 @@ async function check(name, browser, viewport) {
         await page.goto(app);
         if (!uat) {
           await signedOut(page);
-          assert.equal(await box(page).count(), 0, `${when}: the next person sees no invite`);
+          await empty(page, `${when}: the next person sees no invite`);
           await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
           await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
         }
         await pressContinue(page);
         await signedIn(page);
-        assert.equal(await box(page).count(), 0, `${when}: the next sign-in shows no invite`);
+        await empty(page, `${when}: the next sign-in shows no invite`);
       }
       assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
       kept(seen, when);
