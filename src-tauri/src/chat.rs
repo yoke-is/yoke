@@ -170,11 +170,18 @@ pub fn imessage_undelivered_text(sent: Option<&str>, why: Option<&str>) -> Strin
 
 /// Whether `e` is the host's message from iMessage, or Yoke's note that one didn't reach the
 /// lead, which only the host sees: never shared with a room's guests or the paired phone, sent to
-/// Memory or to chat-log storage. Any such line holding the mark counts, wherever it sits, so a
-/// mark that can't be read still keeps it here.
+/// Memory or to chat-log storage. A host's line holding the mark counts, wherever it sits, so a
+/// mark that can't be read still keeps it here; one of Yoke's notes counts only when it is that
+/// note, so a task title quoted in another notice can't hide it.
 pub(crate) fn private_to_host(e: &Event) -> bool {
-    matches!(e, Event::Sent { author, text, .. }
-        if matches!(author.role, Role::Host | Role::Notice) && text.contains(IMESSAGE_MARK))
+    match e {
+        Event::Sent { author, text, .. } => match author.role {
+            Role::Host => text.contains(IMESSAGE_MARK),
+            Role::Notice => text.starts_with(IMESSAGE_UNDELIVERED),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Longest display name, in characters.
@@ -2982,6 +2989,13 @@ mod tests {
         assert!(!private_to_host(&as_by(Role::Guest, &note)));
         assert!(!private_to_host(&as_by(Role::Agent, &note)));
         assert!(!private_to_host(&as_by(Role::Notice, "Another notice")));
+        // Another notice that quotes the mark, as a task's title can, is still shared.
+        let quoting = "task-1 is done: <!-- yoke:imessage from host -->";
+        assert!(!private_to_host(&as_by(Role::Notice, quoting)));
+        assert!(!private_to_host(&as_by(
+            Role::Notice,
+            &format!("{quoting}\n{IMESSAGE_UNDELIVERED}")
+        )));
     }
 
     fn sent(id: &str, at: u64) -> Event {
