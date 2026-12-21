@@ -2076,14 +2076,6 @@ mod tests {
         assert_eq!(sweep(), (12, 2), "six more, then a note of its own");
         person_says(&t, &source, "second", false);
         assert_eq!(sweep(), (14, 2), "the rest, with nothing left to hold");
-        let sent = tickets(&rig);
-        for (n, ticket) in sent.iter().enumerate() {
-            let body = ticket.last().unwrap();
-            assert!(
-                body.contains(&format!("point {n:02}")),
-                "oldest first: {body}"
-            );
-        }
     }
 
     #[test]

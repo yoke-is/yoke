@@ -459,6 +459,8 @@ describe("agents panel", () => {
 
   it("says on the Concierge's row that the agents' thread is paused, in the Concierge's own colour, until the host writes", async () => {
     const { chat } = await import("../chat");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
     const paused = { type: "posted" as const, id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" };
     const asked = { type: "posted" as const, id: "o1", at: 2, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" };
     const wrote = { type: "sent" as const, id: "m1", at: 3, text: "Go on.", to: "p", label: "Concierge" };
@@ -475,12 +477,18 @@ describe("agents panel", () => {
         expect(await shown(paused, asked)).toEqual(["mark-red", "idle, waiting on your answer", words]);
         expect(await shown(paused, asked, wrote)).toEqual(["mark-gray", "idle", undefined]);
       }
-      // Only the Concierge's row says it, and not while Stop holds everything: writing resumes nothing then.
+      // Only the Concierge's row says it, and only where writing resumes the thread: not while Stop
+      // holds everything, nor to a guest.
+      const lines = async () => (await panel()).querySelectorAll(".thread-paused").length;
       chat.threads.set("p", [paused]);
-      expect((await panel()).querySelectorAll(".thread-paused")).toHaveLength(1);
-      (app.state.status.get("p") as { agents: { state: string }[] }).agents[0].state = "stopped";
-      expect((await panel()).querySelector(".thread-paused")).toBeNull();
+      expect(await lines()).toBe(1);
+      observeStop(true);
+      expect(await lines()).toBe(0);
+      observeStop(false);
+      app.state.role = "guest";
+      expect(await lines()).toBe(0);
     } finally {
+      app.state.role = "host";
       rows.allOpen = true;
       chat.threads.delete("p");
     }
@@ -883,6 +891,7 @@ describe("remote agents", () => {
 
   it("names the chat to write in when another Mac's agents' thread is paused", async () => {
     const { chat } = await import("../chat");
+    (await import("../stopSignal")).observeStop(false);
     chat.threads.set("ph", [{ type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.**" }]);
     const { agentsPanel } = await import("./agentsPanel");
     const ap = agentsPanel(p as never).querySelector('.remote-cook[data-cook="sous"]')!;

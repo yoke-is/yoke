@@ -802,12 +802,22 @@ describe("messages that wait on the person's answer", () => {
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
     expect(askersWaiting([paused], HOST, new Set()).size).toBe(0);
     expect([...askersWaiting([paused, asked], HOST, new Set())]).toEqual([CONCIERGE]);
+    // A post the Concierge gave a like name is still its question.
+    const named: ChatEvent = { ...asked, file: "agent-thread-paused-question.md" };
+    expect([[...askersWaiting([named], HOST, new Set())], agentsPaused([named])]).toEqual([[CONCIERGE], false]);
     // The note still waits on the person in the chat, and only their own word clears it.
     const settled: ChatEvent = { type: "posted", id: "o2", at: 3, file: "o2.md", text: "Done.\n<!-- yoke:resolved msg-y1 -->" };
     expect(waitingOnYou([paused, settled], HOST, new Set())).toBe(1);
-    expect([agentsPaused([paused, settled], new Set()), agentsPaused([asked], new Set()), agentsPaused([paused, sent("n", 4)], new Set())]).toEqual([true, false, false]);
-    // A guest's message doesn't let the agents go on.
-    expect(agentsPaused([paused, sent("g", 4, { id: "g", name: "Guest", role: "guest" })], new Set())).toBe(true);
+    // The agents go on once the host writes, by the rule the backend releases their posts by.
+    const box: ChatEvent = { type: "agent_chat", id: "h1", at: 4, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
+    const steer: ChatEvent = { type: "steered", id: "s1", at: 4, text: "go on", to: "p", label: "app", cook: "app", entered: true };
+    const toBot: ChatEvent = { type: "bot", id: "b1", at: 4, alias: "grok", role: "me", from: "", text: "go on" };
+    for (const e of [sent("n", 4), box, steer, toBot]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
+    // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
+    const guest: Author = { id: "g", name: "Guest", role: "guest" };
+    const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
+    for (const e of still) expect([e.id, agentsPaused([paused, e])]).toEqual([e.id, true]);
+    expect([agentsPaused([asked]), agentsPaused([paused, sent("n", 4), { ...paused, id: "y2", at: 5 }])]).toEqual([false, true]);
   });
 
   it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {

@@ -16,7 +16,7 @@ try {
   const line = page.getByText('Agents paused, waiting for you.');
   await line.waitFor();
   assert.ok(await line.isVisible(), 'the paused line shows in the chat');
-  const row = page.locator('.agent:not(.remote-cook)', { has: page.locator('[title="Agent name: sous"]') });
+  const row = page.locator('.agent:not(.remote-cook)', { has: page.locator('.name:text-is("AD")') });
   assert.match(await row.getAttribute('class'), /\bmark-gray\b/, 'an idle Concierge stays gray');
   const paused = row.getByText("Agents' thread paused. Write in this chat to resume it.");
   await paused.waitFor();

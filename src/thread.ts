@@ -25,8 +25,9 @@ export const HOST: Author = { name: "", role: "host" };
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
+  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together.
+   *  `unwatched`: Yoke's own setup message, sent as the host's. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
@@ -926,11 +927,25 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
 /** Whether `e` is Yoke's own note that it holds the agents' thread until the host writes. It is stored
  *  as a post, like the Concierge's, under a file name only Yoke gives (`agent_outbox_with_transport`
  *  in src-tauri/src/chat/agent.rs). */
-const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && !!e.file?.startsWith("agent-thread-paused-");
+const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && /^agent-thread-paused-[0-9a-f]{16}\.md$/.test(e.file);
 
-/** Whether Yoke holds the project's agents' thread until the host writes, by its note in the chat. */
-export function agentsPaused(events: ChatEvent[], reachable: ReadonlySet<string>): boolean {
-  return events.some(isPauseNote) && waitingAsks(events, HOST, reachable).some(isPauseNote);
+/** Whether `e` is the host's own word, which lets paused agents go on: `person_spoke` in
+ *  src-tauri/src/chat/agent.rs, which decides it. Yoke's setup messages, its handoffs to Plow for the
+ *  Concierge and guests' messages don't. */
+function hostSpoke(e: ChatEvent): boolean {
+  if (e.type === "agent_chat") return !!e.from.person && !e.reply_to;
+  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me" && !e.id.startsWith("plow-outbox-"))) return false;
+  return (e.author ?? HOST).role === "host" && !(e.type === "sent" && e.unwatched);
+}
+
+/** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
+ *  written since. */
+export function agentsPaused(events: ChatEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (isPauseNote(events[i])) return true;
+    if (hostSpoke(events[i])) return false;
+  }
+  return false;
 }
 
 /** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
