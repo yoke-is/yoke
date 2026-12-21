@@ -113,7 +113,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now): { ele
       "section",
       { class: "your-macs-section" },
       h("h2", {}, "Paired Macs"),
-      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password."),
+      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. Signing out of Yoke doesn't unpair this Mac."),
       list,
       note,
       failure,
