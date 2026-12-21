@@ -393,14 +393,14 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
     let dir = contract::dir(home);
     match find(&dir, bundled) {
         Ok(Found::Current) => true,
-        // One this app took down and launchd didn't start again is loaded again, unless it was
-        // uninstalled since.
-        Ok(Found::Missing) if taken_down(home) && contract::binary(home).is_file() => report(
+        // Installed, but launchd hasn't loaded it, as when an install took it down and launchd
+        // refused to start it again: it is loaded again.
+        Ok(Found::Missing) if contract::binary(home).is_file() && !loaded(launchctl) => report(
             &dir,
             bundled,
             install(home, bundled, launchctl, wait, false),
         ),
-        // One that was installed may still be starting, as at login.
+        // One launchd has loaded may still be starting, as at login; one uninstalled is left so.
         Ok(Found::Missing) => !contract::binary(home).is_file(),
         Ok(Found::OlderBusy) => {
             static SAID: std::sync::Once = std::sync::Once::new();
@@ -442,23 +442,13 @@ fn report(dir: &Path, bundled: &Path, done: Result<(), String>) -> bool {
     ok
 }
 
-/// Kept in the node's folder from an install's bootout until the node it loads answers, so an app
-/// that quit meanwhile knows, once it runs again, that the node isn't just starting at login.
-fn taken_down_file(home: &Path) -> PathBuf {
-    contract::dir(home).join("taken-down-by-app")
-}
-
-fn taken_down(home: &Path) -> bool {
-    taken_down_file(home).exists()
-}
-
-fn set_taken_down(home: &Path, down: bool) {
-    let f = taken_down_file(home);
-    let _ = if down {
-        std::fs::write(&f, "")
-    } else {
-        std::fs::remove_file(&f)
-    };
+/// Whether launchd has the node's agent loaded in the person's session. When `launchctl` can't be
+/// asked, it counts as loaded, so a node that may be starting is never taken down for it.
+fn loaded(launchctl: &Path) -> bool {
+    std::process::Command::new(launchctl)
+        .args(["print", &label()])
+        .output()
+        .map_or(true, |o| o.status.success())
 }
 
 /// Install `bundled` in `~/.yoke/yoked/bin` and load its launchd agent, in place of any node
@@ -532,7 +522,6 @@ fn install(
             .unwrap_or(false)
     };
     launchctl(&["bootout", &label()]);
-    set_taken_down(home, true);
     let plist = plist.to_string_lossy();
     if !launchctl(&["bootstrap", &session, &plist]) {
         // A bootout finishes after it returns.
@@ -544,7 +533,6 @@ fn install(
     let until = Instant::now() + wait;
     while Instant::now() < until {
         if ask(&dir, "node.status", json!({})).is_ok() {
-            set_taken_down(home, false);
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -1421,16 +1409,14 @@ mod tests {
     fn an_update_launchd_didnt_start_loads_the_node_again_next_time() {
         use std::os::unix::fs::PermissionsExt;
         let mac = Mac::running("0.1.2", json!([]));
-        let (h, sock) = (
-            mac.home.path(),
-            contract::dir(mac.home.path()).join(contract::CALL_SOCKET),
-        );
-        // bootout takes the node's socket away; bootstrap, unless told to fail, brings it back as
-        // the app's version.
+        let h = mac.home.path();
+        let sock = contract::dir(h).join(contract::CALL_SOCKET);
+        // launchd as `loaded` says: bootout unloads the node and takes its socket away; bootstrap,
+        // unless told to fail, loads it and brings it back as the app's version.
         std::fs::write(
             &mac.launchctl,
             format!(
-                "#!/bin/sh\necho \"$1\" >> '{h}/log'\ncase \"$1\" in\nbootout) mv '{s}' '{s}.away' 2>/dev/null; exit 0;;\nbootstrap) [ -e '{h}/fail' ] && exit 1; mv '{s}.away' '{s}' 2>/dev/null; printf {VERSION} > '{h}/version'; exit 0;;\nesac\n",
+                "#!/bin/sh\n[ \"$1\" = print ] && {{ [ -e '{h}/loaded' ]; exit; }}\necho \"$1\" >> '{h}/log'\ncase \"$1\" in\nbootout) rm -f '{h}/loaded'; mv '{s}' '{s}.away' 2>/dev/null; exit 0;;\nbootstrap) [ -e '{h}/fail' ] && exit 1; touch '{h}/loaded'; mv '{s}.away' '{s}' 2>/dev/null; printf {VERSION} > '{h}/version'; exit 0;;\nesac\n",
                 h = h.display(),
                 s = sock.display(),
             ),
@@ -1450,14 +1436,14 @@ mod tests {
         assert_eq!(mac.did(), ("bootout\nbootstrap\nbootstrap\n".into(), false));
         std::fs::write(&bin, kept.0).unwrap();
         std::fs::write(&plist, kept.1).unwrap();
-        assert!(mac.update(), "the node it took down is loaded again");
-        assert_eq!(
-            mac.did(),
-            (
-                "bootout\nbootstrap\nbootstrap\nbootout\nbootstrap\n".into(),
-                true
-            )
-        );
+        assert!(mac.update(), "the node launchd didn't load is loaded again");
+        let reloaded = "bootout\nbootstrap\nbootstrap\nbootout\nbootstrap\n";
+        assert_eq!(mac.did(), (reloaded.into(), true));
+
+        // Loaded but not answering yet, as at login or while launchd restarts it: it is left to start.
+        std::fs::rename(&sock, sock.with_extension("away")).unwrap();
+        assert!(!mac.update());
+        assert_eq!(mac.did(), (reloaded.into(), true));
     }
 
     #[test]
