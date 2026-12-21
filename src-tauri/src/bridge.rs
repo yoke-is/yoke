@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long Memory's check waits for a swarm's Mac to name the swarm (`swarm_ids_of`); a Mac that
+/// takes longer counts as one whose agents' sessions can't go.
+pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -897,10 +901,10 @@ impl KitchenBridge {
     /// reaches the swarm that was marked even if a name changes hands in between.
     pub fn hold_imessage_session(&self, project: &Project) -> Result<Project> {
         let swarm = self.kitchen_of(project)?;
-        let ids = self.swarm_ids(&swarm)?;
+        let ids = self.swarm_ids(&swarm, CALL_TIMEOUT)?;
         let [id] = ids.as_slice() else {
-            return Err(BridgeError::Invalid(format!(
-                "{} has more than one swarm {}: rename one, so the message reaches the right lead.",
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has more than one swarm {}: rename one, so the message reaches the right lead.",
                 swarm.host, swarm.name
             )));
         };
@@ -919,32 +923,36 @@ impl KitchenBridge {
     }
 
     /// The swarm runtime's ids for swarm `k` on its Mac: each swarm there whose id or name `k`
-    /// gives. An id stays the same whichever name of the Mac reaches it, and through a rename.
-    fn swarm_ids(&self, k: &KitchenRef) -> Result<Vec<String>> {
+    /// gives, asked within `budget`. An id stays the same whichever name of the Mac reaches it,
+    /// and through a rename.
+    fn swarm_ids(&self, k: &KitchenRef, budget: Duration) -> Result<Vec<String>> {
         let ids: Vec<String> = self
-            .list_kitchens(&k.host)?
+            .list_kitchens_by(&k.host, budget)?
             .into_iter()
             .filter(|s| !k.name.is_empty() && (s.id == k.name || s.name == k.name))
             .map(|s| s.id)
             .filter(|id| !id.is_empty())
             .collect();
         if ids.is_empty() {
-            return Err(BridgeError::Invalid(format!(
-                "{} has no swarm {}.",
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has no swarm {}.",
                 k.host, k.name
             )));
         }
         Ok(ids)
     }
 
-    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found. Asks the
-    /// swarm's Mac (`kitchen ls`), so a caller holding a lock finds them first.
+    /// The runtime's ids for project `id`'s swarm now, or none when it can't be found within
+    /// `SWARM_LOOKUP`. Asks the swarm's Mac (`kitchen ls`) once, so a caller holding a lock finds
+    /// them first; a project whose swarm isn't named yet has none, rather than waiting on the
+    /// longer search that names it.
     pub fn swarm_ids_of(&self, id: &str) -> Vec<String> {
         self.store
             .get_project(id)
             .ok()
+            .filter(|p| !p.kitchen.name.is_empty())
             .and_then(|p| self.kitchen_of(&p).ok())
-            .and_then(|k| self.swarm_ids(&k).ok())
+            .and_then(|k| self.swarm_ids(&k, SWARM_LOOKUP).ok())
             .unwrap_or_default()
     }
 
@@ -3708,6 +3716,26 @@ pub(crate) mod tests {
         assert!(
             b.config().imessage_swarms.is_empty(),
             "nothing went, so nothing is marked"
+        );
+    }
+
+    #[test]
+    fn memorys_check_waits_only_briefly_for_a_swarms_mac_and_never_searches_for_one() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // Lists only after 30 s, like a Mac on a bad link.
+        rig.kitchen_cases("  ls) sleep 30 ;;");
+        let p = rig.project("box", "chef", "/work/p");
+        let unnamed = rig.project("box", "", "/work/chef");
+        b.set_sparkle(&p.id, true).unwrap();
+        b.set_sparkle(&unnamed.id, true).unwrap();
+        let start = Instant::now();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_allowed(&unnamed.id));
+        assert!(
+            start.elapsed() < SWARM_LOOKUP + Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
         );
     }
 

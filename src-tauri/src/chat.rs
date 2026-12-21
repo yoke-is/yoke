@@ -152,11 +152,29 @@ pub fn imessage_text(from: &FromImessage, body: &str) -> String {
     format!("{IMESSAGE_MARK}{mark} {IMESSAGE_PRIVATE} -->\n{body}")
 }
 
-/// Whether `e` is the host's message from iMessage, which only the host sees: never shared with a
-/// room's guests or the paired phone, sent to Memory or to chat-log storage. Any host message
-/// holding the mark counts, wherever it sits, so a mark that can't be read still keeps it here.
+/// The first line of Yoke's note that one of the host's iMessages didn't reach the lead. It holds
+/// `IMESSAGE_MARK`, so the note stays with the host as the message itself does.
+pub const IMESSAGE_UNDELIVERED: &str = "<!-- yoke:imessage undelivered -->";
+
+/// Yoke's note, for the host alone, that their iMessage sent at `sent` (as Plow gives it) didn't
+/// reach the lead and won't be tried again, with `why` when Yoke can say it in its own words. It
+/// never quotes the message.
+pub fn imessage_undelivered_text(sent: Option<&str>, why: Option<&str>) -> String {
+    let which = sent.map_or_else(
+        || "One of your iMessages".to_string(),
+        |s| format!("Your iMessage sent at {s}"),
+    );
+    let why = why.map(|w| format!(" {}", w.trim())).unwrap_or_default();
+    format!("{IMESSAGE_UNDELIVERED}\n{which} didn't reach the lead, and Yoke won't try it again.{why} Send it again here in Yoke.")
+}
+
+/// Whether `e` is the host's message from iMessage, or Yoke's note that one didn't reach the
+/// lead, which only the host sees: never shared with a room's guests or the paired phone, sent to
+/// Memory or to chat-log storage. Any such line holding the mark counts, wherever it sits, so a
+/// mark that can't be read still keeps it here.
 pub(crate) fn private_to_host(e: &Event) -> bool {
-    matches!(e, Event::Sent { author, text, .. } if author.role == Role::Host && text.contains(IMESSAGE_MARK))
+    matches!(e, Event::Sent { author, text, .. }
+        if matches!(author.role, Role::Host | Role::Notice) && text.contains(IMESSAGE_MARK))
 }
 
 /// Longest display name, in characters.
@@ -2786,6 +2804,47 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yokes_note_that_an_imessage_didnt_reach_the_lead_stays_with_the_host_and_quotes_nothing() {
+        let note = imessage_undelivered_text(
+            Some("2026-12-21T02:00:00Z"),
+            Some("The Mac box has no swarm chef."),
+        );
+        assert_eq!(
+            note,
+            "<!-- yoke:imessage undelivered -->\nYour iMessage sent at 2026-12-21T02:00:00Z didn't reach the lead, and Yoke won't try it again. The Mac box has no swarm chef. Send it again here in Yoke."
+        );
+        assert_eq!(
+            imessage_undelivered_text(None, None),
+            "<!-- yoke:imessage undelivered -->\nOne of your iMessages didn't reach the lead, and Yoke won't try it again. Send it again here in Yoke."
+        );
+        let as_by = |role: Role, text: &str| Event::Sent {
+            id: "n".into(),
+            at: 1,
+            text: text.into(),
+            to: "p".into(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket: None,
+            group_id: None,
+            unwatched: true,
+        };
+        let line = as_by(Role::Notice, &note);
+        assert!(private_to_host(&line));
+        assert!(host_only(&line, &Default::default()));
+        assert!(stays_on_this_mac(&line));
+        // Only Yoke's own or the host's line counts: a guest or agent can't make one private.
+        assert!(!private_to_host(&as_by(Role::Guest, &note)));
+        assert!(!private_to_host(&as_by(Role::Agent, &note)));
+        assert!(!private_to_host(&as_by(Role::Notice, "Another notice")));
+    }
 
     fn sent(id: &str, at: u64) -> Event {
         Event::Sent {
