@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { imessageOrigin, withoutImessageMark } from "./imessageLogic";
+
+describe("imessageOrigin", () => {
+  it("reads when Plow says the host's iMessage was sent", () => {
+    const text = '<!-- yoke:imessage {"chat":"cht_1","message":"msg_1","sent":"2026-12-21T02:00:00Z"} -->\nOn my way';
+    expect(imessageOrigin(text)).toEqual({ sent: Date.UTC(2026, 11, 21, 2, 0, 0) });
+  });
+
+  it("still marks one whose mark has no time or can't be read", () => {
+    expect(imessageOrigin('<!-- yoke:imessage {"chat":"cht_1","message":"msg_1"} -->\nhi')).toEqual({ sent: null });
+    expect(imessageOrigin("<!-- yoke:imessage {broken} -->\nhi")).toEqual({ sent: null });
+  });
+
+  it("leaves every other message alone", () => {
+    expect(imessageOrigin("plain words")).toBeNull();
+    expect(imessageOrigin("<!-- yoke:needs-answer -->\nCan I ship it?")).toBeNull();
+  });
+});
+
+describe("withoutImessageMark", () => {
+  it("leaves the host's words", () => {
+    expect(withoutImessageMark('<!-- yoke:imessage {"chat":"cht_1","message":"m"} -->\nOn my way')).toBe("On my way");
+    expect(withoutImessageMark("plain words")).toBe("plain words");
+  });
+});

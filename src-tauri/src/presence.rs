@@ -759,6 +759,10 @@ struct Feedback<'a> {
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
+    // The host's iMessage brought into the thread isn't them writing in Yoke.
+    if crate::chat::private_to_host(e) {
+        return None;
+    }
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
         Event::Bot {
@@ -2035,6 +2039,27 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn the_hosts_imessage_in_the_thread_doesnt_end_away() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at": 2_000 + 11 * 60_000, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "from my phone")
+        }))
+        .unwrap();
+        add(&s, &e);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
     }
 
     #[test]

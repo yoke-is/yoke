@@ -327,6 +327,82 @@ fn webdav_does_not_checkpoint_an_unconfirmed_write() {
 }
 
 #[test]
+fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
+    let (archive_url, rx) = responses(vec![("201 Created", ""), ("201 Created", "")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: archive_url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    let id = "I";
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            plan,
+        )
+        .unwrap();
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("threads")).unwrap();
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let public = line(
+        serde_json::json!({"type":"posted","id":"p","at":1,"file":"p.md","text":"Public update"}),
+    );
+    let private = line(
+        serde_json::json!({"type":"sent","id":"i","at":2,"to":"I","label":"AP",
+        "text": crate::chat::imessage_text(&from, "private words")}),
+    );
+    let answer = line(
+        serde_json::json!({"type":"reply","id":"i","at":3,"file":"i.md","seq":null,
+        "is_final":true,"text":"private answer"}),
+    );
+    let later =
+        line(serde_json::json!({"type":"posted","id":"q","at":4,"file":"q.md","text":"Later"}));
+    let all = format!("{public}{private}{answer}{later}");
+    std::fs::write(tmp.path().join("threads/I.jsonl"), &all).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    let path = tmp.path().join("chat-archive/I.json");
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some(all.len() as u64),
+        "the whole log counts as copied"
+    );
+    let put = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(put[0].ends_with(&format!("{public}{later}")), "{}", put[0]);
+    assert!(!put[0].contains("private"), "{}", put[0]);
+    // Only host-only lines new since: nothing goes, and the checkpoint still moves on.
+    let more = line(
+        serde_json::json!({"type":"reply","id":"i","at":5,"file":"i.md","seq":1,
+        "is_final":false,"text":"private progress"}),
+    );
+    std::fs::write(tmp.path().join("threads/I.jsonl"), format!("{all}{more}")).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some((all.len() + more.len()) as u64)
+    );
+    assert!(rx.try_iter().next().is_none());
+}
+
+#[test]
 fn every_environment_round_trips_cloud_providers_without_keys() {
     for env in ["local", "staging", "prod"] {
         let raw = serde_json::json!({"environment":env,"tasks":"linear","memories":"memorycloud","chat":"webdav"});

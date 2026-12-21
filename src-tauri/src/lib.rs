@@ -46,6 +46,7 @@ pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
+pub mod imessage_inbound;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -8258,6 +8259,46 @@ pub fn run() {
             }
         })
     };
+    // The host's iMessages into the thread and to the Concierge, once each, while turned on.
+    let imessage_watch = {
+        let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
+        presence::PresenceLoop::new(imessage_inbound::EVERY, move || {
+            let dir = b.store().dir().to_path_buf();
+            let Some(on) = imessage_inbound::setting(&dir) else {
+                return;
+            };
+            if !g.hosts(&on.project) {
+                return;
+            }
+            let project = match b.store().get_project(&on.project) {
+                Ok(p) => p,
+                Err(e) => {
+                    applog::write(&format!("The host's iMessages: {e}"));
+                    return;
+                }
+            };
+            let source = imessage_inbound::PlowSource { b: &b };
+            let mut deliver = |from: &chat::FromImessage, body: &str| {
+                t.send_from_host(
+                    &b,
+                    &project.id,
+                    &project,
+                    None,
+                    &chat::imessage_text(from, body),
+                    None,
+                    None,
+                    &[],
+                    false,
+                    None,
+                )
+                .map(drop)
+            };
+            if let Err(e) = imessage_inbound::tick(&dir, &source, &mut deliver) {
+                applog::write(&format!("The host's iMessages: {e}"));
+            }
+        })
+    };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         let t = Arc::clone(&threads);
@@ -8526,6 +8567,8 @@ pub fn run() {
             item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&imessage_watch) as Arc<dyn stop::Halt>);
+            imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
             let review = Arc::clone(&knightwatch_runner);

@@ -4699,8 +4699,9 @@ impl HostRoom {
         }
         let mut out = self.channel_keys(&view);
         let mut shown = events.len();
+        let private = crate::chat::private_ids(events);
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -10766,6 +10767,46 @@ pub(crate) mod tests {
         );
         assert!(h.broadcast(&events).is_empty());
         assert_eq!(h.room.shown, 3);
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: Some("2026-12-21T02:00:00Z".into()),
+        };
+        let private: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at":1, "to":"P", "label":"AP",
+            "text": crate::chat::imessage_text(&from, "private words")
+        }))
+        .unwrap();
+        let answer: Event =
+            serde_json::from_value(serde_json::json!({"type":"reply","id":"i","at":2,
+            "file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+            .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 3,
+            file: "update.md".into(),
+            text: "Public update".into(),
+        };
+        let frames = h.broadcast(&[private, answer, human]);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
     }
 
     #[test]

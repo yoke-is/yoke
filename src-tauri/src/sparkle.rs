@@ -332,7 +332,12 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let private = crate::chat::private_ids(events);
     for e in events {
+        // The host's iMessages, and the answers to them, are the host's alone.
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         match e {
             Event::Sent {
                 id,
@@ -2046,6 +2051,28 @@ mod tests {
             out[0].text, key,
             "the chat's own lines are left as they are"
         );
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_never_go_to_memory() {
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let private = crate::chat::imessage_text(&from, "private words");
+        let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
+            "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+        .unwrap();
+        let events = vec![
+            sent("i", 1000, &private, Author::default(), None),
+            answer,
+            sent("m2", 3000, "Public ask", Author::default(), None),
+        ];
+        let (out, _) = turns(&events, "You");
+        let all = serde_json::to_string(&out).unwrap();
+        assert!(!all.contains("private"), "{all}");
+        assert!(all.contains("Public ask"), "{all}");
     }
 
     #[test]

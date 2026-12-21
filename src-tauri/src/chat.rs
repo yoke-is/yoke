@@ -93,11 +93,64 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
-/// decode them either.
+/// coordination, reactions, Yoke's notices to agents, and the host's iMessages. Readers built
+/// before these can't decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
         || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
+        || private_to_host(e)
+}
+
+/// The ids of the host's iMessages in `events`, whose answers stay with the host too.
+pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
+    events
+        .iter()
+        .filter(|e| private_to_host(e))
+        .filter_map(|e| match e {
+            Event::Sent { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel or
+/// interruption of one (`ids`, from `private_ids` over the whole thread).
+pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
+    private_to_host(e)
+        || match e {
+            Event::Reply { id, .. }
+            | Event::Cancelled { id, .. }
+            | Event::Interrupted { id, .. } => ids.contains(id.as_str()),
+            _ => false,
+        }
+}
+
+/// The first line of a host message Yoke brought in from iMessage (`imessage_inbound.rs`).
+pub const IMESSAGE_MARK: &str = "<!-- yoke:imessage ";
+
+/// Where a host message from iMessage came from: Plow's chat and message, and when Plow says it
+/// was sent (ISO 8601), since it can arrive late.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromImessage {
+    pub chat: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+}
+
+/// The thread's text for the host's iMessage `body`: its mark, then the words.
+pub fn imessage_text(from: &FromImessage, body: &str) -> String {
+    let mark = serde_json::to_string(from)
+        .unwrap_or_default()
+        .replace("--", "- -");
+    format!("{IMESSAGE_MARK}{mark} -->\n{body}")
+}
+
+/// Whether `e` is the host's message from iMessage, which only the host sees: never shared with a
+/// room's guests or the paired phone, sent to Memory or to chat-log storage. Any host message
+/// holding the mark counts, wherever it sits, so a mark that can't be read still keeps it here.
+pub(crate) fn private_to_host(e: &Event) -> bool {
+    matches!(e, Event::Sent { author, text, .. } if author.role == Role::Host && text.contains(IMESSAGE_MARK))
 }
 
 /// Longest display name, in characters.

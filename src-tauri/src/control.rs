@@ -1047,8 +1047,9 @@ impl Control {
             seen
         };
         let mut out = Vec::new();
+        let private = crate::chat::private_ids(events);
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             out.push(self.out(
@@ -3871,6 +3872,39 @@ mod tests {
         let out = c.tick(&h);
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "private words");
+        h.thread
+            .borrow_mut()
+            .push(sent("i", &text, Author::default()));
+        h.thread.borrow_mut().push(
+            serde_json::from_value(
+                serde_json::json!({"type":"reply","id":"i","at":2,"file":"i.md",
+                "seq":null,"is_final":true,"text":"private answer"}),
+            )
+            .unwrap(),
+        );
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "the message goes, the iMessage and its answer don't"
+        );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 

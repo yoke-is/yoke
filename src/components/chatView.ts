@@ -23,6 +23,7 @@ import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
+import { imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
@@ -592,6 +593,14 @@ function rowText(runs: Child[], lead: Element | null): Child[] {
  *  pull request states: a kept row has those brought up to date in place. */
 export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p, [], rosterOf(p))}`;
 
+/** Above the host's message from iMessage: where it came from and when it was sent, since it can
+ *  reach Yoke late. Seen only by the host: such messages never leave this Mac. */
+function imessageNote(text: string): HTMLElement | null {
+  const from = imessageOrigin(text);
+  if (!from) return null;
+  return h("div", { class: "imessage-origin" }, from.sent === null ? "From iMessage" : `From iMessage · sent ${time(from.sent)}`);
+}
+
 /** One agent line. `cache` keeps each collapsed row's element, so its open state, focus and pills
  *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. */
 export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true): HTMLElement {
@@ -900,7 +909,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   if (!t.posted && t === group[0]) {
     // What the message carries shows as thumbnails under its words, not as its list of paths.
     const files = sentAttachments(t.text);
-    const body = files ? files.body : t.text;
+    // The words the host wrote, without the mark of one that came from iMessage.
+    const body = withoutImessageMark(files ? files.body : t.text);
     const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
     // Mark whole source mentions before Markdown splits adjacent text into separate runs.
     let marker = "\uE000";
@@ -931,7 +941,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local";
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
-    const copySent = () => withImages(p.id, t.text);
+    const copySent = () => withImages(p.id, withoutImessageMark(t.text));
     const sentText = () => {
       if (!files) return body;
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
@@ -958,6 +968,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
+        imessageNote(t.text),
         ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(

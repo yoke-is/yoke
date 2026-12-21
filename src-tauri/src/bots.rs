@@ -153,6 +153,12 @@ fn plow(b: &KitchenBridge, home: Option<String>) -> Result<Plow> {
     })
 }
 
+/// `plow ARGS` on this Mac's line, for a read (`chat list`, `chat read`): its JSON answer.
+pub(crate) fn plow_json(b: &KitchenBridge, args: &[&str]) -> Result<Value> {
+    let p = plow(b, load(b.store())?.plow_home)?;
+    p.call(args, None).map(|(_, v)| v)
+}
+
 /// A private chat with this line's owner; never a group or another agent.
 pub(crate) fn owner_line(b: &KitchenBridge, chat: &str) -> Result<Plow> {
     check_chat(chat)?;
