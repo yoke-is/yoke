@@ -31,8 +31,8 @@ describe("lastSyncLine", () => {
   });
   it("adds the day to a sync from an earlier day", () => {
     const at = new Date(2026, 11, 20, 14, 41).getTime();
-    expect(syncClock(at, new Date(2026, 11, 20, 23, 0).getTime())).not.toMatch(/Dec/);
-    expect(syncClock(at, new Date(2026, 11, 21, 9, 0).getTime())).toMatch(/^Dec 20, /);
+    expect(syncClock(at, new Date(2026, 11, 20, 23, 0).getTime(), "en-US")).toBe("2:41 PM");
+    expect(syncClock(at, new Date(2026, 11, 21, 9, 0).getTime(), "en-US")).toBe("Dec 20, 2:41 PM");
   });
 });
 

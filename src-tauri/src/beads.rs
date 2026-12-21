@@ -1674,25 +1674,33 @@ fn github_counts(stdout: &str) -> Option<GithubSync> {
     seen.then_some(counts)
 }
 
-/// Why bd stopped, in its own words: the first `Error:` line it printed, or JSON's `error`.
+/// Why bd stopped, in its own words: the first `Error:` line it printed, or its JSON `error`.
 fn github_stop_reason(out: &crate::exec::Output) -> Option<String> {
     let text = format!("{}\n{}", out.stderr, out.stdout);
-    let line = text.lines().map(str::trim).find_map(|l| {
-        l.strip_prefix("Error:").map(str::to_string).or_else(|| {
-            let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
-            match v.get("error")? {
-                serde_json::Value::Null => None,
-                serde_json::Value::String(e) => Some(e.clone()),
-                e => Some(e.to_string()),
-            }
-        })
-    })?;
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Error:").map(str::to_string))
+        .or_else(|| json_error(&out.stdout))?;
     let line = line.trim();
     let mut reason: String = line.chars().take(200).collect();
     if line.chars().count() > 200 {
         reason.push('…');
     }
     (!reason.is_empty()).then_some(reason)
+}
+
+/// The `error` of a JSON answer, printed whole (pretty-printed too) or on a line of its own.
+fn json_error(stdout: &str) -> Option<String> {
+    std::iter::once(stdout)
+        .chain(stdout.lines())
+        .find_map(|text| {
+            let v = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
+            match v.get("error")? {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(e) => Some(e.clone()),
+                e => Some(e.to_string()),
+            }
+        })
 }
 
 /// A wait as a person says it: "2 minutes", "1 minute", "3 seconds".
@@ -1736,8 +1744,14 @@ fn github_sync(b: &KitchenBridge, project: &Project, wait: Duration) -> Result<O
             ))
         }
     };
-    let reason = github_stop_reason(&out);
-    if !out.success() || reason.is_some() {
+    // A run that exits 0 stops only on an error bd answers as JSON: an `Error:` line about one
+    // issue doesn't undo what the rest of the sync moved.
+    let reason = if out.success() {
+        json_error(&out.stdout).map(Some)
+    } else {
+        Some(github_stop_reason(&out))
+    };
+    if let Some(reason) = reason {
         return Err(BridgeError::Refused(match reason {
             Some(reason) => format!("GitHub sync stopped: {reason}"),
             None => "GitHub sync stopped before it finished. Check bd github status.".into(),
@@ -3462,12 +3476,31 @@ mod tests {
             }
         );
 
-        // An error bd reports as JSON stops the sync even when bd exits 0.
-        answer_with("echo '{\"error\":\"repository not configured\"}'\nexit 0\n");
-        let quiet = sync(long).unwrap_err().to_string();
-        assert!(
-            quiet.contains("GitHub sync stopped: repository not configured"),
-            "{quiet}"
+        // Printing nothing gives no counts either.
+        answer_with("exit 0\n");
+        assert_eq!(sync(long).unwrap().github, None);
+
+        // An error bd reports as JSON stops the sync even when bd exits 0, pretty-printed too.
+        for json in [
+            "echo '{\"error\":\"repository not configured\"}'",
+            "printf '{\\n  \"error\": \"repository not configured\"\\n}\\n'",
+        ] {
+            answer_with(&format!("{json}\nexit 0\n"));
+            let quiet = sync(long).unwrap_err().to_string();
+            assert!(
+                quiet.contains("GitHub sync stopped: repository not configured"),
+                "{json}: {quiet}"
+            );
+        }
+
+        // On exit 0 an `Error:` line about one issue keeps the counts of what moved.
+        answer_with("echo 'Error: issue 7 has no title' >&2\necho '✓ Pushed 4 issues'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap().github,
+            Some(GithubSync {
+                pushed: 4,
+                ..GithubSync::default()
+            })
         );
 
         // bd's own reason, from its `Error:` line, not a warning before it.

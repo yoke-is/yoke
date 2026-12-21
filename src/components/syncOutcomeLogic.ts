@@ -30,12 +30,12 @@ export function lastSyncLine(last: LastSync, clock: (at: number) => string = syn
 
 /** The time of a sync from today, or its day and time when it was earlier: the line is kept
  *  across relaunches. */
-export function syncClock(at: number, now = Date.now()): string {
+export function syncClock(at: number, now = Date.now(), locale?: string): string {
   const when = new Date(at);
-  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = when.toLocaleTimeString(locale ?? [], { hour: "numeric", minute: "2-digit" });
   return when.toDateString() === new Date(now).toDateString()
     ? time
-    : `${when.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+    : `${when.toLocaleDateString(locale ?? [], { month: "short", day: "numeric" })}, ${time}`;
 }
 
 const KEY = "yoke.boardSync.";
