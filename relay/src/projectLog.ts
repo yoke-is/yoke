@@ -566,6 +566,11 @@ export class ProjectLog {
     return this.commit(() => this.work.renew(by, held));
   }
 
+  /** Whether a node has unfinished work or an unanswered Stop here. */
+  holding(by: Node): boolean {
+    return this.commit(() => this.work.holding(by));
+  }
+
   /** The Stops a node hasn't answered. */
   stops(by: Node) {
     return this.work.stops(by);

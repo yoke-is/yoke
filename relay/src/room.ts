@@ -1443,6 +1443,14 @@ export class Room extends DurableObject<RoomEnv> {
     return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
   }
 
+  /** The Stops `user`'s `node`, which doesn't follow the project, hasn't answered, and whether it has
+   *  anything left here to be told of. */
+  async nodeLeft(user: string, node: string): Promise<{ stops: Pick<Lease, "task" | "fence">[]; holding: boolean }> {
+    const log = "error" in (await this.nodeRole(user)) ? undefined : this.openLog();
+    const by = { user, node };
+    return log ? { holding: log.holding(by), stops: log.stops(by) } : { holding: false, stops: [] };
+  }
+
   /** `user`'s `node` was revoked and will never answer for what it took here. */
   nodeRemoved(user: string, node: string): void {
     if (!this.meta("shares_closed")) this.openLog()?.nodeRemoved({ user, node });

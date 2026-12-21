@@ -703,10 +703,7 @@ impl Work {
                     continue;
                 }
                 if lost(&h.task) {
-                    // One being finished may be lost because it is: the finish's answer says.
-                    if !h.asks(Kind::Finish) {
-                        h.lose(GONE);
-                    }
+                    h.lose(GONE);
                 } else if h.renewed <= p.at {
                     (h.renewed, h.lease) = (p.at, self.lease);
                     h.boot = tree::boot_id().map(str::to_string);

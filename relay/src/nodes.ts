@@ -161,23 +161,29 @@ export class NodeHub extends DurableObject<NodeEnv> {
   async poke(project: string): Promise<boolean> {
     const took = this.sql.exec<{ node: string }>("SELECT node FROM work WHERE project = ? AND tell IS NULL", project).toArray();
     const follow = this.followers(project).length > 0;
-    await Promise.all([...took.map(({ node }) => this.tellStops(node, project)), follow && this.pull(project)]);
-    return follow || took.length > 0;
+    const [left] = await Promise.all([Promise.all(took.map(({ node }) => this.tellStops(node, project))), follow && this.pull(project)]);
+    return follow || left.some(Boolean);
   }
 
   /** Sends `node`, when it no longer follows `project`, the Stops it hasn't answered there: only it can
-   *  say how work it took ended. One that follows the project is sent them with its events. */
-  private async tellStops(node: string, project: string) {
+   *  say how work it took ended. One that follows the project is sent them with its events. Answers
+   *  whether it is still to be told of changes there; once it has nothing left there, the project is
+   *  forgotten. */
+  private async tellStops(node: string, project: string): Promise<boolean> {
     const rooms = this.env.ROOMS;
-    const ws = this.sockets(node)[0];
-    if (!rooms || !ws || this.cursorOf(node, project)) return;
-    const { user } = ws.deserializeAttachment() as Attachment;
+    const user = this.sql.exec<{ user: string }>("SELECT user FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project).toArray()[0]?.user;
+    if (!rooms || !user || this.cursorOf(node, project)) return false;
     try {
-      const { stops } = await rooms.get(rooms.idFromName(project)).nodeRenew(user, node, []);
-      if (stops.length) post(ws, { type: "leases", project, lost: [], stops });
+      const { stops, holding } = await rooms.get(rooms.idFromName(project)).nodeLeft(user, node);
+      const ws = this.sockets(node)[0];
+      if (ws && stops.length) post(ws, { type: "leases", project, lost: [], stops });
+      // Followed again meanwhile, it may have asked for work.
+      if (!holding && !this.cursorOf(node, project)) this.sql.exec("DELETE FROM work WHERE node = ? AND project = ? AND tell IS NULL", node, project);
+      return holding;
     } catch (e) {
       // The project's next change, or the node's next connection, asks again.
       console.error("reading a node's Stops failed:", e);
+      return true;
     }
   }
 
@@ -300,6 +306,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
       // It may have been stored: the same id sent again gets its answer.
       answer = { status: 503, body: { error: "unavailable" } };
     }
+    // Noted again, in case the project was forgotten while the take was out.
+    if (type === "take" && this.accepts(node)) this.sql.exec("INSERT INTO work (node, project, user) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", node, project, user);
     if (type === "take" && !this.accepts(node)) {
       // Revoked while the take was out, which may have landed after the project was told.
       this.sql.exec("INSERT OR REPLACE INTO work (node, project, user, tell) VALUES (?, ?, ?, ?)", node, project, user, Date.now());

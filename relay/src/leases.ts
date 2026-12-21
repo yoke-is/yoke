@@ -144,6 +144,12 @@ export class Leases {
     return this.sql.exec<Pick<Lease, "task" | "fence">>("SELECT task, fence FROM leases WHERE state = 'stopping' AND user = ? AND node = ? ORDER BY task", by.user, by.node).toArray();
   }
 
+  /** Whether the node has work here it hasn't finished, or a Stop it hasn't answered. */
+  holding(by: Node): boolean {
+    this.sweep();
+    return this.sql.exec("SELECT 1 FROM leases WHERE state IN ('leased', 'stopping') AND user = ? AND node = ? LIMIT 1", by.user, by.node).toArray().length > 0;
+  }
+
   /** Refuses a node's write about `task` unless it holds the task under `fence`. */
   check(by: Node, task: string, fence: number): void {
     if (!this.holds(this.row(task), by, fence)) throw new Refused("stale_lease", 409);

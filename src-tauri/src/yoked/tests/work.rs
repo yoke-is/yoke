@@ -1126,7 +1126,6 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
         w.finish("a1", "t-1").unwrap();
         let sent = w.to_send(&|_| true).unwrap().remove(0);
         assert_eq!(sent["type"], "finish");
-        let early = w.ping(&|_| true);
         let next = w.take(&room, "b1", "b1", "t-1").unwrap();
         given(&mut w, 9);
         let ping = w.ping(&|_| true);
@@ -1134,12 +1133,7 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
             ping["held"],
             json!([{"project": room, "task": "t-1", "fence": 9}])
         );
-        // Not even a ping sent before, answered now, ends it, and b1 waits to hear of a1.
-        w.leases(
-            &room,
-            &json!({"lost": ["t-1"], "stops": [], "ping": early["id"]}),
-        )
-        .unwrap();
+        // b1 waits to hear of a1.
         renew(&mut w, &ping);
         assert_eq!(
             w.answer(&next, &an_agent("b1"), false),

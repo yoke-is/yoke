@@ -271,6 +271,11 @@ it("sends a Mac the Stops of work it took in a project it no longer follows", as
   expect(await back.until("leases")).toMatchObject({ project: p.room, stops: [{ task: away, fence: 1 }] });
   expect((await back.say("stopped", { task: away, fence: 1, outcome: "unconfirmed" })).status).toBe(200);
   expect((await p.api(p.host, "POST", `/tasks/${away}/allow`, {})).status).toBe(200);
+  // With nothing left to answer there, it is told of nothing more, and the project stops asking.
+  const told = back.got.length;
+  await newTask(p);
+  await vi.waitFor(async () => expect(await sql(p, (s) => s.exec("SELECT * FROM node_subs").toArray())).toEqual([]), { timeout: 3000, interval: 20 });
+  expect(back.got.slice(told).filter((m) => m.type === "leases")).toEqual([]);
 });
 
 it("lets only whoever put the task here and the agent's owner stop it or allow it again", async () => {
