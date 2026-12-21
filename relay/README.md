@@ -65,6 +65,19 @@ can differ. `wrangler whoami` is not enough: it exits 0 when signed out.
 If the check fails, put the sign-in step in the same approval request, so the approval isn't spent on a
 deploy that can't start.
 
+Also before asking, check that the newest released app still works with what the deploy ships. Read
+the commit production runs (`curl -s https://yoke.is/api/health`, its `commit`), then, with tags
+fetched (`git fetch origin --tags`), run `npm run check:release-compat -- <that commit>`. It reads git
+only and lists every commit since then that changed `relay/src/`, against the newest `v*` tag
+(`--release TAG` picks another). **HOLD** marks a commit whose PR changed the app too, in a part the
+release doesn't have, and whose relay side adds a 4xx answer: the relay may now refuse what the
+released app still sends, as a relay that wanted a field only the next release sent once refused
+every anyone-link the released app made. **CHECK** marks one with only one of those two. The
+script exits 1 on a HOLD. The marks only sort the list: a refusal written without a 4xx status code,
+or a relay and app change split across PRs, isn't marked HOLD, so read every commit listed. A change that refuses or alters a request the release still sends waits
+for a release that sends the new form, or the relay accepts both forms first. Name what you held or
+read in the approval request.
+
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
