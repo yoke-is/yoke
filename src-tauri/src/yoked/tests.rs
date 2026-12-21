@@ -4859,6 +4859,47 @@ fn a_start_that_breaks_is_still_answered() {
 }
 
 #[test]
+fn a_call_waiting_for_the_project_server_holds_up_nothing_else_the_agent_asks() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        an_agent("a1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: false,
+        }),
+    );
+    let (tx, answers) = std::sync::mpsc::channel();
+    let ask = |id: &str, method: &str| {
+        let tx = tx.clone();
+        let params = json!({"task": "t-1"}).as_object().unwrap().clone();
+        served.handle(id.into(), method.into(), params, move |m| {
+            tx.send(m).unwrap()
+        })
+    };
+    assert_eq!(ask("t1", "take_task"), None);
+    let me = ask("w1", "whoami").expect("answered at once");
+    assert_eq!(body(&me)["agent"], "a1", "{me:?}");
+    assert_eq!(ask("t2", "take_task"), None);
+    assert_eq!(
+        ask("t3", "take_task"),
+        Some(Message::error(
+            "t3",
+            "The project server is already being asked; ask again once it has answered."
+        ))
+    );
+    for _ in 0..2 {
+        go.send(()).unwrap();
+        let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body(&said)["ok"], true, "{said:?}");
+    }
+    // Both ended: there is room again.
+    assert_eq!(ask("t4", "take_task"), None);
+    go.send(()).unwrap();
+    let said = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(said, Message::ok("t4", json!({"task": "t-1"})));
+}
+
+#[test]
 fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
     let (go, wait) = std::sync::mpsc::channel();
     let served = super::agents::Served::new(
