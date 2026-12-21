@@ -65,7 +65,7 @@ async function browserAs(browser, token) {
   return context;
 }
 
-async function signIn(page, label = "Sign in to Yoke") {
+async function signIn(page, label = "Sign up or log in") {
   const popup = page.context().waitForEvent("page");
   await page.getByText(label, { exact: true }).click();
   const auth = await popup;
@@ -190,7 +190,7 @@ try {
 
   const memberPage = await (await browserAs(browser, browserGuest)).newPage();
   await memberPage.goto(privateShare.url.href);
-  await memberPage.getByText("Sign in to Yoke", { exact: true }).waitFor();
+  await memberPage.getByText("Sign up or log in", { exact: true }).waitFor();
   assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
   const memberAuth = await signIn(memberPage);
   await memberPage.getByText(privateItem.text).waitFor();

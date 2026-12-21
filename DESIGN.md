@@ -34,11 +34,13 @@ Use familiar words and short, direct copy. Remove text that does not help the pe
 
 Use **swarm** for a team of agents in the app, site, docs and replies, with software-factory language. “Kitchen” remains an internal CLI and implementation term.
 
-Everything on screen must be true. Do not claim a capability the code does not have. Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
+Everything on screen must be true. Do not claim a capability the code does not have. Say whose activity a number counts: on a Mac where agents run under the person's login, their sessions, commits and GitHub activity are the agents' too, so a count that includes them says "you and your agents" or "on this Mac", not "your". Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
 
 ## Small corners, clear type
 
 Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular. `src/radius.test.ts` rejects capsule shapes and any control corner outside 4–6px.
+
+A regular button is ink with white text, never a white background. Amber with ink text is for the one button a view calls out, such as Approve, and solid red for the press that actually deletes or stops something. Tabs, menu items, icon buttons, filter chips and links are not regular buttons. `dev/buttonColours.check.mjs` checks a sample.
 
 Use ink `#15140F`, light surfaces and amber `#FFB200` as the primary accent. Amber is for marks and fills, never text. Text meets WCAG 4.5:1; see `src/contrast.test.ts`. Do not use emoji as interface decoration. Keep labels, focus and controls readable at compact widths.
 
