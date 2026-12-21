@@ -817,7 +817,7 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
@@ -831,16 +831,31 @@ const STATUS_MARK: &str = "YOKE-WORKER-STATUS";
 /// marked since this open began counts, so an earlier attempt's reason isn't shown as this one's.
 fn supervisor_blocked(stdout: &str) -> Option<String> {
     let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
-    let (started, status) = rest.split_once('\n')?;
-    let started: u64 = started.trim().parse().ok()?;
+    let (_, status) = rest.split_once('\n')?;
     let status: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
+    sous_blocked(&status, open_started(stdout)?)
+}
+/// When the open began, by the worker's own clock (the one kitchen's `blocked.since` uses), from
+/// the mark the open prints.
+fn open_started(stdout: &str) -> Option<u64> {
+    let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
+    rest.split_once('\n')?.0.trim().parse().ok()
+}
+fn supervisor_blocked_error(reason: &str) -> BridgeError {
+    BridgeError::Refused(format!(
+        "The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept."
+    ))
+}
+/// Why the sous in a `kitchen status` is blocked, cleaned up for the person, when it blocked at
+/// or after `not_before` (seconds since the epoch).
+fn sous_blocked(status: &serde_json::Value, not_before: u64) -> Option<String> {
     let blocked = status
         .get("agents")?
         .as_array()?
         .iter()
         .find(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))?
         .get("blocked")?;
-    if blocked.get("since").and_then(|s| s.as_u64())? < started {
+    if blocked.get("since").and_then(|s| s.as_u64())? < not_before {
         return None;
     }
     let reason = blocked.get("reason")?.as_str()?;
@@ -915,15 +930,21 @@ fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
 }
 /// Resolve this worker's unconfirmed opens from their receipts: an engine one of them made is
 /// remembered as Yoke's and suspended, like a failed start's. Engines listed before the open,
-/// or that no receipt names, are left alone. An open still in progress stays pending.
-fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
+/// or that no receipt names, are left alone. An open still in progress stays pending. Returns
+/// the opens that finished without naming an engine: one of those may still have made one.
+fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<Vec<String>> {
+    let mut unnamed = Vec::new();
     for a in attempts(b)?
         .into_iter()
         .filter(|a| a.host == target.host && a.folder == target.folder)
     {
         let made = match read_receipt(b, target, &a.attempt)? {
             Receipt::Opening => continue,
-            Receipt::None | Receipt::Done(None) => None,
+            Receipt::None => None,
+            Receipt::Done(None) => {
+                unnamed.push(a.attempt.clone());
+                None
+            }
             Receipt::Done(Some(id)) => Some(id).filter(|id| !a.before.contains(id)),
         };
         if let Some(id) = made {
@@ -935,7 +956,7 @@ fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
         }
         forget_attempts(b, |other| other.attempt != a.attempt)?;
     }
-    Ok(())
+    Ok(unnamed)
 }
 
 /// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
@@ -951,12 +972,12 @@ struct NewEngine<'a> {
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
         if self.armed {
-            if self.id.is_none() && self.attempt.is_some() {
-                let settled = settle_attempts(self.bridge, self.target).is_ok()
-                    && attempts(self.bridge).is_ok_and(|all| {
-                        !all.iter()
-                            .any(|a| Some(&a.attempt) == self.attempt.as_ref())
-                    });
+            if let (None, Some(attempt)) = (&self.id, &self.attempt) {
+                // A receipt that names no engine settles nothing: the folder's engines decide.
+                let settled = settle_attempts(self.bridge, self.target)
+                    .is_ok_and(|unnamed| !unnamed.contains(attempt))
+                    && attempts(self.bridge)
+                        .is_ok_and(|all| !all.iter().any(|a| &a.attempt == attempt));
                 if settled {
                     return;
                 }
@@ -1043,6 +1064,66 @@ fn wait_for_engine(
         std::thread::sleep(pause);
     }
     Err(failed("The new supervisor hasn't confirmed it is running."))
+}
+
+/// How long setup waits for a new supervisor to take tickets: long enough for Claude Code to
+/// update itself on its first launch on a Mac, which can outlast the half minute the swarm engine
+/// itself would wait.
+const SUPERVISOR_WAIT: Duration = Duration::from_secs(180);
+fn supervisor_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_secs(3)
+    } else {
+        SUPERVISOR_WAIT
+    }
+}
+
+/// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
+/// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
+/// without `--no-wait`, so its open has already waited: its listed sous counts as ready. A sous
+/// kitchen marks blocked at or after `open_began` (the worker's clock) fails at once with kitchen's
+/// reason; an older block (a resumed swarm's) is left to clear, and with no start time read none
+/// counts.
+fn wait_for_supervisor(
+    mut status: impl FnMut() -> Result<String>,
+    cancelled: impl Fn() -> bool,
+    open_began: Option<u64>,
+    pause: Duration,
+    wait: Duration,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        let status = status()
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        if let Some(reason) =
+            open_began.and_then(|since| status.as_ref().and_then(|v| sous_blocked(v, since)))
+        {
+            return Err(supervisor_blocked_error(&reason));
+        }
+        let ready = status.and_then(|v| {
+            v.get("agents")?.as_array()?.iter().find_map(|a| {
+                (a.get("role").and_then(|r| r.as_str()) == Some("sous"))
+                    .then(|| a.get("ready").and_then(|r| r.as_bool()).unwrap_or(true))
+            })
+        });
+        if ready == Some(true) {
+            return Ok(());
+        }
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(pause);
+    }
+    Err(failed(
+        "The swarm supervisor couldn't start. Existing swarms were kept.",
+    ))
 }
 
 fn valid_signin_code(code: &str) -> bool {
@@ -1498,17 +1579,33 @@ pub fn act(
                     let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
                     if !opened.success() {
                         return Err(match supervisor_blocked(&opened.stdout) {
-                            Some(reason) => BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")),
-                            None => failed("The swarm supervisor couldn't start. Existing swarms were kept."),
+                            Some(reason) => supervisor_blocked_error(&reason),
+                            None => failed(
+                                "The swarm supervisor couldn't start. Existing swarms were kept.",
+                            ),
                         });
                     }
-                    wait_for_engine(
+                    let engine = wait_for_engine(
                         || b.list_kitchens(&target.host),
                         &target,
                         &check.folder,
                         || stop.is_stopped() || cancel.load(Ordering::SeqCst),
                         Duration::from_millis(500),
-                    )?
+                    )?;
+                    // From here a failed Start suspends this engine by its id: with --no-wait, the
+                    // receipt's status was read before the supervisor settled and may not name it.
+                    if new_engine.armed && !new_engine.before.contains(&engine.id) {
+                        new_engine.id = Some(engine.id.clone());
+                    }
+                    let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                    wait_for_supervisor(
+                        || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
+                        cancelled,
+                        open_started(&opened.stdout),
+                        Duration::from_secs(1),
+                        supervisor_wait(),
+                    )?;
+                    engine
                 } else {
                     matching.unwrap().clone()
                 };
@@ -2037,6 +2134,151 @@ mod tests {
             name: "Worker".into(),
             signin_code: None,
         }
+    }
+    fn sous(ready: bool) -> Result<String> {
+        Ok(format!(
+            r#"{{"agents":[{{"name":"sous","role":"sous","ready":{ready},"state":"idle"}}]}}"#
+        ))
+    }
+    #[test]
+    fn the_supervisor_open_returns_once_it_starts_and_setup_waits_for_it() {
+        // Claude Code updating itself on its first launch can outlast the swarm engine's own
+        // half-minute wait, so setup does the waiting.
+        let body = open_with_receipt(&target(), "attempt-1", false);
+        assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
+        const { assert!(SUPERVISOR_WAIT.as_secs() >= 120) };
+    }
+    #[test]
+    fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
+        let old = r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+        wait_for_supervisor(
+            || Ok(old.to_string()),
+            || false,
+            None,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap();
+    }
+    #[test]
+    fn setup_waits_through_a_slow_first_launch_until_the_supervisor_is_ready() {
+        let mut replies = vec![
+            Err(failed("ssh dropped")),
+            sous(false),
+            Ok("not json".into()),
+            sous(false),
+            sous(true),
+        ]
+        .into_iter();
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                replies.next().unwrap()
+            },
+            || false,
+            None,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(reads, 5);
+    }
+    #[test]
+    fn a_supervisor_that_never_gets_ready_fails_start() {
+        let err = wait_for_supervisor(
+            || sous(false),
+            || false,
+            None,
+            Duration::from_millis(1),
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("The swarm supervisor couldn't start"));
+    }
+    #[test]
+    fn a_supervisor_blocked_while_setup_waits_fails_at_once_with_kitchens_reason() {
+        // The open returns as soon as the sous starts, so a sous that then blocks (a sign-in, a
+        // dialog) shows only here: say why straight away, as a failed open does.
+        let blocked = r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#;
+        let mut reads = 0;
+        let err = wait_for_supervisor(
+            || {
+                reads += 1;
+                Ok(blocked.to_string())
+            },
+            || false,
+            Some(5),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The swarm supervisor couldn't start. Kitchen says: Claude Code needs you to sign in. Existing swarms were kept."
+        );
+        assert_eq!(reads, 1);
+    }
+    #[test]
+    fn a_block_from_before_this_open_is_left_to_clear() {
+        // A resumed swarm's sous can still carry the block it stopped on.
+        let stale = r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#;
+        let mut replies = vec![Ok(stale.to_string()), sous(true)].into_iter();
+        wait_for_supervisor(
+            || replies.next().unwrap(),
+            || false,
+            Some(10),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn no_reason_or_no_start_time_keeps_waiting_for_the_supervisor() {
+        let cases = [
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":null}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"\u001b[31mred"}}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
+                None,
+            ),
+        ];
+        for (first, began) in cases {
+            let mut replies = vec![Ok(first.to_string()), sous(true)].into_iter();
+            wait_for_supervisor(
+                || replies.next().unwrap(),
+                || false,
+                began,
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap_or_else(|e| panic!("{first} with {began:?}: {e}"));
+        }
+    }
+    #[test]
+    fn a_stopped_setup_stops_waiting_for_the_supervisor() {
+        let mut reads = 0;
+        let err = wait_for_supervisor(
+            || {
+                reads += 1;
+                sous(false)
+            },
+            || true,
+            None,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Worker setup stopped."));
+        assert_eq!(reads, 0);
     }
     #[test]
     fn installs_missing_tools_then_requires_signin_on_the_fake_remote() {
@@ -3635,8 +3877,15 @@ printf '%s\n' "$!" > "$1/helper""#,
     #[test]
     fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
         use std::os::unix::fs::PermissionsExt;
-        for mode in ["ready", "blocked", "blocked_disconnect", "stopped"] {
+        for mode in [
+            "ready",
+            "blocked",
+            "blocked_disconnect",
+            "stopped",
+            "never_ready",
+        ] {
             let blocked = mode.starts_with("blocked");
+            let sous_ready = mode != "never_ready";
             let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
             let folder = dir.path().join("project");
             std::fs::create_dir(&folder).unwrap();
@@ -3654,8 +3903,8 @@ printf '%s\n' "$!" > "$1/helper""#,
             let suspended = kitchens.replace("\"running\":true", "\"running\":false");
             let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
             let state = if blocked { "blocked" } else { "idle" };
-            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
-            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"}]}).to_string();
             let body = format!(
                 r#"#!/bin/sh
 id=''
@@ -3664,14 +3913,20 @@ printf '%s %s\n' "$1" "$id" >> {log}
 [ "$id" != other ] || exit 99
 case "$1" in
 ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
-open) touch {registered} {engine}; {open_pause} ;;
-status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
+open) [ "$2" != --help ] || {{ echo '      --no-wait  return once the sous starts'; exit 0; }}; printf 'open-args %s\n' "$*" >> {log}; touch {registered} {engine}; {open_pause} ;;
+status) [ -f {engine} ] || exit 44; {receipt_read} if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
 hire) touch {cook} ;;
 clock-out) rm -f {cook} ;;
 suspend) rm -f {engine} ;;
 esac
 "#,
                 open_pause = if mode == "stopped" { "sleep 10" } else { ":" },
+                // The receipt's bare status read fails, so it can't name the new engine.
+                receipt_read = if mode == "never_ready" {
+                    "[ -n \"$2\" ] || exit 44;"
+                } else {
+                    ""
+                },
                 log = sh_quote(&log.display().to_string()),
                 engine = sh_quote(&engine.display().to_string()),
                 registered = sh_quote(&registered.display().to_string()),
@@ -3738,8 +3993,15 @@ esac
                     "Stop was pressed before the fake engine started"
                 );
             }
-            if blocked || mode == "stopped" {
+            if blocked || mode == "stopped" || mode == "never_ready" {
                 assert!(result.is_err());
+                if mode == "never_ready" {
+                    assert!(result
+                        .as_ref()
+                        .unwrap_err()
+                        .to_string()
+                        .contains("The swarm supervisor couldn't start"));
+                }
                 assert!(
                     !engine.exists(),
                     "failed setup must suspend its newly created supervisor"
@@ -3803,6 +4065,11 @@ esac
                 }
             } else {
                 assert_eq!(result.unwrap().phase, "running");
+                let actions = std::fs::read_to_string(&log).unwrap();
+                assert!(
+                    actions.contains("open-args open --detach --no-wait"),
+                    "{actions}"
+                );
                 assert!(engine.exists());
                 assert!(load(&b).unwrap()[0].created_engine);
                 act(Arc::clone(&b), stop, target, Action::Disconnect).unwrap();
@@ -3917,6 +4184,114 @@ esac
                     .any(|l| l.ends_with(" other") || l.ends_with(" late")),
                 "{actions}"
             );
+        }
+    }
+    #[test]
+    fn a_start_cancelled_while_waiting_settles_a_receiptless_open_from_the_folders_engines() {
+        use std::os::unix::fs::PermissionsExt;
+        // `makes`: whether the open made an engine; without one, nothing is suspended and the
+        // folder is left for cleanup to check.
+        for makes in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Receiptless worker".into(),
+                signin_code: None,
+            };
+            let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+            let k = |id: &str, running: bool, cwd: &str| {
+                serde_json::json!({"id":id,"name":id,"cwd":cwd,"running":running}).to_string()
+            };
+            // The open makes engine `new`, which `ls` lists but never as running, so Start waits
+            // for it; `status` always fails, so the start receipt names no engine.
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+case "$1" in
+ls) printf '{{"kitchens":[%s' {other}
+   if [ -f {engine} ]; then printf ',%s' {new_off}; fi
+   printf ']}}\n' ;;
+open) {open} ;;
+status) exit 44 ;;
+suspend) [ "$id" = new ] && rm -f {engine} ;;
+esac
+"#,
+                open = if makes {
+                    format!("touch {}", path("engine.started"))
+                } else {
+                    ":".into()
+                },
+                log = path("actions"),
+                engine = path("engine.started"),
+                other = sh_quote(&k("other", true, "/untouched")),
+                new_off = sh_quote(&k("new", false, &target.folder)),
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let ssh = format!(
+                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                facts = sh_quote(&facts(true, true)),
+                home = sh_quote(&dir.path().display().to_string())
+            );
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let start = {
+                let (b, stop, target) = (Arc::clone(&b), Arc::clone(&stop), target.clone());
+                std::thread::spawn(move || act(b, stop, target, Action::Start))
+            };
+            // Cancel once Start is listing engines after its open, inside the wait.
+            let actions = dir.path().join("actions");
+            let waiting = || {
+                std::fs::read_to_string(&actions).is_ok_and(|a| {
+                    a.split_once("open ").is_some_and(|(_, after)| {
+                        after.lines().filter(|l| l.starts_with("ls ")).count() >= 2
+                    })
+                })
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !waiting() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Start never reached its wait"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            act(
+                Arc::clone(&b),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Cancel,
+            )
+            .unwrap();
+            assert!(start.join().unwrap().is_err());
+            let actions = std::fs::read_to_string(&actions).unwrap();
+            if makes {
+                assert!(actions.lines().any(|l| l == "suspend new"), "{actions}");
+                assert!(!dir.path().join("engine.started").exists());
+            } else {
+                assert!(
+                    !actions.lines().any(|l| l.starts_with("suspend ")),
+                    "{actions}"
+                );
+                assert!(cleanup_detail(&b, &target).is_some());
+            }
+            assert!(!actions.lines().any(|l| l.ends_with(" other")), "{actions}");
         }
     }
     #[test]

@@ -1008,6 +1008,67 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
+  it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null },
+      { name: "ph-1", role: "eng", state: "busy", active: null },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const lines = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head, .agent")].map((li) =>
+      li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    const caret = (panel: HTMLElement, head: string) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head")]
+      .find((x) => (x.querySelector(".owner-name, .name")!.textContent) === head)!.querySelector<HTMLButtonElement>(".fold-caret")!;
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    let panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac", "AP", "  ph-1"]);
+    // Each level starts shown, with a caret to fold it.
+    expect(["DROdio", "This Mac", "Pool House iMac"].map((x) => [caret(panel, x).getAttribute("aria-expanded"), caret(panel, x).getAttribute("aria-label")])).toEqual([
+      ["true", "Fold your agents"], ["true", "Fold the agents on this Mac"], ["true", "Fold the agents on Pool House iMac"]]);
+    // Folding this Mac hides its agents; its row keeps their counts.
+    click(caret(panel, "This Mac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
+    expect(counts(here)).toEqual(["green 1", "gray 2"]);
+    // An agent that needs the person stays shown under its folded Mac.
+    app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    // The other Mac folds the same way.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    // Folding the person leaves their row and counts, and only what needs them under it.
+    click(caret(agentsPanel(p as never), "Pool House iMac"));
+    click(caret(agentsPanel(p as never), "This Mac"));
+    click(caret(agentsPanel(p as never), "DROdio"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 1", "red 1"]);
+    // A Mac still being read shows nothing under the folded person.
+    app.state.status.set("ph", "loading" as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1"]);
+    // A Mac whose connection has a problem keeps its row while the person is folded.
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    // The choice is kept, as after a restart.
+    const { isFolded, reloadOpen } = await import("../agentOpen");
+    reloadOpen();
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this"), isFolded("p", "mac:ph")]).toEqual([true, false, false]);
+    // Under the folded person a Mac reads folded, and showing it shows the person again.
+    panel = agentsPanel(p as never);
+    expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
+    click(caret(panel, "This Mac"));
+    expect([isFolded("p", "person:you"), isFolded("p", "mac:this")]).toEqual([false, false]);
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
+  });
+
   it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
     const chat = await import("../chat");
     const saved = vi.spyOn(chat, "savedThread");

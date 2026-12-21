@@ -4,7 +4,7 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -16,10 +16,10 @@ import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { featuresIn, isGuestIn, onServer } from "../role";
 import { BotPlus, ChevronRight, Pencil } from "lucide";
-import { isOpen, setOpen } from "../agentOpen";
+import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
+import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
 import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
@@ -30,6 +30,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
@@ -102,11 +103,18 @@ export function agentsPanel(p: Project): HTMLElement {
       for (const g of groups) {
         const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
         if (person) ul.append(person);
+        // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
+        // counts and the rows that need the person.
+        const personShut = !!person && isFolded(p.id, `person:${g.key}`);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
-        if (mac) ul.append(mac);
-        const hasLead = g.agents[0]?.role === "sous";
-        const rows = g.agents.map((a) => {
+        if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
+        const shut = personShut || (!!mac && isFolded(p.id, "mac:this"));
+        const shown = shut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
+        // A kept row nests only under a lead that is drawn.
+        const hasLead = shown[0]?.role === "sous";
+        if (mac && (!personShut || shown.length)) ul.append(mac);
+        const rows = shown.map((a) => {
           const agent = row(p, a);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
@@ -115,7 +123,7 @@ export function agentsPanel(p: Project): HTMLElement {
         ul.append(...rows);
         // Each other Mac is counted once, for its own row and for the person's.
         const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
-        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id))) : [];
+        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
         ul.append(...others);
         // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
         const counts = agentCounts(p, g.agents);
@@ -132,12 +140,12 @@ export function agentsPanel(p: Project): HTMLElement {
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
@@ -172,7 +180,38 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name), add);
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
+}
+
+/** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
+ *  (a Mac under its folded person) the group reads folded too, and showing it shows the parent. */
+function foldCaret(p: Project, group: string, what: string, parent?: string): HTMLElement {
+  const inShut = !!parent && isFolded(p.id, parent);
+  const shown = !inShut && !isFolded(p.id, group);
+  const b = button(icon(ChevronRight, 14), () => {
+    if (inShut) setFolded(p.id, parent, false);
+    setFolded(p.id, group, shown);
+    render();
+  }, "fold-caret");
+  b.setAttribute("aria-expanded", String(shown));
+  b.setAttribute("aria-label", `${shown ? "Fold" : "Show"} ${what}`);
+  return b;
+}
+
+/** How the person's other Macs fold: each from its own caret, and all of them with the person's. */
+function macFold(p: Project, personShut: boolean, person?: string): MacFold {
+  return {
+    caret: (r) => foldCaret(p, `mac:${r.id}`, `the agents on ${r.name}`, person),
+    shut: (r) => personShut || isFolded(p.id, `mac:${r.id}`),
+    keep: (r, a) => needsPerson(r, a, true, p.id),
+    personShut,
+  };
+}
+
+/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them),
+ *  so a folded group still shows it. `remote` and `panel` as for `row`. */
+function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
+  return agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
@@ -252,11 +291,12 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
-  const held = heldLine(a);
+  const tip = atTip(p, a.name);
+  const held = heldLine(a, tip);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
-  const details = heldDetails(a);
+  const details = heldDetails(a, tip);
   const now = line ? h("span", { class: "now", ...(details ? { title: details } : {}) }, line) : null;
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
@@ -273,7 +313,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
-  const tone = agentTone(a);
+  const tone = heldTone(a, tip);
   // A closed researcher's name already says its role.
   const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
