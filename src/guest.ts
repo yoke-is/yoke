@@ -386,8 +386,17 @@ const back = (step: WebStart) => button("Back", () => toStep(step), "link web-ba
 
 /** Sign in without joining. A link in the invite box is there again after the sign-in page. */
 async function signInKeepingLink() {
-  // Refused when the box holds no readable invite: then there is nothing to keep.
-  await call("web_prepare_invite", { link: linkField().value, join: false }).catch(() => {});
+  const link = linkField().value;
+  try {
+    await call("web_prepare_invite", { link, join: false });
+  } catch (error) {
+    // Say so while the box is on screen: signing in would lose the link without a word.
+    if (webStep === "join" && link.trim()) {
+      joinError = `${(error as UiError).message} To sign in without it, clear the box.`;
+      return render();
+    }
+  }
+  joinError = null;
   startSignIn();
 }
 

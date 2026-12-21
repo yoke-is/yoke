@@ -38,7 +38,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [] } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], decline = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [] };
@@ -80,7 +80,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [] }
     const page = await context.newPage();
     page.on('pageerror', error => seen.errors.push(error.message));
     page.on('console', message => seen.sent.push(message.text()));
-    page.on('dialog', dialog => void dialog.accept());
+    page.on('dialog', dialog => void (decline ? dialog.dismiss() : dialog.accept()));
     return page;
   };
   const done = async () => {
@@ -234,6 +234,52 @@ async function check(name, browser, viewport) {
         await holds(page, `${when}, signed in already`);
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
       }
+      kept(seen, when);
+      await done();
+    }
+    // This browser has someone else's projects, and the person says no to removing them: they stay
+    // signed out, are told, and still have the link.
+    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) {
+      const when = `invite, ${pick}, account switch declined`;
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { decline: true });
+      const page = await open();
+      await page.goto(invite);
+      await holds(page, when);
+      await page.evaluate(() => new Promise((resolve, reject) => {
+        const opened = indexedDB.open('yoke-web', 1);
+        opened.onerror = () => reject(opened.error);
+        opened.onsuccess = () => {
+          const tx = opened.result.transaction(['browser', 'rooms'], 'readwrite');
+          tx.objectStore('browser').put({ sub: 'user_margo', name: 'Margo', signedIn: false }, 'person');
+          tx.objectStore('rooms').put({ room: 'b'.repeat(32), relay: 'https://yoke.is', key: 'k', name: 'Garden', member: 'm' });
+          tx.oncomplete = () => { opened.result.close(); resolve(); };
+        };
+      }));
+      await page.locator(pick).click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await pressContinue(page);
+      await page.waitForURL(`${app}/`);
+      await page.locator('.web-welcome').waitFor();
+      await page.waitForLoadState('networkidle');
+      await holds(page, `${when}, back on the page`);
+      await page.getByText("Sign-in didn't finish.").waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).count(), 0, `${when}: signed out`);
+      await shot(page, 'invite-switch-declined');
+      kept(seen, when);
+      await done();
+    }
+    {
+      // A link this app can't use stays in the box with the reason, instead of going without a word.
+      const when = 'invite for another server';
+      const { open, seen, done } = await profile(browser, viewport, 0);
+      const page = await open();
+      await page.goto(invite.replace(`relay=${relay}`, 'relay=https://elsewhere.example'));
+      await holds(page, when);
+      await page.locator('.web-invited button').click();
+      await page.getByText('To sign in without it, clear the box.').waitFor();
+      assert.equal(await page.locator('.dialog.signin').count(), 0, `${when}: no sign-in step`);
+      await holds(page, `${when}, after the press`);
+      await shot(page, 'invite-refused');
       kept(seen, when);
       await done();
     }
