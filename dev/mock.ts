@@ -722,6 +722,12 @@ const channelsForGuest = (project: string) => {
   const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
+/** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
+(window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
+  const saved = mockChannels(project);
+  saved.channels = saved.channels.flatMap((c) => (c.id !== channel ? [c] : people ? [{ ...c, people }] : []));
+  void emit("guest-changed", null);
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);

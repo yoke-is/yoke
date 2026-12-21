@@ -95,6 +95,9 @@ export interface ControllerOptions {
   send: (text: string) => void | Promise<void>;
   /** Whether Send may go with no words, because the message carries something else (an attachment). */
   canSendEmpty?: () => boolean;
+  /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
+   *  and neither Send, a pause nor a push to talk moves them until this is false. */
+  waits?: () => boolean;
   onChange?: (v: VoiceView) => void;
   /** Called when the draft changes from outside the text box (a partial, or a send); the
    *  composer replaces the box's text and puts the caret at the end. */
@@ -234,8 +237,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -303,6 +306,11 @@ export class VoiceController {
 
   view(): VoiceView {
     return this.s;
+  }
+
+  /** Words are being said, or were and aren't in the draft yet. */
+  hearing(): boolean {
+    return this.s.speaking || this.s.pttHeld || this.pttSendPending || this.pendingFinal !== null || !!this.s.interim;
   }
 
   async init(): Promise<void> {
@@ -951,6 +959,14 @@ export class VoiceController {
     }
     const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return;
+    if (this.o.waits?.()) {
+      this.command = null;
+      this.s.pauseWontSend = true;
+      this.timer = noteManualSend(this.timer);
+      this.updateCountdown();
+      this.changed();
+      return;
+    }
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";

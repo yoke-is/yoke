@@ -684,6 +684,20 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("names the channel a message was written for once that channel is gone", () => {
+    app.state.role = "guest";
+    const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
+    const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
+    const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
+    // In its own channel, so not in General, where the chat is.
+    expect(pendingTurns(project as never)).toEqual([]);
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
+    const said = pendingTurns(project as never)[0].textContent;
+    expect(said).toContain("Our secret");
+    expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
+  });
+
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.
   it("says a message held for approval waits on the host, without blaming another person's message", async () => {
     app.state.role = "guest";

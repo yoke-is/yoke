@@ -14,7 +14,7 @@ import { button, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
-import { channelTurns } from "./components/channelsPanel";
+import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
@@ -781,6 +781,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
   // One that didn't go shows in its channel, which the Channels panel marks.
   return channelTurns(p.id, v.outbox).map((m) => {
     const done = notSent(m);
+    // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
+    const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
     // Waiting for the host's Approve, it can still be taken back.
     const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
@@ -796,6 +798,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
       h(
         "div",
         { class: "working note" },
+        was,
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,

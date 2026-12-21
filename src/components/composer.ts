@@ -37,7 +37,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { channelsOf } from "./channelsPanel";
+import { boxEmptied, channelName, channelsOf, choose, currentChannel, setBoxHolds, waitingWords, whereLine, writtenFor } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -201,6 +201,8 @@ interface Built {
   note: HTMLElement;
   /** Names who the draft will reach when that isn't the Concierge. */
   to: HTMLElement;
+  /** Asks where the words go once the channel they were written for isn't the one on screen. */
+  where: HTMLElement;
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
@@ -237,11 +239,30 @@ export function hasComposerDrafts(): boolean {
   return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
+/** Whether project `id`'s next message carries something besides its words. */
+const carries = (id: string | undefined) => !!id && (!!pastes.get(id)?.length || !!taskMentions.get(id)?.length || refs.has(id) || !!replyFor(id) || messageFor(id, "").sent.length > 0);
+/** The project whose words are on their way from the box to its draft. */
+let settling: string | null = null;
+setBoxHolds((id) => {
+  if (settling === id || carries(id)) return true;
+  if (built && current?.id === id) return !!built.text.value.trim() || built.vc.controller.hearing();
+  return !!drafts.get(id)?.trim();
+});
+
+/** What the box's place asks when the channel on screen, or the one written for, is gone. */
+function whereFor(p: Project, words: boolean): HTMLElement | null {
+  const was = waitingWords(p.id);
+  return was && whereLine(p.id, was, words, (channel) => {
+    choose(p.id, channel);
+    built?.text.focus();
+  });
+}
+
 /** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(): HTMLElement {
+function viewOnly(p: Project): HTMLElement {
   const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
   box.disabled = true;
-  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
+  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, whereFor(p, false), box));
 }
 
 /** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
@@ -251,7 +272,7 @@ function shutOutNote(): HTMLElement {
 
 export function composer(p: Project): HTMLElement {
   if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
+  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly(p);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
@@ -375,9 +396,23 @@ function assemble(p: Project, text: string) {
   return { about, mentions, pasted, references, outgoing };
 }
 
+/** Asks where the words go, when Send has to wait for that. Drawn again only when it changes, so a
+ *  redraw doesn't take the focus off its buttons. */
+function showWhere(b: Built) {
+  const p = current;
+  const was = p && waitingWords(p.id);
+  const words = !!b.text.value.trim() || b.vc.controller.hearing() || carries(p?.id);
+  const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
+  if (b.where.dataset.key === key) return;
+  b.where.dataset.key = key;
+  b.where.replaceChildren(...[was ? whereFor(p, words) : null].filter((x) => x !== null));
+  b.vc.refresh();
+}
+
 /** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function showTo(b: Built) {
   const p = current;
+  showWhere(b);
   const reply = p ? replyFor(p.id) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
@@ -414,13 +449,16 @@ async function switchTo(b: Built) {
   try {
     while (current && shown && current.id !== shown.id) {
       const old = current;
+      settling = old.id;
       b.note.textContent = `Finishing what you said to ${old.name}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
       if (state.projects.some((x) => x.id === old.id)) drafts.set(old.id, words);
+      settling = null;
       take(b, shown);
     }
   } finally {
+    settling = null;
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
@@ -442,12 +480,14 @@ const mic = handover({
     built = null;
     const p = current;
     current = null;
+    if (b) settling = p?.id ?? null;
     render();
     if (!b) return;
     try {
       const words = await b.vc.controller.release();
       if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
     } finally {
+      settling = null;
       b.vc.destroy();
     }
   },
@@ -621,6 +661,7 @@ function build(): Built {
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
+    waits: () => !!current && !!waitingWords(current.id),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
@@ -649,6 +690,13 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
+      const channel = currentChannel(p.id);
+      // Handed back, the words are still for the channel they were sent in, whatever is on screen by
+      // then. Asked once they are in the box again.
+      const back = () => {
+        writtenFor(p.id, channel);
+        setTimeout(render);
+      };
       // A task picked while this is on its way is the next message's.
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
@@ -691,9 +739,13 @@ function build(): Built {
           if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, SEND_FAILED).message);
         }
         render();
+        back();
         return;
       }
-      if (failed) throw failed.error;
+      if (failed) {
+        back();
+        throw failed.error;
+      }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
       const message = reply && problem.startsWith("A selection goes to a Concierge")
         ? "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
@@ -701,6 +753,7 @@ function build(): Built {
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
       render();
+      back();
       throw { kind: "send", message };
     },
   });
@@ -821,6 +874,9 @@ function build(): Built {
   }
 
   text.addEventListener("input", () => suggest());
+  text.addEventListener("input", () => {
+    if (current && !switching && !text.value.trim() && !carries(current.id)) boxEmptied(current.id);
+  });
   text.addEventListener("input", () => showTo(b));
   // An agent's question stops catching the next message after a while, and the voice composer
   // replaces the draft (emptied after a send, or dictated words) without an input event.
@@ -905,8 +961,9 @@ function build(): Built {
 
   const note = h("p", { class: "handoff note", hidden: "" });
   const to = h("p", { class: "composer-to", hidden: "" });
+  const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

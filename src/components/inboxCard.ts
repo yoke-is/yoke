@@ -8,7 +8,7 @@ import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
-import { channelOfMessage, choose, forChosenPeople } from "./channelsPanel";
+import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
@@ -297,7 +297,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   closeInboxCard();
   setMode({ kind: "view" });
   select(p.id);
-  choose(p.id, channel || GENERAL);
+  showChannel(p.id, channel || GENERAL);
   setView("chat");
   return true;
 }

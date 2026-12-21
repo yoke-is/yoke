@@ -43,6 +43,8 @@ export interface VoiceComposerOptions {
   above?: HTMLElement;
   /** Whether Send may go with no words (something is attached); call `refresh` when it changes. */
   canSendEmpty?: () => boolean;
+  /** Whether Send waits for the person to choose where the words go. */
+  waits?: () => boolean;
   /** Where the talk key's hold is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -228,6 +230,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     send: opts.send,
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
+    waits: opts.waits,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
@@ -339,7 +342,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     toggle.setAttribute("aria-checked", String(v.autoSend));
     toggle.disabled = disabled;
 
-    sendBtn.disabled = disabled || (!v.draft.trim() && !opts.canSendEmpty?.());
+    sendBtn.disabled = disabled || !!opts.waits?.() || (!v.draft.trim() && !opts.canSendEmpty?.());
     text.disabled = disabled;
   }
 

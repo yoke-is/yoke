@@ -7,7 +7,7 @@ import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
-import { currentChannel } from "../components/channelsPanel";
+import { channelGone, channelName, currentChannel, whereLine } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
@@ -40,8 +40,10 @@ export interface Popover {
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
-  const channel = state.view === "chat" ? currentChannel(p.id) : false;
+  let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
+  const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
   const thread = h("div", { class: "yk-pop-thread" });
+  const where = h("div", { class: "words-for-slot" });
   const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
   const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
   const failed = h("p", { class: "muted", hidden: "" });
@@ -55,6 +57,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,
     failed,
+    where,
     slot,
   );
   place(el, sel);
@@ -77,7 +80,20 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
+    showWhere();
     for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) c.textContent = elapsed(Date.now() - Number(c.dataset.since));
+  }
+  /** Its channel is gone: Send waits until the person chooses another. */
+  function showWhere() {
+    const was = gone();
+    if (where.dataset.key === (was ?? "")) return;
+    where.dataset.key = was ?? "";
+    where.replaceChildren(...(was ? [whereLine(p.id, { channel: was, gone: true }, true, (to) => {
+      channel = to;
+      showWhere();
+      vc?.focus();
+    })] : []));
+    vc?.refresh();
   }
   const timer = window.setInterval(refresh, 500);
   refresh();
@@ -86,6 +102,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   async function ask(text: string) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
+    const was = gone();
+    if (was) {
+      showWhere();
+      throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
+    }
     if (await sendMessage(p, text, block, true, undefined, [], channel)) {
       refresh();
       return;
@@ -127,6 +148,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
       thread: () => p.id,
+      waits: () => gone() !== null,
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.

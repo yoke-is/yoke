@@ -368,9 +368,16 @@ describe("an invited person's Channels panel", () => {
     expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
   });
 
-  it("goes back to General when the channel on screen is taken from them", () => {
+  it("stays on a channel taken from them, showing nothing of General there, until they choose another", () => {
     app.state.joined = joined({ ...shared, channels: [general] });
-    expect(panel.currentChannel("r")).toBe("general");
+    expect(panel.currentChannel("r")).toBe(launch.id);
+    expect(panel.waitingWords("r")).toEqual({ channel: launch.id, gone: true });
+    expect(panel.channelName("r", launch.id)).toBe("launch");
+    expect(panel.channelTurns("r", turns)).toEqual([]);
+    drawGuest();
+    expect(names()).toEqual([["General", "", false]]);
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    expect(panel.waitingWords("r")).toBeNull();
   });
 
   it("isn't there when the host's Yoke doesn't share channels, and the thread is whole", () => {
@@ -405,6 +412,20 @@ describe("whether a channel is for chosen people", () => {
     await read("fc2", [general, { id: "c-people", name: "people", at: 1, people: ["m-1"] }]);
     expect(panel.forChosenPeople("fc2", "c-gone")).toBe(false);
     expect(panel.forChosenPeople("fc-unread", "c-people")).toBe(false);
+  });
+});
+
+describe("the channel a question was asked in", () => {
+  it("is none once that channel is gone, never General", async () => {
+    const was = saved;
+    saved = { channels: [general, launch], placed: { m2: launch.id, m7: "c-removed" } };
+    try {
+      expect(await panel.channelOfMessage("asked", "m2#0")).toBe(launch.id);
+      expect(await panel.channelOfMessage("asked", "m7")).toBeNull();
+      expect(await panel.channelOfMessage("asked", "m1")).toBe("general");
+    } finally {
+      saved = was;
+    }
   });
 });
 
