@@ -137,6 +137,14 @@ fn yokes_own(cfg: &Config) -> bool {
     built_in().is_some_and(|b| same_issuer(&b.issuer, &cfg.issuer) && b.client_id == cfg.client_id)
 }
 
+/// Whether `issuer` is the one Yoke's own sign-in uses: the one this build has, or the one
+/// `YOKE_CLERK_*` or `clerk.json` set up. A server chosen in Settings may not name it, so a
+/// token from it never goes there.
+pub(crate) fn yokes_issuer(issuer: &str) -> bool {
+    let set_up = (!cfg!(test)).then(|| Config::load().ok()).flatten();
+    (built_in().into_iter().chain(set_up)).any(|c| same_issuer(&c.issuer, issuer))
+}
+
 /// An address as its scheme, host and port only, the port only when it isn't the scheme's
 /// default; `None` when it isn't such an address.
 fn origin(s: &str) -> Option<String> {
@@ -252,11 +260,13 @@ pub trait Vault: Send {
 /// item's access list trusts the signed app and any other program reading it gets a prompt.
 pub struct Keychain {
     pub service: String,
+    /// The item's account: `refresh` for Yoke's own sign-in, `refresh:<address>` for a server's.
+    pub account: String,
 }
 
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match crate::keychain::get(&self.service, "refresh") {
+        match crate::keychain::get(&self.service, &self.account) {
             Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| "the Keychain item isn't text".into()),
@@ -268,25 +278,29 @@ impl Vault for Keychain {
         if token.is_empty() {
             return self.clear();
         }
-        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+        crate::keychain::set(&self.service, &self.account, token.as_bytes())
             .map_err(|code| format!("Keychain write failed ({code})"))
     }
     fn clear(&self) -> Result<(), String> {
-        crate::keychain::delete(&self.service, "refresh")
+        crate::keychain::delete(&self.service, &self.account)
             .map_err(|code| format!("Keychain delete failed ({code})"))?;
         // A label left behind names no token: its fingerprint matches none saved after.
-        let _ = crate::keychain::delete(&self.service, "refresh-for");
+        let _ = crate::keychain::delete(&self.service, &format!("{}-for", self.account));
         Ok(())
     }
     fn label(&self) -> Result<Option<String>, String> {
-        match crate::keychain::get(&self.service, "refresh-for") {
+        match crate::keychain::get(&self.service, &format!("{}-for", self.account)) {
             Ok(bytes) => Ok(bytes.and_then(|b| String::from_utf8(b).ok())),
             Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set_label(&self, label: &str) -> Result<(), String> {
-        crate::keychain::set(&self.service, "refresh-for", label.as_bytes())
-            .map_err(|code| format!("Keychain write failed ({code})"))
+        crate::keychain::set(
+            &self.service,
+            &format!("{}-for", self.account),
+            label.as_bytes(),
+        )
+        .map_err(|code| format!("Keychain write failed ({code})"))
     }
 }
 
@@ -328,6 +342,9 @@ pub struct Auth {
     relay: Option<String>,
     /// The servers this sign-in's tokens may go to.
     servers: Servers,
+    /// Whether a browser sign-in may go through the relay's own sign-in page; a chosen server's
+    /// goes straight to its Clerk, the domain the person confirmed.
+    pages: bool,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
     /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
@@ -346,19 +363,34 @@ impl Auth {
             access: None,
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
-            relay: (!cfg!(test)).then(crate::relay::base),
+            relay: (!cfg!(test)).then(crate::relay::own_base),
             // Tests decide servers from Yoke's own relay, whatever YOKE_RELAY the shell sets.
             servers: Servers::for_config(
                 &cfg,
                 &if cfg!(test) {
                     crate::relay::DEFAULT_RELAY.to_string()
                 } else {
-                    crate::relay::base()
+                    crate::relay::own_base()
                 },
             ),
+            pages: true,
             cfg,
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
+        }
+    }
+
+    /// The sign-in `c` confirmed for its server, whose tokens go only there.
+    pub(crate) fn for_choice(c: &crate::server::Choice, vault: Box<dyn Vault>) -> Auth {
+        let cfg = Config {
+            issuer: c.issuer.clone(),
+            client_id: c.client_id.clone(),
+        };
+        Auth {
+            relay: (!cfg!(test)).then(|| c.address.clone()),
+            servers: Servers::Only(server_name(&c.address)),
+            pages: false,
+            ..Auth::new(cfg, vault)
         }
     }
 
@@ -1045,17 +1077,68 @@ fn keychain_service(dev: bool) -> &'static str {
     }
 }
 
-fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
+/// Yoke's own sign-in.
+fn with_own<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
     let mut guard = AUTH.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        *guard = Some(Auth::new(
-            Config::load()?,
-            Box::new(Keychain {
-                service: keychain_service(tauri::is_dev()).into(),
-            }),
-        ));
+        *guard = Some(Auth::new(Config::load()?, Box::new(vault_for(None))));
     }
     f(guard.as_mut().expect("set above"))
+}
+
+/// Where a sign-in's refresh token is kept: Yoke's own under `refresh`, as it always was, and a
+/// chosen server's in an item of its own.
+fn vault_for(chosen: Option<&crate::server::Choice>) -> Keychain {
+    Keychain {
+        service: keychain_service(tauri::is_dev()).into(),
+        account: chosen.map_or("refresh".into(), |c| format!("refresh:{}", c.address)),
+    }
+}
+
+/// The sign-in of the server chosen in Settings, made again when the choice changes.
+static CHOSEN: Mutex<Option<(crate::server::Choice, Auth)>> = Mutex::new(None);
+
+fn with_chosen<T>(
+    c: &crate::server::Choice,
+    f: impl FnOnce(&mut Auth) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    if yokes_issuer(&c.issuer) {
+        return Err(AuthError::NotConfigured(
+            "a chosen server names Yoke's own sign-in".into(),
+        ));
+    }
+    let mut guard = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().map(|(was, _)| was) != Some(c) {
+        *guard = Some((c.clone(), Auth::for_choice(c, Box::new(vault_for(Some(c))))));
+    }
+    f(&mut guard.as_mut().expect("set above").1)
+}
+
+/// The sign-in this Mac uses now: the chosen server's, unless `YOKE_RELAY` names another.
+fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
+    match crate::server::active() {
+        Some(c) => with_chosen(&c, f),
+        None => with_own(f),
+    }
+}
+
+/// The sign-in a request to `server` takes its token from: the chosen server's for that server,
+/// Yoke's own for any other (which refuses a server it isn't for).
+fn for_server<T>(
+    server: &str,
+    f: impl FnOnce(&mut Auth) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    match chosen_for(server, crate::server::chosen()) {
+        Some(c) => with_chosen(&c, f),
+        None => with_own(f),
+    }
+}
+
+fn chosen_for(
+    server: &str,
+    chosen: Option<crate::server::Choice>,
+) -> Option<crate::server::Choice> {
+    chosen.filter(|c| server_name(server) == server_name(&c.address))
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1099,8 +1182,11 @@ pub fn configured() -> Result<(), AuthError> {
 /// fixes the token's grants; Clerk's own consent would return a token without one every time.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
 pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
+    if let Some(c) = crate::server::active() {
+        unchanged(&c, crate::server::announced(&c.address))?;
+    }
     let grant = browser_grant(
-        || with(|a| Ok(a.cfg.clone())),
+        || with(|a| Ok((a.cfg.clone(), a.pages))),
         |u, relay| {
             let hosted = relay.filter(|_| prepare_organization);
             crate::links::open(&sign_in_page(hosted, u, log_in)).map_err(|e| e.to_string())
@@ -1140,14 +1226,14 @@ fn relay_pages(servers: &Servers, base: &str) -> Option<String> {
 /// can wait (the `AUTH` lock, loading config), so an early Cancel still lands. `open` gets the
 /// authorize URL and the relay whose pages it may use (`relay_pages`).
 fn browser_grant(
-    cfg: impl FnOnce() -> Result<Config, AuthError>,
+    cfg: impl FnOnce() -> Result<(Config, bool), AuthError>,
     open: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
-    let grant = cfg().and_then(|cfg| {
-        let base = crate::relay::base();
-        let relay = relay_pages(&Servers::for_config(&cfg, &base), &base);
+    let grant = cfg().and_then(|(cfg, pages)| {
+        let base = crate::relay::own_base();
+        let relay = relay_pages(&Servers::for_config(&cfg, &base), &base).filter(|_| pages);
         let done = relay.as_deref().map(signed_in_page);
         let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
@@ -1156,14 +1242,35 @@ fn browser_grant(
     grant
 }
 
-/// Refused unless this sign-in is `server`'s, so its token may go there.
-pub fn covers(server: &str) -> Result<(), AuthError> {
-    with(|a| a.check(server))
+/// What a sign-in to a chosen server says when the server now names another sign-in than the
+/// one the person confirmed.
+pub const SIGN_IN_CHANGED: &str =
+    " now asks for a different sign-in. Check it in Settings → Server before you sign in.";
+
+/// Refuses a sign-in to `c`'s server unless it still names the sign-in the person confirmed.
+fn unchanged(
+    c: &crate::server::Choice,
+    now: Result<crate::server::Choice, String>,
+) -> Result<(), AuthError> {
+    match now {
+        Ok(now) if now == *c => Ok(()),
+        Ok(_) => Err(AuthError::Account(format!(
+            "{}{SIGN_IN_CHANGED}",
+            c.address
+        ))),
+        Err(e) => Err(AuthError::Account(e)),
+    }
 }
 
-/// A current access token to send `server`; refused unless this sign-in is that server's.
+/// Refused unless a sign-in on this Mac is `server`'s, so its token may go there.
+pub fn covers(server: &str) -> Result<(), AuthError> {
+    for_server(server, |a| a.check(server))
+}
+
+/// A current access token to send `server`, from the sign-in that is that server's; refused
+/// when none is.
 pub fn access_token_for(server: &str) -> Result<String, AuthError> {
-    with(|a| a.token_for(server))
+    for_server(server, |a| a.token_for(server))
 }
 
 pub fn person() -> Result<Option<Person>, AuthError> {
@@ -1679,6 +1786,64 @@ pub(crate) mod tests {
         assert!(!local.covers("http://127.0.0.1:8788"));
         assert_eq!(Servers::of(false, None), Servers::Yokes);
         assert_eq!(Servers::of(false, Some(STAGING_RELAY)), Servers::Yokes);
+    }
+
+    #[test]
+    fn a_chosen_servers_sign_in_goes_only_to_that_server() {
+        use crate::relay::{PRODUCTION_RELAY, STAGING_RELAY};
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mine = crate::server::Choice {
+            address: "https://my.server".into(),
+            issuer: cfg.issuer.clone(),
+            client_id: cfg.client_id.clone(),
+        };
+        let mut chosen = Auth::for_choice(&mine, Box::new(vault));
+        assert!(chosen.token_for("https://My.Server/").is_ok());
+        for other in [PRODUCTION_RELAY, STAGING_RELAY, "https://my.server.example"] {
+            assert_eq!(
+                chosen.token_for(other),
+                Err(AuthError::NotCovered(other.into()))
+            );
+        }
+        assert!(
+            !chosen.pages,
+            "its browser sign-in goes straight to the issuer"
+        );
+
+        // A request takes the chosen sign-in only for that server; Yoke's own takes the rest.
+        assert_eq!(
+            chosen_for("https://MY.server/", Some(mine.clone())),
+            Some(mine.clone())
+        );
+        assert_eq!(chosen_for(PRODUCTION_RELAY, Some(mine.clone())), None);
+        assert_eq!(chosen_for("https://my.server", None), None);
+        // Each keeps its refresh token in its own Keychain item; Yoke's own keeps today's.
+        assert_eq!(vault_for(None).account, "refresh");
+        assert_eq!(vault_for(Some(&mine)).account, "refresh:https://my.server");
+    }
+
+    #[test]
+    fn a_sign_in_to_a_chosen_server_waits_for_the_person_to_confirm_a_changed_one() {
+        let mine = crate::server::Choice {
+            address: "https://my.server".into(),
+            issuer: "https://clerk.my.server".into(),
+            client_id: "mac".into(),
+        };
+        assert_eq!(unchanged(&mine, Ok(mine.clone())), Ok(()));
+        let moved = crate::server::Choice {
+            issuer: "https://clerk.elsewhere".into(),
+            ..mine.clone()
+        };
+        let Err(AuthError::Account(why)) = unchanged(&mine, Ok(moved)) else {
+            panic!("a changed sign-in went ahead");
+        };
+        assert_eq!(why, format!("https://my.server{SIGN_IN_CHANGED}"));
+        assert_eq!(
+            unchanged(&mine, Err("unreachable".into())),
+            Err(AuthError::Account("unreachable".into()))
+        );
     }
 
     #[test]
@@ -2902,8 +3067,12 @@ pub(crate) mod tests {
             cancel_sign_in();
         });
         let started = Instant::now();
-        let err =
-            browser_grant(|| Ok(cfg.clone()), |_, _| Ok(()), Duration::from_secs(60)).unwrap_err();
+        let err = browser_grant(
+            || Ok((cfg.clone(), true)),
+            |_, _| Ok(()),
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, AuthError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -2914,7 +3083,7 @@ pub(crate) mod tests {
         let err = browser_grant(
             || {
                 cancel_sign_in();
-                Ok(cfg.clone())
+                Ok((cfg.clone(), true))
             },
             |_, _| panic!("opened the browser after Cancel"),
             Duration::from_secs(60),
@@ -2942,6 +3111,7 @@ pub(crate) mod tests {
     fn keychain_round_trip() {
         let k = Keychain {
             service: "is.yoke.app.clerk.test".into(),
+            account: "refresh".into(),
         };
         k.clear().unwrap();
         k.set("rt_A-1.b~c").unwrap();

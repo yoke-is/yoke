@@ -111,6 +111,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 mod selection_image;
+pub mod server;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
@@ -1126,6 +1127,64 @@ async fn auth_sign_in(
 #[tauri::command]
 fn auth_cancel_sign_in() {
     auth::cancel_sign_in();
+}
+
+/// The server chosen in Settings (none: yoke.is), and the one `YOKE_RELAY` names instead.
+#[derive(Serialize)]
+struct ServerView {
+    chosen: Option<server::Choice>,
+    overridden_by: Option<String>,
+}
+
+fn server_error(message: String) -> UiError {
+    UiError {
+        kind: "account".into(),
+        message,
+    }
+}
+
+#[tauri::command]
+fn server_get() -> ServerView {
+    ServerView {
+        chosen: server::chosen(),
+        overridden_by: std::env::var("YOKE_RELAY").ok(),
+    }
+}
+
+/// What the server at `address` says its sign-in is, for the person to confirm.
+#[tauri::command]
+async fn server_check(address: String) -> R<server::Choice> {
+    on_auth(move || Ok(server::announced(&address)))
+        .await?
+        .map_err(server_error)
+}
+
+/// Use `choice` from now on (none: yoke.is), once the person confirmed it. It must still be
+/// what the server says, so what was confirmed is what is kept. Gives back the one before.
+#[tauri::command]
+async fn server_set(choice: Option<server::Choice>) -> R<Option<server::Choice>> {
+    on_auth(move || {
+        if let Some(c) = &choice {
+            if server::announced(&c.address).as_ref() != Ok(c) {
+                return Ok(Err(format!("{}{}", c.address, auth::SIGN_IN_CHANGED)));
+            }
+        }
+        let dir = store::Store::default_dir();
+        Ok(server::choose(&dir, choice, limit_move::now_secs() as u64).map_err(|e| e.to_string()))
+    })
+    .await?
+    .map_err(server_error)
+}
+
+/// Put back the server chosen before the last change; gives back the one now chosen.
+#[tauri::command]
+async fn server_undo() -> R<Option<server::Choice>> {
+    on_auth(move || {
+        let dir = store::Store::default_dir();
+        Ok(server::undo(&dir, limit_move::now_secs() as u64).map_err(|e| e.to_string()))
+    })
+    .await?
+    .map_err(server_error)
 }
 
 #[tauri::command]
@@ -8720,6 +8779,10 @@ pub fn run() {
             auth_remove_photo,
             person_photo,
             auth_cancel_sign_in,
+            server_get,
+            server_check,
+            server_set,
+            server_undo,
             attention::set_badge,
             attention::notify,
             list_projects,

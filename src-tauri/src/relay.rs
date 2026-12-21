@@ -43,7 +43,17 @@ const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 
+/// The server this app uses: `YOKE_RELAY`, else the one chosen in Settings, else yoke.is.
 pub fn base() -> String {
+    std::env::var("YOKE_RELAY")
+        .ok()
+        .or_else(|| crate::server::chosen().map(|c| c.address))
+        .unwrap_or_else(|| DEFAULT_RELAY.into())
+}
+
+/// The server Yoke's own sign-in is set up for: `YOKE_RELAY`, else yoke.is. A server chosen in
+/// Settings has a sign-in of its own (`crate::server`).
+pub fn own_base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
 }
 
