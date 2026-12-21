@@ -86,10 +86,13 @@ it("Escape collapses an expanded sketch, except on the drawing, where the canvas
  window.removeEventListener("keydown",outside);
 });
 it("while expanded, the snapshot button keeps its focus and hands over the drawing without collapsing it",async()=>{
- const r=rig();const root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ const r=rig();const exportScene=vi.fn(async(_scene:string)=>new Blob(["picture"]));
+ r.io.adapter=async()=>({mount:r.mount,preview:exportScene});const root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
  r.edit("first");const snapshot=root.querySelector<HTMLButtonElement>(".sketch-snapshot")!;
- snapshot.focus();expect(document.activeElement).toBe(snapshot);snapshot.click();
- expect(vi.mocked(r.io.snapshot).mock.calls[0][0]).toEqual({scene:scene("first"),note:""});
+ // The focus trap's focusin listener runs on focus(), so a trap that pulled focus to the expander fails here.
+ snapshot.focus();expect(document.activeElement).toBe(snapshot);snapshot.click();r.edit("later");expect(document.activeElement).toBe(snapshot);
+ const [draft,png]=vi.mocked(r.io.snapshot).mock.calls[0];expect(draft).toEqual({scene:scene("first"),note:""});
+ await png();expect(exportScene).toHaveBeenCalledWith(scene("first"));
  expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
 });
 it("Keep draft while expanded reopens the sketch inline",async()=>{
