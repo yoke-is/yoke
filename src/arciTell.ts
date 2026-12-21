@@ -1,5 +1,5 @@
 import { call, render, state } from "./app";
-import { tellAboutTask } from "./attention";
+import { bannerAboutTask, tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
 import type { ArciEntry } from "./arciPeople";
@@ -59,15 +59,15 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     return !!b && taskState(b, nowById) === change.to;
   });
   if (addTaskNews(projectId, holds, Date.now(), undefined, new Set(state.projects.map((p) => p.id)))) render();
-  tell(projectId, heard);
+  tell(projectId, heard, bannerAboutTask);
 }
 
 /** One notice for all of `heard`, so a second change can't replace the first on screen. */
-function tell(projectId: string, heard: Parameters<typeof noticeFor>[0]) {
+function tell(projectId: string, heard: Parameters<typeof noticeFor>[0], say = tellAboutTask) {
   const notice = noticeFor(heard);
   if (!notice) return;
   const project = state.projects.find((p) => p.id === projectId);
-  tellAboutTask(projectId, project ? `${notice.title} · ${project.name}` : notice.title, notice.body);
+  say(projectId, project ? `${notice.title} · ${project.name}` : notice.title, notice.body);
 }
 
 /** A change as the host's app sends it (`Change` in src-tauri/src/task_changes.rs). */

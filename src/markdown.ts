@@ -175,6 +175,12 @@ export function codeFenceMarker(line: string): string | undefined {
   return FENCE.exec(line)?.[1];
 }
 
+/** `words` after `prefix`: on the next line when they open with a quote, list item or code fence, which draw only at a line's start. */
+export function afterPrefix(prefix: string, words: string): string {
+  const first = words.split("\n", 1)[0];
+  return [prefix, words].filter(Boolean).join(QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
+}
+
 export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
 
 /** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */

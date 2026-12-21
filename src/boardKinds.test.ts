@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { boardView, stopBoard } from "./board";
+import { boardFilters, boardView, stopBoard } from "./board";
 import { hiddenByKindText, readBoardKinds, toggleBoardKind } from "./boardKindsLogic";
 import { beads, room } from "./boardTestFixtures";
 
@@ -32,24 +31,30 @@ describe("the Board's Show: Epics, Tasks choice", () => {
   });
 });
 
+/** The Show menu's Epics or Tasks entry, opening the menu first when it's closed. */
+function showItem(project: string, kind: string): HTMLButtonElement {
+  const filters = boardFilters(project)!;
+  if (!filters.querySelector('.board-filter-menu[aria-label="Show"]')) filters.querySelector<HTMLButtonElement>('button[name="filter-show"]')!.click();
+  return filters.querySelector<HTMLButtonElement>(`.board-filter-menu .filter-item[data-value="${kind}"]`)!;
+}
+
 describe("the Board's Epics and Tasks checkboxes", () => {
   const epic = { ...beads[0], id: "e-1", title: "Voice", issue_type: "epic" };
   const kid = { ...beads[0], id: "e-1.1", title: "Mic access", parent: "e-1" };
   const loose = { ...beads[0], id: "t-1", title: "Blue button" };
   const lane = (el: HTMLElement) => el.querySelector<HTMLElement>('.lane[data-column="backlog"]')!;
   const ids = (el: HTMLElement) => [...lane(el).querySelectorAll<HTMLElement>(".card")].map((c) => c.dataset.beadId);
-  const box = (el: HTMLElement, kind: string) => el.querySelector<HTMLInputElement>(`.board-kinds [name="show-${kind}"]`)!;
+  const box = (_el: HTMLElement, kind: string) => {
+    const item = showItem(room.id, kind);
+    return { checked: item.getAttribute("aria-pressed") === "true", disabled: item.disabled };
+  };
   const draw = async () => {
     const el = boardView(room, vi.fn(async () => [epic, kid, loose]) as never, true);
     document.body.append(el);
     await vi.waitFor(() => expect(lane(el)?.querySelectorAll(".card")).toHaveLength(3));
     return el;
   };
-  const flip = (el: HTMLElement, kind: string) => {
-    const b = box(el, kind);
-    b.checked = !b.checked;
-    b.dispatchEvent(new Event("change"));
-  };
+  const flip = (_el: HTMLElement, kind: string) => showItem(room.id, kind).click();
 
   it("show epics and tasks at first, and each hides its kind from the lanes, saying how many", async () => {
     const el = await draw();
@@ -60,8 +65,6 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(ids(el).sort()).toEqual(["e-1.1", "t-1"]);
     expect(lane(el).querySelector("h3 span")!.textContent).toContain("2");
     expect(lane(el).textContent).toContain("1 epic hidden");
-    // The epic list beside the lanes stays: it's how the Board is narrowed to one epic.
-    expect(el.querySelector('.epics [data-epic="e-1"]')).not.toBeNull();
     // Tasks is the one left, so it can't be unticked.
     expect(box(el, "tasks").disabled).toBe(true);
 
@@ -114,13 +117,13 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(box(el, "tasks").checked).toBe(false);
   });
 
-  it("an epic in a lane is a dark card; a task's stays white", async () => {
+  it("an epic in a lane is a white stack of cards with its mini board; a task's is one plain card", async () => {
     const el = await draw();
-    expect(lane(el).querySelector('[data-bead-id="e-1"]')!.className).toBe("card epic-card");
+    const epic = lane(el).querySelector<HTMLElement>('[data-bead-id="e-1"]')!;
+    expect(epic.className).toBe("card epic-card");
+    expect(epic.querySelector(".epic-board")).not.toBeNull();
     expect(lane(el).querySelector('[data-bead-id="t-1"]')!.className).toBe("card");
-    const css = readFileSync(`${__dirname}/board.css`, "utf8");
-    expect(css).toMatch(/\.board-view \.card\.epic-card\s*\{[^}]*background:\s*var\(--ink/);
-    expect(css).toMatch(/\.board-view \.card\.epic-card \.t\s*\{[^}]*color:\s*#fff/);
+    // How it looks (white, a second edge peeking out) is measured in dev/boardKinds.check.mjs.
   });
 });
 
@@ -136,9 +139,7 @@ describe("the Tasks checkbox with the In progress stale filter", () => {
     document.body.append(el);
     const lane = () => el.querySelector<HTMLElement>(".lane-in_progress")!;
     await vi.waitFor(() => expect(lane().textContent).toContain("1 hidden by the filter"));
-    const tasks = el.querySelector<HTMLInputElement>('.board-kinds [name="show-tasks"]')!;
-    tasks.checked = false;
-    tasks.dispatchEvent(new Event("change"));
+    showItem(proj.id, "tasks").click();
     expect(lane().querySelectorAll(".card")).toHaveLength(0);
     expect(lane().textContent).toContain("2 tasks hidden");
     expect(lane().textContent).not.toContain("hidden by the filter");

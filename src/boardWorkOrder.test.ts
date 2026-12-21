@@ -23,6 +23,8 @@ const tasks = [
   bead("taken", { priority: 0, assignee: "wren" }),
   bead("kept", { priority: 0, labels: ["needs-access"] }),
   bead("marked", { priority: 3, labels: ["blocked"] }),
+  bead("split", { priority: 0 }),
+  bead("split.1", { parent: "split", priority: 3, status: "blocked" }),
 ];
 
 it("numbers claimable tasks as the claim command orders them: priority, then epic order, then oldest", () => {
@@ -38,6 +40,7 @@ it("numbers claimable tasks as the claim command orders them: priority, then epi
   // A task an agent already holds, or one kept from agents, has no place in the line.
   expect(order.has("taken")).toBe(false);
   expect(order.has("kept")).toBe(false);
+  expect(order.has("split")).toBe(false);
   expect(order.has("epic-a")).toBe(false);
   // Marked blocked, it shows in Blocked and outside the claimable count, so it isn't numbered.
   expect(order.has("marked")).toBe(false);
