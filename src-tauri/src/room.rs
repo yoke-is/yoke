@@ -5771,8 +5771,12 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
-        self.project()
-            .is_ok_and(|p| crate::bd_mirror::kept_here(self.bridge.store().dir(), &p))
+        // A record that can't be read may be of a finished move, and people may have left a private
+        // channel on the server since.
+        match crate::server_move::read(self.bridge.store().dir(), &self.project) {
+            Ok(record) => record.is_some_and(|b| b.moved.is_some()),
+            Err(_) => true,
+        }
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -9161,6 +9165,43 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
         assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_project_shares_none_of_its_thread_whatever_cant_be_read() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let disk = tempfile::tempdir().unwrap();
+        let folder = disk.path().join("chef");
+        std::fs::create_dir_all(folder.join(".beads")).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let threads = crate::chat::Threads::new(&dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let shares = || gather(&sous, false, &|_| Vec::new()).events().is_some();
+        let record = dir.join("project-server").join(format!("{}.json", p.id));
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let asked = r#"{"relay":"r","room":"x","by":"Dan","asked":1}"#;
+        let moved = r#"{"relay":"r","room":"x","by":"Dan","asked":1,"moved":2}"#;
+
+        assert!(shares(), "never moved");
+        std::fs::write(&record, asked).unwrap();
+        assert!(shares(), "a move not known to have finished");
+        std::fs::write(&record, moved).unwrap();
+        assert!(!shares(), "moved");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!shares(), "moved, its folder away");
+        std::fs::write(&record, "not json").unwrap();
+        assert!(!shares(), "the record of the move can't be read");
+        std::fs::write(&record, moved).unwrap();
+        std::fs::write(dir.join("projects.json"), "not json").unwrap();
+        assert!(sous.on_server(), "the list of projects can't be read");
     }
 
     #[test]
