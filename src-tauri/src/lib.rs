@@ -231,6 +231,7 @@ const HOST_ONLY: &[&str] = &[
     "starter_ci_state",
     // A project's live streams: the host's own.
     "stream_create",
+    "stream_set_live",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -6651,6 +6652,33 @@ async fn stream_set_visibility(
     .await
 }
 
+/// Set stream `stream`, which something newer than this Mac's last Stop holds paused, live again.
+/// Refused while everything is stopped; one whose answer is lost is set live by the retry.
+#[tauri::command]
+async fn stream_set_live(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's host can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        let set = streams.set_live(&id, &stream, &api, &|| stop.is_stopped());
+        if set.is_err() && streams.pause_pending(stop.is_stopped()) {
+            retry_stream_stops(streams, stop);
+        }
+        set
+    })
+    .await
+}
+
 /// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
 /// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
@@ -8939,6 +8967,7 @@ pub fn run() {
             item_share_members_apart,
             item_share_create,
             stream_create,
+            stream_set_live,
             stream_set_visibility,
             stream_state,
             stream_stop,

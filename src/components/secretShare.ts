@@ -47,7 +47,17 @@ export type SecretShareActions = {
   setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, hide: boolean, signal: AbortSignal): Promise<SecretShareLink>;
   emailLink?(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
   revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
+  /** A live stream something else holds paused: set it live again. */
+  setLive?(link: SecretShareLink, signal: AbortSignal): Promise<SecretShareLink>;
 };
+
+/** A change that failed, with the link as the Mac knows it since: the change may have been refused
+ *  outright rather than left unconfirmed. */
+export class KnownLink extends Error {
+  constructor(readonly reason: unknown, readonly link: SecretShareLink) {
+    super("The link is known.");
+  }
+}
 
 const visibilityKey = "yoke.secret-share.visibility";
 let visibilityVersion = 0;
@@ -164,6 +174,20 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
   const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section");
+  const setLiveAction = item.stream ? actions.setLive?.bind(actions) : undefined;
+  const setLive = setLiveAction ? button("Set live", () => {
+    const current = link;
+    if (!current) return;
+    void run("setting the live stream live", "Live stream is live again.", "Couldn't set the live stream live.", async () => {
+      try {
+        link = await setLiveAction(current, lifetime.signal);
+      } catch (error) {
+        if (!(error instanceof KnownLink)) throw error;
+        link = error.link;
+        throw error.reason;
+      }
+    }, true);
+  }, "btn secret-share-set-live") : null;
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     confirmation.showModal();
@@ -210,6 +234,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
         opens,
+        setLive,
         item.cardPreview ? h("p", { class: "secret-share-muted" },
           "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.") : null),
       copies,
@@ -290,7 +315,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
       opens.textContent = link?.paused && pending !== "revoke"
-        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "To set it live again, stop everything, then resume" : "Yoke sets it live again once everything is resumed"}${ends}`
+        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "Press Set live to set it live again" : "Yoke sets it live again once everything is resumed"}${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
@@ -310,6 +335,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     for (const o of options) o.control.disabled = busy || o.empty;
     email.disabled = send.disabled = busy || !link || !!pending;
     revoke.disabled = busy || !link;
+    if (setLive) {
+      setLive.hidden = link?.paused !== "held" || !!pending;
+      setLive.disabled = busy;
+    }
   }
 
   async function run(verb: string, success: string, failure: string, action: () => Promise<void>, connects = false) {
@@ -359,8 +388,14 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       try {
         link = await actions.setVisibility(current, nextVisibility, nextHide, lifetime.signal);
       } catch (error) {
-        link = { ...current, url: "", pending: "visibility" };
-        throw error;
+        if (!(error instanceof KnownLink)) {
+          link = { ...current, url: "", pending: "visibility" };
+          throw error;
+        }
+        link = error.link;
+        visibility = link.visibility;
+        hide = link.hide ?? hide;
+        throw error.reason;
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;

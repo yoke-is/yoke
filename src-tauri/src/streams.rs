@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,9 @@ const NARROWED_SINCE: &str =
     "This live stream was set to project members only since. Choose anyone with the link again to open it.";
 const WIDEN_STOPPED: &str =
     "Everything is stopped. Resume to open this live stream to more people.";
+const LIVE_STOPPED: &str = "Everything is stopped. Resume to set this live stream live.";
+const PAUSED_SINCE: &str =
+    "This live stream was paused again since. Press Set live again to set it live.";
 
 impl<T: StreamApi + ?Sized> StreamApi for &T {
     fn create_stream(
@@ -345,6 +348,10 @@ pub struct Streams {
     changes: AtomicU64,
     /// How many watch each stream, and when each project's were last asked, kept in memory only.
     viewers: Mutex<(HashMap<String, u32>, HashMap<String, Instant>)>,
+    /// True from launch until a pass has reached each stream's server. A file restored from a
+    /// backup made while stopped can say paused for a stream its server has had live since, so
+    /// after a launch while stopped each running stream is paused once more.
+    fresh: AtomicBool,
 }
 
 /// The room a project's streams go to, and where its relay is.
@@ -360,7 +367,14 @@ impl Streams {
             operations: Mutex::new(()),
             changes: AtomicU64::new(0),
             viewers: Mutex::default(),
+            fresh: AtomicBool::new(true),
         }
+    }
+
+    /// `Saved::owes`, and after a launch while stopped every running stream once more.
+    fn owed(&self, s: &Saved, stopped: bool) -> bool {
+        s.owes(stopped)
+            || (stopped && self.fresh.load(Ordering::SeqCst) && s.confirmed && !s.stopping)
     }
 
     fn load(&self) -> Result<Vec<Saved>, String> {
@@ -566,24 +580,30 @@ impl Streams {
         };
         let mut left = false;
         let mut asking = Vec::new();
+        // What the file says is known only once it has been checked after this launch.
+        let checked = !self.fresh.load(Ordering::SeqCst);
         for (at, s) in streams
             .iter_mut()
             .enumerate()
-            .filter(|(_, s)| s.owes(stopped))
+            .filter(|(_, s)| self.owed(s, stopped))
         {
             match api_at(&s.relay, &s.room) {
                 Ok(api) => {
+                    let held = checked && s.held();
                     let was = s.paused.take();
                     if stopped {
                         s.pause_number = None;
                     }
-                    asking.push((at, api, was));
+                    asking.push((at, api, was, held));
                 }
                 Err(e) => {
                     eprintln!("yoke: pausing or resuming a live stream: {e}");
                     left = true;
                 }
             }
+        }
+        if !left {
+            self.fresh.store(false, Ordering::SeqCst);
         }
         if asking.is_empty() {
             return left;
@@ -597,7 +617,7 @@ impl Streams {
             }
         }
         let mut ended = Vec::new();
-        for (at, api, was) in asking {
+        for (at, api, was, held) in asking {
             let s = &mut streams[at];
             let answer = if stopped {
                 api.set_stream_paused(&s.id, true, None)
@@ -617,6 +637,10 @@ impl Streams {
                 Ok(Answer::Ended) => ended.push(s.id.clone()),
                 Err(e) => {
                     eprintln!("yoke: pausing or resuming a live stream: {e}");
+                    // A pause only adds to one, so a stream something else held paused still is.
+                    if stopped && held {
+                        s.paused = Some(true);
+                    }
                     left = true;
                 }
             }
@@ -705,7 +729,17 @@ impl Streams {
             let number = streams[at].narrow_number;
             let known = match number {
                 Some(n) => Answer::Holds(n),
-                None => api.set_stream_visibility(id, Visibility::Members, None)?,
+                None => match api.set_stream_visibility(id, Visibility::Members, None) {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        // Whether or not it arrived, the server holds what it held before.
+                        streams[at].pending_visibility = pending;
+                        if let Err(saving) = self.save(&streams) {
+                            eprintln!("yoke: saving a live stream's visibility: {saving}");
+                        }
+                        return Err(e);
+                    }
+                },
             };
             match known {
                 Answer::Holds(n) => {
@@ -749,6 +783,50 @@ impl Streams {
             Visibility::Anyone => "set it back to project members",
         };
         self.log(&streams[at], "stream_visibility", back);
+        Ok(streams[at].view(self.viewers_of(id)))
+    }
+
+    /// Set stream `id`, which something newer than this Mac's last Stop holds paused, live again:
+    /// it is paused once more for a number this Mac knows, and that pause is undone. Refused while
+    /// everything is stopped. One whose answer is lost is set live by the background retry.
+    pub fn set_live(
+        &self,
+        project: &str,
+        id: &str,
+        api: &dyn StreamApi,
+        is_stopped: &dyn Fn() -> bool,
+    ) -> Result<StreamView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut streams = self.load()?;
+        let at = streams
+            .iter()
+            .position(|s| s.project == project && s.id == id && !s.stopping && s.confirmed)
+            .ok_or(NO_STREAM)?;
+        if !streams[at].held() {
+            return Ok(streams[at].view(self.viewers_of(id)));
+        }
+        may_open(api, is_stopped, LIVE_STOPPED)?;
+        let was = streams[at].paused.take();
+        self.save(&streams)?;
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let s = &mut streams[at];
+        let outcome = match s.resume(was, api, is_stopped) {
+            Ok(Answer::Holds(_)) => {
+                s.paused = Some(false);
+                s.pause_number = None;
+                Ok(())
+            }
+            Ok(Answer::Late) => {
+                s.paused = Some(true);
+                s.pause_number = None;
+                Err(PAUSED_SINCE.to_string())
+            }
+            Ok(Answer::Ended) => Err(NO_STREAM.to_string()),
+            Err(e) => Err(e),
+        };
+        self.save(&streams)?;
+        outcome?;
+        self.log(&streams[at], "stream_live", "stop everything to pause it");
         Ok(streams[at].view(self.viewers_of(id)))
     }
 
@@ -906,7 +984,7 @@ impl Streams {
     pub fn pause_pending(&self, stopped: bool) -> bool {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         self.load()
-            .is_ok_and(|streams| streams.iter().any(|s| s.owes(stopped)))
+            .is_ok_and(|streams| streams.iter().any(|s| self.owed(s, stopped)))
     }
 }
 
@@ -2137,5 +2215,101 @@ mod tests {
             url,
             format!("{WEB_APP}/live/r/s#t=TOKEN&relay=https://relay-staging.yoke.is")
         );
+    }
+
+    #[test]
+    fn a_stream_another_pause_holds_is_set_live_from_its_dialog_but_not_while_stopped() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&view.id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(s.list("p").unwrap()[0].held);
+        let refused = s.set_live("p", &view.id, &api, &|| true).unwrap_err();
+        assert_eq!(
+            refused,
+            "Everything is stopped. Resume to set this live stream live."
+        );
+        assert!(api.paused.borrow()[&view.id]);
+        let shown = s.set_live("p", &view.id, &api, &|| false).unwrap();
+        assert_eq!((shown.state, shown.held), (StreamState::Live, false));
+        assert!(!api.paused.borrow()[&view.id]);
+        assert!(!s.pause_pending(false));
+        let logged = log(&dir).pop().unwrap();
+        assert_eq!(
+            (&logged["action"], &logged["undo"]),
+            (&"stream_live".into(), &"stop everything to pause it".into())
+        );
+        // A Stop after it pauses it as any other.
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&view.id]);
+    }
+
+    #[test]
+    fn a_file_restored_from_a_backup_made_while_stopped_is_paused_again_at_a_launch_while_stopped()
+    {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let backup = file(&dir);
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(!api.paused.borrow()[&view.id]);
+        // The backup comes back, and Yoke opens while stopped.
+        fs::write(dir.path().join(FILE), backup).unwrap();
+        let again = Streams::new(dir.path().to_path_buf());
+        assert!(again.pause_pending(true));
+        assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&view.id], "live through the Stop");
+        // Once is enough.
+        let sent = api.sent.borrow().len();
+        assert!(!again.pause_pending(true));
+        assert!(!again.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert_eq!(api.sent.borrow().len(), sent);
+    }
+
+    #[test]
+    fn a_widening_whose_first_narrowing_fails_leaves_who_can_watch_as_it_was() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        let set = |v| s.set_visibility("p", &view.id, v, &api, &|| false);
+        set(Visibility::Members).unwrap();
+        // Another Mac narrows it since, so this Mac's widening is refused and it has no number.
+        api.set_stream_visibility(&view.id, Visibility::Members, None)
+            .unwrap();
+        assert!(set(Visibility::Anyone).is_err());
+        *api.offline.borrow_mut() = true;
+        let set = set(Visibility::Anyone);
+        assert!(set.is_err());
+        assert_eq!(
+            *api.sent.borrow().last().unwrap(),
+            format!("PATCH {} \"members\"", view.id)
+        );
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!(
+            (shown.visibility, shown.visibility_unconfirmed),
+            (Visibility::Members, false)
+        );
+    }
+
+    #[test]
+    fn a_held_stream_still_reads_as_paused_while_a_stops_pause_cant_get_through() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&view.id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        *api.offline.borrow_mut() = true;
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let shown = s.list("p").unwrap().remove(0);
+        assert_eq!((shown.state, shown.held), (StreamState::Paused, true));
+        // The pause is still owed, and Resume alone still doesn't set it live.
+        assert!(s.pause_pending(true));
+        *api.offline.borrow_mut() = false;
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&view.id]);
     }
 }

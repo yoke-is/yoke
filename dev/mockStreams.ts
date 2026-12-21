@@ -42,6 +42,14 @@ export function streamMock(command: string, raw: unknown, hang = false, lost = f
       s.visibility_unconfirmed = false;
       return { ...s };
     }
+    case "stream_set_live": {
+      const s = find();
+      if (s.state === "paused" && s.held) {
+        s.state = "live";
+        s.held = false;
+      }
+      return { ...s };
+    }
     case "stream_stop": {
       const s = find();
       if (hang) {
