@@ -148,7 +148,7 @@ impl Drop for Hold {
 pub fn hold(dir: &Path, project: &str) -> Result<Hold, String> {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if !held.insert((dir.into(), project.into())) {
-        // RED
+        return Err(BUSY.into());
     }
     Ok(Hold(dir.into(), project.into()))
 }
@@ -273,7 +273,7 @@ pub struct Move<'a> {
 const STOPPED: &str = "Everything was stopped, so nothing was moved.";
 const UNSURE: &str = "Yoke couldn't confirm whether the project server finished the move, so bd on this Mac stays read-only until it can. Press Finish the move to check again.";
 const NOTHING: &str = "The move to the project server didn't go through, and nothing was moved";
-const REOPENED: &str = "The earlier move didn't go through, and bd on this Mac takes writes again. The project can be moved now.";
+const REOPENED: &str = "The project server holds nothing of this project, and bd on this Mac takes writes again. The project can be moved now.";
 const FOUND: &str = "Moved the project to its project server. This can't be undone";
 const ERASED: &str = "The project server's copy of the project went with the account that moved it. bd on this Mac is the project's tasks again, and takes writes";
 const LEFT: &str = "Copies already sent may still be on the project server, where only you can open them. The next try deletes them first.";
@@ -341,7 +341,67 @@ impl Deleted<'_> {
     /// Lets each of those projects' bd take writes again, now that it is the only copy, and drops
     /// its record. Returns what couldn't be done, for the person.
     pub fn open(&self, _still: &NoMoves) -> Vec<String> {
-        Vec::new()
+        let recorded = match recorded(self.dir) {
+            Ok(all) => all,
+            Err(e) => return vec![e],
+        };
+        let left = recorded.iter().filter_map(|id| self.open_one(id).err());
+        left.collect()
+    }
+
+    fn open_one(&self, id: &str) -> Result<(), String> {
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+        let mut binding = match read(self.dir, id) {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                return Err(format!(
+                    "Yoke can't read {DIR}/{id}.json in its data folder, so if that project moved with this account, its bd may still be read-only: {e}"
+                ))
+            }
+        };
+        let gone =
+            binding.owner.as_deref() == Some(self.user) || self.rooms.contains(&binding.room);
+        if !gone || !same(&binding.relay, self.relay) {
+            return Ok(());
+        }
+        // A pass over the copy shuts bd first, so none may run between these. The record says first
+        // that nothing is there: if it then can't be cleared, no later pass shuts bd again.
+        crate::bd_mirror::between_passes(|| {
+            let listed = match &self.projects {
+                Ok(all) => Ok(all.iter().find(|p| p.id == id)),
+                Err(e) => Err(e),
+            };
+            let name = match listed {
+                Ok(Some(p)) => p.name.as_str(),
+                _ => id,
+            };
+            binding.moved = None;
+            binding.nothing_there = true;
+            write(self.dir, id, &binding).map_err(|e| {
+                format!("bd for {name} is still read-only: Yoke couldn't note that its project server's copy is gone ({e}).")
+            })?;
+            let shut = |why: &str| {
+                format!("bd for {name} may still be read-only ({why}). To open it, press Finish the move in its Project details.")
+            };
+            // A project no longer on this Mac's list has no bd here to open.
+            if let Some(p) = listed.map_err(|e| shut(e))? {
+                let bd = Bd {
+                    folder: p.folder.clone().into(),
+                    path: self.path.clone(),
+                    room: binding.room.clone(),
+                };
+                bd.unlock().map_err(|e| shut(&e))?;
+                let fact = Fact::new(self.now, "server_move", ERASED.into(), self.by.clone());
+                if let Err(e) = audit::record(self.dir, id, &[fact]) {
+                    crate::applog::write(&format!(
+                        "audit log of {name}: {e}; not entered: {ERASED}"
+                    ));
+                }
+            }
+            std::fs::remove_file(path(self.dir, id))
+                .map_err(|e| format!("Yoke couldn't clear its record of moving {name}: {e}"))
+        })
     }
 }
 
@@ -352,8 +412,20 @@ pub fn with_account(
     delete: impl FnOnce(&dyn Fn()) -> Result<(), AuthError>,
     open: impl FnOnce() -> Vec<String>,
 ) -> Result<(), AuthError> {
-    let _ = open;
-    delete(&|| ())
+    let gone = std::cell::Cell::new(false);
+    let done = delete(&|| gone.set(true));
+    if !gone.get() {
+        return done;
+    }
+    let left = open();
+    if left.is_empty() {
+        return done;
+    }
+    let said = match done {
+        Ok(()) => "Your account was deleted.".to_string(),
+        Err(e) => e.to_string(),
+    };
+    Err(AuthError::Account(format!("{said} {}", left.join(" "))))
 }
 
 impl Move<'_> {
@@ -477,7 +549,9 @@ impl Move<'_> {
                 false => project_tasks::NO_FOLDER.into(),
             };
         }
-        self.log_end(&format!("{NOTHING}. bd on this Mac takes writes again"));
+        self.log_end(
+            "The project server holds nothing of the project. bd on this Mac takes writes again",
+        );
         self.forget(REOPENED.into())
     }
 

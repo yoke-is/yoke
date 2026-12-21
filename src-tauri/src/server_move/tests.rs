@@ -160,15 +160,22 @@ impl Rig {
 
     /// Everything is as it was before the move was asked for.
     fn unmoved(&self, config: &str) {
+        self.unmoved_after(
+            config,
+            "The move to the project server didn't go through, and nothing was moved",
+        );
+    }
+
+    /// The same, with `end` the start of the log's last word on it.
+    fn unmoved_after(&self, config: &str, end: &str) {
         assert_eq!(self.config(), config, "bd's settings");
         assert!(self.bd_takes_writes());
         assert_eq!(read(self.dir(), ID).unwrap(), None);
         assert!(!crate::bd_mirror::kept_here(self.dir(), &self.project));
         assert!(!crate::project_chat::synced(self.dir(), ID));
         assert!(keep_room(self.dir(), ID).is_ok());
-        let end = self.log().pop().unwrap().2;
-        let nothing = "The move to the project server didn't go through, and nothing was moved";
-        assert!(end.starts_with(nothing), "{end}");
+        let last = self.log().pop().unwrap().2;
+        assert!(last.starts_with(end), "{last}");
     }
 }
 
@@ -458,7 +465,7 @@ fn a_move_whose_folder_is_away_is_settled_and_opens_bd_once_it_is_back() {
     rig.bd.folder = home;
     let gone = Says(Err(refusal(Some("not_found"), "gone")));
     assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
-    rig.unmoved(&config);
+    rig.unmoved_after(&config, "The project server holds nothing of the project");
 }
 
 #[test]
@@ -758,7 +765,7 @@ fn a_bd_that_cant_be_opened_after_the_account_is_gone_is_said_and_opened_later()
     assert!(!rig.bd_takes_writes());
     // Its server answers nothing now, and bd opens all the same.
     let gone = Says(Err(refusal(Some("no_room"), "no such room")));
-    assert_eq!(rig.run(&gone).unwrap_err(), "no such room");
+    assert_eq!(rig.run(&gone).unwrap_err(), REOPENED);
     assert!(rig.bd_takes_writes());
     assert_eq!(read(rig.dir(), ID).unwrap(), None);
 }
@@ -787,6 +794,8 @@ fn records_stay_when_the_projects_cant_be_read_and_go_when_the_project_is_gone()
     assert!(read(app.path(), ID).unwrap().unwrap().nothing_there);
     assert!(open(Ok(Vec::new())).is_empty());
     assert_eq!(read(app.path(), ID).unwrap(), None);
+    // No bd was opened for it, so its log doesn't say one was.
+    assert!(audit::read(app.path(), ID).unwrap().entries.is_empty());
 }
 
 #[test]
@@ -827,4 +836,22 @@ fn bd_opens_only_after_the_account_is_gone_and_says_what_it_couldnt() {
         },
     );
     assert_eq!((fine, opened.get()), (Ok(()), true));
+}
+
+#[test]
+fn bd_stays_shut_while_the_record_would_still_say_the_project_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(rig) = Rig::new() else { return };
+    rig.run(&Fake::default()).unwrap();
+    let records = rig.dir().join(DIR);
+    let mode = |m| std::fs::set_permissions(&records, PermissionsExt::from_mode(m)).unwrap();
+    // A bd opened now would be shut again by the next pass over its copy.
+    mode(0o500);
+    let said = rig.deleted("user_ada", "https://yoke.is", &[]);
+    mode(0o700);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("still read-only"), "{said:?}");
+    assert!(!rig.bd_takes_writes());
+    assert!(rig.deleted("user_ada", "https://yoke.is", &[]).is_empty());
+    assert!(rig.bd_takes_writes());
 }

@@ -137,6 +137,12 @@ pub(crate) fn switch(
     id: &str,
     checked: Option<(String, Destination)>,
 ) -> Result<Tasks> {
+    // Its tasks leave bd only while no server holds them, or is about to: bd may be read-only then,
+    // and only a project with its tasks in bd is offered Finish the move.
+    let _hold = crate::server_move::hold(store.dir(), id).map_err(|e| refused(&e))?;
+    if checked.is_some() && !matches!(crate::server_move::read(store.dir(), id), Ok(None)) {
+        return Err(refused(crate::server_move::ELSEWHERE));
+    }
     // Do not change the destination between an answer's comment and label edit.
     let _reading = crate::readings::working();
     let (from, to) = if checked.is_some() {

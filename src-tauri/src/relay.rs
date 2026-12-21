@@ -204,6 +204,17 @@ fn identity(e: ureq::Error) -> String {
                 }
             }
         }
+        // Another of the person's Macs moved a project into this room.
+        ureq::Error::Status(409, r) => {
+            let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+            match body["error"].as_str() {
+                Some("tasks_on_server") => crate::server_move::KEPT.into(),
+                other => {
+                    eprintln!("yoke: the relay refused this ({})", other.unwrap_or("409"));
+                    SHARING_FAILED.into()
+                }
+            }
+        }
         ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
         ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
             ROOM_UNAVAILABLE.into()
