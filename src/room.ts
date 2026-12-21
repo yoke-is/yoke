@@ -963,7 +963,7 @@ export function waitingCards(p: Project): HTMLElement[] {
         "div",
         { class: "options" },
         withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
-        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
       ),
     ),
   )];
