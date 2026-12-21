@@ -631,7 +631,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   return h(
     "div",
     { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
-    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add primary"),
+    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add"),
     tab("paste", ClipboardPaste, "Paste content"),
     tab("url", Globe, "Add a URL"),
     tab("record", Mic, "Record audio"),
