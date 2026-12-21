@@ -295,18 +295,20 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
   return busy;
 }
 
-/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
- * account has more headroom, counting usage plus `BUSY_AGENT_POINTS` for each agent with work
- * on it (`busy`). A person still confirms it with Add. */
+/** The choice to start on: this Mac's login, unless a usable saved account has more headroom,
+ * counting usage (none read yet counts as empty) plus `BUSY_AGENT_POINTS` for each agent with
+ * work on it (`busy`). A tie keeps this Mac's login. A person still confirms it with Add. */
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    // An account whose sign-in couldn't be checked is the person's to pick.
-    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
+    // An account whose sign-in couldn't be checked is the person's to pick. One with no reading
+    // yet counts as empty, as the limit mover counts it: only an agent's reply reads a login.
+    if (!a || a.sign_in === "unchecked") return null;
+    const u = usedPercent(a, nowSec) ?? 0;
     // This Mac's login offered as its saved account carries that account's agents too.
     const twin = a ? savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider)) : undefined;
     const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
-    return u === null ? null : u + agents * BUSY_AGENT_POINTS;
+    return u + agents * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
   let least = used(best);

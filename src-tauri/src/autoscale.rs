@@ -1434,7 +1434,21 @@ impl World for Live<'_> {
                 },
                 ..Default::default()
             };
-            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
+            // A Claude agent here starts on the person's login with the most room, as the limit
+            // mover would move it there.
+            let account = (c.backend == "claude" && p.is_local())
+                .then(|| {
+                    let stop = crate::stop::Stop::load(self.b.store().dir());
+                    let mover = crate::limit_move::Live {
+                        b: self.b,
+                        stop: &stop,
+                        threads: None,
+                    };
+                    crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
+                })
+                .flatten();
+            let on = account.as_deref();
+            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, on, &profile)
                 .map_err(action_error)?
             {
                 crate::agents::Hire::Hired => {}
@@ -1450,7 +1464,7 @@ impl World for Live<'_> {
                 crate::owners::current(self.b),
             )
             .is_err();
-            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, on).is_err();
             let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
                 owners
                     .projects

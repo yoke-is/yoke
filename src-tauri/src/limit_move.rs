@@ -331,27 +331,7 @@ pub fn pick_at(
         None => Vec::new(),
     };
     over.sort_by(|x, y| y.1.total_cmp(&x.1));
-    let mut targets: Vec<(&AccountView, f64)> = accts
-        .iter()
-        .filter(|a| a.view.account.provider == "claude" && no_room(a, &full, room, now).is_none())
-        .filter(|a| !counted_before(accts, &a.view))
-        // Only an agent's first reply reads a login, so one never used would otherwise never be.
-        .map(|a| (&a.view, used(&a.view, now).unwrap_or(0.0)))
-        .collect();
-    let agents_on = |id: &str| {
-        let other = twin(accts, id);
-        cooks
-            .iter()
-            .filter(|c| {
-                let on = account_of(c);
-                on == id || Some(&on) == other.as_ref()
-            })
-            .count()
-    };
-    targets.sort_by(|x, y| {
-        x.1.total_cmp(&y.1)
-            .then_with(|| agents_on(&x.0.account.id).cmp(&agents_on(&y.0.account.id)))
-    });
+    let targets = targets(cooks, accts, &full, room, now);
     targets.first()?;
     let movable = |c: &Cook| {
         !c.kept
@@ -371,8 +351,7 @@ pub fn pick_at(
     let other = twin(accts, &from);
     let to = targets
         .iter()
-        .find(|(v, _)| v.account.id != from && Some(&v.account.id) != other.as_ref())?
-        .0;
+        .find(|v| v.account.id != from && Some(&v.account.id) != other.as_ref())?;
     let from_label = shown_label(accts, &from);
     Some(Move {
         project: cook.project.clone(),
@@ -385,6 +364,55 @@ pub fn pick_at(
         renamed: None,
         at_percent,
     })
+}
+
+/// The Claude logins that can take an agent, most room first: an unread one counts as empty, and
+/// among equals the one with fewest agents goes first. A saved duplicate of a signed-in login is
+/// left out ([`counted_before`]). `full` is [`paused_accounts`], and `room` the share each must
+/// be under.
+fn targets<'a>(
+    cooks: &[Cook],
+    accts: &'a [Listed],
+    full: &BTreeSet<String>,
+    room: f64,
+    now: i64,
+) -> Vec<&'a AccountView> {
+    let mut targets: Vec<(&AccountView, f64)> = accts
+        .iter()
+        .filter(|a| a.view.account.provider == "claude" && no_room(a, full, room, now).is_none())
+        .filter(|a| !counted_before(accts, &a.view))
+        // Only an agent's first reply reads a login, so one never used would otherwise never be.
+        .map(|a| (&a.view, used(&a.view, now).unwrap_or(0.0)))
+        .collect();
+    let agents_on = |id: &str| {
+        let other = twin(accts, id);
+        cooks
+            .iter()
+            .filter(|c| {
+                let on = account_of(c);
+                on == id || Some(&on) == other.as_ref()
+            })
+            .count()
+    };
+    targets.sort_by(|x, y| {
+        x.1.total_cmp(&y.1)
+            .then_with(|| agents_on(&x.0.account.id).cmp(&agents_on(&y.0.account.id)))
+    });
+    targets.into_iter().map(|(v, _)| v).collect()
+}
+
+/// The saved login a new Claude agent on this Mac starts on: the signed-in one with the most room
+/// by [`targets`]' rules, a login refused on a limit ([`remember_limits`]) or with agents paused
+/// on one left out. `None` is this Mac's own login: when it has the most room, when no other
+/// login has any, or when the logins can't be read.
+pub fn login_for_new_agent(m: &dyn Mover, now: i64) -> Option<String> {
+    let (cooks, mut accts, _) = m.read().ok()?;
+    remember_limits(m, &cooks, &mut accts, now);
+    let full = paused_accounts(&cooks, &accts);
+    let best = targets(&cooks, &accts, &full, 100.0, now)
+        .into_iter()
+        .find(|v| matches!(m.signed_in(v), None | Some(SignIn::In)))?;
+    accounts::saved_id(Some(&best.account.id)).map(str::to_string)
 }
 
 /// Whether `v` is a duplicate of an earlier signed-in account ([`AccountView::duplicate_of`]):
@@ -5766,5 +5794,26 @@ mod tests {
         ));
         move_next(&l, NOW, "auto").unwrap();
         assert_eq!(*l.0.moves.borrow(), vec!["eng w->s"]);
+    }
+
+    #[test]
+    fn a_new_agent_starts_on_the_login_with_the_most_room() {
+        let week = NOW + 7 * 86_400;
+        let l = Logins::new(
+            &[
+                ("claude-default", 60.0, week),
+                ("u", 0.0, week),
+                ("p", 100.0, week),
+            ],
+            &[("a", "claude-default"), ("b", "p")],
+        );
+        // Unread counts as empty; p has an agent paused on its limit.
+        assert_eq!(login_for_new_agent(&l, NOW).as_deref(), Some("u"));
+        // Once u has refused an agent on its limit, this Mac's own login has the most room.
+        l.set_full_until(&BTreeMap::from([("u".to_string(), week)]))
+            .unwrap();
+        assert_eq!(login_for_new_agent(&l, NOW), None);
+        // After that limit resets, u is first again.
+        assert_eq!(login_for_new_agent(&l, week + 1).as_deref(), Some("u"));
     }
 }

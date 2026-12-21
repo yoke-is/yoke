@@ -142,8 +142,13 @@ describe("Add agent's account picker", () => {
 
   it("starts on the usable account with the most headroom, never a signed-out one", () => {
     const choices = accountChoices(accounts, "claude", now);
-    expect(preselect(choices, accounts, now)).toBe("home");
-    expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
+    // Stale's only window has reset, so it has room, as an account never read does.
+    expect(preselect(choices, accounts, now)).toBe("stale");
+    expect(preselect(choices.filter((c) => c.id !== "stale"), accounts, now)).toBe("home");
+    expect(preselect(choices.filter((c) => c.id !== "stale" && c.id !== "home"), accounts, now)).toBe("work");
+    // An account never read counts as empty, ahead of one in use.
+    const fresh = [acc("claude-default", "claude", { meter: meter([20, 2000]) }), acc("unused", "claude")];
+    expect(preselect(accountChoices(fresh, "claude", now), fresh, now)).toBe("unused");
     // Nothing known: this Mac's own login.
     expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
     // This Mac's login known and busier: a saved account with more headroom, but never a signed-out one.
