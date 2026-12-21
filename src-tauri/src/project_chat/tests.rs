@@ -1327,7 +1327,7 @@ fn a_project_whose_server_cant_say_whether_it_moved_waits() {
     assert!(log.posted.borrow().is_empty());
 }
 
-/// A server that loses its answer to the first message, once it has kept it, and checks what this Mac
+/// A server that loses its answer to the first agent's answer, once it has kept it, and checks what this Mac
 /// has written down by the time it posts.
 struct LosesFirstAnswer<'a> {
     log: &'a Log,
@@ -1337,15 +1337,18 @@ struct LosesFirstAnswer<'a> {
 
 impl Server for LosesFirstAnswer<'_> {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let reply = body
+            .as_ref()
+            .is_some_and(|b| b["id"].as_str().unwrap_or("").starts_with('r'));
         let answer = self.log.ask(method, path, body);
         if method == "POST" {
             assert!(!read(self.dir, PROJECT).unwrap().secret.is_empty());
-            if !self.lost.replace(true) {
-                return Err(Refusal {
-                    code: None,
-                    why: "timed out".into(),
-                });
-            }
+        }
+        if reply && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
         }
         answer
     }
@@ -1408,18 +1411,14 @@ fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
     moved(dir.path());
     let threads = Threads::new(dir.path());
     let log = Log::new();
-    log.say(
-        "user_web",
-        None,
-        "general",
-        json!({"id": "01WEBMESSAGE00000000000001", "text": "Ada, check the build",
-            "to": {"member": "user_host", "agent": "ada"}}),
-    );
-    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // There for the very first pass, so the secret has to be kept before that pass posts.
     threads
         .add_from_server(
             PROJECT,
-            &[reply("s-01WEBMESSAGE00000000000001", "r1.md", "Green")],
+            &[
+                host_message(ASKED, "Check the build", Some("ada")),
+                reply(ASKED, "r1.md", "Green"),
+            ],
         )
         .unwrap();
     let server = LosesFirstAnswer {
@@ -1431,10 +1430,10 @@ fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
     waited(dir.path());
     sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
     let posted = log.posted.borrow();
-    assert_eq!(posted.len(), 2);
-    assert_eq!(posted[0]["id"], posted[1]["id"]);
+    assert_eq!(posted.len(), 3);
+    assert_eq!(posted[1]["id"], posted[2]["id"]);
     assert_eq!(log.events.borrow().len(), 2);
-    assert_eq!(texts(&threads), ["Ada, check the build", "Green"]);
+    assert_eq!(texts(&threads), ["Check the build", "Green"]);
 
     // Another project's secret is its own.
     let other = tempfile::tempdir().unwrap();
