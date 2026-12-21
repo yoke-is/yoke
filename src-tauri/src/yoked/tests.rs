@@ -3338,6 +3338,76 @@ fn a_stop_while_the_person_is_asked_wins_over_their_yes() {
 }
 
 #[test]
+fn a_concierges_start_never_asks_and_never_goes_above_its_confirmed_level() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = start_at(&mut c, "con", &work, "concierge", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 1);
+    // As its connection asks it, whatever level reaches the start.
+    let start = |id: &str, by: &str, level: &str| {
+        let params = json!({"name": id, "project": "p1", "folder": work, "prompt": "help",
+                            "autonomy": level});
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        super::start_agent(&n.shared, id, &params, Some(by))
+    };
+    use super::done::State;
+    for (id, by, level) in [
+        ("h1", "con", "senior"),
+        ("h2", "con", "yolo"),
+        ("h3", "nobody", "intern"),
+    ] {
+        let (state, why) = start(id, by, level);
+        assert_eq!(
+            (state, why.as_str()),
+            (State::Failed, super::ABOVE_CONCIERGE)
+        );
+    }
+    assert_eq!(agent_ids(&n), ["con"]);
+    let (state, why) = start("h4", "con", "teammate");
+    assert_eq!(state, State::Done, "{why}");
+    // Lowered between its asking and the start: held to the level it has now.
+    let down = json!({"agent": "con", "autonomy": "intern"});
+    assert_eq!(body(&c.ask("down", "agent.autonomy", down))["ok"], true);
+    let (state, why) = start("h5", "con", "teammate");
+    assert_eq!(
+        (state, why.as_str()),
+        (State::Failed, super::ABOVE_CONCIERGE)
+    );
+    assert_eq!(n.confirm.asked(), 1, "a Concierge's start asked the person");
+}
+
+#[test]
+fn the_start_prompt_says_what_a_yes_allows() {
+    let said = |role: &str, folder: &str, level: &str| {
+        let start: super::agents::Start = serde_json::from_value(json!({
+            "name": "atlas", "project": "p1", "folder": folder, "prompt": "x",
+            "role": role, "autonomy": level}))
+        .unwrap();
+        super::confirm::start_reason(&start, start.autonomy.unwrap())
+    };
+    assert_eq!(
+        said("agent", "/Users/x/garden", "teammate"),
+        "let agents in “garden” act at Teammate, with less asking you first, starting with atlas"
+    );
+    assert_eq!(
+        said("concierge", "/Users/x/garden", "yolo"),
+        "let a Concierge in “garden” act at YOLO, and start agents that do, with less asking you first, starting with atlas"
+    );
+    // Too low to start agents itself; and a folder's name can't add lines to the prompt.
+    assert_eq!(
+        said("concierge", "/Users/x/a\nb", "intern"),
+        "let a Concierge in “a b” act at Intern, with less asking you first, starting with atlas"
+    );
+}
+
+#[test]
 fn after_a_concierge_is_lowered_starting_one_higher_asks_again() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());

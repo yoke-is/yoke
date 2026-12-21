@@ -64,6 +64,16 @@ fn new_id(what: &str) -> String {
     .replace('.', "-")
 }
 
+/// How long the app waits for the node's answer to `method`. A start can check the runtime's
+/// sign-in and then wait for the person's confirm, so it gets the prompt's time on top.
+fn answer_within(method: &str) -> Duration {
+    if method == "agent.start" {
+        ASK_TIMEOUT + crate::yoked::confirm::WAIT
+    } else {
+        ASK_TIMEOUT
+    }
+}
+
 /// Ask the node listening in `dir` one request: its response body when it answers `ok`, else its
 /// error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
@@ -76,7 +86,7 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
         }
     })?;
     // One deadline for the whole answer: the node's pings don't extend it.
-    let until = Instant::now() + ASK_TIMEOUT;
+    let until = Instant::now() + answer_within(method);
     let mut out = conn.try_clone().map_err(|e| e.to_string())?;
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
     let lines = [
@@ -740,6 +750,14 @@ fn follow(
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn a_starts_answer_is_waited_for_past_the_persons_prompt() {
+        // The node checks the runtime's sign-in, which can take 30 s, before it asks them.
+        let prompt = crate::yoked::confirm::WAIT;
+        assert!(answer_within("agent.start") > prompt + Duration::from_secs(30));
+        assert_eq!(answer_within("agent.stop"), ASK_TIMEOUT);
+    }
 
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
     fn stand_in(dir: &Path, answer: fn(&str) -> Message) {

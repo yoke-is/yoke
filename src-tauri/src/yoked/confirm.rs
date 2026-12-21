@@ -1,8 +1,12 @@
 //! The person's own confirm, with Touch ID or their account password, shown by macOS itself
-//! (LocalAuthentication). The node asks it before pairing its key and before raising what an
-//! agent may do, every time: nothing a caller sends can stand in for it, so an agent can never
-//! approve itself.
+//! (LocalAuthentication). The node asks it before pairing its key, before raising what a running
+//! agent may do, every time, and before starting one above the level already confirmed
+//! ([`Levels`]): nothing a caller sends can stand in for it, so an agent can never approve itself.
 
+use super::agents::{self, Role, Start};
+use crate::risk::Autonomy;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How long the person has to answer: inside the app's 60 s wait for the node.
@@ -15,6 +19,82 @@ pub trait Confirm: Send + Sync {
 
 /// What a refused or unanswered confirm says.
 pub const NOT_CONFIRMED: &str = "Not confirmed with Touch ID or your password.";
+
+/// Who a confirmed level covers: agents in one role, in one project and folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Scope {
+    project: String,
+    folder: PathBuf,
+    concierge: bool,
+}
+
+impl Scope {
+    /// By the folder's real path, so a link that points somewhere else since isn't covered.
+    pub fn new(project: &str, folder: &str, role: Role) -> Scope {
+        Scope {
+            project: project.into(),
+            folder: std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into()),
+            concierge: role == Role::Concierge,
+        }
+    }
+}
+
+/// The highest level the person confirmed starting agents at, for each scope, since the node
+/// started. Kept only in memory: an agent runs as the person's own account, so it could write any
+/// file that said what they confirmed.
+#[derive(Default)]
+pub struct Levels(HashMap<Scope, Autonomy>);
+
+impl Levels {
+    /// Whether an agent may start at `level` without asking. The lowest level always may.
+    pub fn cover(&self, scope: &Scope, level: Autonomy) -> bool {
+        level == Autonomy::Intern || self.0.get(scope).is_some_and(|&upto| level <= upto)
+    }
+
+    pub fn raise(&mut self, scope: Scope, level: Autonomy) {
+        let upto = self.0.entry(scope).or_insert(level);
+        *upto = level.max(*upto);
+    }
+
+    /// The person lowered an agent in `scope` to `level`: starting one above it asks again.
+    pub fn lower(&mut self, scope: &Scope, level: Autonomy) {
+        if let Some(upto) = self.0.get_mut(scope) {
+            *upto = level.min(*upto);
+        }
+    }
+}
+
+/// What the prompt for `start` at `level` says after "Yoke wants to". A yes covers later starts
+/// too, so it says so, and names the folder they work in.
+pub fn start_reason(start: &Start, level: Autonomy) -> String {
+    let folder: String = Path::new(&start.folder)
+        .file_name()
+        .map_or(start.folder.clone(), |f| f.to_string_lossy().into_owned())
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(60)
+        .collect();
+    let what = match start.role {
+        Role::Agent => format!(
+            "let agents in \u{201c}{folder}\u{201d} act at {}",
+            level.name()
+        ),
+        Role::Concierge if agents::may_start(Some(level)) => format!(
+            "let a Concierge in \u{201c}{folder}\u{201d} act at {}, and start agents that do",
+            level.name()
+        ),
+        Role::Concierge => {
+            format!(
+                "let a Concierge in \u{201c}{folder}\u{201d} act at {}",
+                level.name()
+            )
+        }
+    };
+    format!(
+        "{what}, with less asking you first, starting with {}",
+        start.name
+    )
+}
 
 /// macOS's own prompt.
 pub struct Owner;

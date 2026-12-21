@@ -43,7 +43,7 @@ What this unlocks:
 - Each node makes its own Ed25519 key on first run and keeps it in that Mac's login Keychain. A development build uses a separate Keychain service name.
 - The server pins a Mac by its key, never by name or address.
 - The node never opens a Keychain prompt. If the Keychain is locked, the node waits and says so.
-- Pairing, and raising what any agent may do, need Touch ID or the password every time. An agent can never approve itself.
+- Pairing, and raising what a running agent may do, need Touch ID or the password every time. So does starting an agent above the level its person has confirmed since the node started, for that project, folder and role. An agent can never approve itself.
 
 ## 6. The node's connection
 

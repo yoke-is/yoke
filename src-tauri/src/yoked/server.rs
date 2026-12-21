@@ -106,6 +106,10 @@ pub struct Server {
     pub follow: super::uplink::Follow,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
+    /// The levels the person confirmed starting agents at.
+    pub confirmed: super::confirm::Levels,
+    /// The starts whose prompt is open, by request id, each with whether a Stop came meanwhile.
+    pub asking: HashMap<String, bool>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
@@ -197,6 +201,8 @@ impl Server {
             refollow: false,
             follow,
             pending_pair: None,
+            confirmed: Default::default(),
+            asking: HashMap::new(),
             waiting: HashMap::new(),
             replacing: None,
             agents,
