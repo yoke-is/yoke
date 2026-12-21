@@ -193,8 +193,12 @@ pub fn told(app_dir: &std::path::Path) -> usize {
 
 /// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
 /// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
-/// never arrives after a newer one.
+/// never arrives after a newer one. Only the installed app's own folder counts: a dev build, or a
+/// copy with its own `YOKE_DATA_DIR`, shares the node, and its set would replace the app's.
 pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    if app_dir != crate::store::installed_dir(home) {
+        return Ok(());
+    }
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
