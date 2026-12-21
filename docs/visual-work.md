@@ -26,7 +26,7 @@ The published address replaces matching cards in chat and task Media, including 
 
 Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. Once sent, the picture appears in the conversation and the related task’s Media.
 
-**Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named by its note (“Sketch feedback” without one). The sketch stays open, and each press adds another picture; a press while one is still being saved is ignored. The editable drawing isn’t added. Remove it in the Library as you would any item.
+**Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named by its note (“Sketch feedback” without one). The sketch stays open. Each press adds another picture, except a press while the last one is still being saved, which adds nothing; if a picture can’t be saved, a notice says why. The editable drawing isn’t added. Remove it in the Library as you would any item.
 
 To change an attached sketch, click its picture in the composer, or in your sent message, and press **Edit sketch**. It opens in the editor with its drawing and note. Attaching the new version replaces the old one in the composer; a sent message keeps the version it carried. If another sketch is under way, Yoke asks you to attach it, or clear it and its note, first.
 
