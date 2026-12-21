@@ -506,6 +506,10 @@ pub trait Mover {
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         Ok(BTreeSet::new())
     }
+    /// Agents (project, name) a move landed in the last [`SETTLE_SECS`] ([`just_moved`]).
+    fn just_moved(&self) -> Result<BTreeSet<(String, String)>> {
+        Ok(BTreeSet::new())
+    }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)>;
     /// The host's switch threshold in percent; `None` when it is off.
@@ -638,6 +642,13 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if how == "auto" {
         held = m.held()?;
         cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
+        // An agent just moved reads as full for a while (its usage can still be its old
+        // account's): it moves again only once it is paused on a limit.
+        let settling = m.just_moved()?;
+        cooks.retain(|c| {
+            c.paused.as_deref().is_some_and(is_limit_pause)
+                || !settling.contains(&(c.project.clone(), c.name.clone()))
+        });
     }
     // One not resumed here (signed out, or the release failed) is moved by the next pass. One the
     // person moved back is resumed too: a release keeps it on the account they chose.
@@ -909,6 +920,24 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(last.filter(|last| {
         last.moved.cook != "sous" || !pending_leads(&text).contains_key(&last.moved.project)
     }))
+}
+
+/// How long after a move the agent it landed on stays where it is, unless it pauses on a limit.
+pub const SETTLE_SECS: i64 = 30 * 60;
+
+/// The agents (project, name) a move landed in the last [`SETTLE_SECS`] of `log`: under its new
+/// name for a replacement.
+fn just_moved(log: &str, now: i64) -> Result<BTreeSet<(String, String)>> {
+    Ok(log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| matches!(v["how"].as_str(), Some("auto" | "button")))
+        .filter(|v| v["at"].as_i64().is_some_and(|at| now - at < SETTLE_SECS))
+        .filter_map(|v| {
+            let name = v["renamed"].as_str().or(v["cook"].as_str())?;
+            Some((v["project"].as_str()?.to_string(), name.to_string()))
+        })
+        .collect())
 }
 
 fn move_log(store: &Store) -> Result<String> {
@@ -2038,6 +2067,10 @@ impl Mover for Live<'_> {
 
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         held_agents(self.b.store(), now_secs())
+    }
+
+    fn just_moved(&self) -> Result<BTreeSet<(String, String)>> {
+        just_moved(&move_log(self.b.store())?, now_secs())
     }
 
     fn switch_at(&self) -> Option<f64> {
@@ -4434,6 +4467,68 @@ mod tests {
             assert!(pending_leads(&move_log(store).unwrap()).is_empty());
             assert_eq!(handoff_failures(store).unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn an_agent_just_moved_stays_put_for_half_an_hour_unless_it_pauses_on_a_limit() {
+        let line = |how: &str, at: i64, renamed: &str| {
+            format!(
+                r#"{{"at":{at},"how":"{how}","project":"p","cook":"atlas","renamed":"{renamed}"}}"#
+            )
+        };
+        let log = [
+            line("auto", NOW - 60, "atlas-moved"),
+            line("failed", NOW - 60, "x"),
+            line("button", NOW - SETTLE_SECS, "old"),
+        ]
+        .join("\n");
+        // Its replacement, under its new name; a failed or older move holds nothing here.
+        assert_eq!(
+            just_moved(&log, NOW).unwrap(),
+            [("p".to_string(), "atlas-moved".to_string())].into()
+        );
+        /// [`Running`], whose agent a move just landed on; `paused`: it has since hit its limit.
+        struct JustMoved(Running, bool);
+        impl Mover for JustMoved {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn just_moved(&self) -> Result<BTreeSet<(String, String)>> {
+                Ok([("p".to_string(), "eng".to_string())].into())
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                let (mut cooks, accts, me) = self.0.read()?;
+                if self.1 {
+                    cooks[0].paused = Some(SPEND.into());
+                }
+                Ok((cooks, accts, me))
+            }
+            fn switch_at(&self) -> Option<f64> {
+                self.0.switch_at()
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        let running = || Running {
+            switch_at: Some(90.0),
+            applied: RefCell::default(),
+        };
+        // Its 95% may still be its old account's reading: it stays.
+        let settling = JustMoved(running(), false);
+        assert!(matches!(
+            move_next(&settling, NOW, "auto").unwrap(),
+            Outcome::Nothing
+        ));
+        // Paused on a limit, its account really is out: it moves.
+        let out = JustMoved(running(), true);
+        assert!(matches!(
+            move_next(&out, NOW, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
     }
 
     #[test]
