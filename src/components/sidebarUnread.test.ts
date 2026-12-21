@@ -189,9 +189,38 @@ it("closes the dropdown once a right-click, Ctrl-click or middle click outside i
     outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, ...press }));
     await new Promise((r) => setTimeout(r));
     expect(sidebar().querySelector(".project-menu"), `${how}: open until the press ends`).not.toBeNull();
-    outside.dispatchEvent(new MouseEvent(end, { bubbles: true, ...press }));
+    outside.dispatchEvent(new MouseEvent(end, { bubbles: true, detail: 1, ...press }));
     await new Promise((r) => setTimeout(r));
     expect(sidebar().querySelector(".project-menu"), how).toBeNull();
+  }
+  document.body.replaceChildren();
+});
+
+it("closes the dropdown when the keyboard leaves it after a right-click whose menu took the release", async () => {
+  // In WebKit a right-click's context menu takes the release: the press ends in contextmenu, with no pointerup.
+  document.body.replaceChildren(sidebar());
+  const outside = document.body.appendChild(document.createElement("button"));
+  outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }));
+  outside.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+  await new Promise((r) => setTimeout(r));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  document.body.replaceChildren(sidebar(), outside);
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+  await new Promise((r) => setTimeout(r));
+  expect(sidebar().querySelector(".project-menu"), "Tab out of the reopened menu").toBeNull();
+  document.body.replaceChildren();
+});
+
+it("leaves the dropdown open after a click inside it, or in a dialog it opened", async () => {
+  document.body.replaceChildren(sidebar());
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  for (const target of [document.body.querySelector(".project-menu")!, dialog]) {
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, detail: 1 }));
+    await new Promise((r) => setTimeout(r));
+    expect(sidebar().querySelector(".project-menu"), target.tagName).not.toBeNull();
   }
   document.body.replaceChildren();
 });

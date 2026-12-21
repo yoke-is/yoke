@@ -63,7 +63,7 @@ try {
     await informed.getByRole('option', { name, exact: true }).click();
     await informed.locator('.arci-chip', { hasText: name }).waitFor();
     const now = await note.allTextContents();
-    assert.deepEqual(now.map((t) => t.replace("You're told here when it's blocked or done. ", '')).filter((t) => !t.startsWith("You're told")), says);
+    assert.deepEqual(now, says);
   }
   await informed.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/host-informed.png` });

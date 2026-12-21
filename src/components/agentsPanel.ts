@@ -2,10 +2,14 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
+import { restartNote } from "./kitchenRestart";
+import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { agentsPaused } from "../thread";
+import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -14,7 +18,7 @@ import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { isGuestIn, onServer } from "../role";
-import { ChevronRight, Pencil } from "lucide";
+import { ChevronRight, Monitor, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -29,6 +33,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
@@ -63,6 +68,7 @@ export function agentsPanel(p: Project): HTMLElement {
   let listed = false;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
+  else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (isGuestIn(p.id)) {
@@ -290,16 +296,20 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
-  const live = (...parts: (HTMLElement | null)[]) => {
+  const live = (...parts: (Element | null)[]) => {
     const b = button(parts, () => openLive(p, a.name), "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
-  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
+  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
+  // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
+  const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
+    ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
+    : null;
   const tone = heldTone(a, tip);
   // A closed researcher's name already says its role.
   const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
@@ -312,6 +322,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
+  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
+  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -372,6 +384,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     more?.menu,
     owner,
     peek,
+    paused,
+    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
