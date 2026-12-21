@@ -264,7 +264,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
-  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
   const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: verifiedDomains(data.email_addresses) };
 }
