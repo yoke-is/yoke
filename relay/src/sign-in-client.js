@@ -180,7 +180,7 @@ function skipsConsent(next, config) {
   return !!client && client !== config.client && (client === config.mac || client === config.web);
 }
 
-/** Ask a person in several teams which one the Mac signs into, make it the session's active team
+/** Ask a person in several teams which one this client signs into, make it the session's active team
  *  (the one Clerk puts in the token), then `proceed`. A failure at either step stays on the list
  *  to try again. Says whether it asked: one team, or none, needs no question. */
 async function pickTeam(clerk, root, proceed) {
