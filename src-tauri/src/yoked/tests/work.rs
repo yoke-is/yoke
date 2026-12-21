@@ -643,11 +643,19 @@ fn an_agent_told_its_take_got_no_answer_can_take_another_task() {
     let busy = w.take(&room, "a1", "a1", "t-2").unwrap_err();
     assert!(busy.contains("already asking for t-1"), "{busy}");
     w.left(&first);
-    w.take(&room, "a1", "a1", "t-2").unwrap();
+    let second = w.take(&room, "a1", "a1", "t-2").unwrap();
     let sent = w.to_send(&|_| true).unwrap();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["task"], "t-2");
-    // The server gave it the first after all, and a person stopped that.
+    // The server gave it the first after all: no ping keeps that, and asking again uses it.
+    let yes =
+        json!({"type": "answer", "id": first, "status": 200, "body": {"task": "t-1", "fence": 1}});
+    w.answered(&yes).unwrap();
+    assert!(!held(&w.ping(&|_| true)));
+    w.left(&second);
+    assert_eq!(w.take(&room, "a1", "a1", "t-1").unwrap(), first);
+    assert_eq!(w.ping(&|_| true)["held"][0]["task"], "t-1");
+    // A person stopped it.
     let stops = json!({"lost": [], "stops": [{"task": "t-1", "fence": 1}]});
     w.leases(&room, &stops).unwrap();
     let sent = w.to_send(&|_| true).unwrap();
@@ -677,9 +685,15 @@ fn unreadable_work_ends_only_the_agents_that_may_hold_some() {
     t.join().unwrap();
     assert!(local.runs(), "an agent of a project only on this Mac");
     let said = n.shared.lock().events_after(0).unwrap();
-    assert!(said
+    let named: Vec<Value> = said
         .iter()
-        .any(|e| format!("{e:?}").contains("work.unread")));
+        .map(body)
+        .filter(|e| e.to_string().contains("work.unread"))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].to_string().contains("\"a1\""), "{named:?}");
+    let b1 = n.shared.lock().agents.get("b1").unwrap().life.clone();
+    assert_eq!(b1, Life::Running);
 }
 
 #[test]
@@ -715,6 +729,7 @@ fn a_process_left_by_an_agent_that_ended_works_on_nothing() {
     assert!(tree::running(a.child));
     assert_eq!(again.running().len(), 1, "Stop still ends what it left");
     assert_eq!(again.working(), []);
+    assert_eq!(again.working_in(None).len(), 1, "nothing is known of it");
 }
 
 #[test]
@@ -838,4 +853,45 @@ fn only_tasks_agents_have_or_wait_for_count_toward_what_one_ping_can_name() {
         w.take(&room, &a, &a, "t-1").unwrap();
     }
     assert!(w.take(&room, "one-more", "one-more", "t-1").is_err());
+}
+
+#[test]
+fn a_finished_task_is_forgotten_and_a_late_stop_of_it_spares_the_agents_next_task() {
+    let d = tempfile::tempdir().unwrap();
+    let room = "a".repeat(32);
+    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+    let yes = |w: &mut work::Work, body: Value| {
+        let ask = w.to_send(&|_| true).unwrap().remove(0);
+        let yes = json!({"type": "answer", "id": ask["id"], "status": 200, "body": body});
+        w.answered(&yes).unwrap();
+    };
+    w.finish("a1", "t-1").unwrap();
+    yes(&mut w, json!({"task": "t-1"}));
+    let next = w.take(&room, "a1", "a1", "t-2").unwrap();
+    yes(&mut w, json!({"task": "t-2", "fence": 1}));
+    let ping = w.ping(&|_| true);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&next, &a, false), work::Answer::Yes);
+    let stop = json!({"lost": [], "stops": [{"task": "t-1", "fence": 1}]});
+    w.leases(&room, &stop).unwrap();
+    assert!(w.due_to_end(&|_| true).is_empty(), "it works on t-2 now");
+    w.finish("a1", "t-2").unwrap();
+    yes(&mut w, json!({"task": "t-2"}));
+    w.leases(&room, &stop).unwrap();
+    assert_eq!(w.due_to_end(&|_| true).len(), 1, "it works on nothing else");
+
+    // Long finished, one nobody stopped goes and one whose agent must end stays.
+    let f = d.path().join(work::WORK_FILE);
+    let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+    for h in v["held"].as_object_mut().unwrap().values_mut() {
+        h["at"] = 0.into();
+    }
+    fs::write(&f, v.to_string()).unwrap();
+    drop(work::Work::open(d.path()).unwrap());
+    let v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+    let held = v["held"].as_object().unwrap().values();
+    let kept: Vec<&Value> = held.map(|h| &h["task"]).collect();
+    assert_eq!(kept, ["t-1"]);
 }

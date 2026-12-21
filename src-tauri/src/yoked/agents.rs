@@ -313,8 +313,16 @@ impl Agents {
     /// Every agent whose own process still runs. One found running when the node started again
     /// may have ended since and left a process behind, which works on nothing.
     pub fn working(&self) -> Vec<Agent> {
-        let procs = tree::snapshot();
-        let leads = |a: &&Agent| a.life == Life::Running && a.leads(&procs);
+        self.working_in(tree::listed())
+    }
+
+    /// [`Agents::working`] by the processes in `listed`; each `running` one when they can't be
+    /// listed, since that says nothing of any agent.
+    pub(super) fn working_in(&self, listed: Option<Vec<tree::Proc>>) -> Vec<Agent> {
+        let procs = listed.filter(|p| !p.is_empty());
+        let leads = |a: &&Agent| {
+            a.life == Life::Running && procs.as_ref().is_none_or(|procs| a.leads(procs))
+        };
         self.by_id.values().filter(leads).cloned().collect()
     }
 

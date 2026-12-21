@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -160,8 +160,16 @@ impl Held {
 
     /// Whether the lease may run out before the next ping renews it.
     fn runs_out(&self, now: u64) -> bool {
-        self.boot.as_deref() != tree::boot_id()
+        // Under another boot, or one that can't be told, the clock says nothing of this lease.
+        tree::boot_id().is_none()
+            || self.boot.as_deref() != tree::boot_id()
             || now.saturating_sub(self.renewed) >= self.lease / 10 * 9
+    }
+
+    /// Whether its agent may have to end yet: it was told it has the task, and hasn't finished it
+    /// with no Stop.
+    fn may_end(&self) -> bool {
+        self.told && self.outcome.is_none() && (self.end || !self.finished)
     }
 
     /// Whether its agent must end now, or is being ended.
@@ -277,7 +285,7 @@ impl Work {
     /// Forget what the server no longer asks about.
     fn prune(&mut self) {
         let cutoff = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
-        (self.held).retain(|_, h| h.at >= cutoff || h.told && h.outcome.is_none() || h.stop);
+        (self.held).retain(|_, h| h.at >= cutoff || h.may_end() || h.stop);
     }
 
     /// The agents that were told they have a task whose work hasn't ended.
@@ -320,32 +328,30 @@ impl Work {
             return Err("This agent is being ended.".into());
         }
         let current = |h: &Held| h.agent == agent && !h.over();
-        if let Some((id, h)) = self.held.iter_mut().find(|(_, h)| current(h)) {
-            if h.task == task && h.project == project {
-                if h.asks(Kind::Finish) {
-                    return Err(format!("{task} is already ending."));
-                }
-                if !h.told {
-                    // Heard of long ago, perhaps: a ping sent from now on says whether it still has it.
-                    (h.renewed, h.named) = (0, false);
-                }
-                // What a finish was refused for says nothing of having the task.
-                h.refused = None;
-                h.waiting += 1;
-                return Ok(id.clone());
+        let same = |h: &Held| h.task == task && h.project == project;
+        if let Some(h) =
+            (self.held.values()).find(|h| current(h) && !same(h) && (h.told || h.waiting > 0))
+        {
+            return Err(if h.told {
+                format!("Finish {} first: an agent has one task at a time.", h.task)
+            } else {
+                format!("This agent is already asking for {}.", h.task)
+            });
+        }
+        // One it gave up waiting for stays, unnamed in pings, so a lease the server gave it after
+        // all runs out there, or is used if it asks again.
+        if let Some((id, h)) = self.held.iter_mut().find(|(_, h)| current(h) && same(h)) {
+            if h.asks(Kind::Finish) {
+                return Err(format!("{task} is already ending."));
             }
-            if h.told {
-                return Err(format!(
-                    "Finish {} first: an agent has one task at a time.",
-                    h.task
-                ));
+            if !h.told {
+                // Heard of long ago, perhaps: a ping sent from now on says whether it still has it.
+                (h.renewed, h.named) = (0, false);
             }
-            if h.waiting > 0 {
-                return Err(format!("This agent is already asking for {}.", h.task));
-            }
-            // It was told it doesn't have that one. If the server gave it, no ping names it, so
-            // it goes back to the board.
-            h.refuse(GONE);
+            // What a finish was refused for says nothing of having the task.
+            h.refused = None;
+            h.waiting += 1;
+            return Ok(id.clone());
         }
         self.prune();
         let counts = |h: &&Held| h.asks(Kind::Finish) || !h.over() && (h.told || h.waiting > 0);
@@ -391,7 +397,7 @@ impl Work {
     }
 
     /// `agent` says `task`, which it has, is done.
-    fn finish(&mut self, agent: &str, task: &str) -> Result<String, String> {
+    pub(super) fn finish(&mut self, agent: &str, task: &str) -> Result<String, String> {
         let Some((id, h)) = self
             .held
             .iter_mut()
@@ -699,8 +705,7 @@ impl Work {
         let (now, at) = ((self.clock)(), Instant::now());
         let mut out = Vec::new();
         for (id, h) in &mut self.held {
-            let ended = !h.told || h.outcome.is_some() || h.finished && !h.end;
-            if ended || h.ending || h.again.is_some_and(|t| at < t) {
+            if !h.may_end() || h.ending || h.again.is_some_and(|t| at < t) {
                 continue;
             }
             if h.end || h.runs_out(now) || !runs(&h.agent) {
@@ -768,19 +773,31 @@ pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
             );
         }
     }
-    let left = Arc::new(AtomicUsize::new(orphans.len()));
-    for a in orphans {
-        let (sh, left) = (shared.clone(), left.clone());
-        // one-shot: ends one agent, tried again until nothing of it runs.
-        std::thread::spawn(move || {
-            while super::stop_agent(&sh, &a.id).0 != State::Done {
-                std::thread::sleep(END_AGAIN);
-            }
-            left.fetch_sub(1, Ordering::SeqCst);
-        });
-    }
+    let mut left = orphans.len();
+    let mut due: Vec<(Instant, String)> = (orphans.into_iter())
+        .map(|a| (Instant::now(), a.id))
+        .collect();
+    let (tx, tried) = std::sync::mpsc::channel();
     while !quit.load(Ordering::SeqCst) {
-        if left.load(Ordering::SeqCst) == 0 {
+        for (id, ended) in tried.try_iter() {
+            if ended {
+                left -= 1;
+            } else {
+                due.push((Instant::now() + END_AGAIN, id));
+            }
+        }
+        let (now, later) = (due.into_iter()).partition(|(at, _)| *at <= Instant::now());
+        due = later;
+        let now: Vec<(Instant, String)> = now;
+        for (_, id) in now {
+            let (sh, tx) = (shared.clone(), tx.clone());
+            // one-shot: one try at ending one agent.
+            std::thread::spawn(move || {
+                let ended = super::stop_agent(&sh, &id).0 == State::Done;
+                let _ = tx.send((id, ended));
+            });
+        }
+        if left == 0 {
             let mut s = shared.lock();
             if std::mem::take(&mut s.work.unread) {
                 if let Err(e) = s.work.save() {
