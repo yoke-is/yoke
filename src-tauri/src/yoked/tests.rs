@@ -3584,6 +3584,89 @@ fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
     assert_eq!(body(&list)["agents"][0]["life"], "stopped");
 }
 
+/// A stand-in `claude` whose sign-in check says it began, then waits for `go` beside it. Started as
+/// an agent, it says so in its folder.
+const HELD_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+if [ "$1" = auth ]; then
+  : > "$d/checking"
+  while [ ! -f "$d/go" ]; do sleep 0.02; done
+  echo '{"loggedIn": true}'; exit 0
+fi
+: > ran.txt
+sleep 1000
+"#;
+
+#[test]
+fn a_start_asked_for_before_a_stop_never_runs_though_all_is_resumed_before_its_sign_in_check_ends()
+{
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let bin = home.path().join("bin");
+    fs::write(bin.join("claude"), HELD_SIGN_IN_CLAUDE).unwrap();
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut starter = Client::connected(&n);
+    let w = work.clone();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
+    let checking = bin.join("checking");
+    wait_for("the sign-in check to begin", &|| checking.exists());
+    let mut c = Client::connected(&n);
+    for (id, method) in [("s1", "stop"), ("s2", "resume")] {
+        let r = c.ask(id, method, json!({}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    }
+    fs::write(bin.join("go"), "").unwrap();
+    let r = started.join().unwrap();
+    assert_eq!(
+        body(&r)["error"],
+        "Everything was stopped while this agent was starting, so it isn't running.",
+        "{r:?}"
+    );
+    let list = c.ask("l", "agent.list", json!({}));
+    assert_eq!(body(&list)["agents"], json!([]), "it was never spawned");
+    assert!(!work.join("ran.txt").exists());
+
+    // Asked for after the Resume, one runs.
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    wait_for("the second to run", &|| work.join("ran.txt").exists());
+}
+
+#[test]
+fn a_start_being_spawned_when_all_is_stopped_and_resumed_is_ended() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    // Its start writes its settings here before spawning it: a pipe holds it there until read.
+    let held = n.dir.join("agents/a1");
+    fs::create_dir_all(&held).unwrap();
+    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut starter = Client::connected(&n);
+    let w = work.clone();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
+    let life = || n.shared.lock().agents.get("a1").map(|a| a.life.clone());
+    wait_for("the start", &|| life() == Some(Life::Starting));
+    let mut c = Client::connected(&n);
+    c.ask("s1", "stop", json!({}));
+    c.ask("s2", "resume", json!({}));
+    drop(fs::read(held.join("settings.json")).unwrap());
+    let r = started.join().unwrap();
+    assert_eq!(
+        body(&r)["error"],
+        "Everything was stopped while this agent was starting, so it isn't running.",
+        "{r:?}"
+    );
+    let pid = (n.shared.lock().agents.get("a1").and_then(|a| a.pid)).unwrap();
+    assert!(!super::tree::running(pid));
+}
+
 #[test]
 fn global_stop_ends_an_agent_from_before_a_restart() {
     let home = tempfile::tempdir().unwrap();
