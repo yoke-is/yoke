@@ -104,6 +104,20 @@ try {
   assert.equal(await visibility.inputValue(), 'anyone');
   assert.equal(await unsure.count(), 0);
 
+  // Something else paused the stream since: Set live in its dialog sets it live again.
+  await open({ streamheld: '' });
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await dialog.getByText(/^Paused: viewers get nothing new\. Press Set live to set it live again\./).waitFor();
+  const setLive = dialog.getByRole('button', { name: 'Set live', exact: true });
+  await setLive.waitFor();
+  await shot('live-stream-held-set-live.png');
+  await setLive.click();
+  await dialog.getByText('Live stream is live again.').waitFor();
+  await dialog.getByText(/^Opens a read-only view of the whole project, live\./).waitFor();
+  assert.equal(await setLive.isVisible(), false);
+  await shot('live-stream-set-live-done.png');
+
   assert.deepEqual(errors, []);
   console.log(`live stream screenshots in ${output}`);
 } finally {

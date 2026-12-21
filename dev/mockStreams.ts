@@ -4,8 +4,9 @@ const streams = new Map<string, StreamView[]>();
 const asked = new Set<string>();
 const randomHex = () => crypto.randomUUID().replaceAll("-", "");
 /** With `hang`, the relay never confirms a stop, as when it can't be reached; with `lost`, the answer
- *  to each stream's first change of who can watch never arrives. */
-export function streamMock(command: string, raw: unknown, hang = false, lost = false): StreamView | StreamView[] | null {
+ *  to each stream's first change of who can watch never arrives; with `held`, each new stream is
+ *  paused by something newer than this Mac's last Stop, until Set live. */
+export function streamMock(command: string, raw: unknown, hang = false, lost = false, held = false): StreamView | StreamView[] | null {
   const args = raw as { id: string; stream?: string; visibility?: unknown; hide?: unknown };
   if (!args.id) throw new Error("mock: no project");
   const list = streams.get(args.id) ?? [];
@@ -24,7 +25,7 @@ export function streamMock(command: string, raw: unknown, hang = false, lost = f
       const id = randomHex();
       const s: StreamView = {
         id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#t=${randomHex()}${randomHex()}`,
-        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
+        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: held ? "paused" : "live", ...(held && { held: true }), ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
       };
       streams.set(args.id, [...list, s]);
       return { ...s };
