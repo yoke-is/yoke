@@ -73,8 +73,12 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
-  /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
+  /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
+  /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
+   *  the invites waiting for them when they leave or are removed. A false primary address can end
+   *  someone else's invite this way. Only `profile` gives these. */
+  addresses?: string[];
 }
 
 /** An address as invites keep and compare it, or null when it can't be invited. Plain ASCII only:
@@ -264,8 +268,8 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
     if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
   }
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
-  const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified };
+  const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed) };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
