@@ -98,9 +98,6 @@ input, select { font: inherit; color: inherit; }
   .compact-guest .sub-bar { --sub-h: 48px; }
   .compact-guest .app-bar :is(.modes button, .bar-act, .page-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
   .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
-  /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
-  .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
-  .compact-guest .build-bar button.badge.needs-step::after { content: ""; position: absolute; inset: -14px; }
   .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
@@ -298,9 +295,6 @@ input, select { font: inherit; color: inherit; }
 .build-bar .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
 .build-bar .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
-/* The red count is its own button after the Board tab: it steps through the tasks that need you. */
-.build-bar button.badge.needs-step { margin-left: -4px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
-.build-bar button.badge.needs-step:hover { background: #8a1616; color: #fff; }
 /* A view's own bar under the app bar (Build's Chat | Board, Memory's History filters): one slim row
    whose controls are all the select's height. */
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
