@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -25,8 +25,6 @@ const app = {
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
-// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const click = (el: Element | null) => (el as HTMLElement).click();
