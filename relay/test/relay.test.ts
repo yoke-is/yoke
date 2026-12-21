@@ -2079,6 +2079,83 @@ describe("sockets", () => {
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
   });
 
+  it("keeps each member's messages in a full backlog while another member sends many", async () => {
+    const { room } = await createRoom();
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      // The quiet members write first, so their frames are the oldest when the burst arrives.
+      for (let i = 0; i < 3; i++) forward({ v: 1, from: "quiet_a", type: "event", body: `a${i}` });
+      for (let i = 0; i < 2; i++) forward({ v: 1, from: "quiet_b", type: "dm", body: `b${i}`, to: "user_x" });
+      for (let i = 0; i < 2 * BACKLOG_MAX; i++) forward({ v: 1, from: "busy", device: "host", type: "event", body: String(i) });
+      for (let i = 0; i < 2 * DM_BACKLOG_MAX; i++) forward({ v: 1, from: "busy", type: "dm", body: String(i), to: "user_x" });
+      return {
+        quiet: [...state.storage.sql.exec("SELECT json_extract(frame, '$.body') body FROM frames WHERE sender != 'busy' ORDER BY seq")].map((r) => r.body),
+        busy: [...state.storage.sql.exec("SELECT yjs, count(*) n, min(CAST(json_extract(frame, '$.body') AS INTEGER)) lo FROM frames WHERE sender = 'busy' GROUP BY yjs ORDER BY yjs")],
+      };
+    });
+    expect(kept.quiet).toEqual(["a0", "a1", "a2", "b0", "b1"]);
+    // The busy member's own oldest went instead: their newest fill what is left of each class.
+    expect(kept.busy).toEqual([
+      { yjs: 0, n: BACKLOG_MAX - 3, lo: BACKLOG_MAX + 3 },
+      { yjs: 2, n: DM_BACKLOG_MAX - 2, lo: DM_BACKLOG_MAX + 2 },
+    ]);
+  });
+
+  it("a member's backlog that others filled still gains their messages, from the biggest sender", async () => {
+    const { room } = await createRoom();
+    const counts = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (let i = 0; i < 100; i++) forward({ v: 1, from: "few", type: "event", body: "" });
+      for (let i = 0; i < BACKLOG_MAX - 100; i++) forward({ v: 1, from: "many", type: "event", body: "" });
+      for (let i = 0; i < 10; i++) forward({ v: 1, from: "late", type: "event", body: "" });
+      // After a restart the counts are read again from storage, and are still each member's.
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "late", type: "event", body: "" });
+      const counted = [...state.storage.sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")];
+      expect(counted).toEqual([...state.storage.sql.exec("SELECT sender, count(*) n FROM frames GROUP BY sender ORDER BY sender")]);
+      return counted;
+    });
+    expect(counts).toEqual([
+      { sender: "few", n: 100 },
+      { sender: "late", n: 11 },
+      { sender: "many", n: BACKLOG_MAX - 111 },
+    ]);
+  });
+
+  it("a member who holds as many as the busiest gives up their own, and expired frames stop counting", async () => {
+    const { room } = await createRoom();
+    const seen = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { sql } = state.storage;
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      const held = () => [...sql.exec("SELECT sender, count(*) n FROM frames GROUP BY sender ORDER BY sender")];
+      for (const from of ["a", "b"]) for (let i = 0; i < BACKLOG_MAX / 2; i++) forward({ v: 1, from, type: "event", body: "" });
+      const tied = ["a", "b"].map((from) => (forward({ v: 1, from, type: "event", body: "" }), held()));
+      sql.exec("UPDATE frames SET ts = ? WHERE seq IN (SELECT seq FROM frames WHERE sender = 'a' ORDER BY seq LIMIT 200)", Date.now() - BACKLOG_MS - 1000);
+      forward({ v: 1, from: "c", type: "event", body: "" });
+      return { tied, counts: [...sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")] };
+    });
+    expect(seen.tied).toEqual([
+      [{ sender: "a", n: 250 }, { sender: "b", n: 250 }],
+      [{ sender: "a", n: 250 }, { sender: "b", n: 250 }],
+    ]);
+    expect(seen.counts).toEqual([{ sender: "a", n: 50 }, { sender: "b", n: 250 }, { sender: "c", n: 1 }]);
+  });
+
+  it("counts each member's frames in a room stored before frames kept their sender", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { sql } = state.storage;
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const from of ["a", "a", "b"]) forward({ v: 1, from, type: "event", body: "" });
+      forward({ v: 1, from: "b", type: "yjs", body: "" });
+      sql.exec(`DROP TRIGGER frames_sender_insert; DROP TRIGGER frames_sender_delete; DROP TRIGGER frames_sender_update;
+        DROP TABLE sender_counts; DROP INDEX frames_by_sender; ALTER TABLE frames DROP COLUMN sender`);
+      new Room(state, env as never);
+      expect([...sql.exec("SELECT yjs, sender, n FROM sender_counts ORDER BY yjs, sender")])
+        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
+    });
+  });
+
   it("yjs updates and other frames each keep their own backlog budget", async () => {
     const { room } = await createRoom();
     // A few of each, then a burst of each: neither burst may evict the other class. The frames go

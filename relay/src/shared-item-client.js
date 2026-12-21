@@ -155,6 +155,8 @@ async function readItem(key, token) {
   status.textContent = '';
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
+  // As the host's Yoke puts it (`reply_context` in item_shares.rs).
+  replyContext = 'Reply on the shared ' + item.kind + (itemTarget(item) ? ' ' + item.id : '');
   offerReply(key, !!token, member === true && !!session);
   // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
   if (member !== true && token) asker.reading = offerRequest(token, false);
@@ -774,6 +776,8 @@ let session = null;
 let postAfterSignIn = false;
 /** The reply being posted and its id, kept while it is retried so the host takes it once. */
 let posting = null;
+/** What a reply is about, ahead of its words in a chat on the server. */
+let replyContext = '';
 const REPLY_MAX = 4000;
 /** The most reply the relay takes (SHARE_REPLY_MAX in room.ts, 12 KiB of base64), as UTF-8 JSON before
  *  sealing, less the nonce and tag, with room to spare. */
@@ -911,9 +915,30 @@ function replyNote(text) {
   if (said) said.textContent = text;
 }
 
+const sendReply = body => fetch(main.dataset.item + '/reply', {
+  method: 'POST',
+  cache: 'no-store',
+  credentials: 'omit',
+  redirect: 'error',
+  referrerPolicy: 'no-referrer',
+  headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const refusal = response => response.ok ? undefined : response.json().then(body => body?.error, () => undefined);
+
+/** The reply is in the chat, or on its way: the box is free for another. */
+function took(text) {
+  posting = null;
+  const box = document.querySelector('.reply textarea');
+  if (box?.value.trim() === text) box.value = '';
+  showSent(text);
+}
+
 /** Seals the member's reply with this link's key, which only the host's Yoke also holds, and sends
  *  it. The relay checks who is signed in and passes it on; the host's Yoke opens it and posts it in
- *  the project's chat as theirs. */
+ *  the project's chat as theirs. When the project's chat is on the server instead, the relay says so,
+ *  and the reply goes again in words, for it to post there. */
 async function post(key) {
   const reply = document.querySelector('.reply');
   const box = reply?.querySelector('textarea');
@@ -936,19 +961,24 @@ async function post(key) {
     }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-    const response = await fetch(main.dataset.item + '/reply', {
-      method: 'POST',
-      cache: 'no-store',
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
-      body: JSON.stringify({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) }),
-    });
+    let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
+    let error = await refusal(response);
+    if (error === 'tasks_on_server') {
+      response = await sendReply({ id, text: replyContext + '\n\n' + text });
+      error = await refusal(response);
+    }
+    if (response.status === 201) {
+      took(text);
+      replyNote('Posted in the project\'s chat.');
+      return;
+    }
+    // The id is this draft's alone, so another account signed in here before posted these words.
+    if (error === 'id_used') {
+      took(text);
+      return replyNote('Already in the project\'s chat, from the account you used here before.');
+    }
     if (response.status === 202) {
-      posting = null;
-      if (box.value.trim() === text) box.value = '';
-      showSent(text);
+      took(text);
       replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
@@ -961,7 +991,6 @@ async function post(key) {
       }
       return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
-    const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
     if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
     if (error === 'bad_reply') return replyNote(TOO_LONG);
