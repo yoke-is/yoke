@@ -94,6 +94,16 @@ impl Author {
     }
 }
 
+/// `source` as the window named a send's path, kept only when it is a word as the window's code
+/// writes one: lowercase letters joined by single hyphens, at most 32 characters.
+pub(crate) fn send_source(source: Option<String>) -> Option<String> {
+    source.filter(|s| {
+        s.len() <= 32
+            && s.split('-')
+                .all(|w| !w.is_empty() && w.bytes().all(|c| c.is_ascii_lowercase()))
+    })
+}
+
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
 /// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
 /// decode them either.
@@ -206,6 +216,12 @@ pub enum Event {
         /// person to act. Its ticket waits in the agent's queue until the agent takes it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unwatched: bool,
+        /// Which of the host's window paths sent it (`composer-enter`, `inbox-card`, ...), so a
+        /// message recorded twice can be traced to what sent it. A fixed word from the window's
+        /// code ([`send_source`]), never the person's words. It stays in this Mac's thread file:
+        /// the room and the phone get the message without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// One reply file's text, for message `id`.
     Reply {
@@ -1085,6 +1101,7 @@ impl Threads {
             false,
             false,
             None,
+            None,
         )
     }
 
@@ -1110,6 +1127,7 @@ impl Threads {
             &[],
             true,
             false,
+            None,
             None,
         )
     }
@@ -1142,6 +1160,7 @@ impl Threads {
             intake,
             false,
             id,
+            None,
         )
     }
 
@@ -1164,6 +1183,27 @@ impl Threads {
         intake: bool,
         id: Option<String>,
     ) -> Result<Event> {
+        self.send_from_host_by(
+            bridge, thread, to, cook, text, context, group_id, sketches, intake, id, None,
+        )
+    }
+
+    /// `send_from_host`, recording `source`, the window path that sent it, on its `Sent` line.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_from_host_by(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        group_id: Option<String>,
+        sketches: &[String],
+        intake: bool,
+        id: Option<String>,
+        source: Option<String>,
+    ) -> Result<Event> {
         self.send_ticket(
             bridge,
             thread,
@@ -1177,6 +1217,7 @@ impl Threads {
             intake,
             false,
             id,
+            source,
         )
     }
 
@@ -1191,6 +1232,7 @@ impl Threads {
         text: &str,
     ) -> io::Result<()> {
         let event = Event::Sent {
+            source: None,
             id: crate::store::new_id(),
             at: now_ms(),
             text: cook.map_or_else(|| text.to_string(), |cook| format!("@{cook} {text}")),
@@ -1221,6 +1263,7 @@ impl Threads {
         to: &Project,
         text: &str,
         id: Option<String>,
+        source: Option<String>,
     ) -> Result<Event> {
         let author = bridge.host_author();
         self.send_ticket(
@@ -1236,6 +1279,7 @@ impl Threads {
             false,
             true,
             id,
+            source,
         )
     }
 
@@ -1439,6 +1483,7 @@ impl Threads {
         intake: bool,
         unwatched: bool,
         id: Option<String>,
+        source: Option<String>,
     ) -> Result<Event> {
         let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
             bridge
@@ -1498,6 +1543,7 @@ impl Threads {
             ticket: None,
             group_id: group_id.clone(),
             unwatched,
+            source: source.clone(),
         };
         let sent = if let Some(desk) = desk.as_deref() {
             if text.trim().is_empty() {
@@ -1556,6 +1602,7 @@ impl Threads {
                     false,
                     unwatched,
                     Some(id.clone()),
+                    source,
                 )?;
                 if researcher.is_some() {
                     return Ok(sent);
@@ -1696,6 +1743,7 @@ impl Threads {
         let app = self.dir.parent().unwrap_or(&self.dir);
         if crate::project_chat::may_be_on_server(app, thread, &events, message) {
             let line = Event::Sent {
+                source: None,
                 id: crate::store::new_id(),
                 at: now_ms(),
                 text: "Deleted on this Mac only. The message may already be on the project \
@@ -2870,6 +2918,7 @@ mod tests {
 
     fn sent(id: &str, at: u64) -> Event {
         Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -3180,6 +3229,7 @@ mod tests {
     #[test]
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
         let e = Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -3428,6 +3478,98 @@ mod tests {
     }
 
     #[test]
+    fn each_window_path_writes_its_word_on_the_messages_sent_line() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.send_from_host_by(
+            &rig.bridge,
+            &p.id,
+            &p,
+            None,
+            "typed and entered",
+            None,
+            None,
+            &[],
+            false,
+            None,
+            Some("composer-enter".into()),
+        )
+        .unwrap();
+        t.send_setup_from_host(
+            &rig.bridge,
+            &p.id,
+            &p,
+            "Keep improving is now on",
+            None,
+            Some("keep-improving".into()),
+        )
+        .unwrap();
+        t.send_from_host(
+            &rig.bridge,
+            &p.id,
+            &p,
+            None,
+            "from the core",
+            None,
+            None,
+            &[],
+            false,
+            None,
+        )
+        .unwrap();
+        let file = fs::read_to_string(
+            rig.bridge
+                .store()
+                .dir()
+                .join(format!("threads/{}.jsonl", p.id)),
+        )
+        .unwrap();
+        let sent: Vec<(String, Option<String>)> = file
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|v| v["type"] == "sent")
+            .map(|v| {
+                let source = v.get("source").map(|s| s.as_str().unwrap().to_string());
+                (v["text"].as_str().unwrap().to_string(), source)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                ("typed and entered".into(), Some("composer-enter".into())),
+                (
+                    "Keep improving is now on".into(),
+                    Some("keep-improving".into())
+                ),
+                ("from the core".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_send_source_is_kept_only_as_a_word_the_window_writes() {
+        for word in ["composer-enter", "voice", "inbox-card-reply"] {
+            assert_eq!(send_source(Some(word.into())).as_deref(), Some(word));
+        }
+        for not in [
+            "",
+            "Composer",
+            "composer enter",
+            "composer--enter",
+            "-enter",
+            "enter-",
+            "rm -rf",
+            "a-very-long-source-word-past-the-limit",
+        ] {
+            assert_eq!(send_source(Some(not.into())), None, "{not:?}");
+        }
+        assert_eq!(send_source(None), None);
+    }
+
+    #[test]
     fn a_setup_message_tickets_the_lead_as_the_hosts_and_stays_unwatched_once_saved() {
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
@@ -3435,7 +3577,14 @@ mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let t = Threads::new(rig.bridge.store().dir());
         let e = t
-            .send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on", None)
+            .send_setup_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                "Keep improving is now on",
+                None,
+                None,
+            )
             .unwrap();
         let Event::Sent {
             id,
@@ -3572,7 +3721,7 @@ mod tests {
             .steer_cook_with_id(&rig.bridge, &p.id, &p, "eng1", "now", chosen[1].clone())
             .unwrap();
         let setup = t
-            .send_setup_from_host(&rig.bridge, &p.id, &p, "on", Some(chosen[2].clone()))
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "on", Some(chosen[2].clone()), None)
             .unwrap();
         let ids: Vec<_> = (t.load(&p.id).unwrap().into_iter())
             .filter_map(|e| match e {
@@ -4743,6 +4892,7 @@ exit 5
                     text: "No pictures here.".into(),
                 },
                 Event::Sent {
+                    source: None,
                     ticket: None,
                     group_id: None,
                     unwatched: false,
@@ -5338,6 +5488,7 @@ exit 5
         let p = rig.project("box", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let msg = |id: &str, at: u64, role: Role| Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -5395,6 +5546,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -5436,6 +5588,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -5468,6 +5621,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -5506,6 +5660,7 @@ exit 5
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
         let send = |id: &str, to: &str| Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

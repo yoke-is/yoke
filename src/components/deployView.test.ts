@@ -51,7 +51,7 @@ it("asks the project's Concierge once and switches to Chat only after sending su
  const ask = view.querySelector<HTMLButtonElement>(".deploy-document")!;
  ask.click(); ask.click();
  expect(sendMessage).toHaveBeenCalledTimes(1);
- expect(sendMessage).toHaveBeenCalledWith(project, expect.stringContaining(".yoke/deploy.md"));
+ expect(sendMessage).toHaveBeenCalledWith(project, expect.stringContaining(".yoke/deploy.md"), undefined, true, expect.stringContaining(".yoke/deploy.md"), [], false, undefined, "deploy");
  expect(setView).not.toHaveBeenCalled();
  resolve(true); await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
  expect(state.sent).toBe(true);

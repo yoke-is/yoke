@@ -374,7 +374,13 @@ fn phone_text(text: &str) -> String {
 fn phone_event(e: &Event) -> Event {
     let mut e = e.clone();
     match &mut e {
-        Event::Sent { text, context, .. } => {
+        Event::Sent {
+            text,
+            context,
+            source,
+            ..
+        } => {
+            *source = None;
             *text = phone_text(text);
             if let Some(c) = context {
                 *c = phone_text(c);
@@ -3615,6 +3621,7 @@ mod tests {
 
     fn sent(id: &str, text: &str, author: Author) -> Event {
         Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -3627,6 +3634,18 @@ mod tests {
             context: None,
             author,
         }
+    }
+
+    #[test]
+    fn which_window_path_sent_a_message_stays_off_the_phone() {
+        let mut e = sent("m1", "hi", Author::default());
+        if let Event::Sent { source, .. } = &mut e {
+            *source = Some("inbox-card".into());
+        }
+        let Event::Sent { source, text, .. } = phone_event(&e) else {
+            panic!("expected the message")
+        };
+        assert_eq!((source, text.as_str()), (None, "hi"));
     }
 
     #[test]

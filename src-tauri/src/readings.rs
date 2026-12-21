@@ -716,6 +716,7 @@ mod tests {
             let project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
             let threads = Threads::new(rig.bridge.store().dir());
             let sent = |id: &str, text: &str, author: Author| Event::Sent {
+                source: None,
                 id: id.into(),
                 at: 1,
                 text: text.into(),

@@ -147,7 +147,7 @@ describe("@ a cook", () => {
     press("@codex-1 use the v2 API", { altKey: true });
     await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "use the v2 API", cook: "codex-1", steer: true }));
     press("@codex-1 then add tests", {});
-    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 then add tests", cook: "codex-1", message: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) }));
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 then add tests", cook: "codex-1", message: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/), source: "composer-enter" }));
     // ⌥↩ on a message to the Concierge sends nothing and says why; the words stay.
     const sends = call.mock.calls.length;
     press("just a note", { altKey: true });
@@ -333,7 +333,7 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1", source: "ask-again" }));
   });
 
   it("offers this project's cooks at the start and middle of a host draft", async () => {

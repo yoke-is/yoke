@@ -58,7 +58,8 @@ it("approves a question in the channel it was asked in, and sends nothing when t
   openInboxCard(a);
   expect(await approve(a)).toBe(true);
   expect(channels.channelOfMessage).toHaveBeenCalledWith("p", "q1#2");
-  expect(chat.sendMessage.mock.calls[0].at(-1)).toBe("c1");
+  // The channel it was asked in, then the word that names the Inbox card as what sent it.
+  expect(chat.sendMessage.mock.calls[0].slice(6)).toEqual(["c1", undefined, "inbox-card-approval"]);
   closeInboxCard();
   chat.sendMessage.mockClear();
   channels.channelOfMessage.mockResolvedValueOnce(null);

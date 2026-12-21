@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage, type SendSource } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
@@ -15,6 +15,8 @@ import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import type { SendHow } from "../voice/controller";
+
 import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
@@ -48,6 +50,16 @@ import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role"
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
+
+/** The word each way of sending from the composer is recorded under. */
+const COMPOSER_SOURCE: Record<SendHow, SendSource> = {
+  enter: "composer-enter",
+  return: "composer-return",
+  "send-button": "composer-send-button",
+  "voice-command": "voice-command",
+  countdown: "voice-countdown",
+  "push-to-talk": "push-to-talk",
+};
 
 type Choice = MentionItem;
 
@@ -646,7 +658,7 @@ function build(): Built {
       return k ? kindIcon(k) : null;
     },
     // Throwing hands the words back to the composer, which shows why.
-    send: async (text) => {
+    send: async (text, how) => {
       const steer = steerNext;
       steerNext = false;
       const p = current;
@@ -666,7 +678,7 @@ function build(): Built {
       const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, how ? COMPOSER_SOURCE[how] : "composer");
       } catch (error) {
         failed = { error };
       }

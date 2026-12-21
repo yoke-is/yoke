@@ -64,7 +64,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 
 function content(p: Project, presentation?: DetailPresentation) {
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
-  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text, false, "board-concierge"), (beads, read) => onBeads(p.id, beads, read), {
     server: () => {
       const s = onServer(p.id);
       return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
@@ -78,7 +78,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      return (await sendMessage(p, message, undefined, false, recipient, [], false, undefined, "board")) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),

@@ -1521,6 +1521,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ..Author::default()
         };
         let e = Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

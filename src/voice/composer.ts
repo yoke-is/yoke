@@ -12,7 +12,7 @@ import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
 import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
-import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
+import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type SendHow, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
@@ -31,7 +31,7 @@ function visibleForReturn(root: HTMLElement): boolean {
 export const voiceBlocksRestart = () => [...activeControllers].some(controller => controller.blocksRestart());
 
 export interface VoiceComposerOptions {
-  send: (text: string) => void | Promise<void>;
+  send: (text: string, how?: SendHow) => void | Promise<void>;
   /** The id of the thread `send` writes to now, for the voice log. */
   thread?: () => string | undefined;
   backend?: VoiceBackend;
@@ -359,9 +359,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
-    if (!disabled) controller.sendNow();
+    if (!disabled) controller.sendNow("enter");
   });
-  sendBtn.addEventListener("click", () => controller.sendNow());
+  sendBtn.addEventListener("click", () => controller.sendNow("send-button"));
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
   settingsBtn.addEventListener("click", () => controller.openSettings());
   retryBtn.addEventListener("click", () => controller.retry());
@@ -395,7 +395,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
     if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
     e.preventDefault();
-    controller.sendNow();
+    controller.sendNow("return");
   };
   keyTarget.addEventListener("keydown", onReturn);
   const unbindPtt = bindPushToTalk(keyTarget, {

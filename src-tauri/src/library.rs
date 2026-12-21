@@ -1592,6 +1592,7 @@ mod tests {
 
     fn sent(id: &str, text: &str, role: crate::chat::Role) -> crate::chat::Event {
         crate::chat::Event::Sent {
+            source: None,
             id: id.into(),
             at: 1,
             text: text.into(),

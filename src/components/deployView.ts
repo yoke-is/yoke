@@ -270,7 +270,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     state.sending = true;
     state.sendError = undefined;
     render();
-    void sendMessage(p, REQUEST).then(ok => {
+    void sendMessage(p, REQUEST, undefined, true, REQUEST, [], false, undefined, "deploy").then(ok => {
       state.sent = ok;
       if (ok) {
         watchNote(p, state);

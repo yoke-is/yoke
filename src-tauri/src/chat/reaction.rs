@@ -138,6 +138,7 @@ mod tests {
             "P",
             &[
                 Event::Sent {
+                    source: None,
                     id: "m1".into(),
                     at: 1,
                     text: "Ship it?".into(),

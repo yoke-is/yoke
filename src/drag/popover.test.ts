@@ -96,7 +96,7 @@ describe("selection popover", () => {
     expect(sent).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
-    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
+    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false, undefined, "drag-popover");
     await new Promise((r) => setTimeout(r, 0));
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();

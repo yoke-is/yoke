@@ -685,6 +685,7 @@ mod tests {
 
         fn sent_to(&self, to: &Project, id: &str, ticket: &str, unwatched: bool) {
             self.add(Event::Sent {
+                source: None,
                 id: id.into(),
                 at: self.sent,
                 text: "Fix the login page".into(),
@@ -804,6 +805,7 @@ mod tests {
     fn a_requeued_message_waits_for_the_replacement_and_cancels_to_it() {
         let s = Swarm::on(LOCAL);
         s.add(Event::Sent {
+            source: None,
             id: "m1".into(),
             at: s.sent,
             text: "Fix the login page".into(),
@@ -1318,6 +1320,7 @@ mod tests {
         ] {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
+                source: None,
                 id: "m1".into(),
                 at: s.sent,
                 text: "Fix the login page, then tell the whole team about it".into(),
@@ -1598,6 +1601,7 @@ mod tests {
             deleted: false,
         });
         s.add(Event::Sent {
+            source: None,
             id: "m2".into(),
             at: s.sent,
             text: "Sent before Yoke kept tickets".into(),

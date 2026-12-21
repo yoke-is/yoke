@@ -212,7 +212,7 @@ export async function approve(source: CardSource): Promise<boolean> {
   try {
     if (source.kind === "ask") {
       const channel = await cardChannel(p, source);
-      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
+      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel, undefined, "inbox-card-approval");
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
@@ -222,7 +222,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
       untold.set(key, actor);
-      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
+      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED), false, "inbox-card-approved").catch(() => false);
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
@@ -251,7 +251,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   t.problem = "";
   render();
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
+  const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel, "inbox-card-reply").catch(() => false);
   t.sending = false;
   if (ok) {
     if (t.box.value.trim() === text.trim()) t.box.value = "";
@@ -279,7 +279,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   moving.add(key);
   render();
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel)
+  const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel, "inbox-card-moved")
     .catch(() => false);
   moving.delete(key);
   t.sending = false;

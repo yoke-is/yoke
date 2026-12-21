@@ -86,7 +86,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   async function ask(text: string) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-    if (await sendMessage(p, text, block, true, undefined, [], channel)) {
+    if (await sendMessage(p, text, block, true, undefined, [], channel, undefined, "drag-popover")) {
       refresh();
       return;
     }

@@ -1930,6 +1930,7 @@ mod tests {
 
     fn sent(id: &str, at: u64, text: &str, author: Author, cook: Option<&str>) -> Event {
         Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

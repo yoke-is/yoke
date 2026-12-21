@@ -658,6 +658,7 @@ mod tests {
     fn enters_a_chat_message_a_gated_request_its_approval_a_denial_and_a_yolo_approval() {
         let d = dir();
         let message = Event::Sent {
+            source: None,
             id: "m1".into(),
             at: 10,
             text: "Ship it".into(),
@@ -875,6 +876,7 @@ mod tests {
     #[test]
     fn yokes_notice_to_an_agent_is_entered_as_yoke_telling_it_not_as_anyones_request() {
         let e = Event::Sent {
+            source: None,
             id: "n".into(),
             at: 1,
             text: "@fern task-1 (Ship it) is done.".into(),
@@ -902,6 +904,7 @@ mod tests {
     #[test]
     fn a_guests_message_carries_no_approval_until_the_gate_enters_one() {
         let e = Event::Sent {
+            source: None,
             id: "m".into(),
             at: 1,
             text: "hi".into(),
@@ -1001,6 +1004,7 @@ mod tests {
         write_json(&d.path().join("owners.json"), &o).unwrap();
         let sent = |cook: &str| {
             from_event(&Event::Sent {
+                source: None,
                 id: "m".into(),
                 at: 1,
                 text: "hi".into(),
@@ -1041,6 +1045,7 @@ mod tests {
     fn the_context_and_the_words_hash_apart_however_they_split() {
         let sent = |context: Option<&str>, text: &str| {
             from_event(&Event::Sent {
+                source: None,
                 id: "m".into(),
                 at: 1,
                 text: text.into(),

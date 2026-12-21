@@ -41,7 +41,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false, REACTION_TEXT[reaction], [], true)) === true;
+        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false, REACTION_TEXT[reaction], [], true, undefined, "image-reaction")) === true;
       } catch (e) {
         console.error("reaction failed", e);
       } finally {
