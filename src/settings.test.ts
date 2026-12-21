@@ -160,6 +160,7 @@ describe("Settings text replacements", () => {
     await flush();
     expect(saved[2]).toEqual({ heard: "yolk", write: "Yoke" });
 
+    expect(el.querySelector('button[aria-label="Remove row 2"]')!.classList.contains("danger")).toBe(true);
     el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 2"]')!.click();
     await flush();
     expect(saved.map((r) => r.heard)).toEqual(["Drodeo", "yolk"]);
@@ -370,6 +371,7 @@ describe("Settings: Builder Index account", () => {
     try {
       expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("ada");
       expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(true);
+      expect(q(el, ".builder-index-forget").classList.contains("danger")).toBe(true);
       q<HTMLButtonElement>(el, ".builder-index-forget").click();
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("forget_builder_index");
@@ -466,6 +468,7 @@ describe("Settings: Memory", () => {
       await flush();
       expect(el.textContent).toContain("used when credits aren't available");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.classList.contains("danger")).toBe(true);
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "" });

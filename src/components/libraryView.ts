@@ -687,7 +687,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         h("audio", { controls: "", src: done.url, class: "lib-take" }),
         h("span", { class: "lib-muted" }, clock(done.length)),
         button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn"),
+        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);

@@ -1,5 +1,5 @@
-// Headless check: every Settings section heading, each Board lane and the Epics list, the Library's
-// add buttons and View, and the Agents panel show a ? on hover that asks about the whole of it.
+// Headless check: every Settings section heading, each Board lane, the Library's add buttons and View,
+// and the Agents panel show a ? on hover that asks about the whole of it.
 //   python3 scripts/check-ui.py -- node dev/helpIcons.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -46,7 +46,6 @@ try {
   await app(async () => { const a = await import('/src/app.ts'); a.setMode({ kind: 'view' }); a.setView('board'); });
   await page.locator('section.lane').first().waitFor();
   await shot(page.locator('section.lane-in_progress'), 'board-lane', 'Ask about the In progress lane');
-  if (await page.locator('nav.epics').count()) await shot(page.locator('nav.epics'), 'board-epics', 'Ask about the Epics list');
   await page.locator('section.lane-in_progress').hover({ position: { x: 20, y: 10 } });
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${out}/help-board-page.png` });

@@ -8,6 +8,10 @@
     "test": "vitest run",
     "pretest:workerd": "npm run build:redact",
     "test:workerd": "node scripts/workerd-local.mjs",
+    "pretest:selfhost": "npm run build:redact",
+    "test:selfhost": "node scripts/selfhost-local.mjs",
+    "prepackage:selfhost": "npm run build:redact",
+    "package:selfhost": "node scripts/package-selfhost.mjs",
     "test:node": "node scripts/node-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
@@ -21,6 +25,7 @@
     "deploy:staging": "wrangler deploy --env=\"\" --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
     "predeploy:production": "npm run build:redact",
     "deploy:production": "wrangler deploy --env production --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
+    "check:release-compat": "node scripts/release-compat.mjs",
     "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
   },
   "devDependencies": {

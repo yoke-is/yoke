@@ -332,6 +332,10 @@ pub struct KitchenBridge {
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
     /// Each project's `bd list` now running, which other reads of it wait on.
     pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
+    /// In tests, the HOME this Mac's own scripts run with, so a fixture never reads or writes
+    /// the real ~/.yoke.
+    #[cfg(test)]
+    local_home: Option<PathBuf>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -389,6 +393,8 @@ impl KitchenBridge {
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            local_home: None,
         }
     }
 
@@ -1318,6 +1324,8 @@ impl KitchenBridge {
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
     /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
+        // One suspended on purpose stays down even if its Mac then restarts.
+        crate::kitchen_revive::forget(self.store().dir(), host, id);
         self.kitchen_call_within(
             host,
             "",
@@ -1587,10 +1595,12 @@ impl KitchenBridge {
             id,
             &project.id,
             &threads,
+            false,
         )
     }
 
-    /// Preserve recovery activity in the project that initiated the message.
+    /// Preserve recovery activity in the project that initiated the message. With `hand_off`,
+    /// the lead's preamble says how to hand a slow question to one of its researchers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_ticket_in_thread(
         &self,
@@ -1602,13 +1612,16 @@ impl KitchenBridge {
         id: &str,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+        self.send_ticket_id_with(
+            project, agent, id, text, context, author, thread, threads, hand_off,
+        )
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
@@ -1646,6 +1659,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
         )
         .map(|_| ())
     }
@@ -1769,6 +1783,7 @@ impl KitchenBridge {
         author: &Author,
         thread: &str,
         threads: &crate::chat::Threads,
+        hand_off: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -1817,6 +1832,7 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2293,6 +2309,14 @@ impl KitchenBridge {
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
+            #[cfg(test)]
+            let script = &match &self.local_home {
+                Some(home) => format!(
+                    "HOME={}; export HOME\n{script}",
+                    sh_quote(&home.to_string_lossy())
+                ),
+                None => script.to_string(),
+            };
             return exec::run(Spec {
                 program: "/bin/sh",
                 args: &args,
@@ -2660,6 +2684,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        hand_off: false,
     }
 }
 
@@ -3770,6 +3795,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rig_runs_this_macs_own_scripts_in_its_fake_home() {
+        let rig = Rig::new();
+        // First, so on a bridge without the fake HOME this fails before anything reads ~/.yoke.
+        let home = rig.bridge.run_script(LOCAL, "printf %s \"$HOME\"").unwrap();
+        assert_eq!(home.stdout, rig.dir.path().to_str().unwrap());
+        let d = rig.dir.path().join(".yoke/outbox/p1");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.md"), "from the rig").unwrap();
+        let out = rig
+            .bridge
+            .run_script(LOCAL, &format!("set -- p1\n{OUTBOX_POLL_SCRIPT}"))
+            .unwrap();
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert_eq!(
+            parse_files(&out.stdout),
+            [("a.md".into(), "from the rig".into())]
+        );
+    }
+
+    #[test]
     fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
         let home = tempfile::tempdir().unwrap();
         let d = home.path().join(".yoke/outbox").join(ID);
@@ -4546,8 +4591,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     }
 
     /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
-    /// stub ssh runs the script locally with HOME set to the temp dir; host
-    /// "down" fails like an unreachable host.
+    /// stub ssh runs the script locally with HOME set to the temp dir, and this
+    /// Mac's own scripts (`run_script` on LOCAL) get that HOME too; host "down"
+    /// fails like an unreachable host.
     pub(crate) struct Rig {
         pub(crate) dir: tempfile::TempDir,
         pub(crate) bridge: KitchenBridge,
@@ -4706,7 +4752,9 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             config.remote_tools.insert("box".into(), tools);
             let store = Store::new(d.join("support"));
-            let bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            let mut bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            // This Mac's own scripts get the same fake HOME as the fake remote host.
+            bridge.local_home = Some(d.to_path_buf());
             Rig { dir, bridge }
         }
 

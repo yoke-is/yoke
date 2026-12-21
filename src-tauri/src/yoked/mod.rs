@@ -19,6 +19,7 @@ pub mod key;
 pub mod kitchen;
 pub mod log;
 pub mod pairing;
+pub mod quarantine;
 pub mod server;
 pub mod tree;
 pub mod uplink;
@@ -159,24 +160,38 @@ pub fn run(
         },
         "stop" => {
             // The node's own agents first, all at once, so one slow to exit holds up no other.
-            // Without a listing no agent can be told running or ended, so none is stopped.
-            let (running, unlisted) = match shared.lock().agents.running_listed() {
-                Ok(running) => (running, None),
-                Err(why) => (Vec::new(), Some(why)),
+            // One that may not have started can have left processes running too. Without a listing no
+            // agent can be told running or ended, so none is stopped.
+            let (running, unsure, unlisted) = {
+                let s = shared.lock();
+                match s.agents.running_listed() {
+                    Ok(running) => (running, s.agents.unconfirmed(), None),
+                    Err(why) => (Vec::new(), Vec::new(), Some(why)),
+                }
             };
             // one-shot: one scoped thread per agent, all joined before the scope ends.
-            let left: Vec<String> = std::thread::scope(|scope| {
+            let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
                     .iter()
-                    .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id).0)))
+                    .chain(&unsure)
+                    .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id))))
                     .collect();
                 ending
                     .into_iter()
-                    .filter_map(|(a, h)| {
-                        (!matches!(h.join(), Ok(State::Done))).then(|| a.name.clone())
+                    .map(|(a, h)| match h.join() {
+                        Ok((State::Done, outcome)) => (a, Some(outcome)),
+                        _ => (a, None),
                     })
                     .collect()
             });
+            let left = |life: Life| -> Vec<&str> {
+                ended
+                    .iter()
+                    .filter(|(a, outcome)| a.life == life && outcome.is_none())
+                    .map(|(a, _)| a.name.as_str())
+                    .collect()
+            };
+            let (still, may) = (left(Life::Running), left(Life::Unconfirmed));
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
                 (State::Done, String::new())
@@ -184,21 +199,18 @@ pub fn run(
                 server::run("stop", shared.kitchen.as_ref())
             };
             if let Some(why) = unlisted {
-                (
+                return (
                     State::Failed,
                     format!("{text} {why}").trim_start().to_string(),
-                )
-            } else if left.is_empty() {
-                let text = format!("{text} Stopped {} agents.", running.len())
-                    .trim_start()
-                    .to_string();
-                (state, text)
-            } else {
-                (
-                    State::Failed,
-                    format!("{text} Still running: {}.", left.join(", ")),
-                )
+                );
             }
+            // An agent counts only when Stop found something of it to end.
+            let stopped = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
+                .count();
+            let (all, text) = stopped_text(text, stopped, &still, &may);
+            (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
     }
@@ -338,7 +350,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
-/// fails only when some process of the agent still runs.
+/// fails when some process of the agent still runs, or when the node can't tell or can't save it.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
@@ -352,28 +364,97 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         }
         found
     };
+    let found = found.map(|a| confirmed(shared, a));
     let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
         Ok(stopped) => stopped,
         Err(why) => return (State::Failed, why.into()),
     };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
-    // One that may not have started is stopped too once nothing carrying its tag is left, so its
-    // Stop isn't offered again for nothing.
-    let stopped = |a: &Agent| {
-        outcome == Outcome::Cancelled
-            || (outcome == Outcome::Unconfirmed && a.life == Life::Unconfirmed && a.tag.is_some())
-    };
-    if let Some(a) = found.filter(stopped) {
-        let mut s = shared.lock();
-        let _ = s.agents.set(id, Life::Stopped, None, None);
-        let _ = s.record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "ended": ended}));
+    if let Some(a) = found {
+        record_stop(shared, &a, outcome, ended);
     }
     if ended {
         (State::Done, name.to_string())
     } else {
         (State::Failed, contract::STILL_RUNNING.into())
     }
+}
+
+/// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
+fn confirmed(shared: &Shared, a: Agent) -> Agent {
+    if a.life != Life::Unconfirmed {
+        return a;
+    }
+    confirmed_by(shared, a, &tree::snapshot())
+}
+
+/// [`confirmed`], by the processes in `procs`.
+fn confirmed_by(shared: &Shared, a: Agent, procs: &[tree::Proc]) -> Agent {
+    let leader = agents::leader_of(&a, procs);
+    let mut s = shared.lock();
+    // Another Stop may have recorded it, and ended its leader, meanwhile: then what it recorded
+    // stands, and says what to look for.
+    let unsure = s
+        .agents
+        .get(&a.id)
+        .is_some_and(|now| now.life == Life::Unconfirmed);
+    if let Some(leader) = leader.filter(|_| unsure) {
+        if let Err(e) = s.agents.found(&a.id, leader) {
+            eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+        }
+    }
+    s.agents.get(&a.id).cloned().unwrap_or(a)
+}
+
+/// Record what a Stop of `a` did. It is stopped only once nothing of it is left: until then its row
+/// keeps its Stop. One that may not have started is stopped too once nothing carries its tag, so
+/// its Stop isn't offered again for nothing.
+fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
+    let mut s = shared.lock();
+    let life = match (outcome, &a.life, ended) {
+        (Outcome::Cancelled, _, true) => Life::Stopped,
+        (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
+        // Nothing of it was left to end: it had ended by itself.
+        (Outcome::AlreadyFinished, Life::Running, true) => Life::Exited,
+        // Its own process's end may have been recorded meanwhile, while something it started
+        // runs. A later Stop that ended everything stands.
+        (Outcome::Cancelled, Life::Running, false)
+            if s.agents
+                .get(&a.id)
+                .is_some_and(|now| now.life != Life::Stopped) =>
+        {
+            Life::Running
+        }
+        _ => return,
+    };
+    let stopped = life == Life::Stopped;
+    // The code its own process ended with may have been saved meanwhile.
+    let code = s.agents.get(&a.id).and_then(|now| now.code);
+    if let Err(e) = s.agents.set(&a.id, life, None, code) {
+        eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+    }
+    if stopped {
+        let _ = s.record(
+            json!({"kind": "agent.stopped", "agent": a.id, "name": a.name, "project": a.project}),
+        );
+    }
+}
+
+/// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
+/// stopped, or, failing, which still run or may.
+fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+    let mut text = text;
+    let all = still.is_empty() && may.is_empty();
+    if all {
+        text.push_str(&format!(" Stopped {stopped} agents."));
+    }
+    for (what, names) in [("Still running", still), ("May still be running", may)] {
+        if !names.is_empty() {
+            text.push_str(&format!(" {what}: {}.", names.join(", ")));
+        }
+    }
+    (all, text.trim_start().to_string())
 }
 
 /// Why a start fails whose agent was stopped while it started.
@@ -397,6 +478,16 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             format!("no adapter runs {:?}", start.runtime),
         );
     };
+    // The runtime's own check runs its program, which would wait on Gatekeeper if quarantined.
+    match quarantine::approve(adapter.name(), &shared.path) {
+        Ok(quarantine::Approved::Cleared(file)) => {
+            let _ = shared.lock().record(
+                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
+            );
+        }
+        Ok(quarantine::Approved::Clean) => {}
+        Err(e) => return (State::Failed, e),
+    }
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }
