@@ -201,7 +201,8 @@ web_project_case() { # event, changed paths, want web_project
 web_project_case pull_request relay/src/projectLog.ts false
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
   dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
-  scripts/web-bundle-origin.ts scripts/check-web-build.mjs package-lock.json .github/workflows/ci.yml; do
+  scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
+  package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true
 done
 for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
@@ -218,22 +219,43 @@ else
   fail=1
 fi
 
-# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
+# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down. The sixth
+# argument is how the package download, tried before the install, ends (124 or 137: cut short).
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
   export apt_fixture
-  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}"
+  export RUNNER_OS="$3" install_status="$4" browsers="${5:-}" download_status="${6:-0}"
+  export YOKE_APT_MIRRORS="$apt_fixture/apt-mirrors.txt"
+  printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\n' > "$YOKE_APT_MIRRORS"
   touch "$apt_fixture/ubuntu.sources" "$apt_fixture/microsoft-prod.list"
   sudo() {
-    [ "$*" = 'rm -f /etc/apt/sources.list.d/microsoft-prod.list' ] || return 2
-    rm -f "$apt_fixture/microsoft-prod.list"
+    case "$*" in
+      'rm -f /etc/apt/sources.list.d/microsoft-prod.list') rm -f "$apt_fixture/microsoft-prod.list" ;;
+      "env PATH=$PATH APT_CONFIG="*" timeout -s KILL "[1-9]*" npx playwright-core install-deps chromium${browsers:+ $browsers}")
+        local config="${3#APT_CONFIG=}"
+        grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
+        touch "$apt_fixture/downloaded"
+        return "$download_status"
+        ;;
+      "sed -i "*) sed -i.bak "$3" "$4" ;;
+      *) return 2 ;;
+    esac
   }
   npx() {
     [ "$*" = "playwright-core install --with-deps chromium${browsers:+ $browsers}" ] || return 2
-    if [ "$RUNNER_OS" = Linux ] && [ -f "$apt_fixture/microsoft-prod.list" ]; then
-      echo 'packages.microsoft.com 403 Forbidden' >&2
-      return 100
+    if [ "$RUNNER_OS" = Linux ]; then
+      if [ -f "$apt_fixture/microsoft-prod.list" ]; then
+        echo 'packages.microsoft.com 403 Forbidden' >&2
+        return 100
+      fi
+      [ -f "$apt_fixture/downloaded" ] || return 2
+      # The install stays on the runner's first mirror unless the download from it failed.
+      if [ "$download_status" = 0 ]; then
+        grep -q azure "$YOKE_APT_MIRRORS" || return 2
+      else
+        [ "$(cat "$YOKE_APT_MIRRORS")" = "$(printf 'https://archive.ubuntu.com/ubuntu/\tpriority:2')" ] || return 2
+      fi
     fi
     touch "$apt_fixture/attempted"
     return "$install_status"
@@ -273,6 +295,16 @@ else
   echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
   fail=1
 fi
+
+for cut in 124 137 100; do
+  if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&
+      chromium_install .github/workflows/ci.yml web-project Linux 42 webkit "$cut"; then
+    echo "ok   a package download that ends with $cut is tried again on another mirror, and a failure there still fails"
+  else
+    echo "FAIL a package download that ends with $cut must be tried again on another mirror, and a failure there must fail"
+    fail=1
+  fi
+done
 
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`

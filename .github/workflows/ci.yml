@@ -129,7 +129,7 @@ jobs:
             fi
             # What the web project check runs: the web app, the relay under wrangler dev and the check.
             web_project=false
-            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts|screenshots/install-chromium\.sh)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               web_project=true
             fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
