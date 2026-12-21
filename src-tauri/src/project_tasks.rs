@@ -645,25 +645,51 @@ pub struct Mirrored {
     /// Tasks bd was sent the server's version of but didn't take as it was, such as one linked to a
     /// task bd doesn't have.
     pub not_taken: Vec<String>,
+    /// Why bd, written, still doesn't match the server, if it doesn't. What was found above holds.
+    pub error: Option<String>,
 }
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
-pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, String> {
+pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, NotMirrored> {
     mirror_while(bd, server, since, &|| true)
 }
 
-/// Why a [`mirror_while`] ended early.
-pub const STOPPED: &str = "Everything was stopped before bd was brought up to date.";
+/// Why a [`mirror_while`] didn't bring bd up to date.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotMirrored {
+    /// Everything was stopped first, so bd wasn't written.
+    Stopped,
+    /// What went wrong, as the host reads it.
+    Failed(String),
+}
 
-/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, before the
-/// memories are read, and once more before bd is written, which happens only after everything was
-/// read, so a mirror that stops writes nothing to bd.
+impl From<String> for NotMirrored {
+    fn from(why: String) -> Self {
+        NotMirrored::Failed(why)
+    }
+}
+
+impl From<&str> for NotMirrored {
+    fn from(why: &str) -> Self {
+        NotMirrored::Failed(why.into())
+    }
+}
+
+impl From<Refusal> for NotMirrored {
+    fn from(r: Refusal) -> Self {
+        NotMirrored::Failed(r.why)
+    }
+}
+
+/// [`mirror`], ending with [`NotMirrored::Stopped`] once `go_on` says to stop: before each task,
+/// before the memories are read, and once more before bd is written, which happens only after
+/// everything was read, so a mirror that stops writes nothing to bd.
 pub fn mirror_while(
     bd: &Bd,
     server: &dyn Server,
     since: u64,
     go_on: &dyn Fn() -> bool,
-) -> Result<Mirrored, String> {
+) -> Result<Mirrored, NotMirrored> {
     bd.lock()?;
     let mut done = Mirrored {
         seq: since,
@@ -722,7 +748,7 @@ pub fn mirror_while(
     let mut prepared = Vec::new();
     for row in sent {
         if !go_on() {
-            return Err(STOPPED.into());
+            return Err(NotMirrored::Stopped);
         }
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
@@ -778,7 +804,7 @@ pub fn mirror_while(
     done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
 
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
     }
     let sent = server.ask("GET", "/memories", None)?;
     let sent = sent["memories"]
@@ -810,7 +836,7 @@ pub fn mirror_while(
         }
     }
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
     }
     for (held, task) in &prepared {
         prepare(bd, held, task)?;
@@ -835,8 +861,9 @@ pub fn mirror_while(
         .filter(|(key, text)| remembered.get(*key) != Some(*text))
         .map(|(key, _)| key.as_str())
         .collect();
+    // bd was written: what this pass found holds, beside why bd still differs.
     if !wrong.is_empty() {
-        return Err(format!(
+        done.error = Some(format!(
             "bd didn't take the project server's version of {}.",
             few(&wrong)
         ));
@@ -951,16 +978,26 @@ pub fn moved(folder: &Path) -> bool {
         .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
 }
 
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
-pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    #[derive(serde::Deserialize)]
-    struct Saved {
-        relay: String,
-        room: String,
-    }
-    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
+#[derive(serde::Deserialize)]
+struct SavedRoom {
+    relay: String,
+    room: String,
+}
+
+fn saved_room(dir: &Path, project: &str) -> Option<SavedRoom> {
+    crate::store::read_json::<SavedRoom>(&crate::room::path(dir, project))
         .ok()
         .flatten()
+}
+
+/// The id of the room this Mac keeps for `project`, whose log its server is.
+pub fn room_of(dir: &Path, project: &str) -> Option<String> {
+    saved_room(dir, project).map(|s| s.room)
+}
+
+/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
+    let saved = saved_room(dir, project)
         .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
