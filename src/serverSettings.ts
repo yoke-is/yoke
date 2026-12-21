@@ -98,13 +98,14 @@ export function serverSection(call: Call): HTMLElement {
       view = await call<View | null>("server_get");
     } catch (e) {
       shown.textContent = `Yoke couldn't read which server it uses: ${msg(e)}`;
+      [useYoke.hidden, leaving] = [false, ""]; // the way back to yoke.is stays open
       return;
     }
     if (mine !== draws) return;
     checked.replaceChildren();
     const c = view?.chosen ?? null;
     current = c?.address ?? null;
-    leaving = c ? ` Anything shared on ${c.address} stops working until you choose it again. Nothing is deleted.` : "";
+    leaving = c && !view?.overridden_by ? ` Anything shared on ${c.address} stops working until you choose it again. Nothing is deleted.` : "";
     if (view?.problem) checked.replaceChildren(h("p", { class: "notice" }, view.problem));
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
