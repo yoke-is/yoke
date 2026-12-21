@@ -28,6 +28,11 @@ pub const ROOM_GONE: &str = "the relay no longer has this room";
 
 /// The `from` the relay gives the host's own frames.
 pub const HOST: &str = "host";
+/// The id of the sealed presence a guest sends when its socket comes up, so the host's app
+/// says it is here at once. It starts like a Library part's, since the relay passes a guest's
+/// presence with that start to the host alone, an older one included; an older host's app
+/// takes it for a Library part it can't read and drops it.
+pub const GUEST_HERE: &str = "lib-here";
 /// The `from` of frames the relay writes itself.
 pub const RELAY: &str = "relay";
 /// A reply posted on a shared item's page, which the relay passes on from whoever it signed in.
@@ -976,6 +981,11 @@ pub trait Members {
     fn set_name(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// Whether anyone let in is connected to the room now, by the relay's member list. An error
+    /// when it can't say, as from a relay whose list doesn't say who is connected.
+    fn online(&self) -> Result<bool, String> {
+        Err("this relay doesn't say who is connected".into())
+    }
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
@@ -1657,6 +1667,18 @@ impl HostRoom {
             body: Some(body),
             ..Frame::default()
         }
+    }
+
+    /// Whether `f` is a guest's word that its socket just came up (`GUEST_HERE`), sealed with
+    /// the room key.
+    pub fn guest_here(&self, f: &Frame) -> bool {
+        f.kind == "presence"
+            && f.from.as_deref().is_some_and(|m| m != HOST && m != RELAY)
+            && f.body.as_deref().is_some_and(|b| {
+                self.key
+                    .open(Sender::Guest, "presence", &self.room.room, b)
+                    .is_ok_and(|(id, _)| id == GUEST_HERE)
+            })
     }
 
     /// A sealed heartbeat that tells guests which Library replies the host supports.

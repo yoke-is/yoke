@@ -17,6 +17,9 @@ async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
   frame({ type: 'hello', host, member: 'me', admitted, access });
   await vi.waitFor(async () => expect(await bridge.invoke('guest_view')).toMatchObject({ admitted, access }));
+  // Once let in, the guest's first frame tells the host it came; the tests count what follows.
+  if (admitted) await vi.waitFor(() => expect(send.mock.calls.map(([t]) => JSON.parse(t).type)).toEqual(['presence']));
+  send.mockClear();
   return { bridge, store, person, room, key, host, frame, send };
 }
 
