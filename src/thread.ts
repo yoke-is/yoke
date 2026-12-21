@@ -22,6 +22,18 @@ export interface Author {
 
 export const HOST: Author = { name: "", role: "host" };
 
+/** Per thread array, what the passes over the whole thread worked out. A thread that changes is
+ *  given a new array (each poll sets one), so an answer kept here stands while the array does; one
+ *  grown in place, as `askersWaiting` also allows for, is worked out again. A long thread is asked
+ *  the same things several times in one redraw, and again by each redraw. */
+const perThread = new WeakMap<ChatEvent[], { length: number; answers: Map<string, unknown> }>();
+function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
+  let held = perThread.get(events);
+  if (!held || held.length !== events.length) perThread.set(events, (held = { length: events.length, answers: new Map() }));
+  if (!held.answers.has(key)) held.answers.set(key, work());
+  return held.answers.get(key) as T;
+}
+
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
@@ -143,6 +155,10 @@ const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
+  return kept(events, "turns", () => buildTurns(events)).slice();
+}
+
+function buildTurns(events: ChatEvent[]): Turn[] {
   const out: Turn[] = [];
   const byId = new Map<string, Turn>();
   for (const e of events) {
@@ -744,6 +760,11 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
 export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+  const key = JSON.stringify(["waitingAsksAt", viewer.role, viewer.id ?? "", viewer.name, [...reachable].sort()]);
+  return kept(events, key, () => findWaitingAsks(events, viewer, reachable)).slice();
+}
+
+function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
@@ -967,6 +988,10 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
  *  index of the event drawn there (the reply's own first copy, else the first event with the key);
  *  and `edit`, that it is a reviewer's edit drawn in place of another reply. */
 export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
+  return kept(events, "drawnPlaces", () => findDrawnPlaces(events));
+}
+
+function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
   const drawn = drawnReplies(events);
   const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
   // An event whose own key came before is the same file delivered again: a copy, which is neither
