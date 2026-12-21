@@ -92,3 +92,19 @@ describe("every message that names a Settings section", () => {
     expect(SETTINGS_SECTIONS.filter((s) => !ui.includes(`h("h2", {}, "${s}")`))).toEqual([]);
   });
 });
+
+describe("a redraw of the same message", () => {
+  it("keeps the keyboard on its link", async () => {
+    const { keepingFocus } = await import("./dom");
+    const draw = () => {
+      const p = document.createElement("p");
+      p.append(...withSettingsLinks("Add one in Settings → Accounts."));
+      document.body.replaceChildren(p);
+    };
+    draw();
+    document.querySelector<HTMLAnchorElement>("a.settings-link")!.focus();
+    keepingFocus(draw);
+    expect(document.activeElement).toBe(document.querySelector("a.settings-link"));
+    expect(document.activeElement?.textContent).toBe("Settings → Accounts");
+  });
+});

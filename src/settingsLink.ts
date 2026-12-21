@@ -2,7 +2,7 @@
 // shown, the name is a link that opens that section, from a click or from the keyboard. main.ts
 // opens Settings on the event the link sends, so this module imports no view and any message
 // (a toast, a banner, a notice) can use it.
-import { h } from "./dom";
+import { focusKeyed, h } from "./dom";
 
 /** The window event a Settings link sends; its detail is the section's heading. */
 export const OPEN_SETTINGS_EVENT = "yoke:open-settings";
@@ -51,7 +51,8 @@ export function settingsLink(label: string, section: string, before?: () => void
   return a;
 }
 
-/** `text` as nodes, each Settings section it names a link to that section. */
+/** `text` as nodes, each Settings section it names a link to that section. Each link is keyed by
+ *  its message and place in it, so a redraw of the same words keeps the keyboard on it. */
 export function withSettingsLinks(text: string, before?: () => void): (string | HTMLAnchorElement)[] {
-  return settingsPlaces(text).map((p) => (typeof p === "string" ? p : settingsLink(p.label, p.section, before)));
+  return settingsPlaces(text).map((p, i) => (typeof p === "string" ? p : focusKeyed(settingsLink(p.label, p.section, before), `settings-link:${i}:${text}`)));
 }

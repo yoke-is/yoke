@@ -11,7 +11,8 @@ let current: HTMLElement | null = null;
 export function toast(text: string, { silent = false, lines = false } = {}) {
   current?.remove();
   const cls = lines ? "toast toast-lines" : "toast";
-  const el = h("div", silent ? { class: cls, "aria-hidden": "true" } : { class: cls, role: "status" }, ...withSettingsLinks(text));
+  // A silent toast is hidden from screen readers, so it holds no link the keyboard could reach.
+  const el = h("div", silent ? { class: cls, "aria-hidden": "true" } : { class: cls, role: "status" }, ...(silent ? [text] : withSettingsLinks(text)));
   current = el;
   document.body.append(el);
   setTimeout(() => {
