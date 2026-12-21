@@ -7231,7 +7231,9 @@ pub(crate) mod tests {
         let (_, done) = h.approve("m1", "c2", &sous);
         assert!(done.is_err(), "the day's one request went: {done:?}");
         assert_eq!(sous.to_cook.borrow().len(), 1);
-        // The next day the host's Approve still stands: it goes without another press.
+        // The next day the host's Approve still stands, after a restart too: it goes without
+        // another press.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         *sous.day.borrow_mut() = Some("2026-12-21".into());
         let out = h.release_passing(&sous);
         assert!(
