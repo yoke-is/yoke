@@ -22,6 +22,7 @@ import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { resumeBox } from "./pausedThread";
+import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
 
@@ -60,6 +61,8 @@ interface Live {
 }
 
 let live: Live | null = null;
+/** Brings the open live view's line about the agent's questions up to date. */
+let refreshAsks: (() => void) | null = null;
 
 export function liveCook(): { project: string; cook: string } | null {
   return live && { project: live.project.id, cook: live.cook };
@@ -149,6 +152,7 @@ export function closeLive() {
   window.clearInterval(live.briefTimer);
   live.el.remove();
   live = null;
+  refreshAsks = null;
 }
 
 /** The overlay for the current render, or null; closes when its project isn't on screen. Another
@@ -180,6 +184,7 @@ function agentOf(l: Live): AgentState | undefined {
 /** The header from the last status, brief and screen. */
 function paint() {
   if (!live) return;
+  refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
@@ -363,7 +368,22 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
       }
     }),
   );
-  return h("footer", {}, note, form);
+  // Typing here is no answer to the agent's questions in the chat: while the person has words in the
+  // box, one line says where they are, as they stand now, and opens the chat at the oldest.
+  const asks = h("p", { class: "live-asks-row", role: "status", hidden: "" });
+  const showAsks = () => {
+    const st = state.status.get(p.id);
+    const a = st && typeof st === "object" && "agents" in st ? st.agents.find((x) => x.name === cook) : undefined;
+    // Before the status is read, the Concierge goes by its kitchen name.
+    const link = input.value.trim() ? questionsLink(p, a ?? { name: cook, role: cook === "sous" ? "sous" : "" }, "live-asks", closeLive) : null;
+    asks.hidden = !link;
+    // The same words keep the same link, so a repaint never takes it from under a press or focus.
+    if (link && asks.querySelector(".live-asks")?.textContent === link.textContent) return;
+    asks.replaceChildren(...(link ? [`${who}'s questions are in the chat, so typing here doesn't answer them: `, link] : []));
+  };
+  input.addEventListener("input", showAsks);
+  refreshAsks = showAsks;
+  return h("footer", {}, note, asks, form);
 }
 
 /** Put `text` at the caret, with a space on each side where it meets other words. */

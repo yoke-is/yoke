@@ -2,6 +2,8 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
+import { restartNote } from "./kitchenRestart";
+import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -31,6 +33,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
@@ -65,6 +68,7 @@ export function agentsPanel(p: Project): HTMLElement {
   let listed = false;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
+  else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (isGuestIn(p.id)) {
@@ -317,6 +321,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
+  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
+  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -379,6 +385,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     autonomy,
     peek,
     paused,
+    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,

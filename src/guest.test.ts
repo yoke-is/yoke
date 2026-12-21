@@ -60,6 +60,7 @@ describe("the web app's first screen", () => {
     await loadPerson();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
     expect([...empty.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
     app.state.projects = [{ id: "r", name: "Rocket" }];
     const listed = welcome(() => {});
@@ -218,6 +219,7 @@ describe("guest banner", () => {
     for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
       app.state.joined = view(out);
       expect([out, leave()]).toEqual([out, ["Leave project"]]);
+      expect([...guestBanner()!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     }
     app.state.joined = view({ admitted: true, host_online: false });
     expect(leave()).toEqual([]);
@@ -513,6 +515,7 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
     expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
