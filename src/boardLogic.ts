@@ -569,7 +569,7 @@ export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
     // buildBoard already puts epics first; this keeps them out of the cap.
     shown: [...epics, ...shownTasks],
     hidden: tasks.length - shownTasks.length,
-    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+    count: epics.length ? `${plural(epics.length, "epic")}, ${plural(tasks.length, "task")}` : String(tasks.length),
   };
 }
 
@@ -676,11 +676,6 @@ export function moveTicket(b: Bead, to: Column, reason = ""): string {
     done: "It's closed. Tell whichever agent holds it to stop.",
   };
   return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
-}
-
-/** The Concierge's ticket when the host presses Start now on a task nobody holds yet. */
-export function assignTicket(b: Bead): string {
-  return `Start ${name(b)}: assign an agent to it. It stays in Backlog until someone is Responsible for it.`;
 }
 
 /** The bead comment a move leaves. */

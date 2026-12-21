@@ -922,17 +922,27 @@ fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState
     b.status(project).map(|s| s.agents).unwrap_or_default()
 }
 
-/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
-/// screen can't be read is left out: the next read tries again.
-pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+/// What one read of some cooks' screens found.
+#[derive(Debug, Serialize)]
+pub struct PromptRead {
+    pub prompts: Vec<Ask>,
+    /// The cooks whose screens couldn't be read: whether they are at a prompt isn't known.
+    pub unread: Vec<String>,
+}
+
+/// The numbered choice each of `cooks` is stopped at, if any, and whose screen couldn't be read.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<PromptRead> {
     for c in cooks {
         check_cook(c)?;
     }
     let agents = std::cell::OnceCell::new();
-    Ok(cooks
+    let mut unread = Vec::new();
+    let prompts = cooks
         .iter()
         .filter_map(|c| {
-            let screen = peek(b, project, c, false).ok()?;
+            let screen = peek(b, project, c, false)
+                .map_err(|_| unread.push(c.clone()))
+                .ok()?;
             let p = asks::prompt(&screen.lines)?
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
             let ask = asks::prompt_ask(&project.id, c, &p);
@@ -948,7 +958,8 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
             }
             Some(ask)
         })
-        .collect())
+        .collect();
+    Ok(PromptRead { prompts, unread })
 }
 
 /// The file in the app's data folder that keeps the screen each prompt card was read from,
@@ -1010,42 +1021,15 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
     written
 }
 
-/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
-/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
-/// in its own line or in the lines glued end to end; a glued word across a line break is hidden
-/// on both lines. Gluing can also join two unrelated words at a break and hide both: hiding
-/// too much is the safe side.
+/// The screen's lines with keys hidden, a key the terminal wrapped onto the next line included.
+/// Whole lines are glued, so a line that starts with a space (as a prompt's own lines do) is never
+/// glued to the word before it.
 fn redact_screen(lines: &[String]) -> Vec<String> {
-    let glued = lines.concat();
-    let across = crate::secrets::spans(&glued, false);
-    let mut start = 0;
-    lines
-        .iter()
-        .map(|l| {
-            let end = start + l.len();
-            let mut hide: Vec<std::ops::Range<usize>> = crate::secrets::spans(l, false);
-            hide.extend(
-                across
-                    .iter()
-                    .filter(|s| s.start < end && s.end > start)
-                    .map(|s| s.start.max(start) - start..s.end.min(end) - start),
-            );
-            hide.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(l.len());
-            let mut at = 0;
-            for r in hide {
-                if r.end <= at {
-                    continue;
-                }
-                out.push_str(&l[at..r.start.max(at)]);
-                out.push_str(crate::secrets::MARKER);
-                at = r.end;
-            }
-            out.push_str(&l[at..]);
-            start = end;
-            out
-        })
-        .collect()
+    fn whole(line: &str) -> &str {
+        line
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    crate::secrets::redact_lines_glued(&lines, whole)
 }
 
 /// What answering a prompt did.
@@ -1521,6 +1505,27 @@ mod tests {
         "│   3. No                      │",
         "╰──────────────────────────────╯",
     ];
+
+    fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+        super::prompts(b, project, cooks).map(|r| r.prompts)
+    }
+
+    #[test]
+    fn prompts_names_the_agents_whose_screens_it_could_not_read() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        // eng1's screen reads fine and shows no prompt; failpeek's read fails.
+        let read = super::prompts(&rig.bridge, &p, &["failpeek".into(), "eng1".into()]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::json!({"prompts": [], "unread": ["failpeek"]})
+        );
+        // Every screen failing is still an answer, not an error.
+        let cooks = ["failpeek".to_string(), "failpeek2".to_string()];
+        let read = super::prompts(&rig.bridge, &p, &cooks).unwrap();
+        assert!(read.prompts.is_empty());
+        assert_eq!(read.unread, cooks);
+    }
 
     #[test]
     fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {

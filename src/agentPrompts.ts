@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -40,13 +40,13 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   const cooks = promptCandidates(st.agents);
   const mine = bump(p.id);
   let found: AgentPrompt[] = [];
+  let unread: string[] = [];
   if (cooks.length) {
     reading.add(p.id);
     try {
-      found = await call<AgentPrompt[]>("agent_prompts", { id: p.id, cooks });
+      ({ prompts: found, unread } = await call<PromptRead>("agent_prompts", { id: p.id, cooks }));
     } catch {
-      // Unreadable this time: keep what was shown; the next read tries again.
-      return;
+      unread = cooks;
     } finally {
       reading.delete(p.id);
     }
@@ -56,20 +56,23 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   // A hold ends after its time, or once a read of that agent no longer shows the
   // prompt: if the same prompt comes back after that, it is asking again.
   for (const [id, h] of prompts.answered) {
-    const seen = h.project === p.id && cooks.includes(h.agent);
+    const seen = h.project === p.id && cooks.includes(h.agent) && !unread.includes(h.agent);
     if (now - h.at > ANSWERED_MS || (seen && !found.some((x) => x.id === id))) prompts.answered.delete(id);
   }
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
+  // An unreadable screen says nothing about a real ask, so it stays and no miss is counted. A
+  // tip goes at once: its agent may be at a real approval by now, which must not pass for a tip.
+  const kept = was.filter((x) => !x.optional && unread.includes(x.agent));
   // Real asks that left the screen with no answer pressed here: answered in the terminal, or
   // the agent went on. An answer sent from here takes its card off before this read.
-  const gone = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
+  const gone = was.filter((x) => !x.optional && !kept.includes(x) && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
   // One read that misses an ask may have caught a redraw: it stays up until the next read misses it too.
   const closed = gone.filter((x) => prompts.missed.has(x.id));
   for (const x of found) prompts.missed.delete(x.id);
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
-  found = [...found, ...gone.filter((x) => !closed.includes(x))];
+  found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.
