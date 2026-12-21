@@ -2205,8 +2205,9 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
-            // Once a memory request waits, the ones after it wait too: sent later, an older write
-            // would land over a newer one for the same key.
+            // Once a memory request waits, the rest of this read's memory requests wait with it, so
+            // none goes past it. That isn't the order the agent wrote them in: outbox file names
+            // end in a random suffix, so a read takes them in no set order.
             let mut memory_waits = false;
             for post in posts {
                 if post.text.starts_with(memory::MARKER) {
