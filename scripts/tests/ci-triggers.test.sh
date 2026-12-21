@@ -153,6 +153,10 @@ legs_case merge_group package-lock.json true "$script_legs"
 legs_case merge_group docs/ci.md false '[]'
 legs_case workflow_dispatch "" true "$rust_legs"
 legs_case schedule "" true "$rust_legs"
+# The classify step's legs reach the job's matrix.
+for line in '      macos_legs: ${{ steps.classify.outputs.macos_legs }}' '        include: ${{ fromJSON(needs.changes.outputs.macos_legs) }}'; do
+  if grep -qxF "$line" .github/workflows/ci.yml; then echo "ok   ci.yml has: $line"; else echo "FAIL ci.yml must have: $line"; fail=1; fi
+done
 # In the script-test leg every step that is Rust's alone is skipped, and no script test is. The voice
 # clean-up step reads matrix.features, which that leg doesn't have.
 steps=$(awk '

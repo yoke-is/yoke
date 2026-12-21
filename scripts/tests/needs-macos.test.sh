@@ -75,8 +75,29 @@ done < <(grep -rEo --exclude-dir=target 'include_(str|bytes)!\("[^"]+"\)' src-ta
 unread=$(grep -rnE --exclude-dir=target 'include_(str|bytes)!\(' src-tauri --include='*.rs' |
   sed -E 's/include_(str|bytes)!\("[^"]+"\)//g' | grep -E 'include_(str|bytes)!\(')
 [ -z "$unread" ] || { echo "FAIL can't read these includes (use a literal path on one line):"; echo "$unread"; fail=1; }
-# A Rust test can also read a file at run time, by a path from src-tauri/ ("../x"), which no include shows.
-# One it reads under scripts/ or .github/, or a package file, must run the Rust legs too.
+# A Rust test can also read a file at run time, which no include shows: by a path from src-tauri/ ("../x",
+# or "/../x" after CARGO_MANIFEST_DIR) or one joined to the repo's root (join("x")). One it reads under
+# scripts/ or .github/, or a package file, must run the Rust legs too.
+run_time_reads() { # dir
+  grep -rhoE --exclude-dir=target --include='*.rs' \
+    '("/?(\.\./)+|join\([[:space:]]*")(scripts/|\.github/|package(-lock)?\.json)[^"]*"' "$1" |
+    sed -E 's/^[^"]*"//; s/"$//; s|^/?(\.\./)+||' | sort -u
+}
+probe=$(mktemp -d)
+cat > "$probe/reads.rs" <<'RS'
+join("../scripts/a.sh") concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/b.sh") root.join("scripts/c.py")
+root.join(".github/workflows/d.yml") concat!(env!("CARGO_MANIFEST_DIR"), "/../package.json") "../../package-lock.json"
+"run scripts/not-read.sh" "package.json is missing"
+RS
+want='.github/workflows/d.yml package-lock.json package.json scripts/a.sh scripts/b.sh scripts/c.py'
+got=$(run_time_reads "$probe" | LC_ALL=C sort | tr '\n' ' ')
+rm -r "$probe"
+if [ "$got" = "$want " ]; then
+  echo "ok   finds each way the Rust code names a script, workflow or package file it reads"
+else
+  echo "FAIL finds [$got] of [$want] in Rust code"
+  fail=1
+fi
 while IFS= read -r target; do
   if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = full ]; then
     echo "ok   full: $target (read by a Rust test)"
@@ -84,8 +105,7 @@ while IFS= read -r target; do
     echo "FAIL $target is read by the Rust code but does not run the macOS Rust legs"
     fail=1
   fi
-done < <(grep -rhoE --exclude-dir=target '"(\.\./)+(scripts/|\.github/|package)[^"]*"' src-tauri --include='*.rs' |
-  tr -d '"' | sed -E 's|^(\.\./)+||' | sort -u)
+done < <(run_time_reads src-tauri)
 # The Tauri configs bundle files from outside src-tauri/ (a quoted "../path" key), and tauri_build
 # fails if one is missing. ../dist is the UI build output, which the web job checks.
 bundled=0
