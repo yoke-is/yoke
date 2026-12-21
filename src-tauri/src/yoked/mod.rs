@@ -379,8 +379,8 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         } else {
             drop(talks);
             // A stop that didn't end it leaves it with its old access: said, not reported as a stop.
-            if stop_agent(shared, id).0 != State::Done {
-                return Err(format!("{} couldn't be stopped, so it still runs with its old access. Stop it, then start it again.", a.name));
+            if let Some(left) = unconfirmed_stop(stop_agent(shared, id).0, &a.name) {
+                return Err(left);
             }
             let why = format!("{} was stopped: its runtime can't drop to {} while it works. Start it again to go on at {}.", a.name, to.name(), to.name());
             let _ = shared.lock().record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "why": why}));
@@ -388,6 +388,14 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         }
     }
     Ok(to.name().to_string())
+}
+
+/// What a stop that ended a lower's agent says when it couldn't confirm the agent ended: nothing
+/// when it did. A stop also fails when the processes couldn't be listed, so it may have ended.
+fn unconfirmed_stop(stopped: State, name: &str) -> Option<String> {
+    (stopped != State::Done).then(|| {
+        format!("Couldn't confirm that {name} stopped. It may still have its old access. Stop it, then start it again.")
+    })
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
@@ -556,12 +564,14 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             let outcome = format!("{outcome:?}").to_lowercase();
             ("agent.turn", json!({"outcome": outcome, "text": text}))
         }
-        Event::Broken(why) => {
+        Event::Broken(mut why) => {
             stdin.close();
             // Closing its stdin lets the running turn finish: one that kept more access than its
-            // level allows is ended now.
+            // level allows is ended now, and the log says when that isn't certain.
             if why.starts_with(adapters::LOWER_REFUSED) {
-                stop_agent(shared, &a.id);
+                if let Some(left) = unconfirmed_stop(stop_agent(shared, &a.id).0, &a.name) {
+                    why = format!("{why} {left}");
+                }
             }
             ("agent.broken", json!({"text": why}))
         }

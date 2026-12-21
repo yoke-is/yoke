@@ -1154,6 +1154,18 @@ fn a_lower_after_a_raise_never_gives_a_running_agent_more_than_it_launched_with(
 }
 
 #[test]
+fn a_stop_for_a_lower_that_isnt_confirmed_says_the_agent_may_keep_its_old_access() {
+    use super::done::State;
+    // A failed stop, a still-running tree or an unreadable process list alike, is never told as a
+    // stop: the agent may still run with what it launched with.
+    assert_eq!(
+        super::unconfirmed_stop(State::Failed, "con").as_deref(),
+        Some("Couldn't confirm that con stopped. It may still have its old access. Stop it, then start it again.")
+    );
+    assert_eq!(super::unconfirmed_stop(State::Done, "con"), None);
+}
+
+#[test]
 fn a_lower_claude_code_refuses_stops_the_agent() {
     let home = tempfile::tempdir().unwrap();
     let (n, agent, work) = busy_concierge(home.path(), "c", "yolo");
