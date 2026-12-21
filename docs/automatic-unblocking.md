@@ -10,6 +10,8 @@ Turn on the backlog sweep in **Settings → Idle agents** and enable **Keep impr
 
 The reviewer records verified changes and their evidence as comments on the task in the Board. It clarifies outstanding requests for a person and leaves live prerequisites in place. When ready work is available, it can claim a task atomically for an existing project cook who is idle with nothing queued, then ticket that cook. The sweep uses the current Autonomy settings, pauses under Stop or when AI Enabled is off, and does not hire agents.
 
+Before each claim from a tracker with an `origin` remote, the sweep pulls it, and claims nothing while that pull fails.
+
 ## Decisions and review timing
 
 The current Settings → Autonomy policy controls what the reviewer may decide, including fine-tuned merge and deployment permissions. Reviews do not count as a person's approval. Credentials, sign-ins, physical actions and irreversible commitments still need the person.
