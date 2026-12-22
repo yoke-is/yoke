@@ -9114,7 +9114,7 @@ pub(crate) mod tests {
         };
         let is = |w: &str| Some(w.to_string());
 
-        // Recorded by their address under an earlier account, which signed in on this Mac.
+        // An agent recorded under another account whose name is the host's address.
         let d = tempfile::tempdir().unwrap();
         let store = crate::store::Store::new(d.path().to_path_buf());
         let before = crate::owners::Who {
@@ -9132,6 +9132,15 @@ pub(crate) mod tests {
             org_name: None,
         };
         let host = is("host");
+        // The name alone doesn't make that account the host's.
+        let by_name = whose(&known_host(&store, Some(me.clone()), "Dan"));
+        assert_eq!(by_name[1], is("other"));
+        // Having signed in on this Mac under the verified address does.
+        let earlier = crate::auth::Person {
+            user_id: "user_0".into(),
+            ..me.clone()
+        };
+        known_host(&store, Some(earlier), "Dan");
         assert_eq!(
             whose(&known_host(&store, Some(me.clone()), "Dan")),
             [

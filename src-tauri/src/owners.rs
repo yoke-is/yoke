@@ -175,11 +175,13 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
     Ok(())
 }
 
-/// The ids of `me`'s earlier accounts. Someone's account id changes when they sign in through another Clerk instance or make their
-/// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
-/// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
-/// verified. A shown name proves nothing. This changes whose name the agents show under, never
-/// an owner's record or what anyone may do.
+/// The ids of `me`'s earlier accounts. Someone's account id changes when they sign in through
+/// another Clerk instance or make their account again. Two facts together prove an earlier account
+/// is theirs: it signed in on this Mac (every account in `owners.json` did, see `current`), and
+/// under the address Clerk says `me` has verified. A shown name proves nothing, one that reads as an
+/// address included, so an account last here before addresses were kept stays its own until it signs
+/// in here again. This changes whose name the agents show under, never an owner's record or what
+/// anyone may do.
 pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
     let email = if me.email_verified {
         me.email.trim()
@@ -196,20 +198,9 @@ pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> 
     if email.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
-    // An account last here before addresses were kept is known only by its owner records, which
-    // hold its address when it had no name.
-    let current = all.projects.values().flat_map(BTreeMap::values);
-    let older = current
-        .chain(all.past.values().flatten().map(|p| &p.owner))
-        .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
-        .filter_map(|o| o.who.user_id.as_ref())
-        .filter(|id| !all.accounts.contains_key(*id));
-    Ok(kept
-        .map(|(id, _)| id)
-        .chain(older)
-        .filter(|id| **id != me.user_id)
-        .cloned()
+    Ok((all.accounts.iter())
+        .filter(|(id, address)| **id != me.user_id && address.eq_ignore_ascii_case(email))
+        .map(|(id, _)| id.clone())
         .collect())
 }
 
@@ -580,6 +571,33 @@ mod tests {
     }
 
     #[test]
+    fn two_people_who_share_an_email_like_name_stay_two() {
+        let (_d, s) = store();
+        // Alice's name is an address she never verified; her own is another, or isn't verified.
+        // She was here before accounts' addresses were kept, so only her agents' records say so.
+        let named = |id: &str, email: &str, email_verified| Person {
+            user_id: id.into(),
+            email_verified,
+            ..person("alice@example.com", email)
+        };
+        let earlier = [
+            ("other", named("user_other", "al@example.org", true)),
+            ("typed", named("user_typed", "alice@example.com", false)),
+        ];
+        for (cook, who) in earlier {
+            let who = from_sign_in(Ok(Some(who)), "Mac");
+            stamp(&s, "p", &mut status(&[cook]), || who).unwrap();
+        }
+        let retired_one = from_sign_in(Ok(Some(named("user_other", "", false))), "Mac");
+        stamp(&s, "old", &mut status(&["gone"]), || retired_one).unwrap();
+        retired(&s, "old", "gone").unwrap();
+        assert!(load(&s).unwrap().accounts.is_empty());
+
+        let me = named("user_1", "alice@example.com", true);
+        assert_eq!(marked(&s, &["other", "typed"], &me), [None, None]);
+    }
+
+    #[test]
     fn an_account_that_signed_in_here_under_the_verified_email_is_the_persons_whatever_name_it_had()
     {
         let (_d, s) = store();
@@ -603,6 +621,13 @@ mod tests {
 
         let me = person("DROdio", "dro@example.com");
         let yours = Some("user_1".to_string());
+        // Its name, once the address itself, proves nothing until it is seen with that verified.
+        assert_eq!(marked(&s, &cooks, &me), vec![None; 5]);
+        let before = Person {
+            user_id: "user_before".into(),
+            ..person("DROdio", "Dro@Example.com ")
+        };
+        marked(&s, &cooks, &before);
         assert_eq!(marked(&s, &cooks, &me), [yours, None, None, None, None]);
         // Unverified, anyone could have typed the address; with none there is nothing to match.
         // Neither replaces the verified one kept.
