@@ -124,7 +124,8 @@ export interface Rail {
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
   update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
-  /** Show `mark` as the place the reader came from, laid out at once, or none. */
+  /** Show `mark` as the place the reader came from, or none. It takes its place at the next `layout`,
+   *  which each draw of the chat does once, when the thread is on the page. */
   back: (mark: RailBack | null) => void;
 }
 
@@ -354,8 +355,6 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       }
     }
     backMark = next;
-    // Every draw of the chat says there is none, and lays the rail out itself once it is on the page.
-    if (next) layout();
   };
   return { el, layout, update, back };
 }

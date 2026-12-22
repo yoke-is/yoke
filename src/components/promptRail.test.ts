@@ -100,13 +100,14 @@ describe("the rail", () => {
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
 
-  it("measures everything before it writes, and nothing when there is no place to go back to", () => {
+  it("measures everything before it writes, and nothing when told of a place to go back to", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);
     const line = r.el.querySelector<HTMLElement>(".rail-line")!;
     const write = line.replaceChildren.bind(line);
     line.replaceChildren = (...nodes) => { steps.push("write"); write(...nodes); };
     steps = [];
+    r.back({ el: prompts[3].el, at: Date.now(), stay: 1_000, fade: 1_000, open: () => {} });
     r.back(null);
     expect(steps).toEqual([]);
     r.layout();
@@ -456,25 +457,30 @@ describe("the place a send left", () => {
     let opened = 0;
     const at = Date.now() - 5_000;
     r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     const dot = r.el.querySelector<HTMLButtonElement>(".rail-back")!;
     expect(dot.getAttribute("aria-label")).toBe("Back to where you were reading");
     expect(dot.style.animationDuration).toBe("4000ms");
     expect(parseInt(dot.style.animationDelay)).toBeGreaterThan(24_000);
     expect(parseInt(dot.style.animationDelay)).toBeLessThanOrEqual(25_000);
     r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     expect(r.el.querySelector(".rail-back")).toBe(dot);
     dot.click();
     expect(opened).toBe(1);
     r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
+    r.layout();
     expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
     expect(r.el.querySelector(".rail-back")).not.toBe(dot);
     // Fading, it still goes back.
     r.back({ el: msg, at: Date.now() - 33_000, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
     expect(opened).toBe(2);
     // Faded, its button no longer goes back, even before it is taken away.
     let late = 0;
     r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.layout();
     r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
     expect(late).toBe(0);
     r.back(null);
