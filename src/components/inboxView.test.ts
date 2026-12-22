@@ -9,6 +9,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  showNotice: vi.fn(),
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
@@ -818,4 +819,46 @@ it("a priority filter never hides a request waiting on your Approve; the project
   expect(requests()).toBe(0);
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
   room.held = [];
+});
+
+it("lists support tickets with news, opens one's page in the browser and lets it go only once it opened", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const s = await import("../supportTickets");
+  const at = new Date().toISOString();
+  s.setTicketAccount(() => "user_ada");
+  const calls = app.call as unknown as ReturnType<typeof vi.fn>;
+  const before = [inboxBadge(), inboxUnreadCount()];
+  let browser = false;
+  calls.mockImplementation(async (cmd: string) => {
+    if (cmd === "open_url" && !browser) throw { kind: "failed", message: "no browser" };
+    return cmd === "support_ticket_updates" ? { tickets: [
+      { number: 143, kind: "new", subject: "Board is empty", message: 9, body: "It worked yesterday.", created_at: at, url: "https://yoke.is/admin#t143" },
+      { number: 131, kind: "reply", subject: "Invite", message: 4, body: "Make a new one.", created_at: at, url: "https://yoke.is/support/t/#x" },
+    ] } : "DROdio";
+  });
+  try {
+    await s.refreshTickets();
+    expect(sections(inboxView())["Support tickets"]).toEqual([
+      expect.stringMatching(/^#143 · NewBoard is empty: It worked yesterday\./),
+      expect.stringMatching(/^#131 · AnswerInvite: Make a new one\./),
+    ]);
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before.map((n) => n + 2));
+    const press = async () => {
+      inboxView().querySelector<HTMLButtonElement>("section[aria-label='Support tickets'] .inbox-item")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await press();
+    expect(app.showNotice).toHaveBeenCalledWith("Couldn't open ticket #143 in your browser. Try again.");
+    expect(s.unreadTickets()).toHaveLength(2);
+    browser = true;
+    await press();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin#t143" });
+    expect(s.unreadTickets().map((t) => t.number)).toEqual([131]);
+    [...inboxView().querySelectorAll("button")].find((b) => b.textContent === "Mark all read")!.click();
+    expect(sections(inboxView())["Support tickets"]).toBeUndefined();
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before);
+  } finally {
+    s.setTicketAccount(() => null);
+    calls.mockImplementation(async () => "DROdio");
+  }
 });

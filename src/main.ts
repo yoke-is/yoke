@@ -38,6 +38,7 @@ import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
+import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
@@ -344,6 +345,7 @@ function start() {
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
+    startTicketPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);

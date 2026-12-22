@@ -1,4 +1,4 @@
-import { call, inboxShown, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, showNotice, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
@@ -19,6 +19,7 @@ import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
+import { markTicketsRead, unreadTickets, type TicketUpdate } from "../supportTickets";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
@@ -231,7 +232,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + tickets().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
@@ -322,7 +323,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + tickets().length + requests().length;
 }
 
 /** Messages from people the host invited, waiting for Approve in the host's projects on this Mac. */
@@ -425,6 +426,42 @@ function supportSection(items: SupportInboxItem[], now: number): HTMLElement | n
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => openSupport(i), "inbox-item support-inbox-item");
       row.setAttribute("title", `Open your conversation with ${i.who}`);
+      return h("li", {}, row);
+    })),
+  );
+}
+
+/** Support tickets with something this person hasn't opened. Like the messages above, in no project. */
+const tickets = (f: InboxFilter = NO_FILTER): TicketUpdate[] => (f.project === null ? unreadTickets() : []);
+
+const TICKET_NEWS = { new: "New", message: "Reply", reply: "Answer" };
+
+/** Its page opens in the browser, and it leaves the Inbox once it has. */
+async function openTicketPage(t: TicketUpdate) {
+  try {
+    await call("open_url", { url: t.url });
+  } catch {
+    return showNotice(`Couldn't open ticket #${t.number} in your browser. Try again.`);
+  }
+  markTicketsRead([t]);
+  render();
+}
+
+function ticketSection(items: TicketUpdate[], now: number): HTMLElement | null {
+  if (!items.length) return null;
+  const title = "Support tickets";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("ul", { class: "inbox-items" }, ...items.map((t) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, `#${t.number} · ${TICKET_NEWS[t.kind]}`),
+        h("span", { class: "inbox-text" }, firstLine(`${t.subject}: ${t.body}`, 160)),
+        h("span", { class: "inbox-ago muted" }, ago(Date.parse(t.created_at) || 0, now)),
+      ], () => void openTicketPage(t), "inbox-item ticket-inbox-item");
+      row.setAttribute("title", `Open ticket #${t.number} on yoke.is`);
       return h("li", {}, row);
     })),
   );
@@ -682,8 +719,9 @@ export function inboxView(): HTMLElement {
   const dms = directMessages();
   // All of them count and are marked read; a filter for one project only leaves them unlisted.
   const support = supportMessages();
+  const asked = tickets();
   const held = requests();
-  const unread = inboxUnread(inbox) + news.length + dms.length + support.length;
+  const unread = inboxUnread(inbox) + news.length + dms.length + support.length + asked.length;
   // It reads every item, so under a filter it says it reaches the hidden ones too.
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
     markSeen(savedThreads());
@@ -692,6 +730,7 @@ export function inboxView(): HTMLElement {
     seenTaskNews(newsHere());
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     for (const m of support) markSupportRead(m.conversation);
+    markTicketsRead(asked);
     render();
   }, "link");
   markRead.disabled = !unread;
@@ -719,6 +758,7 @@ export function inboxView(): HTMLElement {
     requestsSection(held, f),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
+    ticketSection(tickets(f), now),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);
@@ -727,7 +767,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + asked.length + handsCount() + orphans.length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

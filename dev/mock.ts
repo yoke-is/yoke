@@ -190,6 +190,7 @@
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//   supporttickets      the Inbox has a new support ticket, a ticket the person wrote on again, and an answer to yours
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
@@ -2637,6 +2638,15 @@ mockIPC(async (cmd, args) => {
         .filter((c) => c.messages.length);
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
       return { ok: true, member: null, conversations, last, next: null };
+    }
+    case "support_ticket_updates": {
+      supportAsked(a);
+      const at = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
+      return { ok: true, member: params.has("supporttickets"), more: false, tickets: !params.has("supporttickets") ? [] : [
+        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks.", created_at: at(4), url: "https://yoke.is/admin#t143" },
+        { number: 139, kind: "message", subject: "Can't hear Speak", message: 29, body: "Still quiet after I picked another output.", created_at: at(50), url: "https://yoke.is/admin#t139" },
+        { number: 131, kind: "reply", subject: "Invite link expired", message: 24, body: "Invite links last a week. Make a new one in People.", created_at: at(300), url: "https://yoke.is/support/t/#mock" },
+      ] };
     }
     case "support_dm_send": {
       supportAsked(a);

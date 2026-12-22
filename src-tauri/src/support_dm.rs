@@ -37,11 +37,27 @@ pub fn list_as(
     token: Result<String, crate::auth::AuthError>,
     after: u64,
 ) -> Result<serde_json::Value, crate::auth::AuthError> {
+    read_as(token, |t| list(base, t, after))
+}
+
+/// Tickets waiting on the caller, when they are in the group, and support's replies on the ones they
+/// made: what the site says has news for them. Null, as from [`list_as`], once someone else is signed in.
+pub fn tickets_as(
+    base: &str,
+    token: Result<String, crate::auth::AuthError>,
+) -> Result<serde_json::Value, crate::auth::AuthError> {
+    read_as(token, |t| read(base, t, "/api/support/ticket-updates"))
+}
+
+fn read_as(
+    token: Result<String, crate::auth::AuthError>,
+    read: impl FnOnce(&str) -> Result<serde_json::Value, String>,
+) -> Result<serde_json::Value, crate::auth::AuthError> {
     let token = match token {
         Err(crate::auth::AuthError::Account(_)) => return Ok(serde_json::Value::Null),
         t => t?,
     };
-    list(base, &token, after).map_err(crate::auth::AuthError::Account)
+    read(&token).map_err(crate::auth::AuthError::Account)
 }
 
 /// The members of the group, by handle and name.
@@ -216,6 +232,26 @@ mod tests {
         assert_eq!(
             list_as(&base, Ok("t".into()), 0).unwrap(),
             serde_json::json!({"ok": true})
+        );
+    }
+
+    #[test]
+    fn ticket_news_is_read_with_the_sign_in_and_only_for_the_expected_account() {
+        use crate::auth::AuthError;
+        let (base, got) = serve("200 OK", r#"{"ok":true,"tickets":[]}"#);
+        let changed = Err(AuthError::Account("Someone else".into()));
+        assert_eq!(tickets_as(&base, changed).unwrap(), serde_json::Value::Null);
+        assert!(got.try_recv().is_err());
+        tickets_as(&base, Ok("at-123".into())).unwrap();
+        let (head, _) = got.recv().unwrap();
+        assert!(
+            head.starts_with("GET /api/support/ticket-updates HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer at-123\r\n"),
+            "{head}"
         );
     }
 
