@@ -25,8 +25,8 @@ struct Request {
 pub(super) enum Unsaved {
     /// The server, or this Mac, said no for good: the chat is told, and the file is taken.
     Refused(String),
-    /// Nothing answered (no network, no sign-in, no room file yet): the file waits for the next
-    /// read, which sends the same write again under the same id.
+    /// Nothing answered (no network, no sign-in, no room file yet), or its answer couldn't be read:
+    /// the file waits for the next read, which sends the same write again under the same id.
     NoAnswer(String),
 }
 

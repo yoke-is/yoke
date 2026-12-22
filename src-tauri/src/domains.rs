@@ -60,7 +60,8 @@ fn said(r: Refusal, domain: &str) -> String {
                 .into()
         }
         Some(_) => "The project server couldn't change the project's domains.".into(),
-        // Not asked at all: no sign-in, or no answer. Those words are already plain.
+        // Not asked at all (no sign-in, or no answer), or its answer couldn't be read. Those words
+        // are already plain.
         None => r.why,
     }
 }
