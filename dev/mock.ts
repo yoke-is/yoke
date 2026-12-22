@@ -2066,7 +2066,12 @@ mockIPC(async (cmd, args) => {
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
       return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
-    case "worker_start": return { phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
+    case "worker_start": {
+      // As the core: the Mac is kept as one of the person's Macs, not a project.
+      const to = (a as unknown as { target: { host: string; folder: string; name: string } }).target;
+      if (!load().some((p) => p.id === "01WORKERMAC")) save([...load(), { ...seed[0], id: "01WORKERMAC", name: to.name, folder: to.folder, chief: "", subtitle: "", kitchen: { host: to.host, name: "worker" }, remote_agent: true }]);
+      return { project: "01WORKERMAC", phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
+    }
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
@@ -2371,11 +2376,11 @@ mockIPC(async (cmd, args) => {
       return "Me";
     case "session_launch": {
       // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
-      const { project, name } = args as { project: string; name: string };
+      const { project, name, there } = args as { project: string; name: string; there?: boolean };
       const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
       const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
       const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
-      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
+      return host === "local" || there ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
     }
     case "session_members":
     case "session_connect":

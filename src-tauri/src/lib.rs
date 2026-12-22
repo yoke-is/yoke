@@ -6357,13 +6357,14 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
 
 /// The command that starts session `name` of `project` as a stdio MCP server on this Mac. The
 /// helper ships beside the running executable, including in a moved app bundle; for a project on
-/// another Mac it runs there, over ssh.
+/// another Mac it runs there, over ssh, or straight from a session `there`, on that Mac.
 #[tauri::command]
 async fn session_launch(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     project: String,
     name: String,
+    there: Option<bool>,
 ) -> R<String> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -6384,6 +6385,7 @@ async fn session_launch(
             &name,
             &helper,
             s.is_stopped(),
+            there.unwrap_or(false),
         )?)
     })
     .await
