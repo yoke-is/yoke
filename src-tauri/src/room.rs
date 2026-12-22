@@ -13200,6 +13200,8 @@ pub(crate) mod tests {
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,
         pub(crate) now: RefCell<u64>,
+        /// Set: it can't make a link that stops at a set time, as a relay from before `until`.
+        pub(crate) no_until: std::cell::Cell<bool>,
         /// Each `set_lasts` asked: the link and its length.
         lasted: RefCell<Vec<(String, Option<u64>)>>,
     }
@@ -13231,6 +13233,9 @@ pub(crate) mod tests {
             Ok(self.make(role, lasts.map(|ms| *self.now.borrow() + ms)))
         }
         fn create_link_until(&self, role: RoomRole, end: u64) -> Result<Option<NewLink>, String> {
+            if self.no_until.get() {
+                return Err("no until".into());
+            }
             Ok((end > *self.now.borrow()).then(|| self.make(role, Some(end))))
         }
         fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String> {

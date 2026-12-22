@@ -344,10 +344,12 @@ impl HostRoom {
             // A link already made again in an earlier try isn't made twice.
             if let Some(was) = self.room.links.iter().find(|l| l.id == old).cloned() {
                 let ls = members.links().ok_or("This relay can't make links.")?;
-                // It stops when the old one would have. One that ran out, by the clock of the
-                // relay that set that time, is only retired.
+                // It stops when the old one would have. One that ran out, by this Mac's clock or
+                // the relay's, is only retired. By this Mac's, without asking the relay: a link
+                // that is over mustn't hold up the change because the relay can't make another.
                 let made = match was.expires {
                     None => Some(ls.create_link(role, None)?),
+                    Some(end) if end <= crate::chat::now_ms() => None,
                     Some(end) => ls.create_link_until(role, end)?,
                 };
                 if let Some((id, secret, created, expires)) = made {

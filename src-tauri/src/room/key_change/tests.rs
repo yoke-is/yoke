@@ -369,18 +369,21 @@ fn a_year_link_keeps_its_end_and_its_length_through_two_key_changes() {
 }
 
 #[test]
-fn whether_a_link_has_ended_goes_by_the_relays_clock() {
+fn a_link_that_has_ended_by_either_clock_is_not_made_again() {
     const MINUTE: u64 = 60_000;
     let now = crate::chat::now_ms();
-    // Half an hour left by this Mac's clock, on a relay an hour ahead; then ended by this Mac's
-    // clock, with half an hour left on a relay an hour behind.
-    for (relay_now, end, made) in [
+    // Half an hour left by this Mac's clock, on a relay an hour ahead. Then ended by this Mac's
+    // clock, on a relay an hour behind and on one that can't make such a link: neither is asked,
+    // so a link that is over never holds up a key change.
+    for (relay_now, end, no_until) in [
         (now + 60 * MINUTE, now + 30 * MINUTE, false),
-        (now - 60 * MINUTE, now - 30 * MINUTE, true),
+        (now - 60 * MINUTE, now - 30 * MINUTE, false),
+        (now, now - 30 * MINUTE, true),
     ] {
         let d = tempfile::tempdir().unwrap();
         let relay = Relay::default();
         *relay.links.now.borrow_mut() = relay_now;
+        relay.links.no_until.set(no_until);
         let sous = FakeSous::default();
         let (dev, kc) = (Kc::default(), Kc::default());
         let mut h = room(d.path(), &relay);
@@ -390,15 +393,9 @@ fn whether_a_link_has_ended_goes_by_the_relays_clock() {
         h.use_device_keys(keys(&dev, &kc), 1);
         h.on_frame(hello(), &sous, &relay);
         assert!(h.room.migrated);
-        assert_eq!(
-            h.room.links.first().map(|l| l.expires),
-            made.then_some(Some(end))
-        );
-        // Only the old link and, when it was made, the new one were ever at the relay.
-        assert_eq!(
-            relay.links.invites().unwrap().invites.len(),
-            1 + usize::from(made)
-        );
+        assert!(h.room.links.is_empty());
+        // Only the old link was ever at the relay.
+        assert_eq!(relay.links.invites().unwrap().invites.len(), 1);
         assert_eq!(*relay.dropped.borrow(), vec![old]);
         assert!(h.room.retire_links.is_empty());
     }
