@@ -6,7 +6,7 @@
 //! A live conversation ends by itself after an hour with no turn; the stream then says
 //! `conversation.ended`, and the next turn belongs in a new conversation.
 
-use crate::sparkle::{conversation_id, why, RawMoment, Turn, MOMENT_TYPES};
+use crate::sparkle::{conversation_id, why, RawMoment, Turn};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
@@ -61,7 +61,7 @@ impl Live {
         Live::at(BASE, key)
     }
 
-    fn at(base: &str, key: String) -> Live {
+    pub(crate) fn at(base: &str, key: String) -> Live {
         Live {
             key,
             base: base.trim_end_matches('/').to_string(),
@@ -92,7 +92,7 @@ impl Live {
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
     /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
-        self.open_for(title, &MOMENT_TYPES)
+        self.open_for(title, &crate::sparkle::moment_types())
     }
 
     /// A Library item's conversation only needs the memory classifier, without naming the item.
@@ -458,8 +458,25 @@ mod tests {
         assert_eq!(body["medium"], "chat");
         assert_eq!(body["metadata"]["source"], "yoke");
         assert_eq!(
-            body["moment_types"].as_array().unwrap().len(),
-            MOMENT_TYPES.len()
+            body["moment_types"],
+            serde_json::json!([
+                "decision",
+                "request.do",
+                "work_item",
+                "next_steps",
+                "memory",
+                "coding_rule",
+                "gotcha",
+                "lesson_learned",
+                "preference",
+                "human_correction",
+                "approval_needed",
+                "risky_action_flagged",
+                "unverified_claim",
+                "blocker",
+                "bug_report",
+                "feature_request"
+            ])
         );
         assert_ne!(
             log[0].header("Idempotency-Key"),

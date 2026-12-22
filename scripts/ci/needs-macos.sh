@@ -10,7 +10,7 @@ full='^(src-tauri/|\.cargo/)'
 # Cargo manifests anywhere, and the toolchain pin.
 full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
-full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
+full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^src/memory/momentCatalog\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
 full+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.

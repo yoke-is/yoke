@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -37,6 +37,9 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
+/// How long after its last line a conversation is left open for what Sparkle still finds in it,
+/// before one that asks for more kinds replaces it.
+const SETTLED_MS: u64 = 60 * 1000;
 /// One read per project cache at a time, so two views or a retry never send the same line twice.
 /// Keyed by the cache file, so the same project name under another data directory reads freely.
 static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -73,18 +76,34 @@ impl Drop for Reading {
     }
 }
 
-/// The custom moment a Sparkle organization defines for memories: Sparkle has no built-in kind.
-pub const MOMENT_TYPES: [&str; 5] = [
-    "decision",
-    "request.do",
-    "work_item",
-    "next_steps",
-    "memory",
-];
+/// The kinds Yoke shows that Sparkle builds in.
+const BUILT_IN_KINDS: [&str; 4] = ["decision", "request.do", "work_item", "next_steps"];
 
-/// The kinds in `MOMENT_TYPES` that Sparkle doesn't build in: an organization finds them only
-/// once it defines a live custom moment by that name.
-pub const CUSTOM_KINDS: [&str; 1] = ["memory"];
+/// The enabled kinds of the moment catalog, in its order. Sparkle doesn't build these in: an
+/// organization finds one only once it defines a live custom moment by that name.
+pub static CUSTOM_KINDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct Catalog {
+        moments: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        enabled: bool,
+    }
+    let catalog: Catalog =
+        serde_json::from_str(include_str!("../../src/memory/momentCatalog.json"))
+            .expect("src/memory/momentCatalog.json is checked by its tests");
+    let enabled = catalog.moments.into_iter().filter(|m| m.enabled);
+    enabled.map(|m| m.name).collect()
+});
+
+/// What a Memory conversation asks Sparkle to find. A name the organization has no live moment
+/// for is accepted and finds nothing, and starts finding once one goes live, so all are asked for.
+pub fn moment_types() -> Vec<&'static str> {
+    let custom = CUSTOM_KINDS.iter().map(String::as_str);
+    BUILT_IN_KINDS.into_iter().chain(custom).collect()
+}
 
 /// One of an organization's custom moments, as `GET /moments` lists it.
 #[derive(Debug, Clone, Deserialize)]
@@ -131,17 +150,16 @@ fn custom_pages(
     Err("Sparkle's list of custom moments didn't end.".into())
 }
 
+/// Whether a live custom moment in `defined` provides `kind`.
+pub fn is_live(defined: &[CustomMoment], kind: &str) -> bool {
+    let live = |d: &CustomMoment| d.name == kind && d.status.as_deref() == Some("live");
+    defined.iter().any(live)
+}
+
 /// The kinds of `CUSTOM_KINDS` that no live custom moment in `defined` provides.
 pub fn missing_kinds(defined: &[CustomMoment]) -> Vec<String> {
-    CUSTOM_KINDS
-        .iter()
-        .filter(|k| {
-            !defined
-                .iter()
-                .any(|d| d.name == **k && d.status.as_deref() == Some("live"))
-        })
-        .map(|k| k.to_string())
-        .collect()
+    let missing = CUSTOM_KINDS.iter().filter(|k| !is_live(defined, k));
+    missing.cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -304,6 +322,20 @@ struct Open {
     next_slot: u64,
     /// When a line was last added (epoch ms).
     added_at: u64,
+    /// The kinds it was opened to find, which Sparkle fixes then. Empty for one opened before
+    /// Yoke kept them.
+    #[serde(default)]
+    kinds: Vec<String>,
+}
+
+impl Open {
+    /// Whether another conversation takes the next lines: Sparkle has ended this one for its
+    /// silence, or it can't find a kind Yoke now asks for and has had time to find the rest.
+    fn over(&self, now: u64) -> bool {
+        let quiet = now.saturating_sub(self.added_at);
+        let asked = |k: &&str| self.kinds.iter().any(|a| a == k);
+        quiet > IDLE_MS || (quiet > SETTLED_MS && !moment_types().iter().all(asked))
+    }
 }
 
 /// Where a turn came from in the chat: its time (epoch ms), its Yoke message, and the human
@@ -1057,10 +1089,7 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if let Some(old) = cache
-        .open
-        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
-    {
+    if let Some(old) = cache.open.take_if(|o| o.over(now)) {
         changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
@@ -1097,6 +1126,7 @@ pub fn read_held(
                 last_event: None,
                 next_slot: 0,
                 added_at: now,
+                kinds: moment_types().into_iter().map(String::from).collect(),
             },
         };
         let lines: Vec<Turn> = new
@@ -1377,6 +1407,7 @@ pub fn set_key(key: &str) -> Result<(), String> {
 /// Sparkle over HTTPS with the caller-provided credential.
 pub struct Http {
     key: String,
+    base: String,
     agent: ureq::Agent,
     live: crate::sparkle_live::Live,
 }
@@ -1391,9 +1422,14 @@ impl Http {
     }
 
     pub fn new(key: String) -> Http {
+        Http::at(BASE, key)
+    }
+
+    pub(crate) fn at(base: &str, key: String) -> Http {
         Http {
-            live: crate::sparkle_live::Live::new(key.clone()),
+            live: crate::sparkle_live::Live::at(base, key.clone()),
             key,
+            base: base.into(),
             agent: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(30))
                 .redirects(0)
@@ -1404,7 +1440,7 @@ impl Http {
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, String> {
         let mut req = self
             .agent
-            .get(&format!("{BASE}{path}"))
+            .get(&format!("{}{path}", self.base))
             .set("X-API-Key", &self.key);
         for (k, v) in query {
             req = req.query(k, v);
@@ -2624,21 +2660,85 @@ mod tests {
 
     #[test]
     fn a_custom_kind_counts_only_once_a_live_moment_defines_it() {
-        assert_eq!(missing_kinds(&[]), ["memory"]);
-        let others = [
-            defined("prospective_customer", "live"),
-            defined("angry_customer", "live"),
-        ];
-        assert_eq!(missing_kinds(&others), ["memory"]);
-        assert_eq!(missing_kinds(&[defined("memory", "draft")]), ["memory"]);
-        assert_eq!(missing_kinds(&[defined("memory", "disabled")]), ["memory"]);
-        assert!(missing_kinds(&[defined("memory", "live")]).is_empty());
-        for k in CUSTOM_KINDS {
-            assert!(
-                MOMENT_TYPES.contains(&k),
-                "{k} is asked for when a conversation opens"
-            );
+        let live = |names: &[&str]| -> Vec<CustomMoment> {
+            names.iter().map(|n| defined(n, "live")).collect()
+        };
+        assert_eq!(missing_kinds(&[]), ENABLED);
+        let others = live(&["prospective_customer", "angry_customer"]);
+        assert_eq!(missing_kinds(&others), ENABLED);
+        assert!(missing_kinds(&live(&ENABLED)).is_empty());
+        // One the organization has as a draft, or turned off, is named; the live ones aren't.
+        for status in ["draft", "disabled"] {
+            let mut most = live(&ENABLED);
+            most[2].status = Some(status.into());
+            assert_eq!(missing_kinds(&most), ["gotcha"]);
         }
+        assert_eq!(missing_kinds(&live(&["memory"])), ENABLED[1..]);
+    }
+
+    /// The catalog's enabled kinds, written out: turning one on or off changes what Yoke asks.
+    const ENABLED: [&str; 12] = [
+        "memory",
+        "coding_rule",
+        "gotcha",
+        "lesson_learned",
+        "preference",
+        "human_correction",
+        "approval_needed",
+        "risky_action_flagged",
+        "unverified_claim",
+        "blocker",
+        "bug_report",
+        "feature_request",
+    ];
+
+    #[test]
+    fn a_memory_read_asks_for_the_built_in_kinds_and_every_enabled_catalog_kind() {
+        let mut all = vec!["decision", "request.do", "work_item", "next_steps"];
+        all.extend(ENABLED);
+        assert_eq!(moment_types(), all);
+    }
+
+    #[test]
+    fn a_conversation_opened_for_fewer_kinds_gives_way_once_its_last_lines_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        let path = dir.path().join("memory/p1.json");
+        let set = |kinds: Option<serde_json::Value>, ago: u64| {
+            let mut cache = kept(dir.path());
+            cache["open"]["added_at"] = (crate::chat::now_ms() - ago).into();
+            let open = cache["open"].as_object_mut().unwrap();
+            match kinds {
+                Some(kinds) => open.insert("kinds".into(), kinds),
+                None => open.remove("kinds"),
+            };
+            write_json(&path, &cache).unwrap();
+        };
+        let mut say = |id: &str| {
+            events.push(sent(id, 9, "And this", Author::default(), None));
+            go(&api, dir.path(), &events).unwrap();
+            api.added.borrow().last().unwrap().0.clone()
+        };
+        let two_minutes = 2 * 60 * 1000;
+        // Opened for all of them: it stays, however long ago the last line was.
+        set(Some(kept(dir.path())["open"]["kinds"].clone()), two_minutes);
+        assert_eq!(say("m2"), "cnv_1");
+        // From before Yoke kept the kinds, and just sent a line: Sparkle is still reading it.
+        set(None, 5_000);
+        assert_eq!(say("m3"), "cnv_1");
+        // Two minutes on, what it found is collected and the next line opens another.
+        set(None, two_minutes);
+        let before = api.followed.borrow().len();
+        assert_eq!(say("m4"), "cnv_2");
+        assert_eq!(api.followed.borrow()[before].0, "cnv_1");
+        // One opened before the catalog turned a kind on gives way too.
+        set(Some(serde_json::json!(["decision", "memory"])), two_minutes);
+        assert_eq!(say("m5"), "cnv_3");
+        // No line was sent twice.
+        let each = ["sent-m1", "sent-m2", "sent-m3", "sent-m4", "sent-m5"];
+        assert_eq!(api.sent_ids().concat(), each);
     }
 
     #[test]
@@ -2658,12 +2758,12 @@ mod tests {
         .unwrap();
         assert_eq!(asked, [None, Some("c1".to_string())]);
         assert_eq!(got.len(), 2);
-        assert!(missing_kinds(&got).is_empty());
+        assert!(is_live(&got, "memory"));
         let no_status = custom_pages(|_| {
             Ok(serde_json::json!({"items": [{"name": "memory"}], "page_info": {}}))
         })
         .unwrap();
-        assert_eq!(missing_kinds(&no_status), ["memory"]);
+        assert!(!is_live(&no_status, "memory"));
         assert!(custom_pages(|_| Ok(serde_json::json!({"error": "x"}))).is_err());
         let odd =
             custom_pages(|_| Ok(serde_json::json!({"items": [{"id": "mdef_2"}], "page_info": {}})));

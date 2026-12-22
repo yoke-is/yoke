@@ -288,6 +288,6 @@ export function splitMemoryKeys(text: string, known: (key: string) => boolean = 
  */
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
-  const names = missing.map((k) => `"${k}"`).join(" and ");
+  const names = new Intl.ListFormat("en", { type: "disjunction" }).format(missing.map((k) => `"${kindLabel(k)}"`));
   return `The Sparkle account Memory reads with has no ${names} finder switched on, so Sparkle won't find those here. Its other finds and your saved memories still show.`;
 }

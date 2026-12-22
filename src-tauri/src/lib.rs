@@ -5997,10 +5997,11 @@ fn memory_read_in(
             reading,
             feedback,
         }) => {
-            // A read that found no memories may be one that can't: Sparkle has no built-in
-            // memory kind. Asked only while none are found; a check that fails, or a list
-            // it can't read whole, says nothing rather than guess.
-            let missing = if moments.iter().any(|m| m.kind == "memory") {
+            // A kind with nothing found may be one Sparkle can't find: it builds in none of the
+            // catalog's. Asked until each has a find; a check that fails, or a list it can't
+            // read whole, says nothing rather than guess.
+            let found = |k: &String| moments.iter().any(|m| m.kind == *k);
+            let missing = if sparkle::CUSTOM_KINDS.iter().all(found) {
                 Vec::new()
             } else {
                 missing()
@@ -10105,6 +10106,73 @@ mod tests {
         let (sent, read) = sent_for(&old, d.path());
         assert!(!read);
         assert!(!session(&sent), "{sent:?}");
+    }
+
+    #[test]
+    fn a_read_that_found_a_memory_still_says_which_other_kinds_are_missing() {
+        /// A Sparkle that finds one of each of `0`.
+        struct Finds(Vec<String>);
+        impl crate::sparkle::Api for Finds {
+            fn open(&self, _: &str) -> Result<String, String> {
+                Ok("cnv_1".into())
+            }
+            fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+                Ok(())
+            }
+            fn follow(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: std::time::Duration,
+            ) -> Result<crate::sparkle::Followed, String> {
+                let found = |kind: &String| {
+                    serde_json::from_value(serde_json::json!({"id": kind, "kind": kind,
+                        "title": null, "text": "Ship it", "speaker": {"key": "person:Ana"},
+                        "turn_ids": ["sent-m1"]}))
+                    .unwrap()
+                };
+                Ok(crate::sparkle::Followed {
+                    moments: self.0.iter().map(found).collect(),
+                    ..Default::default()
+                })
+            }
+        }
+        let missing_after = |found: &[String]| {
+            let dir = tempfile::tempdir().unwrap();
+            let events = [crate::chat::Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+                id: "m1".into(),
+                at: 5,
+                text: "Ship it".into(),
+                to: "p".into(),
+                label: "AD".into(),
+                cook: None,
+                context: None,
+                author: Default::default(),
+            }];
+            let state = super::memory_read_in(
+                &Finds(found.to_vec()),
+                &|| vec!["gotcha".into()],
+                None,
+                dir.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|change| change(),
+            );
+            match state {
+                crate::sparkle::MemoryState::Ready { missing, .. } => missing,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(missing_after(&["memory".into()]), ["gotcha"]);
+        // Every kind has a find, so there is nothing to ask Sparkle.
+        assert!(missing_after(&crate::sparkle::CUSTOM_KINDS).is_empty());
     }
 
     #[test]

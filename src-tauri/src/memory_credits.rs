@@ -246,7 +246,7 @@ impl Api for Funded<'_> {
 impl LibraryApi for Funded<'_> {
     fn open_library(&self) -> Result<String, String> {
         let defined = self.http.custom_moments_if(&|| self.check())?;
-        if !crate::sparkle::missing_kinds(&defined).is_empty() {
+        if !crate::sparkle::is_live(&defined, "memory") {
             return Err("Sparkle hasn't enabled the Memory classifier for this account.".into());
         }
         self.check()?;
@@ -438,6 +438,39 @@ mod tests {
         );
         let chosen = credential(funded, &on, || Ok(Some("own-test-key".into())));
         matches!(chosen, Ok(Credential::Own(_)))
+    }
+
+    #[test]
+    fn a_library_read_needs_only_the_memory_kind_and_a_chat_read_names_the_rest() {
+        let on = || true;
+        // One answer for both the list of moments and the opened conversation.
+        let funded = |body| {
+            let (base, _) = relay_answering("200 OK", body);
+            Funded {
+                http: Http::at(&base, "test-only-credential".into()),
+                base,
+                token: signed_in(),
+                allowance: Allowance {
+                    operation: "unused".into(),
+                    raw_key: "test-only-credential".into(),
+                    seconds: 10,
+                    expires_in_ms: 0,
+                },
+                deadline: Instant::now() + Duration::from_secs(100),
+                enabled: &on,
+            }
+        };
+        let only_memory = funded(
+            r#"{"items":[{"name":"memory","status":"live"}],"conversation":{"id":"cnv_9","started_at":"2026-12-13T06:00:00Z"}}"#,
+        );
+        assert_eq!(only_memory.open_library(), Ok("cnv_9".into()));
+        let missing = only_memory.missing();
+        assert_eq!(missing.len(), 11);
+        assert!(missing.contains(&"coding_rule".into()) && !missing.contains(&"memory".into()));
+        let no_memory = funded(
+            r#"{"items":[{"name":"gotcha","status":"live"},{"name":"memory","status":"draft"}],"conversation":{"id":"cnv_9","started_at":"2026-12-13T06:00:00Z"}}"#,
+        );
+        assert!(no_memory.open_library().is_err());
     }
 
     #[test]
