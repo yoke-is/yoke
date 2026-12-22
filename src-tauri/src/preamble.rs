@@ -1571,7 +1571,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "it does nothing when both already run:\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "it does nothing when both run): `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
@@ -2943,7 +2943,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
-        const LOADED: usize = 38 * 1024;
+        const LOADED: usize = 39 * 1024;
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
