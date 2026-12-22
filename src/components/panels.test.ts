@@ -48,6 +48,24 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
 
+  it("says on the Concierge's row how long the oldest person's message has waited", async () => {
+    const { chat } = await import("../chat");
+    const now = Date.now();
+    const sent = (id: string, ago: number) => ({ type: "sent" as const, id, at: now - ago * 60_000, text: id, to: "p", label: "Concierge" });
+    chat.threads.set("p", [sent("m1", 45), sent("m2", 5)]);
+    try {
+      const el = await panel();
+      const waits = [...el.querySelectorAll(".agent")].filter((r) => r.querySelector(".oldest-wait"));
+      expect(waits.map((r) => r.querySelector(".name")!.textContent)).toEqual(["Concierge"]);
+      expect(waits[0].querySelector(".oldest-wait")!.textContent).toMatch(/^Oldest message waiting 45 min \d+ s$/);
+      // Answered, nothing waits.
+      chat.threads.set("p", [sent("m1", 45), { type: "reply", id: "m1", at: now, file: "m1.md", seq: null, is_final: true, text: "Done" }]);
+      expect((await panel()).querySelector(".oldest-wait")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
+    }
+  });
+
   it("lists only the agents of the channel on screen, and every agent in General", async () => {
     const channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }, { id: "c2", name: "review", at: 2, agents: ["rev", "ops"] }, { id: "c3", name: "old", at: 3, agents: ["gone"] }, { id: "c4", name: "all", at: 4 }];
     call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels, placed: {} } : null));

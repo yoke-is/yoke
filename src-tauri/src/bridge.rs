@@ -1948,6 +1948,9 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        // A person's message says where messages that join it wait, so its turn answers them.
+        let person = matches!(author.role, Role::Host | Role::Guest);
+        scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         let body = preamble::render_with_risks(
             id,
@@ -1967,7 +1970,28 @@ impl KitchenBridge {
                 }
             })?;
         }
-        let sent = self.queue_message(&k, agent, id, &body)?;
+        let joined = person
+            .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
+            .flatten();
+        let sent = match joined {
+            Some(sent) => sent,
+            None => {
+                let sent = self.queue_message(&k, agent, id, &body)?;
+                if let Some(ticket) = sent.ticket_id().filter(|_| person) {
+                    if let Err(e) = crate::waiting::set_last_ticket(
+                        self.store.dir(),
+                        &project.id,
+                        agent,
+                        &ticket,
+                    ) {
+                        crate::report::record(&format!(
+                            "waiting messages: the last ticket wasn't kept: {e}"
+                        ));
+                    }
+                }
+                sent
+            }
+        };
         if recovered {
             // Delivery already happened. A failed activity write must not invite a retry.
             if let Err(e) = crate::remote_recovery::note(
@@ -2072,6 +2096,146 @@ impl KitchenBridge {
             message_id: id.into(),
             ticket: out.trim().into(),
         })
+    }
+
+    /// A person's message that joins their last one to `agent`, while that is still a queued
+    /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
+    /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    fn join_waiting(
+        &self,
+        k: &KitchenRef,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        body: &str,
+        thread: &str,
+    ) -> Option<Sent> {
+        let dir = self.store.dir();
+        let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
+        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some("queued") {
+            return None;
+        }
+        let entry = crate::waiting::Entry {
+            id: id.into(),
+            thread: thread.into(),
+            project: project.id.clone(),
+            agent: agent.into(),
+            ticket: ahead.clone(),
+            at: crate::chat::now_ms(),
+            body: body.into(),
+            resent: false,
+        };
+        let at = entry.at;
+        crate::waiting::keep(dir, entry).ok()?;
+        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
+            crate::report::record(&format!(
+                "waiting messages: {id} went as its own ticket: {e}"
+            ));
+            let _ = crate::waiting::forget(dir, id);
+            return None;
+        }
+        Some(Sent {
+            message_id: id.into(),
+            ticket: serde_json::json!({ "ticket": ahead }).to_string(),
+        })
+    }
+
+    /// A ticket's status in its swarm, or `None` when the swarm has no such ticket.
+    pub(crate) fn ticket_status(&self, k: &KitchenRef, ticket: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(default)]
+            tickets: Vec<Row>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            id: String,
+            status: String,
+        }
+        let args = ["status", "--full", "--tickets", ticket];
+        match self.kitchen_call(&k.host, &k.name, &args) {
+            Ok(text) => {
+                let listed: Listed = serde_json::from_str(&text)
+                    .map_err(|e| BridgeError::Parse(format!("kitchen status --tickets: {e}")))?;
+                Ok(listed
+                    .tickets
+                    .into_iter()
+                    .find(|t| t.id == ticket)
+                    .map(|t| t.status))
+            }
+            Err(e)
+                if e.to_string()
+                    .contains(&format!("No ticket with ID {ticket} ")) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.
+    fn write_waiting(
+        &self,
+        k: &KitchenRef,
+        project: &str,
+        agent: &str,
+        at: u64,
+        id: &str,
+        body: &str,
+    ) -> Result<()> {
+        let dir = format!(
+            "\"$HOME\"/{}",
+            sh_quote(&crate::waiting::folder(project, agent))
+        );
+        let name = crate::waiting::file_name(at, id);
+        // Written under a dot name, then moved into place: an agent reading the folder skips dot
+        // names, so it never answers half a message.
+        let script = file_script(
+            &format!("mkdir -p {dir} && f={dir}"),
+            &format!(".{name}.tmp"),
+            body.as_bytes(),
+            Some(&format!("mv -f \"$f\" {dir}/{}", sh_quote(&name))),
+        );
+        self.waiting_script(&k.host, &script, &name)
+    }
+
+    /// Deletes kept message `e`'s file from its agent's waiting folder, if it is there.
+    pub(crate) fn delete_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) -> Result<()> {
+        let name = crate::waiting::file_name(e.at, &e.id);
+        let path = format!("{}/{name}", crate::waiting::folder(&e.project, &e.agent));
+        self.waiting_script(
+            &k.host,
+            &format!("rm -f -- \"$HOME\"/{}", sh_quote(&path)),
+            &name,
+        )
+    }
+
+    fn waiting_script(&self, host: &str, script: &str, name: &str) -> Result<()> {
+        let out = self.run_script(host, script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "{name} on {host}: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket.
+    pub(crate) fn resend_waiting(
+        &self,
+        project: &Project,
+        e: &crate::waiting::Entry,
+    ) -> Result<Option<String>> {
+        let k = self.kitchen_of(project)?;
+        crate::remote_recovery::running(self)
+            .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
+        let ticket = sent.ticket_id();
+        if let Some(t) = &ticket {
+            let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
+        }
+        Ok(ticket)
     }
 
     /// Tell the project's chief of staff that message `message_id` (whose text was
@@ -2803,6 +2967,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         storage: Default::default(),
         asked: Vec::new(),
         lead: None,
+        waiting: None,
         hand_off: false,
     }
 }
@@ -3680,11 +3845,20 @@ fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
 /// otherwise swallow the start of it before base64 runs. `set -C` refuses an
 /// existing file instead of writing over it.
 fn temp_file_script(name: &str, bytes: &[u8]) -> String {
+    file_script("f=\"${TMPDIR:-/tmp}\"", name, bytes, None)
+}
+
+/// A shell script that writes `bytes` to the file `name` in the folder `folder_f` sets `$f` to.
+/// Without `then`, it refuses to overwrite a file already there and prints the path; with it,
+/// `then` runs once the file is written.
+fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
     use base64::Engine;
     // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
     const END: &str = "YOKE_DATA_END";
     let mut script = format!(
-        "set -C; f=\"${{TMPDIR:-/tmp}}\"/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && printf '%s' \"$f\"\n",
+        "{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
+        set = if then.is_none() { "set -C; " } else { "" },
+        then = then.unwrap_or("printf '%s' \"$f\""),
         n = sh_quote(name)
     );
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
