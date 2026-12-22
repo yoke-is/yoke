@@ -2499,11 +2499,21 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
-        if let Some(file) = front_desk::answer_file(&fresh) {
-            if let Some(researcher) = front_desk::researcher_of(bridge, id) {
-                let shown = crate::agents::cook_label(bridge, &project, &researcher)
-                    .unwrap_or_else(|_| researcher.clone());
-                front_desk::ask_lead_to_follow_up(bridge, &project, id, &shown, file);
+        let answered = fresh
+            .iter()
+            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
+        if let Some(researcher) = answered
+            .then(|| front_desk::researcher_of(bridge, id))
+            .flatten()
+        {
+            let shown = crate::agents::cook_label(bridge, &project, &researcher)
+                .unwrap_or_else(|_| researcher.clone());
+            let ask = format!(
+                "While you were busy, {shown} answered msg-{id} in the project chat. Start or queue any work the message asks for."
+            );
+            if let Err(error) = bridge.send_yoke_ask(&project, crate::bridge::CHIEF_OF_STAFF, &ask)
+            {
+                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
             }
         }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
