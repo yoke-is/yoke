@@ -135,7 +135,7 @@ impl Threads {
             }
         }
         Ok(MayAsk {
-            moved: agent != sent.cook.unwrap_or("sous"),
+            let_through: same_agent(bridge, &sent, &agent) && !interrupted(&events, &sent),
             agent,
             text: sent.text.to_string(),
         })
@@ -160,7 +160,8 @@ impl Threads {
         }
     }
 
-    /// `ask_again` for room member `member`, about their own open message. What goes is what this
+    /// `ask_again` for room member `member`, about their own open message, to `agent`: the one
+    /// [`Self::may_ask_again`] named and the room's checks were made for. What goes is what this
     /// Mac's thread holds of it, and words that go again are theirs, never the host's.
     pub fn ask_again_by(
         &self,
@@ -168,6 +169,7 @@ impl Threads {
         thread: &str,
         message: &str,
         member: &str,
+        agent: &str,
     ) -> Result<Event> {
         let _active = self.agent_enter(thread, message).map_err(|_| {
             BridgeError::Invalid("That message is being asked again or cancelled.".into())
@@ -176,6 +178,14 @@ impl Threads {
         let now = now_ms();
         // Again under this message's lock: another ask may have gone since `may_ask_again`.
         self.member_ready(bridge, &events, message, member, now)?;
+        let Some(sent) = find_sent(&events, message) else {
+            return Err(BridgeError::Invalid(NOT_THEIRS.into()));
+        };
+        if held_by(bridge, &events, message, &sent).0 != agent {
+            return Err(BridgeError::Invalid(
+                "That message just moved to another agent. Try again.".into(),
+            ));
+        }
         let Some((text, context)) = words_of(&events, message) else {
             return Err(BridgeError::Invalid(NOT_THEIRS.into()));
         };
@@ -391,6 +401,7 @@ impl Threads {
             ticket,
             retry,
             unconfirmed,
+            cook: Some(agent),
             author,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,8 +427,9 @@ fn words_of<'a>(events: &'a [Event], message: &str) -> Option<(&'a str, Option<&
 pub struct MayAsk {
     /// The agent that has it now; `sous`: the Concierge.
     pub agent: String,
-    /// It isn't the agent the message was first let through to.
-    pub moved: bool,
+    /// What let the message through still stands: the very agent it went to has it, and nobody
+    /// interrupted that agent since.
+    pub let_through: bool,
     pub text: String,
 }
 
@@ -454,6 +466,17 @@ fn find_sent<'a>(events: &'a [Event], message: &str) -> Option<SentLine<'a>> {
     })
 }
 
+/// Whether someone interrupted `sent`'s agent after it was sent: stopping it takes back what let the
+/// message through.
+fn interrupted(events: &[Event], sent: &SentLine) -> bool {
+    events.iter().any(|e| match e {
+        Event::Interrupted { at, to, cook, .. } => {
+            *at >= sent.at && to == sent.to && sent.cook.unwrap_or("sous") == cook
+        }
+        _ => false,
+    })
+}
+
 /// The agent that has `message`, after any move, and the latest ticket its words went with.
 fn held_by(
     bridge: &KitchenBridge,
@@ -461,26 +484,61 @@ fn held_by(
     message: &str,
     sent: &SentLine,
 ) -> (String, Option<String>) {
+    let route = |t: Option<&str>| crate::limit_move::ticket_route(bridge.store(), sent.to, t?);
     let ticket = latest_ticket(events, message).or(sent.ticket.map(str::to_owned));
-    let route = (ticket.as_deref())
-        .and_then(|t| crate::limit_move::ticket_route(bridge.store(), sent.to, t));
-    match route {
-        Some(r) => (r.cook, Some(r.ticket)),
-        None => (sent.cook.unwrap_or("sous").to_string(), ticket),
+    if let Some(r) = route(ticket.as_deref()) {
+        return (r.cook, Some(r.ticket));
     }
+    // Its words went again since: to the agent that line names or, on one from before it named any,
+    // to where the first ticket had moved.
+    let again = events.iter().rev().find_map(|e| match e {
+        Event::AskedAgain {
+            id,
+            resent: true,
+            cook,
+            ..
+        } if id == message => Some(cook.clone()),
+        _ => None,
+    });
+    let agent = match again {
+        Some(named) => named.or_else(|| route(sent.ticket).map(|r| r.cook)),
+        None => None,
+    };
+    (
+        agent.unwrap_or_else(|| sent.cook.unwrap_or("sous").to_string()),
+        ticket,
+    )
 }
 
-/// Whether `member` may ask again at `now` for an answer to `message`, their own. The refusals name no other person's message: one that isn't theirs reads as one that
-/// isn't there.
+/// Whether `agent` is the very one `sent` was let through to, not a later one that took its name:
+/// Yoke's record of whose it is dates from before the message. With no such record it can't be
+/// told, so it isn't.
+fn same_agent(bridge: &KitchenBridge, sent: &SentLine, agent: &str) -> bool {
+    if agent != sent.cook.unwrap_or("sous") {
+        return false;
+    }
+    // A project has one Concierge for as long as it has its swarm.
+    agent == "sous"
+        || crate::owners::load(bridge.store()).is_ok_and(|all| {
+            (all.projects.get(sent.to))
+                .and_then(|named| named.get(agent))
+                .is_some_and(|o| o.since.saturating_mul(1000) <= sent.at)
+        })
+}
+
+/// Whether `member` may ask again at `now` for an answer to `message`, their own, sent in the last
+/// day: unlike the host's, asking doesn't keep it open longer. The refusals name no other person's
+/// message: one that isn't theirs reads as one that isn't there.
 fn member_may(events: &[Event], message: &str, member: &str, now: u64) -> Result<()> {
     let invalid = |why: &str| Err(BridgeError::Invalid(why.into()));
     let theirs = |s: &SentLine| s.author.role == Role::Guest && s.author.id == member;
     let Some(sent) = find_sent(events, message).filter(theirs) else {
         return invalid(NOT_THEIRS);
     };
-    if !open_messages(events, now)
-        .iter()
-        .any(|(id, _)| id == message)
+    if now.saturating_sub(sent.at) >= POLL_FOR_MS
+        || !open_messages(events, now)
+            .iter()
+            .any(|(id, _)| id == message)
     {
         return invalid("That message is already answered, cancelled or more than a day old.");
     }
@@ -877,6 +935,7 @@ mod tests {
             ticket: Some("t1".into()),
             retry: None,
             unconfirmed: false,
+            cook: None,
             author: Author::default(),
         });
         assert_eq!(retries(&s, 2, 5), vec![4.0]);
@@ -904,7 +963,7 @@ mod tests {
     }
     fn sam_asks(s: &Swarm) -> Result<Event> {
         s.threads
-            .ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1")
+            .ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "sous")
     }
 
     #[test]
@@ -971,6 +1030,126 @@ mod tests {
             a["state"] = "idle".into();
         }
         std::fs::write(file, status.to_string()).unwrap();
+    }
+
+    /// Yoke recorded whose agent `cook` is `ago` minutes ago.
+    fn owned(s: &Swarm, cook: &str, ago: u64) {
+        let who = crate::owners::Who {
+            name: "Dan".into(),
+            user_id: None,
+        };
+        let store = s.rig.bridge.store();
+        crate::owners::hired(store, &s.project.id, cook, Some(who)).unwrap();
+        let mut all = crate::owners::load(store).unwrap();
+        let named = all.projects.get_mut(&s.project.id).unwrap();
+        named.get_mut(cook).unwrap().since = now_ms() / 1000 - ago * 60;
+        crate::store::write_json(&store.dir().join("owners.json"), &all).unwrap();
+    }
+
+    #[test]
+    fn a_message_that_moved_is_asked_about_where_it_is_however_often_and_is_no_longer_let_through()
+    {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: now_ms() - 31 * 60_000,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "App".into(),
+            cook: Some("app".into()),
+            context: None,
+            author: Author::guest("g1", "Sam"),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        for cook in ["app", "app2"] {
+            owned(&s, cook, 60);
+        }
+        let route = crate::limit_move::TicketRoute {
+            ticket: "t0b".into(),
+            cook: "app2".into(),
+            at: 1,
+        };
+        crate::limit_move::record_ticket_move(s.rig.bridge.store(), &s.project.id, "t0", route)
+            .unwrap();
+        let may = || {
+            let agents = [("sous", idle()), ("app", idle()), ("app2", idle())];
+            s.says(&agents, &[]);
+            list_agents(&s);
+            let m = (s.threads)
+                .may_ask_again(&s.rig.bridge, &s.project.id, "m1", "g1")
+                .unwrap();
+            (m.agent, m.let_through)
+        };
+        assert_eq!(may(), ("app2".to_string(), false));
+        // Its words went there again twenty minutes ago, under a ticket no move knows: on a line
+        // that names the agent, and on one from before they did.
+        let again = |cook: Option<&str>| Event::AskedAgain {
+            id: "m1".into(),
+            at: now_ms() - 20 * 60_000,
+            resent: true,
+            ticket: Some("t1".into()),
+            retry: None,
+            unconfirmed: false,
+            cook: cook.map(str::to_owned),
+            author: Author::guest("g1", "Sam"),
+        };
+        for named in [None, Some("app2")] {
+            s.add(again(named));
+            assert_eq!(may(), ("app2".to_string(), false), "{named:?}");
+        }
+        // An agent the checks weren't made for gets nothing.
+        let r = (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "app");
+        assert!(r.unwrap_err().to_string().contains("just moved"));
+        assert!(tickets(&s).is_empty());
+    }
+
+    #[test]
+    fn asking_again_doesnt_keep_a_members_message_open_past_a_day() {
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 25 * 60);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        s.add(Event::AskedAgain {
+            id: "m1".into(),
+            at: now_ms() - 60 * 60_000,
+            resent: false,
+            ticket: None,
+            retry: None,
+            unconfirmed: false,
+            cook: None,
+            author: Author::guest("g1", "Sam"),
+        });
+        assert!(sam_asks(&s)
+            .unwrap_err()
+            .to_string()
+            .contains("more than a day old"));
+        assert!(tickets(&s).is_empty());
+    }
+
+    #[test]
+    fn words_that_went_again_unconfirmed_leave_the_last_known_ticket_watched() {
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 11);
+        let again = |ticket: Option<&str>| Event::AskedAgain {
+            id: "m1".into(),
+            at: now_ms(),
+            resent: true,
+            ticket: ticket.map(str::to_owned),
+            retry: None,
+            unconfirmed: ticket.is_none(),
+            cook: None,
+            author: Author::guest("g1", "Sam"),
+        };
+        let mut index = OpenIndex::default();
+        let mut watched = |e: &Event| {
+            index.add(e);
+            index.asked[0].ticket.clone()
+        };
+        let sent = s.threads.load(&s.project.id).unwrap().remove(0);
+        assert_eq!(watched(&sent).as_deref(), Some("t0"));
+        assert_eq!(watched(&again(None)).as_deref(), Some("t0"));
+        assert_eq!(watched(&again(Some("t5"))).as_deref(), Some("t5"));
     }
 
     #[test]
@@ -1041,10 +1220,33 @@ mod tests {
         list_agents(&s);
         let app = MayAsk {
             agent: "app".into(),
-            moved: false,
+            let_through: true,
             text: "Fix the login page".into(),
         };
+        // Yoke's record of whose agent it is decides whether it's the same one: made before the
+        // message, yes; none, or one made since for a new agent under that name, no.
+        assert!(!may(&s).unwrap().let_through);
+        owned(&s, "app", 20);
         assert_eq!(may(&s).unwrap(), app);
+        owned(&s, "app", 5);
+        assert!(!may(&s).unwrap().let_through);
+        owned(&s, "app", 20);
+        // Someone else's agent was interrupted, then this one: only that takes back what let the
+        // message through.
+        let interrupt = |cook: &str| {
+            s.add(Event::Interrupted {
+                id: format!("i-{cook}"),
+                at: now_ms(),
+                to: s.project.id.clone(),
+                label: cook.into(),
+                cook: cook.into(),
+                author: Author::default(),
+            });
+        };
+        interrupt("web");
+        assert!(may(&s).unwrap().let_through);
+        interrupt("app");
+        assert!(!may(&s).unwrap().let_through);
         // That agent left: said so, rather than failing after it was counted.
         s.says(&[("sous", idle())], &[]);
         list_agents(&s);
@@ -1140,7 +1342,7 @@ mod tests {
         let ask = |message: &str, member: &str| {
             why(s
                 .threads
-                .ask_again_by(&s.rig.bridge, &s.project.id, message, member))
+                .ask_again_by(&s.rig.bridge, &s.project.id, message, member, "sous"))
         };
         s.message("h1", "t9");
         assert_eq!(ask("m1", "g2"), NOT_THEIRS);
@@ -1188,6 +1390,7 @@ mod tests {
             ticket: Some("t9".into()),
             retry: None,
             unconfirmed: false,
+            cook: None,
             author: Author::default(),
         };
         assert_eq!(

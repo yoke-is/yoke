@@ -315,6 +315,9 @@ pub enum Event {
         ticket: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<u8>,
+        /// The agent it went to; none on a line from before this was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cook: Option<String>,
         /// The swarm didn't confirm it took this, so it may not have.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unconfirmed: bool,

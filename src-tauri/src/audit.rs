@@ -639,6 +639,7 @@ mod tests {
                 ticket: None,
                 retry: None,
                 unconfirmed,
+                cook: None,
                 author: Author::guest("g1", "Sam"),
             })
             .action

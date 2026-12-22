@@ -8893,7 +8893,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let sous = FakeSous::default();
-        *sous.may_ask.borrow_mut() = Some(crate::room::tests::may_ask("sous", false));
+        *sous.may_ask.borrow_mut() = Some(crate::room::tests::may_ask("sous", true));
         let mut seq = 0;
         let again = || OwnerAsk::AskAgain {
             message: "01MSG".into(),
@@ -8943,6 +8943,7 @@ pub(crate) mod tests {
             ticket: None,
             retry: None,
             unconfirmed: false,
+            cook: None,
             author: crate::chat::Author::guest("m1", "Sam"),
         };
         // The host's app never sends these lines, so this Yoke keeps its own, the latest per message.
