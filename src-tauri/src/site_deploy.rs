@@ -1229,31 +1229,48 @@ fn no_token(e: String) -> String {
 /// build can outlast the one before it, and only a token of the account that began the change: the
 /// log names that account as who published the preview.
 pub(crate) struct DeployAccount {
-    /// Whose the first token was; `None` inside when the token doesn't say.
+    /// Who began the change; `None` inside when their token doesn't say.
     began: Arc<OnceLock<Option<String>>>,
     source: Token,
+    /// Who this Mac knows is signed in, without asking anyone.
+    known: fn() -> Option<String>,
 }
 
 impl Default for DeployAccount {
     fn default() -> Self {
-        Self::asking(Arc::new(|| {
-            crate::auth::access_token().map_err(|e| e.to_string())
-        }))
+        let source = Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
+        Self::asking(source, || match crate::auth::local_user() {
+            crate::auth::LocalUser::Known(user) => Some(user),
+            _ => None,
+        })
     }
 }
 
 impl DeployAccount {
-    pub(crate) fn asking(source: Token) -> Self {
+    pub(crate) fn asking(source: Token, known: fn() -> Option<String>) -> Self {
         Self {
             began: Arc::default(),
             source,
+            known,
+        }
+    }
+
+    /// Settle now whose change this is, or say why nobody can be named: left open, it would be
+    /// whoever is signed in by the first request.
+    pub(crate) fn settle(&self) -> Result<(), String> {
+        match (self.known)() {
+            Some(user) => {
+                self.began.get_or_init(|| Some(user));
+                Ok(())
+            }
+            None => self.token()().map(drop).map_err(no_token),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn holding(token: &str) -> Self {
         let token = token.to_string();
-        Self::asking(Arc::new(move || Ok(token.clone())))
+        Self::asking(Arc::new(move || Ok(token.clone())), || None)
     }
 
     pub(crate) fn token(&self) -> Token {
@@ -1798,11 +1815,14 @@ pub(crate) mod tests {
     fn each_request_of_a_deploy_carries_the_newest_token_of_the_same_account() {
         let asked = Arc::new(Mutex::new(0));
         let count = Arc::clone(&asked);
-        let account = DeployAccount::asking(Arc::new(move || {
-            let mut n = count.lock().unwrap();
-            *n += 1;
-            Ok(token_for("user_a", *n))
-        }));
+        let account = DeployAccount::asking(
+            Arc::new(move || {
+                let mut n = count.lock().unwrap();
+                *n += 1;
+                Ok(token_for("user_a", *n))
+            }),
+            || None,
+        );
         let token = account.token();
         assert_eq!(token(), Ok(token_for("user_a", 1)));
         assert_eq!(token(), Ok(token_for("user_a", 2)));
