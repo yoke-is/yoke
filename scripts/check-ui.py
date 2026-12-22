@@ -35,12 +35,16 @@ def stop(child):
         child.wait(timeout=3)
 
 
+class NotStarted(RuntimeError):
+    """Vite never announced its URL, so no check ran against it."""
+
+
 def wait_ready(child, log, port, timeout):
     deadline = time.monotonic() + timeout
     output, offset = b"", 0
     while time.monotonic() < deadline:
         if child.poll() is not None:
-            raise RuntimeError("Vite exited before announcing its own listening URL")
+            raise NotStarted("Vite exited before announcing its own listening URL")
         # pread leaves the child's write offset alone. A file cannot fill a pipe buffer,
         # and it keeps readiness tied to this child rather than a preexisting listener.
         chunk = os.pread(log.fileno(), 4096, offset)
@@ -51,7 +55,7 @@ def wait_ready(child, log, port, timeout):
             return
         if not chunk:
             time.sleep(min(0.02, max(0, deadline - time.monotonic())))
-    raise TimeoutError("Vite did not announce readiness before the startup deadline")
+    raise NotStarted("Vite did not announce readiness before the startup deadline")
 
 
 def server_log(log, limit=8192):
@@ -148,8 +152,34 @@ def dependencies_fix(repo):
     return f"run npm ci in {repo} first."
 
 
+def node_too_old(repo):
+    """A one-line refusal when the `node` on PATH is older than the major version in .nvmrc, else None.
+
+    Vite fails under an older Node before it serves anything, on both sides of a --base run, which
+    would otherwise read as a check that fails on the base too."""
+    try:
+        wanted = int((repo / ".nvmrc").read_text().strip().lstrip("v").split(".")[0])
+    except (OSError, ValueError):
+        return None
+    try:
+        found = subprocess.run(["node", "-v"], capture_output=True, text=True, timeout=15)
+        have = found.stdout.strip()
+        major = int(have.lstrip("v").split(".")[0])
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return f"check-ui: can't run node -v; this checkout needs Node {wanted} (.nvmrc), e.g. nvm use {wanted}"
+    if major < wanted:
+        return f"check-ui: node on PATH is {have}, but this checkout needs Node {wanted} (.nvmrc): switch first, e.g. nvm use {wanted}"
+    return None
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
+    return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
+
+
+def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
+              log_dir=None, name="check"):
+    """check(), and whether Vite started: (exit status, started)."""
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
     if server_command is None and not dependencies_ready(repo):
@@ -157,7 +187,7 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         what = ("has Vite but no .package-lock.json, the record npm writes by default, so check-ui treats it as incomplete"
                 if (modules / "vite/bin/vite.js").is_file() else "is missing or empty, so Vite can't start")
         print(f"node_modules in {repo} {what}; {dependencies_fix(repo)}", file=sys.stderr)
-        return 1
+        return 1, False
     if port is None:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -167,6 +197,7 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         "--port", str(port), "--strictPort",
     ]
     server = checker = log = kept = shown = None
+    started = False
     done = threading.Event()
     try:
         # With log_dir, the run's whole output stays in NAME.log and the server's in NAME-vite.log, so
@@ -177,6 +208,7 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
                                   stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
         wait_ready(server, log, port, startup_timeout)
+        started = True
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
         # Kept, stdout and stderr share one file in the order they were written, shown on stdout.
@@ -191,14 +223,18 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         result = checker.wait(timeout=timeout)
         if result != 0:
             server_log(log)
-        return result if result >= 0 else 128 - result
+        return (result if result >= 0 else 128 - result), True
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         server_log(log)
-        return 124
+        return 124, True
+    except NotStarted as error:
+        print(str(error), file=sys.stderr)
+        server_log(log)
+        return 1, False
     except (OSError, RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
-        return 1
+        return 1, started
     finally:
         stop(checker)
         stop(server)
@@ -223,6 +259,9 @@ def compare(repo, command, base, **options):
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
         return 1
+    if "SHOT_TAG" in os.environ:
+        print(f"SHOT_TAG={os.environ['SHOT_TAG']} from your shell is ignored: --base names the runs after and before.",
+              file=sys.stderr, flush=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.split()
     mock = sorted(set(git("diff", "--name-only", found.stdout.strip(), "--", "dev/mock*")
                       + git("ls-files", "--others", "--exclude-standard", "--", "dev/mock*")))
@@ -232,7 +271,7 @@ def compare(repo, command, base, **options):
         print(f"This checkout's mock differs from {base}'s ({', '.join(mock)}), and the before run uses {base}'s: "
               "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
               "and make the check fail when its premise didn't hold.", flush=True)
-    after = check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
+    after, after_started = run_check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
         archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
         untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
@@ -243,8 +282,18 @@ def compare(repo, command, base, **options):
         if (repo / "node_modules").exists():
             os.symlink(repo / "node_modules", Path(folder) / "node_modules")
         print(f"Before ({base}):", flush=True)
-        before = check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"}, name="before", **options)
+        before, before_started = run_check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"},
+                                           name="before", **options)
+    # Two exit codes from runs where Vite never served the page say nothing about the check.
+    missing = [side for side, started in (("this checkout", after_started), (base, before_started)) if not started]
+    if missing:
+        print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
+        return after or 1
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    if before == 0:
+        # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
+        print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
+              "so read its before shots rather than that status.", flush=True)
     return after
 
 
@@ -263,6 +312,10 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.timeout <= 0 or args.startup_timeout <= 0:
         parser.error("a check command and positive timeouts are required")
+    too_old = node_too_old(args.repo.resolve())
+    if too_old:
+        print(too_old, file=sys.stderr, flush=True)
+        return 2
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     def interrupted(signum, _frame):
         # Later stop signals must not interrupt the owned-child cleanup.

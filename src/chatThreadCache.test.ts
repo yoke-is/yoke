@@ -57,7 +57,7 @@ async function launched() {
     batches.push(e);
     await vi.advanceTimersByTimeAsync(15000);
   };
-  return { events, answers, arrive, polls };
+  return { chat, events, answers, arrive, polls };
 }
 
 it("reads the thread once at launch: the first poll goes on from where the history stopped", async () => {
@@ -92,6 +92,18 @@ it("a new message shows in what was kept at once", async () => {
   expect(answers().waiting).toEqual([]);
   expect(answers().turns.map(([id]) => id)).toEqual(["o1", "m1"]);
   expect(answers()).toEqual(answers([...events()]));
+});
+
+it("the inbox's copy is the thread the chat shows, after a new message too, until a line is only shown here", async () => {
+  const { chat, events, arrive } = await launched();
+  expect(chat.savedThread("p")).toBe(events());
+  await arrive({ type: "sent", id: "m1", at: 2, text: "Staging.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1"]);
+  expect(chat.savedThread("p")).toBe(events());
+  chat.chat.threads.set("p", [...events(), { type: "bot", id: "b1", at: 3, alias: "x", role: "bot", from: "x", text: "Shown, never saved" }]);
+  await arrive({ type: "sent", id: "m2", at: 4, text: "And prod.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1", "m2", "b1"]);
+  expect(chat.savedThread("p")!.map((e) => e.id)).toEqual(["o1", "m1", "m2"]);
 });
 
 it("a reviewer's edit shows in what was kept at once", async () => {
@@ -159,4 +171,18 @@ it("logs a slow redraw once a minute, with the thread's size and none of its wor
     ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen" }],
     ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen" }],
   ]);
+});
+
+it("keeps each event it shows when a room's thread comes whole, by a push or a poll", async () => {
+  const { chat, events } = await launched();
+  const first = events()[0];
+  const whole = (...ids: string[]) => structuredClone([asked, ...ids.map((id) => ({ ...asked, id, file: `${id}.md` }))]);
+  chat.replaceThread("p", whole("o2"));
+  expect(events().map((e) => e.id)).toEqual(["o1", "o2"]);
+  expect(events()[0]).toBe(first);
+  // A joined room's answer: the whole thread, with no cursor.
+  app.call.mockImplementation(async (cmd: string) => (cmd === "chat_poll" || cmd === "chat_outbox" ? { events: whole("o2", "o3"), errors: [], agent_requests: [], cursor: null, full: true } : null));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(events().map((e) => e.id)).toEqual(["o1", "o2", "o3"]);
+  expect(events()[0]).toBe(first);
 });
