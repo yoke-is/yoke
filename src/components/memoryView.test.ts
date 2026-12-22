@@ -19,6 +19,17 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
   { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
   { key: "never-idle", text: "No agent is idle", priority: null, said: null },
 ];
+/** Who signedInPerson() says is signed in, by user id; null is signed out. */
+let account: string | null = "ana";
+/** When set, memory_read waits for it, then answers what `memory` was when the read began. */
+let holdRead: Promise<void> | null = null;
+/** Each account's own Memory, as the core keeps one file per user id; `memory` for any other. */
+const byAccount = new Map<string, unknown>();
+const memoryOf = () => (account !== null && byAccount.has(account) ? byAccount.get(account) : memory);
+vi.mock("../signin", async (original) => ({
+  ...(await original<typeof import("../signin")>()),
+  signedInPerson: () => (account ? { user_id: account, email: `${account}@example.test`, name: account } : null),
+}));
 const setView = vi.fn();
 const setMode = vi.fn();
 const openBead = vi.fn();
@@ -26,16 +37,20 @@ vi.mock("../board", () => ({ openBead }));
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
-    if (cmd === "memory_read" || cmd === "room_memory") return structuredClone(memory);
+    if (cmd === "memory_read" || cmd === "room_memory") {
+      const answer = structuredClone(memoryOf());
+      if (holdRead) await holdRead;
+      return answer;
+    }
     if (cmd === "allow_memory_agents") {
       if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
       memory = { ...(memory as object), ask_agents: false };
       return null;
     }
     if (cmd === "memory_feedback") {
+      const current = memoryOf() as { feedback?: unknown[] };
       if (holdFeedback) await holdFeedback;
       if (feedbackFails) throw { kind: "failed", message: "Could not keep feedback" };
-      const current = memory as { feedback?: unknown[] };
       current.feedback = a?.dismissed ? [{ action: 1, moment: a.moment, dismissed: true, actor: "Ada", at: 1000 }] : [];
       return current.feedback;
     }
@@ -89,6 +104,9 @@ async function drawn(): Promise<HTMLElement> {
 afterEach(async () => {
   (await import("./chatTaskPanel")).clearChatTask();
   resetMemory();
+  account = "ana";
+  holdRead = null;
+  byAccount.clear();
   forgetFails = false;
   holdFeedback = null;
   feedbackFails = false;
@@ -904,5 +922,106 @@ describe("editing and deleting a saved memory from its card", () => {
     const after = memoryView(p);
     expect(after.querySelector('[role="alert"]')?.textContent).toBe("Couldn't delete mem:never-idle: bd is locked");
     expect(after.querySelector('[data-id="mem:never-idle"]')).not.toBeNull();
+  });
+});
+
+describe("Memory left open while the account changes", () => {
+  const anas = { state: "ready", moments: [moment("ana-find", "memory", "Ana's private find", "person:Ana", 1000, "Ana")] };
+  const bens = { state: "ready", moments: [moment("ben-find", "memory", "Ben's own find", "person:Ben", 2000, "Ben")] };
+
+  it.each([
+    ["signs out", null, { state: "off" }, null],
+    ["signs out and Ben signs in", "ben", bens, "Ben's own find"],
+  ] as const)("shows none of Ana's finds once she %s", async (_what, next, after, shows) => {
+    memory = anas;
+    expect((await drawn()).textContent).toContain("Ana's private find");
+    account = next;
+    memory = after;
+    // The view stays on screen: signin.ts draws it again with the new person.
+    const el = await drawn();
+    expect(el.textContent).not.toContain("Ana's private find");
+    if (shows) expect(el.textContent).toContain(shows);
+    expect(calls.filter(([cmd]) => cmd === "memory_read").length).toBe(2);
+  });
+
+  it("drops a read that was asked for Ana and answers after Ben signs in", async () => {
+    memory = anas;
+    let release!: () => void;
+    holdRead = new Promise<void>((done) => { release = done; });
+    memoryView(p);
+    await flush();
+    account = "ben";
+    memory = bens;
+    holdRead = null;
+    memoryView(p);
+    await flush();
+    release();
+    await flush();
+    const el = memoryView(p);
+    document.body.replaceChildren(el);
+    expect(el.textContent).not.toContain("Ana's private find");
+    expect(el.textContent).toContain("Ben's own find");
+  });
+
+  it("keeps a dismissal Ana made just before Ben signed in out of Ben's view", async () => {
+    byAccount.set("ana", { ...anas, feedback: [] });
+    byAccount.set("ben", { ...bens, feedback: [] });
+    let el = await drawn();
+    let release!: () => void;
+    holdFeedback = new Promise<void>((done) => { release = done; });
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+    await flush();
+    account = "ben";
+    memoryView(p);
+    await flush();
+    release();
+    await flush();
+    await flush();
+    el = memoryView(p);
+    document.body.replaceChildren(el);
+    expect(el.textContent).not.toContain("Dismissed finds");
+    expect(el.textContent).not.toContain("Ana's private find");
+    expect(el.textContent).toContain("Ben's own find");
+  });
+
+  it("leaves Ana's Undo of a delete with Ana when Ben signs in", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      let el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      expect(memoryView(p).querySelector(".mem-deleted")?.textContent).toContain("Deleted mem:crawl-cap.");
+      account = "ben";
+      el = await drawn();
+      expect(el.querySelector(".mem-deleted")).toBeNull();
+    } finally { saved = before; }
+  });
+
+  it("leaves the error of Ana's failed dismissal with Ana when Ben signs in", async () => {
+    byAccount.set("ana", { ...anas, feedback: [] });
+    byAccount.set("ben", { ...bens, feedback: [] });
+    let el = await drawn();
+    feedbackFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+    await flush();
+    expect(memoryView(p).textContent).toContain("Could not keep feedback");
+    account = "ben";
+    el = await drawn();
+    expect(el.textContent).not.toContain("Could not keep feedback");
+  });
+
+  it("drops a read asked for Ana that answers after she signs out, before anything draws again", async () => {
+    memory = anas;
+    let release!: () => void;
+    holdRead = new Promise<void>((done) => { release = done; });
+    memoryView(p);
+    await flush();
+    account = null;
+    release();
+    await flush();
+    const el = memoryView(p);
+    document.body.replaceChildren(el);
+    expect(el.textContent).not.toContain("Ana's private find");
   });
 });

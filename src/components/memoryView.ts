@@ -25,6 +25,7 @@ import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 import { beadsRead } from "../beadsReads";
+import { signedInPerson } from "../signin";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -158,11 +159,23 @@ export function leaveMemory() {
   edit(null);
 }
 
+/** Finds are kept per account, so what was read for one person never shows for the next, or for nobody. */
+const account = () => signedInPerson()?.user_id ?? null;
+/** The account the reads on hand were made for; undefined before the view first draws. */
+let readFor: string | null | undefined;
+
+function forgetAccountReads() {
+  loaded.clear();
+  feedbackErrors.clear();
+  leaveMemory();
+}
+
 const memoryRevision = new Map<string, number>();
 const provider = (p: Project) => p.storage?.memories ?? "beads";
 
 async function load(p: Project, redraw = true) {
   const revision = memoryRevision.get(p.id);
+  const who = account();
   const was = loaded.get(p.id);
   loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted });
   if (redraw) render();
@@ -178,6 +191,8 @@ async function load(p: Project, redraw = true) {
     guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   if (revision !== memoryRevision.get(p.id)) return;
+  // An answer read for an earlier account; the next draw reads again for the current one.
+  if (who !== account()) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     deleted: loaded.get(p.id)?.deleted,
@@ -402,6 +417,9 @@ function destination(p: Project, node: Thought): HTMLElement {
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
+  const who = account();
+  if (readFor !== undefined && readFor !== who) forgetAccountReads();
+  readFor = who;
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
