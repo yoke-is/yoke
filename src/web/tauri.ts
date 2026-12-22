@@ -2,7 +2,8 @@ import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './sto
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
-import { ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
+import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
+import { notAtDomain } from '../serverProjectLogic';
 
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
@@ -224,10 +225,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const { invites, failed } = await listMine(person);
         const invite = invites.find(i => i.project === args.project);
         if (!invite) throw { kind: 'project', message: failed ? "Yoke couldn't read your invites just now. Try again." : 'This invite was withdrawn or has run out. Ask for a new one.' };
-        const { role, admitted } = await api.join(invite.project);
+        const { role, admitted } = await api.join(invite.project, invite.domain).catch((e: unknown) => {
+          throw e instanceof ApiError && e.code === 'not_at_domain' && invite.domain ? { kind: 'project', message: notAtDomain(invite.domain) } : e;
+        });
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         // What the server just said goes in the list as it is: asking again could answer late, or from before.
-        const joined: Listed = { ...invite, role, admitted };
+        const { domain: _through, ...listed } = invite;
+        const joined: Listed = { ...listed, role, admitted };
         asking = null;
         const had = mine?.person === person ? mine.list : { projects: [], invites: [] };
         const others = <T extends { project: string }>(list: T[]) => list.filter(p => p.project !== invite.project);
@@ -337,7 +341,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'beads_list': result = need((requested?.beads as any)?.beads, 'task list'); break;
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
-      case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? (room.record.beads as any).changes ?? [] : null; break;
+      case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
       case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);

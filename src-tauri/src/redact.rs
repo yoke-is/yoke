@@ -11,9 +11,10 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
+use std::collections::VecDeque;
 use std::net::Ipv6Addr;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 pub const OPEN: char = '\u{E000}';
 pub const CLOSE: char = '\u{E001}';
@@ -77,7 +78,7 @@ impl Level {
 
 /// The people the host's Mac knows by name. `names` are hidden at `Full`;
 /// the host's own name and the agents' names are not.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
     pub names: Vec<String>,
@@ -644,26 +645,113 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
+    let kept = || NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = kept().find(people, limit);
+    // Built outside the lock: a large set takes a while, and other threads
+    // may be redacting for other people meanwhile.
+    let names = found.unwrap_or_else(|| {
+        let built = Arc::new(names(people, limit));
+        kept().keep(people, limit, Arc::clone(&built));
+        built
+    });
+    match &*names {
+        Names::Patterns(regexes) => {
+            for regex in regexes {
+                for m in regex.find_iter(text) {
+                    hits.push((m.range(), Kind::Person));
+                }
+            }
+        }
+        Names::Unmatchable => hits.push((0..text.len(), Kind::Withheld)),
+    }
+}
+
+/// What finds one set of people's names in a text.
+enum Names {
+    /// Every pattern to search with; none when there is no name to hide.
+    Patterns(Vec<Regex>),
+    /// The names can't be matched, so every text is withheld whole.
+    Unmatchable,
+}
+
+/// Builds the patterns for `people`'s names: one for every name, or one per
+/// 64 names if that is too big to build within `limit`.
+fn names(people: &People, limit: usize) -> Names {
+    #[cfg(test)]
+    tests::BUILT.with(|n| n.set(n.get() + 1));
     let forms = name_forms(people);
     if forms.is_empty() {
-        return;
+        return Names::Patterns(Vec::new());
     }
     let pattern = |forms: &[String]| names_pattern(forms, limit);
-    // One pattern for every name, or one per 64 names if that is too big to
-    // build; names that still can't be matched withhold the whole text.
-    let regexes: Vec<Regex> = match pattern(&forms) {
-        Ok(regex) => vec![regex],
+    match pattern(&forms) {
+        Ok(regex) => Names::Patterns(vec![regex]),
         Err(_) => match forms.chunks(64).map(pattern).collect() {
-            Ok(each) => each,
-            Err(_) => {
-                hits.push((0..text.len(), Kind::Withheld));
-                return;
-            }
+            Ok(each) => Names::Patterns(each),
+            Err(_) => Names::Unmatchable,
         },
-    };
-    for regex in &regexes {
-        for m in regex.find_iter(text) {
-            hits.push((m.range(), Kind::Person));
+    }
+}
+
+/// How many sets of people are kept compiled, and about how many bytes of
+/// names among them. Building a set's pattern costs far more than searching a
+/// text with it (about 200 ms for 8,000 names), and a stream or a share link
+/// redacts every one of its texts for the same set; a few more cover a server
+/// redacting for several projects. The compiled patterns grow with the names,
+/// and the Worker's memory never shrinks, so large sets are kept fewer at a
+/// time, down to the newest alone.
+const NAMES_KEPT: usize = 4;
+const NAMES_KEPT_BYTES: usize = 256 * 1024;
+
+static NAMES: LazyLock<Mutex<NamesCache>> =
+    LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
+
+/// The most recently used sets of people with their compiled names, newest
+/// first.
+struct NamesCache {
+    kept: VecDeque<(People, usize, Arc<Names>)>,
+    cap: usize,
+    bytes: usize,
+}
+
+/// What a set of people weighs against the cache's bytes: its names' length.
+fn weight(people: &People) -> usize {
+    people.names.iter().map(String::len).sum()
+}
+
+impl NamesCache {
+    fn new(cap: usize, bytes: usize) -> Self {
+        Self {
+            kept: VecDeque::with_capacity(cap),
+            cap,
+            bytes,
+        }
+    }
+
+    /// The names kept for `people` within `limit`, now the most recently used.
+    fn find(&mut self, people: &People, limit: usize) -> Option<Arc<Names>> {
+        let i = self
+            .kept
+            .iter()
+            .position(|(p, l, _)| *l == limit && p == people)?;
+        let entry = self.kept.remove(i)?;
+        let names = Arc::clone(&entry.2);
+        self.kept.push_front(entry);
+        Some(names)
+    }
+
+    /// Keeps `names` for `people` within `limit` as the newest, letting go of
+    /// the least recently used until the rest fit.
+    fn keep(&mut self, people: &People, limit: usize, names: Arc<Names>) {
+        self.kept.retain(|(p, l, _)| !(*l == limit && p == people));
+        self.kept.push_front((people.clone(), limit, names));
+        let mut total = 0;
+        let fit = self.kept.iter().enumerate().position(|(i, (p, _, _))| {
+            total += weight(p);
+            i >= self.cap || (i > 0 && total > self.bytes)
+        });
+        if let Some(n) = fit {
+            self.kept.truncate(n);
         }
     }
 }
@@ -672,6 +760,12 @@ fn people_spans_within(
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times this thread has built a set of people's names.
+        pub(super) static BUILT: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn people() -> People {
         People {
@@ -985,6 +1079,83 @@ mod tests {
         assert!(found.contains(&"Dana Example"), "{found:?}");
         assert!(found.contains(&"Pérsön Number999"), "{found:?}");
         assert!(!found.iter().any(|f| f.contains("otter")), "{found:?}");
+    }
+
+    #[test]
+    fn a_set_of_names_is_built_once_while_it_is_kept() {
+        let mut cache = NamesCache::new(2, NAMES_KEPT_BYTES);
+        let built = Cell::new(0);
+        let mut get = |people: &People, limit: usize| {
+            if cache.find(people, limit).is_none() {
+                built.set(built.get() + 1);
+                cache.keep(people, limit, Arc::new(Names::Patterns(Vec::new())));
+            }
+            built.get()
+        };
+        let (a, b, c) = (member_names(1), member_names(2), member_names(3));
+        assert_eq!(get(&a, NAMES_LIMIT), 1);
+        assert_eq!(get(&a, NAMES_LIMIT), 1, "kept");
+        assert_eq!(get(&b, NAMES_LIMIT), 2);
+        assert_eq!(get(&a, NAMES_LIMIT), 2, "still kept, and now the newest");
+        assert_eq!(get(&c, NAMES_LIMIT), 3, "drops b, the least recently used");
+        assert_eq!(get(&a, NAMES_LIMIT), 3);
+        assert_eq!(get(&b, NAMES_LIMIT), 4, "b was dropped");
+        let mut renamed = b.clone();
+        renamed.names[0] = "Pérsön Renamed".into();
+        assert_eq!(get(&renamed, NAMES_LIMIT), 5, "changed people, a new set");
+        assert_eq!(get(&renamed, 1 << 12), 6, "another limit, another pattern");
+    }
+
+    #[test]
+    fn large_sets_of_names_are_kept_fewer_at_a_time() {
+        // Names of 100 bytes each, against 250 bytes of names kept.
+        let set = |tag: char, names: usize| People {
+            names: (0..names)
+                .map(|_| format!("{tag}{}", "x".repeat(99)))
+                .collect(),
+            ..People::default()
+        };
+        let mut cache = NamesCache::new(4, 250);
+        let (a, b, c, huge) = (set('a', 1), set('b', 1), set('c', 1), set('h', 3));
+        for p in [&a, &b] {
+            cache.keep(p, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        }
+        assert_eq!(cache.kept.len(), 2, "200 bytes fit");
+        cache.keep(&c, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        let kept: Vec<&People> = cache.kept.iter().map(|(p, _, _)| p).collect();
+        assert_eq!(kept, [&c, &b], "a, the oldest, no longer fits");
+        cache.keep(&huge, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        let kept: Vec<&People> = cache.kept.iter().map(|(p, _, _)| p).collect();
+        assert_eq!(kept, [&huge], "the newest is kept, however large");
+        cache.keep(&huge, NAMES_LIMIT, Arc::new(Names::Unmatchable));
+        assert_eq!(cache.kept.len(), 1, "kept again, not twice");
+    }
+
+    #[test]
+    fn a_thousand_texts_for_a_hundred_people_dont_build_their_names_each_time() {
+        let people = People {
+            host: Some("Hollis Quent".into()),
+            names: (0..100)
+                .map(|i| format!("Member{i:02} Surname{i:02}"))
+                .collect(),
+            agents: vec!["maple".into(), "otter".into()],
+        };
+        let filler = "The build on the staging branch passed after the retry; ".repeat(15);
+        let before = BUILT.with(Cell::get);
+        for i in 0..1000 {
+            let text = format!(
+                "{filler}Member{:02} Surname{:02} will check it.",
+                i % 100,
+                i % 100
+            );
+            assert!(text.len() > 850, "{}", text.len());
+            let out = redact(&text, Level::Full, &people);
+            assert!(!out.contains("Surname"), "{out}");
+            assert!(out.ends_with("\u{E000}n20\u{E001} will check it."), "{out}");
+        }
+        // Other tests share the cache and can push this set out between two
+        // texts, so a few more builds are allowed; one per text would be 1,000.
+        assert!(BUILT.with(Cell::get) - before < 20);
     }
 
     #[test]
