@@ -256,7 +256,7 @@ function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
           try {
             await addOwn(p, n);
             add.remove();
-            said.textContent = "Added";
+            said.textContent = "Sent";
           } catch (e) {
             add.disabled = false;
             said.textContent = message(e);

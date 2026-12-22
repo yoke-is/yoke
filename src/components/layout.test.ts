@@ -1563,7 +1563,7 @@ describe("toolbar", () => {
       expect([...running.querySelectorAll(".name")].map((n) => n.textContent)).toEqual(["acme-merger"]);
       expect(call.mock.calls.filter(([c, a]) => c !== "own_agents_here" && JSON.stringify(a ?? {}).includes("acme-merger"))).toEqual([]);
       running.querySelector<HTMLButtonElement>("button")!.click();
-      await vi.waitFor(() => expect(running.textContent).toContain("Added"));
+      await vi.waitFor(() => expect(running.textContent).toContain("Sent"));
       expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));

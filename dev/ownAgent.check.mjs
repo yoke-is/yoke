@@ -45,7 +45,7 @@ try {
   assert.ok(!['Atlas', 'Birch'].includes(await mine.locator('[name="own-agent"]').inputValue()), 'suggests a free name');
   assert.equal(await page.locator('.owner-offer').count(), 0, 'none is in the project by itself');
   await dialog.getByRole('button', { name: 'Add Atlas' }).click();
-  await running.filter({ hasText: 'Added' }).waitFor();
+  await running.filter({ hasText: 'Sent' }).waitFor();
   await mine.locator('[name="own-agent"]').fill('builder-sam');
   await mine.getByRole('button', { name: 'Start on this Mac' }).click();
   await mine.getByText('Started builder-sam on this Mac').waitFor();
