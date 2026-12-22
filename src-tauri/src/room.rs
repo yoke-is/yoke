@@ -1576,7 +1576,12 @@ fn owners<T>(f: impl FnOnce(&mut BTreeMap<PathBuf, BTreeSet<String>>) -> T) -> T
 /// the open room can say so (`HostRoom::current_owners`), never its file, which a failed save or
 /// an unread member list leaves out of date.
 pub fn is_admitted_owner(app_dir: &Path, project: &str, member: &str) -> bool {
-    owners(|o| (o.get(&path(app_dir, project))).is_some_and(|ids| ids.contains(member)))
+    admitted_owners(app_dir, project).contains(member)
+}
+
+/// The invited people [`is_admitted_owner`] says yes to.
+pub fn admitted_owners(app_dir: &Path, project: &str) -> BTreeSet<String> {
+    owners(|o| (o.get(&path(app_dir, project))).cloned()).unwrap_or_default()
 }
 
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.

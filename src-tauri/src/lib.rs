@@ -9129,7 +9129,8 @@ pub fn run() {
             *last = error;
         })
     };
-    // Agents read Here/Away from `~/.yoke/presence.json` on their own Mac; its own loop, so an
+    // Agents read Here/Away, and whose PRs may merge as the host's own do, from
+    // `~/.yoke/presence.json` on their own Mac; its own loop, so an
     // asleep Mac's SSH timeout never delays an Away copy.
     let presence_for_agents = {
         let (b, p) = (Arc::clone(&bridge), Arc::clone(&presence));
@@ -9151,7 +9152,7 @@ pub fn run() {
                 (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
                 _ => return,
             };
-            let json = presence::for_agents(&snap);
+            let json = presence::for_agents(&snap, &b.owner_merge_keys(&projects));
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(

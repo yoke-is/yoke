@@ -7,7 +7,7 @@ use crate::store;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -919,8 +919,43 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
 /// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
-pub fn for_agents(s: &Snapshot) -> String {
-    serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
+/// `merges` are the [`merge_key`]s of the invited Owners whose PRs follow the host's merge
+/// threshold now, left out when there are none.
+pub fn for_agents(s: &Snapshot, merges: &BTreeSet<String>) -> String {
+    let mut json = serde_json::json!({"mode": s.mode, "automatic": s.automatic});
+    if !merges.is_empty() {
+        json["owner_merges"] = serde_json::json!(merges);
+    }
+    json.to_string()
+}
+
+/// Names `member` of `project` in the presence file without giving either id to the agents' Macs.
+pub fn merge_key(project: &str, member: &str) -> String {
+    crate::asks::hash(&["owner merges", project, member])
+}
+
+/// How old the presence file may be for [`merge_read`]. Shorter than `AGENT_STALE_SECS`: a late
+/// write only makes a merge wait, while an old file could name someone who is no longer an Owner.
+pub const MERGE_STALE_SECS: u64 = 60;
+
+/// What an agent runs right before it merges a PR an invited Owner asked for. Short, since a typed
+/// line carries it too; the script is [`merge_script`]'s, and with none there it never says yes.
+pub fn merge_read(key: &str) -> String {
+    format!("sh ~/.yoke/may-merge {key}")
+}
+
+/// The script behind [`merge_read`]: `yes` only for a presence file written within
+/// `MERGE_STALE_SECS` that names the key it is given, and `no` for anything else.
+pub fn merge_script() -> String {
+    let fresh = fresh(MERGE_STALE_SECS);
+    format!("{fresh} && grep -qF \"\\\"${{1:?key}}\\\"\" \"$f\" && echo yes || echo no\n")
+}
+
+/// Shell that sets `f` to the presence file and succeeds when it was written within `secs`.
+fn fresh(secs: u64) -> String {
+    format!(
+        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {secs} ]"#
+    )
 }
 
 /// How old `~/.yoke/presence.json` may be before agents stop trusting it: Yoke rewrites it every
@@ -934,9 +969,8 @@ pub const AGENT_STALE_SECS: u64 = 120;
 /// file's own modification time on the agent's Mac, which the write there sets, so the two Macs'
 /// clocks never have to agree; and it needs only `sh`, `stat` (GNU's or BSD's) and `grep`.
 pub fn agent_read() -> String {
-    format!(
-        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ] && grep -q '"mode":"away"' "$f" && echo away || echo here"#
-    )
+    let fresh = fresh(AGENT_STALE_SECS);
+    format!(r#"{fresh} && grep -q '"mode":"away"' "$f" && echo away || echo here"#)
 }
 
 /// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
@@ -1193,6 +1227,11 @@ mod tests {
     }
 
     fn agent_reads_with(file: Option<&str>, age: i64, path: &str) -> String {
+        printed(&agent_read(), file, age, path)
+    }
+
+    /// What `command` prints, as an agent runs it, with `file` as in `agent_reads`.
+    fn printed(command: &str, file: Option<&str>, age: i64, path: &str) -> String {
         let home = tempfile::tempdir().unwrap();
         if let Some(text) = file {
             let path = home.path().join(".yoke/presence.json");
@@ -1213,7 +1252,7 @@ mod tests {
         }
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(agent_read())
+            .arg(command)
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", path)
@@ -1246,7 +1285,10 @@ mod tests {
         // Exactly what Yoke writes reads as Away.
         let mut snap = snapshot(&Saved::new(0), false);
         snap.mode = Mode::Away;
-        assert_eq!(agent_reads(Some(&for_agents(&snap)), 0), "away");
+        assert_eq!(
+            agent_reads(Some(&for_agents(&snap, &BTreeSet::new())), 0),
+            "away"
+        );
     }
 
     #[test]
@@ -1278,9 +1320,39 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     #[test]
+    fn a_merge_is_a_yes_only_from_a_fresh_file_that_names_that_owner_of_that_project() {
+        let snap = snapshot(&Saved::new(0), false);
+        let key = merge_key("P", "kim");
+        let file = for_agents(&snap, &BTreeSet::from([key.clone(), merge_key("P", "lee")]));
+        assert!(!file.contains("kim"), "{file}");
+        let read = |key: &str, file: Option<&str>, age| {
+            let script = format!("set -- {key}\n{}", merge_script());
+            printed(&script, file, age, "/usr/bin:/bin")
+        };
+        assert_eq!(read(&key, Some(&file), 0), "yes");
+        assert_eq!(read(&key, Some(&file), 40), "yes");
+        assert_eq!(read(&key, Some(&file), MERGE_STALE_SECS as i64 + 5), "no");
+        assert_eq!(read(&key, Some(&file), -600), "no");
+        for other in [merge_key("P", "sam"), merge_key("Q", "kim")] {
+            assert_eq!(read(&other, Some(&file), 0), "no");
+        }
+        let none = for_agents(&snap, &BTreeSet::new());
+        for file in [Some(none.as_str()), Some(""), None] {
+            assert_eq!(read(&key, file, 0), "no", "{file:?}");
+        }
+        // Here/Away still reads the same beside it.
+        assert_eq!(agent_reads(Some(&file), 0), "here");
+        // A live Yoke's file is never too old: written each `AGENT_REFRESH`.
+        assert!((TICK_EVERY + AGENT_REFRESH).as_secs() < MERGE_STALE_SECS);
+    }
+
+    #[test]
     fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
         let mut snap = snapshot(&Saved::new(0), false);
-        assert_eq!(for_agents(&snap), r#"{"automatic":false,"mode":"here"}"#);
+        assert_eq!(
+            for_agents(&snap, &BTreeSet::new()),
+            r#"{"automatic":false,"mode":"here"}"#
+        );
         let copies = AgentCopies::default();
         let writes = Mutex::new(Vec::new());
         let write = |h: &str, j: &str| {
@@ -1289,7 +1361,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         };
         let go = || true;
         let t0 = std::time::Instant::now();
-        let here = for_agents(&snap);
+        let here = for_agents(&snap, &BTreeSet::new());
         assert_eq!(
             copies
                 .publish(&here, ["local", "imac"], || t0, go, write)
@@ -1306,7 +1378,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         );
         snap.mode = Mode::Away;
         snap.automatic = true;
-        let away = for_agents(&snap);
+        let away = for_agents(&snap, &BTreeSet::new());
         assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
         copies.publish(&away, ["local", "imac"], || t0, go, write);
         let w = writes.lock().unwrap().clone();
@@ -1339,7 +1411,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     #[test]
     fn what_agents_read_follows_the_settings_toggle() {
         let s = setup();
-        let read = |now| for_agents(&s.presence.state(now, false).unwrap());
+        let read = |now| for_agents(&s.presence.state(now, false).unwrap(), &BTreeSet::new());
         assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);

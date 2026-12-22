@@ -101,7 +101,7 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes the two checks and `keep.sh` to `DIR`, each through a temporary file,
+/// The script that writes the two checks and `keep.sh` to `DIR`, and `may-merge` beside it, each through a temporary file,
 /// so a schedule running meanwhile reads the old file or the new one whole. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
@@ -125,6 +125,8 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
             format!("{}{}\n", prelude(1), drain_check("kc")),
         ),
         ("keep.sh", keep_sh),
+        // Not a schedule: what an agent asks before a merge (`presence::merge_read`).
+        ("../may-merge", crate::presence::merge_script()),
     ] {
         out.push_str(&format!(
             "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY' || exit 1\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
@@ -333,6 +335,20 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             })
             .collect();
         (out.status.success(), lines)
+    }
+
+    #[test]
+    fn an_agent_can_check_an_owners_merge_with_the_script_installed_here() {
+        use crate::presence::{merge_key, merge_read};
+        let home = home();
+        let said = |member: &str| sh(&home, &merge_read(&merge_key("P", member)), "", false).1;
+        assert_eq!(said("kim"), [["no"]]);
+        let file = format!(r#"{{"owner_merges":["{}"]}}"#, merge_key("P", "kim"));
+        std::fs::write(home.path().join(".yoke/presence.json"), file).unwrap();
+        assert_eq!(said("kim"), [["yes"]]);
+        assert_eq!(said("lee"), [["no"]]);
+        std::fs::remove_file(home.path().join(".yoke/may-merge")).unwrap();
+        assert!(said("kim").is_empty(), "no script, no yes");
     }
 
     #[test]
