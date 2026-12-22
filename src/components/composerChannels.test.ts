@@ -14,6 +14,8 @@ let sends: Send[] = [];
 /** What the backend does with a send: takes it, or holds or refuses it. */
 let answer: (a: Send) => Promise<unknown> = async () => null;
 let hostChannels: object[] = [];
+/** Whether this Mac's list of channels can't be read. */
+let channelsUnread = false;
 /** The sketch draft kept on this Mac, as the backend keeps it across a restart. */
 let keptSketch: unknown = null;
 /** The past sketches in the project's history. */
@@ -32,6 +34,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
     return answer(a as unknown as Send);
   }
   if (cmd === "guest_view") return app.state.joined;
+  if (cmd === "channels_list" && channelsUnread) throw { kind: "failed", message: "The disk is busy." };
   if (cmd === "channels_list") return { channels: hostChannels, placed: {} };
   if (cmd === "channel_add") return { channel: secret, view: { channels: [general, secret], placed: {} } };
   if (cmd === "channel_remove") return { channels: [general], placed: {} };
@@ -86,6 +89,7 @@ beforeEach(async () => {
   sends = [];
   keptSketch = null;
   pastSketches = [];
+  channelsUnread = false;
   answer = async () => null;
   hear = null;
   store.clear();
@@ -967,6 +971,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
   /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
+  const unknown = "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:";
   const launch = async () => {
     vi.resetModules();
     composer = await import("./composer");
@@ -1029,19 +1034,51 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([]);
   });
 
-  it("a past sketch opened over one kept for General counts as drawn in the channel on screen, also on disk", async () => {
-    keptSketch = { scene, note: "Move the logo", channel: "general" };
+  it("a past sketch asks where it goes, whatever was open before it and wherever the chat is", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    for (const before of ["general", "c1"]) for (const on of ["general", "c1"]) {
+      sends = [];
+      keptSketch = { scene, note: "Move the logo", channel: before };
+      await launch();
+      panel.choose("p", on);
+      await canvas();
+      document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await flush();
+      expect(keptSketch, `${before}, ${on}`).toMatchObject({ note: "Secret plan" });
+      expect(keptSketch, `${before}, ${on}`).not.toHaveProperty("channel");
+      await attach();
+      expect(asks(), `${before}, ${on}`).toBe(unknown);
+      await enter();
+      expect(went(), `${before}, ${on}`).toEqual([]);
+      pick(on);
+      await flush();
+      await enter();
+      expect(went(), `${before}, ${on}`).toEqual([[expect.any(String), on]]);
+    }
+  });
+
+  it("a past sketch asks nothing in a project with one channel", async () => {
+    hostChannels = [general];
+    pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
     await launch();
-    panel.choose("p", "c1");
     await canvas();
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Logo"));
     await flush();
-    expect(keptSketch).toMatchObject({ note: "Secret plan", channel: "c1" });
-    panel.choose("p", "general");
     await attach();
-    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([[expect.any(String), "general"]]);
+  });
+
+  it("a sketch whose channel nobody knows asks while the project's channels can't be read", async () => {
+    channelsUnread = true;
+    keptSketch = { scene, note: "Move the logo" };
+    await launch();
+    await canvas();
+    await attach();
+    expect(asks()).toBe(unknown);
     await enter();
     expect(went()).toEqual([]);
   });
@@ -1062,7 +1099,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     await canvas();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    expect(asks()).toBe(unknown);
     await enter();
     expect(went()).toEqual([]);
     pick("general");
@@ -1094,7 +1131,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     type("Our secret");
     await canvas();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    expect(asks()).toBe(unknown);
     await enter();
     expect(went()).toEqual([]);
     pick("c1");
@@ -1110,7 +1147,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     await canvas();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    expect(asks()).toBe(unknown);
     await enter();
     expect(went()).toEqual([]);
   });
@@ -1123,7 +1160,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     draw();
     await flush();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    expect(asks()).toBe(unknown);
   });
 
   it("an invited person's, kept before its channel was saved, opened in General and attached in another channel, names no channel", async () => {
@@ -1137,7 +1174,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     draw();
     await flush();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    expect(asks()).toBe(unknown);
   });
 
   it("kept before its channel was saved and taken out of the box again, asks nothing", async () => {

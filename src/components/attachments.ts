@@ -34,7 +34,7 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
-/** Attached sketches whose kept draft didn't say which channel they were drawn in. */
+/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
 const unplaced = new WeakSet<DraftAttachment>();
 const unplacedTracker = {
   attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
@@ -292,8 +292,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
         scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
       },
-      // It is no longer the sketch that was drawn in another channel, or kept for one.
-      reopened: () => sketchedIn.set(p.id, currentChannel(p.id)),
+      // The history doesn't say which channel a past sketch was drawn in.
+      reopened: () => sketchedIn.set(p.id, UNPLACED),
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,

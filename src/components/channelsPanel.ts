@@ -200,11 +200,12 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
   const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
   if (gone || channel !== now) return { channel, gone };
-  return unplaced.attached(project) ? { channel: UNPLACED, gone: true } : null;
+  // With one channel there is nothing to choose; channels not read yet may be more.
+  return unplaced.attached(project) && known(project)?.channels.length !== 1 ? { channel: UNPLACED, gone: true } : null;
 }
 
-/** The channel Send asks about for a sketch kept on this Mac before its channel was kept with
- *  it: no channel has this id. */
+/** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
+ *  channel or opened from the history: no channel has this id. */
 export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
@@ -237,7 +238,7 @@ function moveTo(project: string, channel: string) {
 export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
   const name = channelName(project, was.channel);
   const said = was.channel === UNPLACED
-    ? "This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:"
+    ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
