@@ -458,7 +458,7 @@ fn a_take_with_no_answer_goes_again_under_its_id_and_a_stop_of_it_starts_nothing
 /// can't tell. A new connection asks at once.
 #[test]
 fn what_the_server_cant_judge_the_person_for_goes_again_after_a_longer_wait() {
-    let mut r = rig();
+    let r = rig();
     let mut s = r.server(LEASE, json!([{"task": "t-1", "fence": 1}]));
     let first = s.until("stopped");
     s.answer(&first, 503, json!({"error": "unread"}));
