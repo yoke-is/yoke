@@ -16,7 +16,7 @@
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
 /* The live view's header shows the agent's mark in the same colour as its row. */
 .live-view .live-name .kind { color: var(--idle); }
-/* The project square's four colours (toneColor, agentColor), on agent rows, the live view's header and the toolbar's Concierge mark: red when a person must act (a blocked agent, a question or a task that needs them), amber waiting otherwise, green working, gray idle. */
+/* The project square's four colours (toneColor, agentColor), on agent rows and the live view's header: red when a person must act (a blocked agent, a question or a task that needs them), amber waiting otherwise, green working, gray idle. */
 .agent.mark-green .kind, .live-name.mark-green .kind { color: var(--ok); }
 .agent.mark-amber .kind, .live-name.mark-amber .kind { color: var(--warn-mark); }
 .agent.mark-red .kind, .live-name.mark-red .kind { color: var(--bad); }

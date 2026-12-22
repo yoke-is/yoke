@@ -646,8 +646,6 @@ describe("toolbar", () => {
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
-    // The project's bar no longer has it: it is beside People in the sidebar.
-    expect(withText((await import("./toolbar")).toolbar(), "Invite people")).toBeUndefined();
     const invite = (await import("./sidebar")).sidebar().querySelector<HTMLElement>("button.people-invite")!;
     expect(await drawn(invite, "UserPlus")).toBe(true);
     invite.click();
@@ -1509,7 +1507,7 @@ describe("toolbar", () => {
   it("gives a guest neither Invite people nor Add agents (D9)", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
-    expect([withText(bar, "Invite people"), withText(bar, "Add agents")]).toEqual([undefined, undefined]);
+    expect([byLabel(bar, "Invite people"), byLabel(bar, "Add agents")].map(Boolean)).toEqual([false, false]);
   });
 
   it.each([

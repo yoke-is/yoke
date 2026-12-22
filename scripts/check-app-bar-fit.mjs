@@ -1,5 +1,5 @@
 // The app bar fits from the window's minimum width (760, tauri.conf.json) up, with the room relay
-// down and up (the normal host case; Invite people is in the sidebar, not here): nothing is cut off at the right, the
+// down and up (the normal host case, with the plus after the people that invites another): nothing is cut off at the right, the
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs also show their words: an icon alone leaves Memory
 // easy to miss. With the relay up it
