@@ -153,6 +153,17 @@ describe("DELETE /api/account", () => {
       expect((await nodes.list()).map((n) => n.revoked?.reason), "the rest is still deleted").toEqual(["account_deleted"]);
     });
 
+    it("refuses when the credit ledger can't be read, before deleting anything", async () => {
+      const { token, nodes } = await personOf("user_unread_ledger");
+      await pair(nodes);
+      settings.CREDITS = { idFromName: () => "id", get: () => ({ memoryEverFunded: async () => { throw new Error("unavailable"); } }) } as never;
+      const response = await call(token);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
+      expect(seen).toHaveLength(0);
+      expect((await nodes.list()).map((n) => n.revoked), "nothing was deleted").toEqual([undefined]);
+    });
+
     it("refuses a person whose Memory was ever funded, before deleting anything", async () => {
       const { token, credits, nodes } = await personOf("user_funded");
       await pair(nodes);
