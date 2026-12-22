@@ -112,9 +112,9 @@ function status(a: DirAgent): string {
 /**
  * Everyone in the host's projects, the host first, then by name; each with their roles and their
  * agents. An agent belongs to its recorded owner; it is the host's when that owner is the signed-in
- * host (`viewer`) under any account of theirs (`isViewer`), this Mac's own account, or, with nobody
- * signed in, the host by name, and when no owner is recorded. Room members supply the display name
- * and photo for their account, while the owners' records may carry an older name.
+ * host (`viewer`) under any account of theirs (`isViewer`) or this Mac's own account, and when no
+ * owner is recorded. Two entries are never joined for sharing a name. Room members supply the
+ * display name and photo for their account, while the owners' records may carry an older name.
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
  * the host still comes first, not as "you", and the viewer is the member `joined.member`.
@@ -127,17 +127,11 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
     return p;
   };
   const byId = new Map<string, Person>();
-  const byName = new Map<string, Person | null>();
   const account = (id: string, name: string): Person => {
     let p = byId.get(id);
     if (!p) {
       p = add(name || "Unknown person", id === joined?.member, null, id);
       byId.set(id, p);
-    }
-    if (name) {
-      const key = folded(name);
-      const sameName = byName.get(key);
-      byName.set(key, sameName === undefined || sameName === p ? p : null);
     }
     return p;
   };
@@ -171,14 +165,12 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const owner = o?.name?.trim() ?? "";
       const id = o?.user_id;
       // As the agents panel groups them (`own` in ownerLogic.ts): by account when the owner has one.
-      // An owner without one is this Mac's account, whose agents are the person's at this Mac; the
-      // host's name alone counts only while nobody is signed in.
-      // For an invited person: the host's account (by name until the relay names the host), no
-      // owner recorded, or an owner with neither an account nor a Mac account (an older record)
-      // under the host's name. A Mac account stays its own entry: a guest can't tell whose it is.
-      const mine = joined
-        ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
-        : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac || (!viewer && folded(owner) === folded(me.name));
+      // An owner without one is this Mac's account, whose agents are the person's at this Mac.
+      // For an invited person: the host's account, once the relay has named the host. A Mac account
+      // stays its own entry: a guest can't tell whose it is.
+      const mine = id
+        ? joined ? id === joined.hostId : isViewer(o!, viewer)
+        : !owner || (!joined && !!o?.this_mac);
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);
@@ -194,13 +186,12 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       });
     }
   }
-  // Wait until all account names are known before placing people from old name-only records.
   for (const p of projects) {
     if (p.remote) continue;
     for (const m of p.members) {
       if (!m.admitted || !m.name.trim() || (joined?.hostId && m.id === joined.hostId)) continue;
       const role = m.role && m.role in CAN ? m.role : "collaborator";
-      const who = m.id ? account(m.id, m.name) : byName.get(folded(m.name)) ?? legacy(m.name, null);
+      const who = m.id ? account(m.id, m.name) : legacy(m.name, null);
       who.photo ??= m.photo ?? null;
       who.roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
     }

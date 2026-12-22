@@ -288,3 +288,26 @@ it("shows an invited Owner the agents of the owner's Mac account as that Mac's, 
     leaveDirectory();
   }
 });
+
+it("doesn't call anyone a nonmember to an invited Owner until the relay has named the host", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  const kept = app.state.status.get("q");
+  // The host's own agent, under their account.
+  app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "host-id", this_mac: false } }] });
+  const facts = () => [...directoryView().querySelectorAll('section[aria-label="DROdio"]')].map((el) => (el.querySelector(".dir-roles") ?? el.querySelector("p"))?.textContent);
+  const host = "Owner in Site: manages the project and approves what ships";
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: null };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(facts()).toEqual([host, "Their agents are in this project."]));
+    // Once it has, that account is the host.
+    app.state.joined = { ...(app.state.joined as object), host_id: "host-id" };
+    expect(facts()).toEqual([host]);
+  } finally {
+    app.state.status.set("q", kept);
+    app.state.joined = null;
+    app.state.selected = "p";
+    leaveDirectory();
+  }
+});
