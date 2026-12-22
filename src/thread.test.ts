@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -808,6 +808,35 @@ describe("messages that wait on the person's answer", () => {
     expect([agentsPaused([asked]), agentsPaused([paused, sent("n", 4), { ...paused, id: "y2", at: 5 }])]).toEqual([false, true]);
   });
 
+  it("keeps the agents' pause note, and the Concierge's question, open through Yoke's own setup message and its handoff to Plow", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
+    // Turning Keep improving on or off, sent as the host's but unwatched.
+    const setup: ChatEvent = { type: "sent", id: "u1", at: 3, text: "Keep improving is on.", to: "p", label: "sous", cook: "sous", unwatched: true };
+    // The Concierge's request to a Plow chat, which Yoke records as the host's line to that bot.
+    const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
+    for (const e of [setup, handoff]) {
+      expect([e.id, waitingAsks([paused, e], HOST, new Set()).map((a) => a.id), agentsPaused([paused, e])]).toEqual([e.id, ["y1"], true]);
+      expect([e.id, waitingOnYou([paused, asked, e], HOST, new Set())]).toEqual([e.id, 2]);
+    }
+    // The host's own word closes both.
+    expect(waitingOnYou([paused, asked, setup, sent("n", 4)], HOST, new Set())).toBe(0);
+  });
+
+  it("shows an invited person the agents' pause note until the host writes, not until they do", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+    const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
+    const guest: Author = { id: "g", name: "Guest", role: "guest" };
+    const ids = (thread: ChatEvent[]) => waitingAsks(thread, guest, new Set()).map((e) => e.id);
+    expect(ids([paused, asked])).toEqual(["o1", "y1"]);
+    // The guest's own message answers the Concierge's question to them, but doesn't let the agents go on.
+    expect(ids([paused, asked, sent("g1", 3, guest)])).toEqual(["y1"]);
+    // The host's message lets them go on, and leaves the question to the guest open.
+    expect(ids([paused, asked, sent("h1", 3)])).toEqual(["o1"]);
+    // Nor does Yoke's own setup message under the host's name.
+    expect(ids([paused, { ...sent("u1", 3), unwatched: true } as ChatEvent])).toEqual(["y1"]);
+  });
+
   it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {
     // Each agent pill in the chat asks about the same thread; a long one is thousands of events.
     let reads = 0;
@@ -1009,6 +1038,27 @@ describe("takePolled", () => {
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: 5, full: true })).toEqual({ copy: [post("x")], held: { cursor: 5, events: [post("x")] } });
     // A guest's room has no cursor to give.
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
+  });
+});
+
+describe("oldestWaiting", () => {
+  const sent = (id: string, at: number, more: Partial<Extract<ChatEvent, { type: "sent" }>> = {}): ChatEvent => ({ type: "sent", id, at, text: id, to: "Y", label: "AD", ...more }) as ChatEvent;
+  const now = 50 * 60_000;
+  it("is how long the oldest unanswered message to the Concierge has waited", () => {
+    const events: ChatEvent[] = [
+      sent("answered", 0), { type: "reply", id: "answered", at: 1, file: "answered.md", text: "Done", is_final: true } as ChatEvent,
+      sent("cancelled", 1000), { type: "cancelled", id: "cancelled", at: 2000 } as ChatEvent,
+      sent("to-an-agent", 2000, { cook: "eng1" }),
+      sent("notice", 3000, { author: { name: "", role: "notice" } }),
+      sent("other-project", 4000, { to: "I" }),
+      sent("oldest", 5 * 60_000),
+      sent("newer", 40 * 60_000),
+    ];
+    expect(oldestWaiting(turns(events), "Y", now)).toBe(45 * 60_000);
+  });
+  it("is null when nothing waits, and leaves out a message left a day ago", () => {
+    expect(oldestWaiting([], "Y", now)).toBeNull();
+    expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
   });
 });
 
