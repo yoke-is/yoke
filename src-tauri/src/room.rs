@@ -5052,22 +5052,25 @@ impl HostRoom {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
             unread_note(&agent)
         };
-        // No limit set: nothing to count, so what runs the agent needn't be read.
-        if (limit(&self.store_dir, &self.room.project)
-            .map_err(unread)?
-            .per_day)
-            .is_none()
-        {
+        let role = self.role_of(&h.member);
+        // No limit on them: nothing to count, so what runs the agent needn't be read.
+        let limits = limit(&self.store_dir, &self.room.project).map_err(unread)?;
+        if !limits.counts(role) {
             return Ok(None);
         }
         if !on_subscription(sous.backend_of(&cook).as_deref()) {
             return Ok(None);
         }
         let day = sous.today();
-        match take(&self.store_dir, &self.room.project, &cook, &day).map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, day })),
-            Take::Full { limit } => Err(full_note(&agent, &sous.host_name(), limit)),
+        match take(&self.store_dir, &self.room.project, &cook, role, &day).map_err(unread)? {
+            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
         }
+    }
+
+    /// The role `member` has now, for the limit on their requests; the least for one not listed.
+    fn role_of(&self, member: &str) -> RoomRole {
+        self.member(member).map_or(RoomRole::Viewer, |m| m.role)
     }
 
     /// Give back a request `cap` counted that then didn't go: its entry or its place in a
@@ -5075,7 +5078,7 @@ impl HostRoom {
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
-        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, &s.day) {
+        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, s.role, &s.day) {
             eprintln!(
                 "yoke: a request to {} that didn't go stays counted: {e}",
                 s.cook
@@ -5088,7 +5091,9 @@ impl HostRoom {
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
         h.capped.is_some() && {
             let cook = cap_cook(h, sous);
-            crate::request_cap::full(&self.store_dir, &self.room.project, &cook, &sous.today())
+            let role = self.role_of(&h.member);
+            let (dir, project) = (&self.store_dir, &self.room.project);
+            crate::request_cap::full(dir, project, &cook, role, &sous.today())
         }
     }
 
@@ -6912,6 +6917,7 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
+    role: RoomRole,
     day: String,
 }
 
@@ -7858,13 +7864,16 @@ pub(crate) mod tests {
         assert_eq!(told.unwrap_err(), APPROVAL_NOT_LOGGED);
         assert_eq!(h.room.held.len(), 1);
         assert!(h.room.held[0].approved.is_none() && h.room.held[0].capped.is_none());
-        let full = |day: &str| crate::request_cap::full(d.path(), "P", "app", day);
+        let full =
+            |day: &str| crate::request_cap::full(d.path(), "P", "app", RoomRole::Collaborator, day);
         assert!(!full("2026-12-21"), "nothing went that day");
     }
 
     #[test]
     fn a_message_the_move_stops_as_it_is_delivered_gives_back_its_place_in_the_day() {
-        let full = |d: &Path| crate::request_cap::full(d, "P", "app", "2026-12-20");
+        let full = |d: &Path| {
+            crate::request_cap::full(d, "P", "app", RoomRole::Collaborator, "2026-12-20")
+        };
         // Sent at once, and approved from Hold, with the move finishing at each check in turn.
         for hold in [false, true] {
             let mut stopped = 0;
@@ -8548,7 +8557,7 @@ pub(crate) mod tests {
     }
 
     /// Requests from other people to `cook`, the host's limit on them reached.
-    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn ask_app(h: &mut HostRoom, seq: u64, id: &str, sous: &FakeSous) -> Vec<Ack> {
         let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
@@ -8611,7 +8620,10 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         h.room.auto_approve = false;
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
         h.approve("m1", "c1", &sous).1.unwrap();
@@ -8638,7 +8650,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let two = crate::request_cap::Limit { per_day: Some(2) };
+        let two = crate::request_cap::Limit {
+            per_day: Some(2),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", two, "Dan", 0).unwrap();
         assert!(matches!(
             ask_app(&mut h, 1, "c1", &sous)[..],
@@ -8648,10 +8663,13 @@ pub(crate) mod tests {
             ask_app(&mut h, 2, "c2", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
         // Raised, it goes at the next tick.
-        let three = crate::request_cap::Limit { per_day: Some(3) };
+        let three = crate::request_cap::Limit {
+            per_day: Some(3),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", three, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
@@ -8663,7 +8681,10 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(dir.path());
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(dir.path(), "P", one, "Dan", 0).unwrap();
         let hello = Frame {
             v: 1,
@@ -8709,7 +8730,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         (sous.backends.borrow_mut()).insert("app".into(), "grok".into());
         assert!(matches!(
@@ -8740,14 +8764,17 @@ pub(crate) mod tests {
         h.room.auto_approve = false;
         h.room.members[0].role = RoomRole::Owner;
         autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert!(matches!(
             steer(&mut h, 1, "s1", "app", &sous)[..],
             [Ack::Answered { .. }]
         ));
         let told = steer(&mut h, 2, "s2", "app", &sous);
-        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
         assert_eq!(
             told,
             [Ack::Refused {
@@ -8778,10 +8805,13 @@ pub(crate) mod tests {
     }
 
     /// `app`'s limit of 1 reached, as `m1` is told.
-    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn limit_of(dir: &Path, n: u32, expect: usize) {
-        let limit = crate::request_cap::Limit { per_day: Some(n) };
+        let limit = crate::request_cap::Limit {
+            per_day: Some(n),
+            ..Default::default()
+        };
         crate::request_cap::set(dir, "P", limit, "Dan", expect).unwrap();
     }
 
@@ -8809,7 +8839,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 3, "c3", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
     }
 
@@ -8878,6 +8908,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_counts_against_the_limit_for_the_role_its_sender_has_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let by_role = crate::request_cap::Limit {
+            admins: Some(2),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", by_role, "Dan", 0).unwrap();
+        h.room.members[0].role = RoomRole::Owner;
+        for n in 1..=2 {
+            let told = ask_app(&mut h, n, &format!("c{n}"), &sous);
+            assert!(matches!(told[..], [Ack::Sent { .. }]), "{n}: {told:?}");
+        }
+        let error = Some("app has taken 2 requests from Admins today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
+        // Made a Collaborator, their waiting request is the first of that day's one.
+        h.room.members[0].role = RoomRole::Collaborator;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Collaborators")),
+            "{told:?}"
+        );
+        // A lead has no limit here, so theirs goes.
+        h.room.members[0].role = RoomRole::Lead;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
     fn a_request_held_at_the_limit_goes_once_the_limit_is_turned_off() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -8892,7 +8955,10 @@ pub(crate) mod tests {
         };
         assert_eq!(ask_app(&mut h, 2, "c2", &sous), [held]);
         assert!(h.release_passing(&sous).is_empty(), "still full");
-        let off = crate::request_cap::Limit { per_day: None };
+        let off = crate::request_cap::Limit {
+            per_day: None,
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", off, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(

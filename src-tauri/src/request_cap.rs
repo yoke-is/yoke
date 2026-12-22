@@ -1,6 +1,8 @@
-//! A limit the host can put, per project, on how many requests from other people each of its
-//! agents on the host's own Claude or Codex sign-in takes in a day. There is none until the host
-//! sets one in Project details, and with none nothing is counted or held.
+//! Limits the host can put, per project, on how many requests each of its agents on the host's own
+//! Claude or Codex sign-in takes in a day from Admins, from Team leads and from Collaborators.
+//! There is none until the host sets one in Settings, under Autonomy, and with none nothing is
+//! counted or held. A limit saved before each role had its own (`per_day`) still holds everyone's
+//! requests together, beside the roles' own, until the host turns it off.
 //!
 //! With a limit on, an invited person's request that goes to an agent counts once, when it goes:
 //! with the host's Approve, or on its own when the agent lets it through. At the limit it isn't
@@ -19,6 +21,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::room::RoomRole;
 use crate::store::{read_json, write_json};
 
 const DIR: &str = "request-cap";
@@ -51,12 +54,58 @@ pub fn log_path(dir: &Path, project: &str) -> io::Result<std::path::PathBuf> {
 /// Held across each read, change and write of the files, so two can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The host's pick: a number a day per agent, or none.
+/// The host's picks: each a number a day per agent, or none, as it is until the host sets one.
+/// A Yoke from before the roles' own refuses a file that has one, so it holds those requests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limit {
-    /// None is no limit, as it is until the host sets one.
+    /// Everyone's requests together.
+    #[serde(default)]
     pub per_day: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaborators: Option<u32>,
+}
+
+impl Limit {
+    /// The limit on requests from people with `role`. A Viewer's, which goes only with the
+    /// host's Approve, counts with Collaborators'.
+    fn of(&self, role: RoomRole) -> Option<u32> {
+        match role {
+            RoomRole::Owner => self.admins,
+            RoomRole::Lead => self.leads,
+            RoomRole::Collaborator | RoomRole::Viewer => self.collaborators,
+        }
+    }
+
+    /// Whether requests from people with `role` are counted at all.
+    pub fn counts(&self, role: RoomRole) -> bool {
+        self.per_day.is_some() || self.of(role).is_some()
+    }
+
+    /// The limit that `total` requests from everyone, `own` of them from people with `role`,
+    /// have reached.
+    fn reached(&self, role: RoomRole, total: u32, own: u32) -> Option<Take> {
+        if let Some(limit) = self.of(role).filter(|n| own >= *n) {
+            let from = group(role);
+            return Some(Take::Full { limit, from });
+        }
+        let limit = self.per_day.filter(|n| total >= *n)?;
+        let from = "other people";
+        Some(Take::Full { limit, from })
+    }
+}
+
+/// The people a role's limit is on, as the host and the sender read it.
+fn group(role: RoomRole) -> &'static str {
+    match role {
+        RoomRole::Owner => "Admins",
+        RoomRole::Lead => "Team leads",
+        RoomRole::Collaborator | RoomRole::Viewer => "Collaborators",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,17 +118,17 @@ pub struct Logged {
     pub undo: bool,
 }
 
-/// What Project details shows: the limit and how many changes it has had, for Undo.
+/// What Settings shows: the limits and how many changes they have had, for Undo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
-    pub per_day: Option<u32>,
+    pub limit: Limit,
     pub changes: usize,
     pub can_undo: bool,
 }
 
 /// Why a change is refused when the limit changed since the window read it.
 pub const CHANGED_SINCE: &str =
-    "The limit changed since you opened Project details. Its current value is shown now.";
+    "The limits changed since you opened Settings. Their current values are shown now.";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +137,20 @@ struct Counts {
     /// project id → agent → requests taken that day.
     #[serde(default)]
     taken: BTreeMap<String, BTreeMap<String, u32>>,
+    /// The same, for each group of people with a limit of its own: project id → agent → group.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    by_role: BTreeMap<String, BTreeMap<String, BTreeMap<String, u32>>>,
+}
+
+impl Counts {
+    /// Requests `cook` in `project` took from everyone, and from people with `role`.
+    fn taken(&self, project: &str, cook: &str, role: RoomRole) -> (u32, u32) {
+        let total = self.taken.get(project).and_then(|p| p.get(cook));
+        let own = (self.by_role.get(project))
+            .and_then(|p| p.get(cook))
+            .and_then(|c| c.get(group(role)));
+        (total.copied().unwrap_or(0), own.copied().unwrap_or(0))
+    }
 }
 
 /// `project`'s limit as saved, or none when the host never set one.
@@ -110,7 +173,7 @@ fn history(dir: &Path, project: &str) -> io::Result<Vec<Logged>> {
 pub fn view(dir: &Path, project: &str) -> io::Result<View> {
     let changes = history(dir, project)?.len();
     Ok(View {
-        per_day: limit(dir, project)?.per_day,
+        limit: limit(dir, project)?,
         changes,
         can_undo: changes > 0,
     })
@@ -150,7 +213,13 @@ pub fn set(
     expect: usize,
 ) -> Result<View, String> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    if after.per_day.is_some_and(|n| n == 0 || n > MAX) {
+    let picks = [
+        after.per_day,
+        after.admins,
+        after.leads,
+        after.collaborators,
+    ];
+    if picks.iter().flatten().any(|n| *n == 0 || *n > MAX) {
         return Err(format!("Pick a number from 1 to {MAX}, or No limit."));
     }
     if history(dir, project).map_err(|e| e.to_string())?.len() != expect {
@@ -177,18 +246,19 @@ pub fn undo(dir: &Path, project: &str, by: &str, expect: usize) -> Result<View, 
 pub enum Take {
     /// Counted; it goes.
     Go,
-    /// It doesn't go: the agent has taken `limit` today.
-    Full { limit: u32 },
+    /// It doesn't go: the agent has taken `limit` today from `from`.
+    Full { limit: u32, from: &'static str },
 }
 
-/// Count one more request from someone else to `cook` in `project` on `day` (the host's local
-/// day, `YYYY-MM-DD`), unless it already took the limit. An error: nothing was counted, and the
-/// request doesn't go.
-pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take> {
+/// Count one more request from someone with `role` to `cook` in `project` on `day` (the host's
+/// local day, `YYYY-MM-DD`), unless it already took a limit on them. An error: nothing was
+/// counted, and the request doesn't go.
+pub fn take(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> io::Result<Take> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(limit) = limit(dir, project)?.per_day else {
+    let limit = limit(dir, project)?;
+    if !limit.counts(role) {
         return Ok(Take::Go);
-    };
+    }
     let path = dir.join(COUNTS);
     let mut counts: Counts = read_json(&path)?.unwrap_or_default();
     if counts.day != day {
@@ -197,47 +267,56 @@ pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take
             ..Counts::default()
         };
     }
-    let n = (counts.taken.entry(project.into()).or_default())
-        .entry(cook.into())
-        .or_default();
-    if *n >= limit {
-        return Ok(Take::Full { limit });
+    let (total, own) = counts.taken(project, cook, role);
+    if let Some(full) = limit.reached(role, total, own) {
+        return Ok(full);
     }
-    *n += 1;
+    let taken = counts.taken.entry(project.into()).or_default();
+    taken.insert(cook.into(), total + 1);
+    if limit.of(role).is_some() {
+        let by_role = counts.by_role.entry(project.into()).or_default();
+        let by_role = by_role.entry(cook.into()).or_default();
+        by_role.insert(group(role).into(), own + 1);
+    }
     write_json(&path, &counts)?;
     Ok(Take::Go)
 }
 
-/// Take back one request counted by `take` for `cook` on `day`, when it then didn't go. A
-/// failure leaves it counted: the safe side.
-pub fn give_back(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<()> {
+/// Take back one request from someone with `role` counted by `take` for `cook` on `day`, when it
+/// then didn't go. A failure leaves it counted: the safe side.
+pub fn give_back(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    role: RoomRole,
+    day: &str,
+) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(COUNTS);
-    let Some(mut counts) = read_json::<Counts>(&path)? else {
+    let Some(mut counts) = read_json::<Counts>(&path)?.filter(|c| c.day == day) else {
         return Ok(());
     };
-    let same_day = counts.day == day;
-    match (counts.taken.get_mut(project)).and_then(|p| p.get_mut(cook)) {
-        Some(n) if same_day && *n > 0 => *n -= 1,
-        _ => return Ok(()),
+    let total = (counts.taken.get_mut(project)).and_then(|p| p.get_mut(cook));
+    let own = (counts.by_role.get_mut(project))
+        .and_then(|p| p.get_mut(cook))
+        .and_then(|c| c.get_mut(group(role)));
+    for n in [total, own].into_iter().flatten() {
+        *n = n.saturating_sub(1);
     }
     write_json(&path, &counts)
 }
 
-/// Whether `cook` in `project` already took the limit on `day`, read without counting; false
-/// when that can't be read, so the caller's `take` says why.
-pub fn full(dir: &Path, project: &str, cook: &str, day: &str) -> bool {
-    let Ok(Limit {
-        per_day: Some(limit),
-    }) = limit(dir, project)
-    else {
+/// Whether `cook` in `project` already took a limit on people with `role` on `day`, read without
+/// counting; false when that can't be read, so the caller's `take` says why.
+pub fn full(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> bool {
+    let Ok(limit) = limit(dir, project) else {
         return false;
     };
     let Ok(Some(counts)) = read_json::<Counts>(&dir.join(COUNTS)) else {
         return false;
     };
-    let taken = counts.taken.get(project).and_then(|p| p.get(cook));
-    counts.day == day && taken.is_some_and(|n| *n >= limit)
+    let (total, own) = counts.taken(project, cook, role);
+    counts.day == day && limit.reached(role, total, own).is_some()
 }
 
 /// The host's local day now, `YYYY-MM-DD`.
@@ -265,7 +344,7 @@ pub fn on_subscription(backend: Option<&str>) -> bool {
 }
 
 /// What the host and the sender read at the limit.
-pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
+pub fn full_note(agent: &str, host: &str, limit: u32, from: &str) -> String {
     let host = if host.trim().is_empty() {
         "the host"
     } else {
@@ -273,7 +352,7 @@ pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
     };
     let requests = if limit == 1 { "request" } else { "requests" };
     format!(
-        "{agent} has taken {limit} {requests} from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises or turns off the limit in Project details."
+        "{agent} has taken {limit} {requests} from {from} today on {host}'s own subscription. It takes more tomorrow, or when {host} raises or turns off the limit in Settings, under Autonomy."
     )
 }
 
@@ -287,9 +366,13 @@ pub fn unread_note(agent: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use RoomRole::{Collaborator, Lead, Owner, Viewer};
 
     fn on(n: u32) -> Limit {
-        Limit { per_day: Some(n) }
+        Limit {
+            per_day: Some(n),
+            ..Limit::default()
+        }
     }
 
     #[test]
@@ -298,20 +381,38 @@ mod tests {
         set(d.path(), "p", on(2), "Dana", 0).unwrap();
         set(d.path(), "q", on(2), "Dana", 0).unwrap();
         let day = "2026-12-20";
-        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
-        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
         assert_eq!(
-            take(d.path(), "p", "eng1", day).unwrap(),
-            Take::Full { limit: 2 }
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Full {
+                limit: 2,
+                from: "other people"
+            }
         );
         // Another agent, and the same name in another project, have their own counts.
-        assert_eq!(take(d.path(), "p", "eng2", day).unwrap(), Take::Go);
-        assert_eq!(take(d.path(), "q", "eng1", day).unwrap(), Take::Go);
-        assert!(full(d.path(), "p", "eng1", day));
-        assert!(!full(d.path(), "p", "eng2", day));
-        assert_eq!(take(d.path(), "p", "eng1", "2026-12-21").unwrap(), Take::Go);
+        assert_eq!(
+            take(d.path(), "p", "eng2", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        assert_eq!(
+            take(d.path(), "q", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        assert!(full(d.path(), "p", "eng1", Collaborator, day));
+        assert!(!full(d.path(), "p", "eng2", Collaborator, day));
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, "2026-12-21").unwrap(),
+            Take::Go
+        );
         assert!(
-            !full(d.path(), "p", "eng1", day),
+            !full(d.path(), "p", "eng1", Collaborator, day),
             "the file now holds the next day"
         );
     }
@@ -319,14 +420,20 @@ mod tests {
     #[test]
     fn with_no_limit_set_nothing_is_counted_and_an_unreadable_count_holds_nothing() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(limit(d.path(), "p").unwrap(), Limit { per_day: None });
+        assert_eq!(limit(d.path(), "p").unwrap(), Limit::default());
         for _ in 0..200 {
-            assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
+            assert_eq!(
+                take(d.path(), "p", "eng1", Collaborator, "2026-12-20").unwrap(),
+                Take::Go
+            );
         }
         assert!(!d.path().join(COUNTS).exists(), "nothing was counted");
         std::fs::write(d.path().join(COUNTS), "not json").unwrap();
-        assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
-        assert!(!full(d.path(), "p", "eng1", "2026-12-20"));
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, "2026-12-20").unwrap(),
+            Take::Go
+        );
+        assert!(!full(d.path(), "p", "eng1", Collaborator, "2026-12-20"));
     }
 
     #[test]
@@ -346,13 +453,22 @@ mod tests {
         assert_eq!(limit(d.path(), "q").unwrap().per_day, None);
         assert_eq!(view(d.path(), "q").unwrap().changes, 0);
         let day = "2026-12-20";
-        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
         assert_eq!(
-            take(d.path(), "p", "eng1", day).unwrap(),
-            Take::Full { limit: 1 }
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Full {
+                limit: 1,
+                from: "other people"
+            }
         );
         for _ in 0..5 {
-            assert_eq!(take(d.path(), "q", "eng1", day).unwrap(), Take::Go);
+            assert_eq!(
+                take(d.path(), "q", "eng1", Collaborator, day).unwrap(),
+                Take::Go
+            );
         }
     }
 
@@ -366,7 +482,7 @@ mod tests {
         std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o444))
             .unwrap();
         assert!(set(d.path(), "p", on(7), "Dana", 0).is_err());
-        assert_eq!(limit(d.path(), "p").unwrap(), Limit { per_day: None });
+        assert_eq!(limit(d.path(), "p").unwrap(), Limit::default());
     }
 
     #[test]
@@ -374,24 +490,36 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         set(d.path(), "p", on(1), "Dana", 0).unwrap();
         let day = "2026-12-20";
-        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
-        give_back(d.path(), "p", "eng1", "2026-12-19").unwrap();
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
+        give_back(d.path(), "p", "eng1", Collaborator, "2026-12-19").unwrap();
         assert!(
-            full(d.path(), "p", "eng1", day),
+            full(d.path(), "p", "eng1", Collaborator, day),
             "another day's give-back changes nothing"
         );
-        give_back(d.path(), "p", "eng1", day).unwrap();
-        assert_eq!(take(d.path(), "p", "eng1", day).unwrap(), Take::Go);
+        give_back(d.path(), "p", "eng1", Collaborator, day).unwrap();
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
+            Take::Go
+        );
     }
 
     #[test]
     fn a_limit_turned_off_counts_nothing_more() {
         let d = tempfile::tempdir().unwrap();
         set(d.path(), "p", on(1), "Dana", 0).unwrap();
-        assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
-        set(d.path(), "p", Limit { per_day: None }, "Dana", 1).unwrap();
+        assert_eq!(
+            take(d.path(), "p", "eng1", Collaborator, "2026-12-20").unwrap(),
+            Take::Go
+        );
+        set(d.path(), "p", Limit::default(), "Dana", 1).unwrap();
         for _ in 0..60 {
-            assert_eq!(take(d.path(), "p", "eng1", "2026-12-20").unwrap(), Take::Go);
+            assert_eq!(
+                take(d.path(), "p", "eng1", Collaborator, "2026-12-20").unwrap(),
+                Take::Go
+            );
         }
     }
 
@@ -399,14 +527,14 @@ mod tests {
     fn each_change_is_logged_and_undone() {
         let d = tempfile::tempdir().unwrap();
         let v = set(d.path(), "p", on(5), "Dana", 0).unwrap();
-        assert_eq!((v.per_day, v.changes), (Some(5), 1));
+        assert_eq!((v.limit.per_day, v.changes), (Some(5), 1));
         assert_eq!(
             set(d.path(), "p", on(7), "Dana", 0).unwrap_err(),
             CHANGED_SINCE
         );
         assert!(set(d.path(), "p", on(0), "Dana", 1).is_err());
         let v = undo(d.path(), "p", "Dana", 1).unwrap();
-        assert_eq!((v.per_day, v.changes), (None, 2));
+        assert_eq!((v.limit.per_day, v.changes), (None, 2));
         let log = history(d.path(), "p").unwrap();
         assert_eq!(log[0].after.per_day, Some(5));
         assert!(log[1].undo && log[1].before.per_day == Some(5));
@@ -417,7 +545,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         set(d.path(), "p", on(5), "Dana", 0).unwrap();
         std::fs::write(d.path().join(COUNTS), "not json").unwrap();
-        assert!(take(d.path(), "p", "eng1", "2026-12-20").is_err());
+        assert!(take(d.path(), "p", "eng1", Collaborator, "2026-12-20").is_err());
     }
 
     #[test]
@@ -433,5 +561,92 @@ mod tests {
         let t = today();
         assert_eq!(t.len(), 10, "{t}");
         assert_eq!(&t[4..5], "-");
+    }
+
+    #[test]
+    fn each_role_has_its_own_limit_and_count() {
+        let d = tempfile::tempdir().unwrap();
+        let by_role = Limit {
+            leads: Some(2),
+            collaborators: Some(1),
+            ..Limit::default()
+        };
+        set(d.path(), "p", by_role, "Dana", 0).unwrap();
+        let day = "2026-12-20";
+        let ask = |role| take(d.path(), "p", "eng1", role, day).unwrap();
+        let full_of = |limit, from| Take::Full { limit, from };
+        assert_eq!(ask(Collaborator), Take::Go);
+        assert_eq!(ask(Collaborator), full_of(1, "Collaborators"));
+        assert_eq!(ask(Viewer), full_of(1, "Collaborators"));
+        assert_eq!([ask(Lead), ask(Lead)], [Take::Go, Take::Go]);
+        assert_eq!(ask(Lead), full_of(2, "Team leads"));
+        for _ in 0..20 {
+            assert_eq!(ask(Owner), Take::Go, "Admins have none");
+        }
+        let is_full = |role| full(d.path(), "p", "eng1", role, day);
+        assert_eq!(
+            [Owner, Lead, Collaborator].map(is_full),
+            [false, true, true]
+        );
+        give_back(d.path(), "p", "eng1", Lead, day).unwrap();
+        assert_eq!([Lead, Collaborator].map(is_full), [false, true]);
+        let admins = Limit {
+            admins: Some(1),
+            ..by_role
+        };
+        set(d.path(), "p", admins, "Dana", 1).unwrap();
+        assert_eq!(ask(Owner), Take::Go);
+        assert_eq!(ask(Owner), full_of(1, "Admins"));
+    }
+
+    #[test]
+    fn a_limit_saved_before_roles_still_holds_everyone_together_until_turned_off() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(DIR)).unwrap();
+        std::fs::write(file(d.path(), "p").unwrap(), r#"{"per_day":2}"#).unwrap();
+        let day = "2026-12-20";
+        let old = format!(r#"{{"day":"{day}","taken":{{"p":{{"eng1":1}}}}}}"#);
+        std::fs::write(d.path().join(COUNTS), old).unwrap();
+        let ask = |role| take(d.path(), "p", "eng1", role, day).unwrap();
+        assert_eq!(ask(Owner), Take::Go);
+        let together = Take::Full {
+            limit: 2,
+            from: "other people",
+        };
+        assert_eq!(
+            [ask(Owner), ask(Collaborator)],
+            [together.clone(), together.clone()]
+        );
+        // Nothing an older Yoke can't read is written until a role has its own.
+        let counts = std::fs::read_to_string(d.path().join(COUNTS)).unwrap();
+        assert!(!counts.contains("by_role"), "{counts}");
+        // A role's own, however high, doesn't lift it; turning it off does.
+        let both = Limit {
+            admins: Some(50),
+            ..on(2)
+        };
+        set(d.path(), "p", both, "Dana", 0).unwrap();
+        assert_eq!(ask(Owner), together);
+        let own = Limit {
+            per_day: None,
+            ..both
+        };
+        set(d.path(), "p", own, "Dana", 1).unwrap();
+        assert_eq!(ask(Owner), Take::Go);
+        let back = undo(d.path(), "p", "Dana", 2).unwrap();
+        assert_eq!(back.limit, both);
+    }
+
+    #[test]
+    fn no_role_takes_a_limit_out_of_range() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [0, MAX + 1] {
+            let none = Limit::default();
+            let [mut a, mut b, mut c] = [none; 3];
+            (a.admins, b.leads, c.collaborators) = (Some(n), Some(n), Some(n));
+            for limit in [a, b, c, on(n)] {
+                assert!(set(d.path(), "p", limit, "Dana", 0).is_err(), "{limit:?}");
+            }
+        }
     }
 }

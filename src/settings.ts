@@ -22,6 +22,7 @@ import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
 import { blogSettingsSection } from "./blogSettings";
 import { ownProjects } from "./role";
+import { requestLimits } from "./requestCap";
 import { voiceprintSection } from "./voiceprint";
 import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
@@ -271,6 +272,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
+  const limits = requestLimits(call, ownProjects);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -395,7 +397,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
-    h("div", { class: "row" }, autonomySave));
+    h("div", { class: "row" }, autonomySave),
+    limits.element);
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
@@ -483,6 +486,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 
   function draw() {
     const d = data;
+    limits.refresh();
     const aliases = d ? Object.entries(d.bots.aliases) : [];
     if (d && replacements === null) {
       replacements = (d.replacements ?? []).map((r) => ({ ...r }));

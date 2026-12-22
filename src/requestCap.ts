@@ -1,130 +1,108 @@
-type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-import { capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
-
-// Each field's re-read of its limit, for the panel that keeps it across redraws.
-const refreshers = new WeakMap<HTMLElement, () => void>();
-
-/** Read `field`'s limit again: when its panel opens, or while its last read failed. */
-export function refreshRequestCap(field: HTMLElement) {
-  refreshers.get(field)?.();
-}
+import { h } from "./dom";
+import type { Project } from "./logic";
+import type { Call } from "./settings";
+import { LIMITS, limitToSave, savedLine, type LimitKey, type RequestCapView } from "./requestCapLogic";
 
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
-/** Project details: how many requests from other people each of `project`'s agents on the
- * host's own subscription takes a day, none until the host sets one. Each change saves at once,
- * with Undo. */
-export function requestCapField(call: Call, project: string): HTMLElement {
-  const field = document.createElement("div");
-  field.className = "request-cap";
-  const label = document.createElement("label");
-  label.className = "field";
-  label.textContent = "Requests from others per agent per day";
-  const input = document.createElement("input");
-  input.type = "number";
-  input.min = "1";
-  input.className = "request-cap-limit";
-  input.setAttribute("aria-label", "Requests from others per agent per day");
-  label.append(input);
-  const offLabel = document.createElement("label");
-  offLabel.className = "check";
-  const off = document.createElement("input");
-  off.type = "checkbox";
-  off.className = "request-cap-off";
-  offLabel.append(off, "No limit");
-  const undo = document.createElement("button");
-  undo.type = "button";
-  undo.className = "request-cap-undo link";
-  undo.textContent = "Undo";
-  undo.hidden = true;
-  const line = document.createElement("p");
-  line.className = "help";
-  const note = document.createElement("p");
-  note.className = "help";
-  note.setAttribute("role", "status");
-  const row = document.createElement("div");
-  row.className = "row";
-  row.append(undo);
-  field.append(label, offLabel, row, line, note);
+/** Settings, under Autonomy: how many requests each of a project's agents on the host's own
+ * sign-in takes a day from people with each role. Each change saves at once, with Undo. `refresh`
+ * follows the host's projects as Settings draws, and reads again what couldn't be read. */
+export function requestLimits(call: Call, projects: () => Project[]): { element: HTMLElement; refresh: () => void } {
+  const pick = h("select", { class: "request-cap-project", "aria-label": "Project these request limits are for" });
+  const pickField = h("label", { class: "field" }, "Project", pick);
+  const boxes = LIMITS.map(({ key, name, who }) => {
+    const input = h("input", { type: "text", inputmode: "numeric", placeholder: "No limit", name: `request-cap-${key}`, "aria-label": `Requests from ${who} per agent per day` });
+    input.addEventListener("change", () => change(key, who, input));
+    return { key, input, field: h("label", { class: "field" }, name, input), drawn: "" };
+  });
+  const note = h("p", { class: "help", role: "status" });
+  const undo = h("button", { type: "button", class: "request-cap-undo link" }, "Undo");
+  const element = h("div", { class: "request-cap", role: "group", "aria-label": "Requests from others per agent per day" },
+    h("h3", {}, "Requests from others per agent per day"),
+    pickField, h("div", { class: "request-cap-rows" }, ...boxes.map((b) => b.field)), note, undo,
+    h("p", { class: "help" }, "Counts requests to your agents on your own Claude or Codex sign-in. Past a limit, a request waits until the next day or until you change the limit. A Viewer's request you approve counts with Collaborators'."));
 
   let shown: RequestCapView | null = null;
-  const show = (v: RequestCapView | null) => {
-    if (!v) {
-      input.disabled = off.disabled = true;
-      note.textContent = "Couldn't read this limit.";
-      field.dataset.unread = "true";
-      return;
+  let project = "";
+  let names = "";
+  let reading = false;
+  // One at a time, so a second box changed while the first saves builds on what was saved.
+  let queue = Promise.resolve();
+
+  const draw = (view: RequestCapView | null) => {
+    shown = view;
+    undo.hidden = !view?.can_undo;
+    for (const b of boxes) {
+      const saved = view?.limit[b.key];
+      const value = saved == null ? "" : String(saved);
+      // A number still being typed stays.
+      if (b.input !== document.activeElement || b.input.value === b.drawn) b.input.value = value;
+      b.drawn = value;
+      b.input.disabled = !view;
+      b.field.hidden = b.key === "per_day" && saved == null;
     }
-    delete field.dataset.unread;
-    shown = v;
-    off.disabled = false;
-    off.checked = v.per_day === null;
-    input.disabled = v.per_day === null;
-    input.value = v.per_day === null ? "" : String(v.per_day);
-    undo.hidden = !v.can_undo;
-    line.textContent = capLine(v);
   };
-  const run = async (command: string, args: Record<string, unknown>) => {
+  const read = async (id: string, said: string) => {
+    reading = true;
+    let view: RequestCapView | null = null;
     try {
-      const v = await call<RequestCapView>(command, { project, ...args });
-      reads++;
-      note.textContent = "";
-      show(v);
+      view = await call<RequestCapView>("request_cap", { project: id });
     } catch (e) {
-      note.textContent = reason(e);
-      await read();
+      said = `${said} Couldn't read these limits: ${reason(e)}`.trim();
     }
+    if (id !== project) return;
+    reading = false;
+    draw(view);
+    note.textContent = said;
   };
-  const change = () => {
-    if (!shown) return;
-    const pick = limitToSave(input.value, off.checked);
-    if ("wait" in pick) {
-      input.disabled = false;
-      input.focus();
-      if (shown.per_day === null) {
-        note.textContent = "Type how many a day, then press Return.";
-      } else {
-        // An emptied box saves nothing: the limit stays as saved, and says so.
-        input.value = String(shown.per_day);
-        note.textContent = `The limit stays at ${shown.per_day} a day until you type another number or tick No limit.`;
+  const save = (command: string, args: (now: RequestCapView) => Record<string, unknown>, done: string) => {
+    const id = project;
+    queue = queue.then(async () => {
+      // Another project was picked while this waited: `shown` isn't this one's any more.
+      if (!shown || id !== project) return;
+      try {
+        const view = await call<RequestCapView>(command, { project: id, ...args(shown) });
+        if (id !== project) return;
+        draw(view);
+        note.textContent = done;
+      } catch (e) {
+        // What is saved may not be what is shown.
+        await read(id, reason(e));
       }
+    });
+  };
+  const change = (key: LimitKey, who: string, input: HTMLInputElement) => {
+    const to = limitToSave(input.value);
+    if ("error" in to) {
+      note.textContent = to.error;
       return;
     }
-    if ("error" in pick) {
-      note.textContent = pick.error;
-      // The box keeps what was typed, so it can be fixed; No limit goes back to what is saved.
-      off.checked = shown.per_day === null;
-      input.disabled = off.checked;
-      return;
+    save("request_cap_set", (now) => ({ limit: { ...now.limit, [key]: to.value }, expect: now.changes }), savedLine(who, to.value));
+  };
+  undo.addEventListener("click", () => save("request_cap_undo", (now) => ({ expect: now.changes }), "Undone."));
+  const open = (id: string) => {
+    project = id;
+    draw(null);
+    note.textContent = "";
+    void read(id, "");
+  };
+  pick.addEventListener("change", () => open(pick.value));
+
+  const refresh = () => {
+    const all = projects();
+    element.hidden = all.length === 0;
+    pickField.hidden = all.length < 2;
+    const now = JSON.stringify(all.map((p) => [p.id, p.name]));
+    if (now !== names) {
+      names = now;
+      pick.replaceChildren(...all.map((p) => h("option", { value: p.id }, p.name)));
     }
-    void run("request_cap_set", { perDay: pick.per_day, expect: shown.changes });
+    const id = all.some((p) => p.id === project) ? project : all[0]?.id ?? "";
+    pick.value = id;
+    if (id && (id !== project || (!shown && !reading))) open(id);
   };
-  input.addEventListener("change", change);
-  off.addEventListener("change", change);
-  undo.addEventListener("click", () => shown && void run("request_cap_undo", { expect: shown.changes }));
-  // Reads can overlap (a redraw's retry, an open, a refused save's re-read): only the latest
-  // one's answer is shown.
-  let reads = 0;
-  let pending = 0;
-  const read = () => {
-    const mine = ++reads;
-    pending++;
-    return call<RequestCapView>("request_cap", { project }).finally(() => { pending--; }).then(
-      (v) => {
-        if (mine !== reads) return;
-        if (note.textContent?.startsWith("Couldn't read")) note.textContent = "";
-        show(v);
-      },
-      (e) => {
-        if (mine !== reads) return;
-        input.disabled = off.disabled = true;
-        field.dataset.unread = "true";
-        note.textContent = `Couldn't read this limit: ${reason(e)}`;
-      },
-    );
-  };
-  // A retry or an open waits for a read already on its way, so redraws can't starve it.
-  refreshers.set(field, () => { if (pending === 0) void read(); });
-  void read();
-  return field;
+  draw(null);
+  refresh();
+  return { element, refresh };
 }
