@@ -14,4 +14,4 @@
    of their own, so a copied message would break at each pill. Its rim sits close around the icon and
    name, as the composer's shade does, so a comma or full stop after it follows the name. */
 .msg .agent-pill:not(summary .agent-pill) { display: inline-block; padding: 0 3px; white-space: nowrap; }
-.msg .agent-pill:not(summary .agent-pill) .kind { margin-right: 4px; vertical-align: -1px; }
+.msg .agent-pill:not(summary .agent-pill) .kind { margin-right: 6px; vertical-align: -0.2em; }
