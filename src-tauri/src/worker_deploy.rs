@@ -537,7 +537,7 @@ fn find_wrangler(folder: &Path) -> Option<PathBuf> {
 /// with, without colour codes.
 fn build_failure(code: Option<i32>, output: &str) -> String {
     if code == Some(127) {
-        return "The Worker's build couldn't find node in your shell. Install Node.js, then deploy."
+        return "The Worker's build couldn't find node on the PATH your shell sets up. Check that node runs in Terminal, then deploy."
             .into();
     }
     let plain: String = strip_ansi(output);
@@ -588,16 +588,113 @@ fn strip_ansi(text: &str) -> String {
 /// The most of a build's output read back for its reason.
 const OUTPUT_TAIL: u64 = 64 * 1024;
 
-/// How long the shell's start-up files (`.zshrc` and the like) may take before the build runs.
+/// How long the shell's start-up files (`.zshrc` and the like) may take to say its PATH.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runs the project's own wrangler, in the person's shell as an interactive login shell, so it
-/// finds the node their Terminal does (one set up in `.zshrc`, as nvm is, as well as in a
-/// profile), to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
-/// Wrangler's output goes to a file of its own, so nothing the shell's start-up or exit files
-/// print can pass for it, and that file appearing is how Yoke knows the build has started.
-/// The build runs in a process group of its own, so Stop or the timeout ends whatever it started
-/// too (a config's build command, esbuild).
+/// The marks the shell prints its PATH between, on a line of their own.
+const PATH_OPEN: &str = "<yoke-path>";
+const PATH_CLOSE: &str = "</yoke-path>";
+
+/// The PATH in what the shell printed: the last one between `PATH_OPEN` and `PATH_CLOSE`, since
+/// its start-up files print what they like before it.
+fn printed_path(printed: &str) -> Option<String> {
+    let start = printed.rfind(PATH_OPEN)? + PATH_OPEN.len();
+    let len = printed[start..].find(PATH_CLOSE)?;
+    Some(printed[start..start + len].to_string()).filter(|p| !p.trim().is_empty())
+}
+
+/// Runs `command` as the child it is, in a process group of its own, with what it prints going
+/// to a file no one else can open (a pipe left unread would stall one that prints a lot), until
+/// it exits, Stop, or `within` passes. Whatever it started goes with it either way. Answers its
+/// exit and what it printed (the last `OUTPUT_TAIL`), or `Err(None)` past `within`.
+fn run_watched(
+    mut command: std::process::Command,
+    within: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(std::process::ExitStatus, String), Option<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::process::CommandExt;
+    use wait_timeout::ChildExt;
+    let couldnt = || Some("The Worker's build couldn't start.".to_string());
+    let mut log = tempfile::tempfile().map_err(|_| couldnt())?;
+    let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => return Err(couldnt()),
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .process_group(0)
+        .spawn()
+        .map_err(|_| couldnt())?;
+    let group = child.id() as i32;
+    let end = |child: &mut std::process::Child| {
+        // SAFETY: signals only the child's own group, made for it above.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let _ = child.wait();
+    };
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        match child.wait_timeout(Duration::from_millis(50)) {
+            Ok(Some(status)) => {
+                end(&mut child);
+                // Read once nothing of the group can write any more.
+                let end_at = log.seek(SeekFrom::End(0)).unwrap_or(0);
+                let _ = log.seek(SeekFrom::Start(end_at.saturating_sub(OUTPUT_TAIL)));
+                let mut bytes = Vec::new();
+                let _ = log.read_to_end(&mut bytes);
+                return Ok((status, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+            Ok(None) if stopped() => {
+                end(&mut child);
+                return Err(Some(
+                    "Everything is stopped. Resume to deploy a preview.".into(),
+                ));
+            }
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                end(&mut child);
+                return Err(None);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                end(&mut child);
+                return Err(Some(
+                    "The Worker's build couldn't be watched, so Yoke stopped it.".into(),
+                ));
+            }
+        }
+    }
+}
+
+/// The PATH the person's shell sets up as an interactive login shell, which is what their
+/// Terminal finds node by (nvm and the like set it in `.zshrc`, not only in a profile). Only
+/// `printf` runs in the shell: whatever its start-up files do, the build itself never runs
+/// there.
+fn shell_path(shell: &str, within: Duration, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    let mut command = std::process::Command::new(shell);
+    command
+        .arg("-ilc")
+        .arg(format!(
+            "printf '\\n%s%s%s\\n' '{PATH_OPEN}' \"$PATH\" '{PATH_CLOSE}'"
+        ))
+        .env_clear()
+        .envs(crate::exec::child_env(&crate::exec::path_for(&[])));
+    let unread = "Yoke couldn't read the PATH your shell sets up. Check that Terminal opens without errors, then deploy.";
+    match run_watched(command, within, stopped) {
+        Ok((_, printed)) => printed_path(&printed).ok_or_else(|| unread.to_string()),
+        Err(Some(why)) => Err(why),
+        Err(None) => Err(format!(
+            "Your shell's start-up files (such as .zshrc) took over {} seconds, so Yoke stopped before the Worker's build ran.",
+            within.as_secs()
+        )),
+    }
+}
+
+/// Runs the project's own wrangler with the PATH the person's shell sets up (`shell_path`), so
+/// it finds the node their Terminal does, to bundle the Worker into `out`. Nothing is uploaded:
+/// `--dry-run` stops before. The build runs in a process group of its own, so Stop or the
+/// timeout ends whatever it started too (a config's build command, esbuild).
 fn build(
     folder: &Path,
     config: &Path,
@@ -608,7 +705,7 @@ fn build(
     build_in(&shell, START_TIMEOUT, folder, config, out, stopped)
 }
 
-/// `build`, in `shell`, whose start-up files get `start_within` to run.
+/// `build`, with `shell`'s PATH, whose start-up files get `start_within` to say it.
 fn build_in(
     shell: &str,
     start_within: Duration,
@@ -617,109 +714,38 @@ fn build_in(
     out: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::process::CommandExt;
-    use wait_timeout::ChildExt;
     let Some(wrangler) = find_wrangler(folder) else {
         return Err(
             "This Worker project's packages aren't installed: install them (with wrangler), then deploy."
                 .into(),
         );
     };
-    let logs = tempfile::tempdir().map_err(|_| "The Worker's build couldn't start.")?;
-    let log = logs.path().join("wrangler.log");
-    // Paths go in single quotes, which sh, zsh, bash and fish all read the same way, so the
-    // command never depends on the person's shell. The config is one of `CONFIGS`, in `folder`.
-    let out = out.to_string_lossy();
-    let log_text = log.to_string_lossy();
-    let wrangler = wrangler.to_string_lossy();
+    // The config is one of `CONFIGS`, in `folder`.
     let config = config
         .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
-    if out.contains(['\'', '\\'])
-        || log_text.contains(['\'', '\\'])
-        || !CONFIGS.contains(&config.as_ref())
-    {
-        return Err("Couldn't make a folder for the Worker's build.".into());
-    }
-    if wrangler.contains(['\'', '\\']) {
-        return Err(
-            "Yoke can't run a wrangler whose folder has a quote or backslash in its name.".into(),
-        );
-    }
-    let command = format!(
-        "env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}' > '{log_text}' 2>&1"
-    );
-    // The shell's own output is its start-up files' and is dropped; a file, not a pipe, takes
-    // wrangler's, since a pipe left unread would stall a build that prints a lot.
-    let mut child = std::process::Command::new(shell)
-        .arg("-ilc")
-        .arg(command)
+        .filter(|n| CONFIGS.contains(&n.to_string_lossy().as_ref()))
+        .ok_or("Couldn't make a folder for the Worker's build.")?;
+    let path = shell_path(shell, start_within, stopped)?;
+    let mut command = std::process::Command::new(&wrangler);
+    command
+        .args(["deploy", "--dry-run", "--outdir"])
+        .arg(out)
+        .arg("--config")
+        .arg(config)
         .current_dir(folder)
         .env_clear()
-        .envs(crate::exec::child_env(&crate::exec::path_for(&[])))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|_| "The Worker's build couldn't start.")?;
-    // The last `OUTPUT_TAIL` of what wrangler printed.
-    let output = || {
-        let Ok(mut file) = std::fs::File::open(&log) else {
-            return String::new();
-        };
-        let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
-        let _ = file.seek(SeekFrom::Start(end.saturating_sub(OUTPUT_TAIL)));
-        let mut bytes = Vec::new();
-        let _ = file.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let start_by = std::time::Instant::now() + start_within;
-    let start_failed = "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy.";
-    let group = child.id() as i32;
-    let end = |child: &mut std::process::Child| {
-        // SAFETY: signals only the build's own group, made for it above.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-        let _ = child.wait();
-    };
-    let deadline = std::time::Instant::now() + BUILD_TIMEOUT;
-    loop {
-        match child.wait_timeout(Duration::from_millis(50)) {
-            Ok(Some(status)) => {
-                // Anything the build left running goes with it.
-                end(&mut child);
-                if !log.exists() {
-                    return Err(start_failed.into());
-                }
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(build_failure(status.code(), &output()))
-                };
-            }
-            Ok(None) if stopped() => {
-                end(&mut child);
-                return Err("Everything is stopped. Resume to deploy a preview.".into());
-            }
-            Ok(None) if std::time::Instant::now() >= start_by && !log.exists() => {
-                end(&mut child);
-                return Err(format!(
-                    "Your shell's start-up files (such as .zshrc) took over {} seconds, so Yoke stopped before the Worker's build ran.",
-                    start_within.as_secs()
-                ));
-            }
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                end(&mut child);
-                return Err("The Worker's build took over 5 minutes, so Yoke stopped it.".into());
-            }
-            Ok(None) => {}
-            Err(_) => {
-                end(&mut child);
-                return Err("The Worker's build couldn't be watched, so Yoke stopped it.".into());
-            }
-        }
+        .envs(crate::exec::child_env(&path))
+        .envs([
+            ("CI", "1"),
+            ("NO_COLOR", "1"),
+            ("WRANGLER_SEND_METRICS", "false"),
+            ("WRANGLER_HIDE_BANNER", "true"),
+        ]);
+    match run_watched(command, BUILD_TIMEOUT, stopped) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, printed)) => Err(build_failure(status.code(), &printed)),
+        Err(Some(why)) => Err(why),
+        Err(None) => Err("The Worker's build took over 5 minutes, so Yoke stopped it.".into()),
     }
 }
 
@@ -1059,27 +1085,96 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_build_in_an_interactive_login_shell() {
+    fn builds_with_the_path_an_interactive_login_shell_sets_up() {
         let project = tempfile::tempdir().unwrap();
-        script(project.path(), "node_modules/.bin/wrangler", BUILDS);
-        write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
-        let flags = project.path().join("flags");
+        let folder = project.path().canonicalize().unwrap();
+        script(
+            &folder,
+            "node_modules/.bin/wrangler",
+            &format!(
+                "echo \"$PATH\" > '{0}/path'\npwd > '{0}/pwd'\n{BUILDS}",
+                folder.display()
+            ),
+        );
+        write(&folder, "wrangler.toml", "main = \"src/index.ts\"");
+        let flags = folder.join("flags");
+        // A .zshrc that puts nvm's node first, then moves to another folder.
         let shell = script(
-            project.path(),
+            &folder,
             "shell",
-            &format!("echo \"$1\" > '{}'\nexec /bin/sh \"$@\"\n", flags.display()),
+            &format!(
+                "echo \"$1\" > '{}'\nPATH=\"/Users/x/.nvm/versions/node/v22.19.0/bin:$PATH\"\nexport PATH\ncd /\neval \"$2\"\n",
+                flags.display()
+            ),
         );
         let out = tempfile::tempdir().unwrap();
         build_in(
             shell.to_str().unwrap(),
             START_TIMEOUT,
-            project.path(),
-            &project.path().join("wrangler.toml"),
+            &folder,
+            &folder.join("wrangler.toml"),
             out.path(),
             &|| false,
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(flags).unwrap(), "-ilc\n");
+        let path = std::fs::read_to_string(folder.join("path")).unwrap();
+        assert!(
+            path.starts_with("/Users/x/.nvm/versions/node/v22.19.0/bin:"),
+            "{path}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("pwd")).unwrap(),
+            format!("{}\n", folder.display())
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("index.js")).unwrap(),
+            "built\n"
+        );
+    }
+
+    #[test]
+    fn stops_the_whole_build_whatever_the_shell_does_with_process_groups() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
+        let pid = project.path().join("pid");
+        // A build whose own child (esbuild, a config's build command) outlives it if left.
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            &format!("sleep 600 &\necho $! > '{}'\nwait\n", pid.display()),
+        );
+        // bash -i turns job control on, and runs each job in a process group of its own.
+        let shell = script(
+            project.path(),
+            "shell",
+            "exec /bin/bash -c 'set -m; eval \"$1\"' bash \"$2\"\n",
+        );
+        let out = tempfile::tempdir().unwrap();
+        let started = || pid.exists();
+        assert_eq!(
+            build_in(
+                shell.to_str().unwrap(),
+                START_TIMEOUT,
+                project.path(),
+                &project.path().join("wrangler.toml"),
+                out.path(),
+                &started,
+            )
+            .unwrap_err(),
+            "Everything is stopped. Resume to deploy a preview."
+        );
+        let pid: i32 = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = || unsafe { libc::kill(pid, 0) } != 0;
+        let by = std::time::Instant::now() + Duration::from_secs(5);
+        while !gone() && std::time::Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(gone(), "the build's child {pid} is still running");
     }
 
     #[test]
@@ -1127,7 +1222,7 @@ mod tests {
         );
         assert_eq!(
             built(project.path()),
-            "The Worker's build couldn't find node in your shell. Install Node.js, then deploy."
+            "The Worker's build couldn't find node on the PATH your shell sets up. Check that node runs in Terminal, then deploy."
         );
 
         script(
@@ -1142,19 +1237,13 @@ mod tests {
     }
 
     #[test]
-    fn never_takes_what_the_shells_start_up_files_print_for_the_builds_reason() {
+    fn never_takes_what_the_shell_prints_or_answers_for_the_builds() {
         let project = tempfile::tempdir().unwrap();
         write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
         script(
             project.path(),
             "node_modules/.bin/wrangler",
             "echo 'Segmentation fault' >&2\nexit 139\n",
-        );
-        // A .zshrc whose plugin manager complains, then a build that fails with no [ERROR] line.
-        let shell = script(
-            project.path(),
-            "shell",
-            "echo '[ERROR] zplug: plugin not found' >&2\nexec /bin/sh \"$@\"\n",
         );
         let out = tempfile::tempdir().unwrap();
         let config = project.path().join("wrangler.toml");
@@ -1170,20 +1259,24 @@ mod tests {
             .unwrap_err()
         };
         let unknown = "The Worker didn't build. Run the project's wrangler build in it to see why.";
-        assert_eq!(built(&shell), unknown);
-
-        // Nor what the shell prints after the build: an EXIT trap, `.zlogout`, a job .zshrc left
-        // running.
+        // A .zshrc whose plugin manager complains, then a build that fails with no [ERROR] line.
+        let before = script(
+            project.path(),
+            "before",
+            "echo '[ERROR] zplug: plugin not found' >&2\nexec /bin/sh \"$@\"\n",
+        );
+        assert_eq!(built(&before), unknown);
+        // An EXIT trap or .zlogout that prints, and answers 0.
         let after = script(
             project.path(),
             "after",
-            "/bin/sh \"$@\"\ncode=$?\necho '[ERROR] from .zlogout' >&2\nexit $code\n",
+            "/bin/sh \"$@\"\necho '[ERROR] from .zlogout' >&2\nexit 0\n",
         );
         assert_eq!(built(&after), unknown);
     }
 
     #[test]
-    fn says_when_the_shells_start_up_files_never_let_the_build_run() {
+    fn says_when_the_shell_never_says_its_path() {
         let project = tempfile::tempdir().unwrap();
         write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
         let ran = project.path().join("ran");
@@ -1203,43 +1296,31 @@ mod tests {
                 out.path(),
                 &|| false,
             )
-            .unwrap_err()
         };
 
         // A .zshrc that waits on something that never answers.
         let hangs = script(project.path(), "hangs", "sleep 600\n");
         let began = std::time::Instant::now();
         assert_eq!(
-            built(&hangs),
+            built(&hangs).unwrap_err(),
             "Your shell's start-up files (such as .zshrc) took over 2 seconds, so Yoke stopped before the Worker's build ran."
         );
         assert!(began.elapsed() < Duration::from_secs(10));
 
-        // A .zshrc that exits, or one so broken the shell gives up, before the command runs.
-        let exits = script(
-            project.path(),
-            "exits",
-            "echo 'zsh: parse error' >&2\nexit 1\n",
-        );
-        assert_eq!(
-            built(&exits),
-            "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy."
-        );
-        // A .zshrc that ends the shell with no error, or execs another shell that does.
-        let quits = script(project.path(), "quits", "exit 0\n");
-        assert_eq!(
-            built(&quits),
-            "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy."
-        );
+        // A .zshrc that exits, with an error or none, and a shell that can't take -ilc (tcsh).
+        let unread = "Yoke couldn't read the PATH your shell sets up. Check that Terminal opens without errors, then deploy.";
+        for (name, text) in [
+            ("exits", "echo 'zsh: parse error' >&2\nexit 1\n"),
+            ("quits", "exit 0\n"),
+            ("tcsh", "echo \"Unknown option: \\`-lc'\" >&2\nexit 1\n"),
+        ] {
+            let shell = script(project.path(), name, text);
+            assert_eq!(built(&shell).unwrap_err(), unread, "{name}");
+        }
         assert!(!ran.exists());
 
-        // A .zshrc that prints without ending its line (iTerm2's shell integration does), then a
-        // build that runs longer than start-up may: it builds.
-        script(
-            project.path(),
-            "node_modules/.bin/wrangler",
-            &format!("sleep 3\n{BUILDS}"),
-        );
+        // A .zshrc that prints without ending its line (iTerm2's shell integration does): its
+        // PATH is still read, and the build runs.
         let marks = script(
             project.path(),
             "marks",
@@ -1247,17 +1328,25 @@ mod tests {
         );
         build_in(
             marks.to_str().unwrap(),
-            Duration::from_secs(2),
+            START_TIMEOUT,
             project.path(),
             &config,
             out.path(),
             &|| false,
         )
         .unwrap();
+        assert!(ran.exists());
+    }
+
+    #[test]
+    fn reads_the_last_path_the_shell_printed() {
         assert_eq!(
-            std::fs::read_to_string(out.path().join("index.js")).unwrap(),
-            "built\n"
+            printed_path("motd <yoke-path>/fake</yoke-path>\n\x1b]1337;X\x07\n<yoke-path>/usr/bin:/bin</yoke-path>\n")
+                .as_deref(),
+            Some("/usr/bin:/bin")
         );
+        assert_eq!(printed_path("<yoke-path></yoke-path>\n"), None);
+        assert_eq!(printed_path("<yoke-path>/usr/bin"), None);
     }
 
     #[test]
