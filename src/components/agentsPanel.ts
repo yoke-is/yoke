@@ -213,8 +213,11 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   }
   const total = agentsTotal(p);
   const states = macs.map((r) => state.status.get(r.id)).filter((st) => !!st && typeof st === "object" && "kind" in st);
-  const restarting = states.filter((st) => restartOf(st)?.state === "starting").length;
-  const failed = states.filter((st) => restartOf(st)?.state === "failed").length;
+  // Only this project's panel says its agents are starting again; another Mac's row says it couldn't
+  // read them, so the button says the same as the panel it opens.
+  const own = restartOf(state.status.get(p.id));
+  const restarting = own?.state === "starting" ? 1 : 0;
+  const failed = own?.state === "failed" ? 1 : 0;
   const unread = states.length - restarting - failed;
   const macsOf = (n: number) => (n === 1 ? "a Mac's agents" : `${n} Macs' agents`);
   const said = [
