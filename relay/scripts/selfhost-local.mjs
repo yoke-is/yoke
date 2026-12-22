@@ -185,7 +185,8 @@ async function check() {
   const tls = run(node, [launcher], tlsEnv, { env: tlsEnv });
   tls.stdout.on("data", (c) => String(c).trim().split("\n").forEach(shown));
   const health = await until("the HTTPS server", async () => {
-    const got = spawnSync("curl", ["-sk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
+    // -f: until workerd is up, the front answers 502, which isn't the health answer.
+    const got = spawnSync("curl", ["-fsk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
     return got.status === 0 && got.stdout;
   });
   const plain = spawnSync("curl", ["-s", "--max-time", "2", `http://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
