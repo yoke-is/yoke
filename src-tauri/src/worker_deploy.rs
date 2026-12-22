@@ -506,8 +506,9 @@ fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// Runs the project's own wrangler, in the person's login shell so it finds the node their
-/// Terminal does, to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
+/// Runs the project's own wrangler, in the person's login shell so it finds the node that shell's
+/// profile sets up (not one set only in an interactive file such as `.zshrc`), to bundle the
+/// Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
 /// The build runs in a process group of its own, so Stop or the timeout ends whatever it started
 /// too (a config's build command, esbuild).
 fn build(

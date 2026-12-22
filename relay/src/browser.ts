@@ -9,7 +9,7 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
     return Response.json({ error: "origin_not_allowed" }, { status: 403, headers: { "cache-control": "no-store" } });
   // Making a project on the server from the web app: the person's own org, then a room in it. Listing
   // rooms (GET /api/rooms) stays the Mac app's.
-  const methods = path === "/api/health" ? ["GET"] : path === "/api/projects" ? ["GET"] : path === "/api/account" ? ["DELETE"] : path === "/api/account/projects" ? ["GET"]
+  const methods = path === "/api/health" ? ["GET"] : path === "/api/projects" ? ["GET"] : path === "/api/account" ? ["DELETE", "PATCH"] : path === "/api/account/projects" ? ["GET"]
     : path === "/api/orgs/own" || path === "/api/rooms" ? ["POST"]
     : /^\/api\/rooms\/[0-9a-f]{32}\/(redeem|leave)$/.test(path) ? ["POST"]
     : /^\/api\/projects\/[0-9a-f]{32}\//.test(path) ? ["GET", "POST", "PATCH", "DELETE"] : null;

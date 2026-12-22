@@ -160,7 +160,8 @@ export class Attention {
 const attention = new Attention();
 let badge = 0;
 
-const inFront = () => document.visibilityState === "visible" && document.hasFocus();
+/** Whether Yoke is the app in front, its window showing. */
+export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
 const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
 
 function showBadge() {
@@ -183,7 +184,7 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
@@ -219,7 +220,7 @@ function say(line: string) {
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */
@@ -242,9 +243,23 @@ export function showMessagesWith(f: (project: string, key: string) => void) {
   showMessage = f;
 }
 
-/** A click on a banner opens its thread, and the message it is about when it names one. */
+let openTaskChat: (project: string, task: string) => void = () => {};
+/** How to open a task's chat on the Board, for a banner about the task. */
+export function openTaskChatWith(f: (project: string, task: string) => void) {
+  openTaskChat = f;
+}
+
+/** A click on a banner opens its thread, and the message it is about when it names one, or the
+ *  chat of the task it names. */
 export function watchBanners(threads: () => Iterable<string>) {
-  void listen<{ thread: string; message?: string | null }>("attention://open", (e) => {
+  void listen<{ thread: string; message?: string | null; task?: string | null }>("attention://open", (e) => {
+    const { thread, task } = e.payload;
+    if (task && state.projects.some((p) => p.id === thread)) {
+      openTaskChat(thread, task);
+      noteSeen(threads());
+      sayUnsaid();
+      return;
+    }
     setMode({ kind: "view" });
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);

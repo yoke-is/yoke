@@ -1209,6 +1209,71 @@ fn attached_files_pictures_and_yokes_markers_stay_here() {
     );
 }
 
+/// This Mac keeps `room` as the project's: its log is the server's.
+fn in_room(dir: &Path, room: &str) {
+    write_json(
+        &crate::room::path(dir, PROJECT),
+        &json!({"relay": "https://yoke.is", "room": room}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_place_kept_for_another_room_starts_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    // A place saved before rooms were kept, read up to the old room's third event.
+    write_json(
+        &path(dir.path(), PROJECT),
+        &json!({"seq": 3, "posted": 0, "start": 0}),
+    )
+    .unwrap();
+    in_room(dir.path(), "room-a");
+    let old = Log::new();
+    for n in 1..=4 {
+        old.say(
+            "user_web",
+            None,
+            "general",
+            json!({"id": format!("01OLDROOM0000000000000000{n}"), "text": format!("Old {n}")}),
+        );
+    }
+    let place = sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (4, Some("room-a")));
+    assert_eq!(texts(&threads), ["Old 4"]);
+
+    // The project gets a new room, whose log counts from its first event.
+    in_room(dir.path(), "room-b");
+    let new = Log::new();
+    new.say(
+        "user_web",
+        None,
+        "general",
+        json!({"id": "01NEWROOM00000000000000001", "text": "First in the new room"}),
+    );
+    // Until the new room's server says the move finished, the old place is set aside but the
+    // chat stays this Mac's: nothing is read or sent.
+    new.importing.set(true);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (0, None));
+    assert_eq!(texts(&threads), ["Old 4"]);
+    new.importing.set(false);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(texts(&threads), ["Old 4", "First in the new room"]);
+    assert_eq!((place.seq, place.room.as_deref()), (1, Some("room-b")));
+    // What the thread held when it got there stays here; what is said from then on goes.
+    assert!(new.posted.borrow().is_empty());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[host_message(ASKED, "Said in the new room", None)],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(posted_texts(&new), [json!("Said in the new room")]);
+    assert!(old.posted.borrow().is_empty());
+}
+
 /// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
 /// import is under way, as the app's loop makes one: bd is read-only by then.
 struct Moving<'a> {
