@@ -987,6 +987,17 @@ describe("the host's sketch kept on this Mac, after Yoke quits and opens again",
     expect(went()).toEqual([]);
   });
 
+  it("kept before its channel was saved, opened in General and attached in another channel, names no channel", async () => {
+    keptSketch = { scene, note: "" };
+    await launch();
+    await canvas();
+    panel.choose("p", "c1");
+    draw();
+    await flush();
+    await attach();
+    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+  });
+
   it("kept before its channel was saved and taken out of the box again, asks nothing", async () => {
     keptSketch = { scene, note: "" };
     await launch();

@@ -297,15 +297,17 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
         const drawnIn = sketchedIn.get(p.id) ?? channel;
         const unknown = drawnIn === UNPLACED;
-        // One whose channel nobody knows counts as written here, and Send asks where it goes.
-        if (isGuestIn(p.id)) return await attach(p, frozen.path, unknown ? channel : drawnIn, sketchName(draft), false, unknown);
+        // One whose channel nobody knows counts as written in the channel on screen as it is
+        // attached, and Send asks where it goes.
+        const writtenIn = () => (unknown ? currentChannel(p.id) : drawnIn);
+        if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
-        wroteIn(p.id, unknown ? channel : drawnIn);
+        wroteIn(p.id, writtenIn());
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();
