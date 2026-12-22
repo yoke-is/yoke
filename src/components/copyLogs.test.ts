@@ -2,131 +2,155 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Held = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
-let answer: Held;
-// Each link command waits on its own deferred answer, so a test can act while one is on its way.
+// Each command but the list waits on its own deferred answer, so a test can act while one is on its way.
 const pending: Record<string, Held[]> = {};
 let saved: { url: string; expires_at: string }[] = [];
 const call = vi.fn((cmd: string, _args?: unknown) => {
   if (cmd === "log_links") return Promise.resolve(saved);
-  return new Promise((resolve, reject) => {
-    const held = { resolve, reject };
-    if (cmd === "log_copy_text") answer = held;
-    (pending[cmd] ??= []).push(held);
-  });
+  return new Promise((resolve, reject) => (pending[cmd] ??= []).push({ resolve, reject }));
 });
-vi.mock("../app", () => ({ call, render: vi.fn() }));
+const render = vi.fn();
+vi.mock("../app", () => ({ call, render }));
 
-// The app's WebKit takes a pending item; it holds what the click will write once it is ready.
-class Item {
-  constructor(public data: Record<string, Promise<Blob>>) {}
-}
 let written: string | null;
 let refuse: boolean;
-vi.stubGlobal("ClipboardItem", Item);
+// Whether the write was asked for inside the click, before any await.
+let wroteInClick: boolean;
+let inClick = false;
 Object.defineProperty(navigator, "clipboard", {
   configurable: true,
   value: {
-    writeText: vi.fn(),
-    write: vi.fn(async ([item]: Item[]) => {
-      const text = await (await item.data["text/plain"]).text();
+    writeText: vi.fn(async (t: string) => {
+      wroteInClick = inClick;
       if (refuse) throw new Error("NotAllowedError");
-      written = text;
+      written = t;
     }),
   },
 });
 
 const LOG = "Yoke 1.0\nmacos\n\nyoke: [name] left project-1";
+type Mod = typeof import("./copyLogs");
 
+/** The dialog as the app draws it: mounted, and redrawn on each render(). */
+function draw(mod: Mod) {
+  const el = mod.copyLogsModal();
+  if (el && !el.isConnected) document.body.append(el);
+  return el;
+}
 async function opened() {
   vi.resetModules();
+  document.body.replaceChildren();
   const mod = await import("./copyLogs");
+  render.mockImplementation(() => draw(mod));
   mod.openCopyLogs();
+  draw(mod);
   return mod;
 }
-const press = (mod: typeof import("./copyLogs")) => mod.copyLogsModal()!.querySelector<HTMLButtonElement>("button.copy-logs-copy")!.click();
-const text = (mod: typeof import("./copyLogs")) => mod.copyLogsModal()!.textContent;
+const find = (mod: Mod, sel: string) => draw(mod)!.querySelector<HTMLButtonElement>(sel);
+const text = (mod: Mod) => draw(mod)!.textContent;
+const click = (b: HTMLElement | null) => {
+  inClick = true;
+  b!.click();
+  inClick = false;
+};
+const press = (mod: Mod) => click(find(mod, "button.copy-logs-copy"));
+async function ready(mod: Mod) {
+  pending.log_copy_text.at(-1)!.resolve(LOG);
+  await vi.waitFor(() => expect(find(mod, "button.copy-logs-copy")!.disabled).toBe(false));
+}
+async function copied() {
+  const mod = await opened();
+  await ready(mod);
+  press(mod);
+  await vi.waitFor(() => expect(text(mod)).toContain("Your Yoke logs have been copied to your clipboard."));
+  return mod;
+}
+const LINK = { url: `https://yoke.is/logs/${"ab".repeat(24)}`, expires_at: "2026-12-28T10:00:00.000Z" };
 
 describe("copy logs", () => {
   beforeEach(() => {
     written = null;
     refuse = false;
+    wroteInClick = false;
     saved = [];
     for (const k of Object.keys(pending)) delete pending[k];
     call.mockClear();
   });
 
-  it("opens without asking for the logs, and copies only on the press", async () => {
+  it("cleans as it opens, says so, and takes no copy until the text is here", async () => {
     const mod = await opened();
-    expect(call).not.toHaveBeenCalledWith("log_copy_text");
+    expect(pending.log_copy_text).toHaveLength(1);
+    expect(text(mod)).toContain("Cleaning the log on this Mac…");
+    expect(find(mod, "button.copy-logs-copy")!.disabled).toBe(true);
+    mod.copyLogs();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(draw(mod)!.querySelector("pre")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("log_link_make");
-    expect(mod.copyLogsModal()!.querySelector("pre")).toBeNull();
-    press(mod);
-    expect(call).toHaveBeenCalledWith("log_copy_text");
-    // The clipboard write starts inside the press, before the text is ready.
-    expect(navigator.clipboard.write).toHaveBeenCalled();
   });
 
-  it("while the Mac cleans, says so and takes no second press; then shows exactly what was copied", async () => {
+  it("shows the cleaned text, then writes exactly it inside the click", async () => {
     const mod = await opened();
-    press(mod);
-    expect(text(mod)).toContain("Cleaning and copying…");
-    expect(mod.copyLogsModal()!.querySelector<HTMLButtonElement>("button.copy-logs-copy")!.disabled).toBe(true);
-    press(mod);
-    expect(call.mock.calls.filter(([c]) => c === "log_copy_text")).toHaveLength(1);
-    expect(mod.copyLogsModal()!.querySelector("pre")).toBeNull();
-    answer.resolve(LOG);
-    await vi.waitFor(() => expect(mod.copyLogsModal()!.querySelector("pre")?.textContent).toBe(LOG));
-    expect(written).toBe(LOG);
-    expect(text(mod)).toContain("Your Yoke logs have been copied to your clipboard.");
-    expect(mod.copyLogsModal()!.querySelector("button.copy-logs-copy")!.textContent).toBe("Copy again");
-  });
-
-  it("when the Mac can't clean the logs, says why and shows and copies nothing", async () => {
-    const mod = await opened();
-    press(mod);
-    answer.reject("Couldn't read this Mac's chat to clean the logs, so nothing was copied.");
-    await vi.waitFor(() => expect(text(mod)).toContain("Couldn't read this Mac's chat to clean the logs, so nothing was copied."));
+    await ready(mod);
+    expect(draw(mod)!.querySelector("pre")!.textContent).toBe(LOG);
+    expect(text(mod)).toContain("This is what Copy logs puts on your clipboard.");
     expect(written).toBeNull();
-    expect(mod.copyLogsModal()!.querySelector("pre")).toBeNull();
-    expect(mod.copyLogsModal()!.querySelector(".status.error")).not.toBeNull();
+    press(mod);
+    expect(wroteInClick).toBe(true);
+    await vi.waitFor(() => expect(written).toBe(LOG));
+    expect(text(mod)).toContain("Your Yoke logs have been copied to your clipboard.");
+    expect(find(mod, "button.copy-logs-copy")!.textContent).toBe("Copy again");
+    expect(pending.log_copy_text).toHaveLength(1);
   });
 
-  it("when the clipboard refuses, says so and shows nothing as copied", async () => {
+  it("when the Mac can't clean the logs, says why, copies nothing, and can try again", async () => {
+    const mod = await opened();
+    pending.log_copy_text[0].reject("Couldn't read this Mac's chat to clean the logs, so nothing was copied.");
+    await vi.waitFor(() => expect(text(mod)).toContain("Couldn't read this Mac's chat to clean the logs, so nothing was copied."));
+    expect(draw(mod)!.querySelector(".status.error")).not.toBeNull();
+    expect(draw(mod)!.querySelector("pre")).toBeNull();
+    expect(find(mod, "button.copy-logs-copy")).toBeNull();
+    expect(find(mod, "button.copy-logs-make-link")).toBeNull();
+    find(mod, "button.copy-logs-clean")!.click();
+    expect(pending.log_copy_text).toHaveLength(2);
+    await ready(mod);
+    expect(written).toBeNull();
+  });
+
+  it("when the clipboard refuses, says so and offers no link", async () => {
     refuse = true;
     const mod = await opened();
+    await ready(mod);
     press(mod);
-    answer.resolve(LOG);
     await vi.waitFor(() => expect(text(mod)).toContain("Couldn't put the logs on the clipboard. Try again."));
-    expect(mod.copyLogsModal()!.querySelector("pre")).toBeNull();
+    expect(text(mod)).not.toContain("have been copied");
+    expect(find(mod, "button.copy-logs-make-link")).toBeNull();
+  });
+
+  it("a second copy the clipboard refuses says only that", async () => {
+    const mod = await copied();
+    refuse = true;
+    press(mod);
+    await vi.waitFor(() => expect(text(mod)).toContain("Couldn't put the logs on the clipboard. Try again."));
     expect(text(mod)).not.toContain("have been copied");
   });
 
-  it("closed while cleaning, stays closed when the text arrives", async () => {
+  it("closed while cleaning, stays closed when the text arrives, and writes nothing", async () => {
     const mod = await opened();
-    press(mod);
     expect(mod.escapeCopyLogs()).toBe(true);
-    answer.resolve(LOG);
-    await vi.waitFor(() => expect(written).toBe(LOG));
+    pending.log_copy_text[0].resolve(LOG);
+    await Promise.resolve();
     expect(mod.copyLogsModal()).toBeNull();
+    expect(written).toBeNull();
     expect(mod.escapeCopyLogs()).toBe(false);
   });
 
-  const LINK = { url: `https://yoke.is/logs/${"ab".repeat(24)}`, expires_at: "2026-12-28T10:00:00.000Z" };
-  const find = (mod: typeof import("./copyLogs"), sel: string) => mod.copyLogsModal()!.querySelector<HTMLButtonElement>(sel);
-  async function copied() {
+  it("offers a link only once the text was copied, and says what it uploads before the press", async () => {
     const mod = await opened();
-    press(mod);
-    answer.resolve(LOG);
-    await vi.waitFor(() => expect(mod.copyLogsModal()!.querySelector("pre")).not.toBeNull());
-    return mod;
-  }
-
-  it("offers a link only once something was copied, and says what it uploads before the press", async () => {
-    const mod = await opened();
+    await ready(mod);
     expect(find(mod, "button.copy-logs-make-link")).toBeNull();
+    mod.makeLink();
+    expect(call).not.toHaveBeenCalledWith("log_link_make");
     press(mod);
-    expect(find(mod, "button.copy-logs-make-link")).toBeNull();
-    answer.resolve(LOG);
     await vi.waitFor(() => expect(find(mod, "button.copy-logs-make-link")).not.toBeNull());
     expect(text(mod)).toContain(
       "Uploads exactly the text above to yoke.is, where anyone with the link can read it. It expires in 7 days, and you can delete it sooner.",
@@ -135,23 +159,20 @@ describe("copy logs", () => {
     expect(call).not.toHaveBeenCalledWith("log_link_make");
   });
 
-  it("while the link is made, takes no second press or copy; then shows it with Copy link and Delete link", async () => {
+  it("while the link is made, takes no second press; then shows it with Copy link and Delete link", async () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
     expect(text(mod)).toContain("Making the link…");
     expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(true);
-    expect(find(mod, "button.copy-logs-copy")!.disabled).toBe(true);
     find(mod, "button.copy-logs-make-link")!.click();
-    press(mod);
     // A second call from anywhere else (a key, a stale handler) is refused as well.
     mod.makeLink();
+    mod.clean();
     expect(pending.log_link_make).toHaveLength(1);
     expect(pending.log_copy_text).toHaveLength(1);
     pending.log_link_make[0].resolve(LINK);
     await vi.waitFor(() => expect(text(mod)).toContain(LINK.url));
-    expect(find(mod, "button.copy-logs-link-copy")).not.toBeNull();
-    expect(find(mod, "button.copy-logs-link-delete")).not.toBeNull();
-    find(mod, "button.copy-logs-link-copy")!.click();
+    click(find(mod, "button.copy-logs-link-copy"));
     await vi.waitFor(() => expect(written).toBe(LINK.url));
     expect(text(mod)).toContain("The link is on your clipboard.");
   });
@@ -185,7 +206,6 @@ describe("copy logs", () => {
     find(mod, "button.copy-logs-link-delete")!.click();
     expect(text(mod)).toContain("Deleting…");
     expect(find(mod, "button.copy-logs-link-delete")!.disabled).toBe(true);
-    find(mod, "button.copy-logs-link-delete")!.click();
     mod.deleteLink(LINK.url);
     expect(pending.log_link_delete).toHaveLength(1);
     expect(call).toHaveBeenCalledWith("log_link_delete", { url: LINK.url });
@@ -197,23 +217,49 @@ describe("copy logs", () => {
     await vi.waitFor(() => expect(text(mod)).not.toContain(LINK.url));
   });
 
-  it("a link list this Mac can't read says so, never \"no links\"", async () => {
+  it('a link list this Mac can\'t read says so, never "no links", through a copy', async () => {
     call.mockImplementationOnce(() => Promise.reject("Couldn't read this Mac's list of log links."));
     const mod = await opened();
     await vi.waitFor(() => expect(text(mod)).toContain("Couldn't read this Mac's list of log links."));
-    // A copy afterwards doesn't take the warning away.
+    await ready(mod);
     press(mod);
-    answer.resolve(LOG);
-    await vi.waitFor(() => expect(mod.copyLogsModal()!.querySelector("pre")).not.toBeNull());
+    await vi.waitFor(() => expect(written).toBe(LOG));
     expect(text(mod)).toContain("Couldn't read this Mac's list of log links.");
   });
+});
 
-  it("a copy that fails takes the link button away, so no link holds less than what is shown", async () => {
-    const mod = await copied();
-    press(mod);
-    expect(find(mod, "button.copy-logs-make-link")).toBeNull();
-    answer.reject("Couldn't read this Mac's chat to clean the logs, so nothing was copied.");
-    await vi.waitFor(() => expect(text(mod)).toContain("so nothing was copied"));
-    expect(find(mod, "button.copy-logs-make-link")).toBeNull();
+describe("copy logs is modal", () => {
+  beforeEach(() => {
+    for (const k of Object.keys(pending)) delete pending[k];
+    saved = [LINK];
+  });
+
+  it("is one dialog across redraws, keeps Tab inside, and keeps focus where it was", async () => {
+    const mod = await opened();
+    const first = draw(mod)!;
+    const box = first.querySelector<HTMLElement>(".copy-logs")!;
+    expect(box.getAttribute("role")).toBe("dialog");
+    expect(box.getAttribute("aria-modal")).toBe("true");
+    await ready(mod);
+    expect(draw(mod)).toBe(first);
+    // Once the text is here, focus is on Copy logs.
+    await vi.waitFor(() => expect(document.activeElement?.className).toContain("copy-logs-copy"));
+    const stops = () => [...box.querySelectorAll<HTMLElement>("button:not(:disabled), pre[tabindex]")];
+    stops().at(-1)!.focus();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(stops()[0]);
+    const linkCopy = box.querySelector<HTMLElement>("button.copy-logs-link-copy")!;
+    linkCopy.focus();
+    render();
+    expect(document.activeElement?.className).toContain("copy-logs-link-copy");
+    expect(box.contains(document.activeElement)).toBe(true);
+  });
+
+  it("Escape closes it and lets go of the page", async () => {
+    const mod = await opened();
+    const box = draw(mod)!.querySelector<HTMLElement>(".copy-logs")!;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(mod.copyLogsModal()).toBeNull();
+    expect(box.getAttribute("aria-modal")).toBeNull();
   });
 });

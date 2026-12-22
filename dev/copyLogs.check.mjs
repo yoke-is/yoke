@@ -1,6 +1,6 @@
-// Headless check: Copy logs, from the command palette, copies the cleaned log on one press and
-// shows exactly what is on the clipboard, then makes a secret link of that text, copies it and
-// deletes it, at a wide and a narrow window.
+// Headless check: Copy logs, from the command palette, cleans the log as it opens and shows it,
+// copies exactly that on one press, keeps Tab inside the dialog, then makes a secret link of that
+// text, copies it and deletes it, at a wide and a narrow window.
 //   python3 scripts/check-ui.py -- node dev/copyLogs.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -24,13 +24,20 @@ try {
     const dialog = page.getByRole('dialog', { name: 'Copy logs' });
     await dialog.waitFor();
     assert.match(await dialog.locator('p.help').textContent(), /Copying sends nothing anywhere\.$/);
-    assert.equal(await dialog.locator('pre').count(), 0, 'nothing is shown as copied before the press');
+    await dialog.getByRole('status').filter({ hasText: 'This is what Copy logs puts on your clipboard.' }).waitFor();
+    const shown = await dialog.locator('pre.copy-logs-text').textContent();
     assert.equal(await dialog.locator('button.copy-logs-make-link').count(), 0, 'no link before a copy');
+    // Focus is in the dialog, on Copy logs, and Tab from the last control comes back to the first.
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('copy-logs-copy')), true, 'focus is on Copy logs');
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.copy-logs')), true, `${name}: Tab stays in the dialog`);
+    }
     await dialog.screenshot({ path: `${out}/copy-logs-${name}-1-open.png` });
 
     await dialog.locator('button.copy-logs-copy').click();
     await dialog.getByRole('status').filter({ hasText: 'Your Yoke logs have been copied to your clipboard.' }).waitFor();
-    const shown = await dialog.locator('pre.copy-logs-text').textContent();
+    assert.equal(await dialog.locator('pre.copy-logs-text').textContent(), shown, 'the copy is the text shown');
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
     assert.equal(clipboard, shown, 'the box shows exactly what is on the clipboard');
     assert.match(shown, /^Yoke [\d.]+\n/);
@@ -59,7 +66,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('ok: Copy logs copies on one press and shows exactly what was copied, wide and narrow', { out });
+  console.log('ok: Copy logs shows the cleaned log, copies exactly it on one press and keeps Tab inside, wide and narrow', { out });
 } finally {
   await browser.close();
 }

@@ -403,12 +403,38 @@ fn project_pattern(name: &str) -> Regex {
             c => regex::escape(&c.to_string()),
         })
         .collect();
+    // A short name only as a word of its own. The letter after it is checked by `projects_numbered`
+    // rather than matched, so `Zed/Zed` gives both a match.
     let pattern = if name.chars().count() >= INSIDE_WORDS {
-        format!("(?i)(){escaped}()")
+        format!("(?i)(){escaped}")
     } else {
-        format!(r"(^|[^\p{{L}}]){escaped}($|[^\p{{L}}])")
+        format!(r"(^|[^\p{{L}}]){escaped}")
     };
     Regex::new(&pattern).expect("an escaped name is a valid pattern")
+}
+
+/// `text` with each match of `name`'s pattern as `project-N`; a short name followed by a letter
+/// is part of another word and stays.
+fn projects_numbered(text: &str, name: &str, n: usize) -> String {
+    let inside = name.chars().count() >= INSIDE_WORDS;
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for c in project_pattern(name).captures_iter(text) {
+        let (all, lead) = (c.get(0).unwrap(), c.get(1).unwrap());
+        if !inside
+            && text[all.end()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphabetic)
+        {
+            continue;
+        }
+        out.push_str(&text[from..lead.end()]);
+        out.push_str(&format!("project-{n}"));
+        from = all.end();
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Any mark another tool may quote with, as the `"` or `'` it stands for: an escaped `\"` (a JSON
@@ -524,14 +550,31 @@ fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
         }
         n
     }
-    let (before, after) = (count(text), count(cleaned));
+    // Only where the passes disagree: `kept` holds a word more often than the other pass does,
+    // which hid it where `text` had it.
+    let (before, after, now) = (count(text), count(cleaned), count(kept));
+    let held = |m: &HashMap<&str, usize>, w: &str| m.get(w).copied().unwrap_or(0);
     let gone: HashSet<&str> = before
         .iter()
-        .filter(|(w, n)| after.get(*w).copied().unwrap_or(0) < **n)
+        .filter(|(w, n)| held(&after, w) < **n && held(&now, w) > held(&after, w))
         .map(|(w, _)| *w)
         .collect();
+    let taken: Vec<&str> = before
+        .iter()
+        .filter(|(w, n)| held(&after, w) < **n)
+        .map(|(w, _)| *w)
+        .collect();
+    // The start of a hidden word that one pass left standing goes too, when it holds more than
+    // letters, as the first part of a secret does (`Winter77!` before a redacted run); a piece of a
+    // redacted path (`Support/`) stays.
+    let piece = |w: &str| {
+        w.chars().count() >= 4
+            && !w.chars().all(char::is_alphabetic)
+            && !w.contains('/')
+            && taken.iter().any(|g| g.len() > w.len() && g.starts_with(w))
+    };
     WORD.replace_all(kept, |c: &regex::Captures| {
-        if gone.contains(&c[0]) {
+        if gone.contains(&c[0]) || piece(&c[0]) {
             "[hidden]".to_string()
         } else {
             c[0].to_string()
@@ -561,17 +604,60 @@ fn redacted(text: &str, known: &Known, home: Option<&str>) -> String {
         .collect();
     projects.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
     for (i, name) in projects {
-        text = project_pattern(&name)
-            .replace_all(&text, format!("${{1}}project-{}${{2}}", i + 1))
-            .into_owned();
+        text = projects_numbered(&text, &name, i + 1);
     }
     text = MEMBER.replace_all(&text, "${1}[member]").into_owned();
+    // A name of one word (a surname alone, `May`, `Will`) is hidden only where it starts with a
+    // capital, so the words it also is stay readable; a full name is hidden however it is written.
+    let (full, words): (Vec<String>, Vec<String>) = known
+        .people
+        .iter()
+        .cloned()
+        .partition(|n| n.contains(|c: char| c.is_whitespace() || c == '-'));
     let people = People {
         host: None,
-        names: known.people.clone(),
+        names: full,
         agents: known.agents.clone(),
     };
-    readable(&redact::redact(&text, Level::Full, &people))
+    // Full names first, so `Rafe Odum` is one `[name]`.
+    let text = readable(&redact::redact(&text, Level::Full, &people));
+    capitalized_hidden(&text, &words, &known.agents)
+}
+
+/// `text` with each of `words` as `[name]` where it stands as a word starting with a capital,
+/// spelled with or without its accents; an agent's name stays.
+fn capitalized_hidden(text: &str, words: &[String], agents: &[String]) -> String {
+    use unicode_normalization::char::is_combining_mark;
+    let bare = |w: &str| -> String { w.nfd().filter(|c| !is_combining_mark(*c)).collect() };
+    let mut forms: Vec<String> = Vec::new();
+    for w in words {
+        let w = plain(w.trim());
+        if w.is_empty() || agents.iter().any(|a| a.trim().eq_ignore_ascii_case(&w)) {
+            continue;
+        }
+        for f in [w.clone(), bare(&w)] {
+            let mut cs = f.chars();
+            let Some(first) = cs.next() else { continue };
+            let head: String = first.to_uppercase().collect();
+            forms.push(format!(
+                r"\b{}(?i:{})\b",
+                regex::escape(&head),
+                regex::escape(cs.as_str())
+            ));
+        }
+    }
+    if forms.is_empty() {
+        return text.to_string();
+    }
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    match Regex::new(&forms.join("|")) {
+        Ok(re) => re.replace_all(text, "[name]").into_owned(),
+        // Too many names for one pattern: one at a time.
+        Err(_) => forms.iter().fold(text.to_string(), |t, f| {
+            Regex::new(f).map_or(t.clone(), |re| re.replace_all(&t, "[name]").into_owned())
+        }),
+    }
 }
 
 /// The text Copy logs puts on the clipboard: what it holds, then the cleaned lines.
@@ -1010,6 +1096,55 @@ mod tests {
         let two: Vec<String> = [lines[0].clone(), "yoke: send failed".to_string()].into();
         let out = clean(&two, &Known::default(), None, &mut |_| {});
         assert_eq!(out.lines().nth(1), Some("yoke: send failed"), "{out}");
+    }
+
+    #[test]
+    fn a_short_project_name_twice_in_a_row_is_numbered_both_times() {
+        let known = Known {
+            projects: vec!["Zed".into(), "api".into()],
+            ..Known::default()
+        };
+        let lines: Vec<String> = [
+            "yoke: opened ~/dev/Zed/Zed.xcodeproj",
+            "yoke: Zed Zed and api/api.log",
+            "yoke: Zedonk and rapid stay",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(
+            clean(&lines, &known, None, &mut |_| {}),
+            "yoke: opened ~/dev/project-1/project-1.xcodeproj\nyoke: project-1 project-1 and project-2/project-2.log\nyoke: Zedonk and rapid stay"
+        );
+    }
+
+    #[test]
+    fn a_piece_of_a_secret_the_other_pass_hid_whole_is_hidden_too() {
+        let run: String = ("aB3".repeat(14)).chars().take(40).collect();
+        let pw = format!("Winter77!{run}");
+        let lines = vec![format!(
+            r#"yoke: cfg {{"label": "two words", "password": {pw}}}"#
+        )];
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        assert!(!out.contains("Winter77"), "{out}");
+    }
+
+    #[test]
+    fn a_name_of_one_word_is_hidden_only_where_it_starts_with_a_capital() {
+        let known = Known {
+            people: spellings(vec!["Will May".into(), "Ångström".into()]),
+            agents: vec![],
+            projects: vec![],
+        };
+        let lines: Vec<String> = [
+            "yoke: May asked; Will left; will may run in may",
+            "yoke: angstrom units; Angstrom joined; will may",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(
+            clean(&lines, &known, None, &mut |_| {}),
+            "yoke: [name] asked; [name] left; [name] run in may\nyoke: angstrom units; [name] joined; [name]"
+        );
     }
 
     #[test]
