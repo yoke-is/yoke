@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -40,13 +40,13 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   const cooks = promptCandidates(st.agents);
   const mine = bump(p.id);
   let found: AgentPrompt[] = [];
+  let unread: string[] = [];
   if (cooks.length) {
     reading.add(p.id);
     try {
-      found = await call<AgentPrompt[]>("agent_prompts", { id: p.id, cooks });
+      ({ prompts: found, unread } = await call<PromptRead>("agent_prompts", { id: p.id, cooks }));
     } catch {
-      // Unreadable this time: keep what was shown; the next read tries again.
-      return;
+      unread = cooks;
     } finally {
       reading.delete(p.id);
     }
@@ -56,20 +56,23 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   // A hold ends after its time, or once a read of that agent no longer shows the
   // prompt: if the same prompt comes back after that, it is asking again.
   for (const [id, h] of prompts.answered) {
-    const seen = h.project === p.id && cooks.includes(h.agent);
+    const seen = h.project === p.id && cooks.includes(h.agent) && !unread.includes(h.agent);
     if (now - h.at > ANSWERED_MS || (seen && !found.some((x) => x.id === id))) prompts.answered.delete(id);
   }
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
+  // An unreadable screen says nothing about a real ask, so it stays and no miss is counted. A
+  // tip goes at once: its agent may be at a real approval by now, which must not pass for a tip.
+  const kept = was.filter((x) => !x.optional && unread.includes(x.agent));
   // Real asks that left the screen with no answer pressed here: answered in the terminal, or
   // the agent went on. An answer sent from here takes its card off before this read.
-  const gone = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
+  const gone = was.filter((x) => !x.optional && !kept.includes(x) && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
   // One read that misses an ask may have caught a redraw: it stays up until the next read misses it too.
   const closed = gone.filter((x) => prompts.missed.has(x.id));
   for (const x of found) prompts.missed.delete(x.id);
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
-  found = [...found, ...gone.filter((x) => !closed.includes(x))];
+  found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.
@@ -102,6 +105,12 @@ export function tipAgents(p: Project): string[] {
   return [...new Set((prompts.open.get(p.id) ?? []).filter((x) => x.optional && !real.has(x.agent)).map((x) => x.agent))];
 }
 
+/** Whether the project's agent `name` has an optional tip as its only open prompt: every view that
+ *  draws an agent's state asks here, so none calls it blocked on the person while another doesn't. */
+export function atTip(p: Project, name: string): boolean {
+  return tipAgents(p).includes(name);
+}
+
 const roleOf = (p: Project, name: string): string => {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
@@ -132,13 +141,13 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
     if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
-    if (r === "gone") prompts.note.set(p.id, "That question was already answered or changed, so nothing was pressed.");
+    if (r === "gone") prompts.note.set(p.id, pressedTooLate(shownName(p, ask.agent)));
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
     else prompts.open.delete(p.id);
   } catch (e) {
     const err = e as { kind?: string; message?: string };
-    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e)));
+    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e), shownName(p, ask.agent)));
   } finally {
     prompts.sending.delete(ask.id);
     render();

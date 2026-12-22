@@ -9,11 +9,48 @@ export interface LinkView {
   created: number;
   /** How many people are in the room through it; null when the relay couldn't say. */
   joined: number | null;
+  /** When it stops letting anyone in; null (or absent, from an older host) until it is revoked. */
+  expires?: number | null;
 }
 
-/** The three role cards, most access first. */
+/** How long a new secret link lasts, as the relay takes it (milliseconds); null keeps it until it
+ *  is revoked. */
+export const LINK_LASTS: readonly { label: string; ms: number | null }[] = [
+  { label: "1 minute", ms: 60_000 },
+  { label: "1 hour", ms: 3_600_000 },
+  { label: "1 day", ms: 86_400_000 },
+  { label: "1 week", ms: 604_800_000 },
+  { label: "1 month", ms: 2_592_000_000 },
+  { label: "1 year", ms: 31_536_000_000 },
+  { label: "Never", ms: null },
+];
+
+/** A length as a select's option value: "never" for null. */
+export const lastsValue = (ms: number | null) => (ms === null ? "never" : String(ms));
+/** A select's option value back as a length; null for Never or anything not offered. */
+export const lastsFrom = (value: string): number | null => LINK_LASTS.find((l) => lastsValue(l.ms) === value)?.ms ?? null;
+
+/** A time a link stops: the hour and minute on `now`'s day, the day and the hour within a day of
+ *  `now`, else the day. */
+export function stopsAt(ms: number, now = Date.now()): string {
+  const time = new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (new Date(ms).toDateString() === new Date(now).toDateString()) return time;
+  return Math.abs(ms - now) < 86_400_000 ? `${day(ms)}, ${time}` : day(ms);
+}
+
+/** The secret links still live at `now`: one that ran out since it was read is never offered. */
+export const liveLinks = (links: readonly LinkView[] | undefined, now = Date.now()) => links?.filter((l) => !l.expires || l.expires > now);
+
+/** A live link's card: "Never expires" or "Expires 3:04 PM". */
+export const linkExpiry = (l: Pick<LinkView, "expires">, now = Date.now()) => (l.expires ? `Expires ${stopsAt(l.expires, now)}` : "Never expires");
+
+/** Whether the history offers to change how long it lasts: a secret link still listed, open or run out. */
+export const lastsChangeable = (v: InviteView) => v.reusable && (v.status === "active" || v.status === "expired");
+
+/** The role cards, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
   { role: "owner", label: "Owner", can: "Full access" },
+  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
   { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
   { role: "viewer", label: "Viewer", can: "Can only view" },
 ];
@@ -84,16 +121,16 @@ export function inviteMade(v: InviteView, nameOf: NameOf): string {
 }
 
 /** Where it stands: open (and until when), used, expired or revoked (and by whom). */
-export function inviteState(v: InviteView, nameOf: NameOf): string {
+export function inviteState(v: InviteView, nameOf: NameOf, now = Date.now()): string {
   switch (v.status) {
     case "used":
       return "Used";
     case "expired":
-      return v.expires ? `Expired ${day(v.expires)}` : "Expired";
+      return v.expires ? `Expired ${stopsAt(v.expires, now)}` : "Expired";
     case "revoked":
       return `Revoked${v.revoked ? ` ${day(v.revoked)}` : ""}${v.revoked_by ? ` by ${whoText(v.revoked_by, nameOf)}` : ""}`;
     default:
-      return v.reusable || !v.expires ? "Open · never expires" : `Open · expires ${day(v.expires)}`;
+      return v.expires ? `Open · expires ${stopsAt(v.expires, now)}` : "Open · never expires";
   }
 }
 

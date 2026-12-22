@@ -20,7 +20,7 @@ const { accountMenu, resetAccountMenu } = await import("./components/accountMenu
 const personChip = () => (signedInPerson() ? accountMenu() : null);
 /** Open the account menu from its row. */
 const openMenu = () => accountMenu().querySelector<HTMLButtonElement>(".account-row")!.click();
-const { roomFacts } = await import("./room");
+const { prepareInvite, roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
 const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
@@ -84,6 +84,19 @@ describe("sign-in", () => {
     expect(calls()).toContain("room_create");
   });
 
+  it("draws Share's cards behind Sign in, and the way to start again after Cancel", async () => {
+    const p = { ...project, id: "behind-sign-in" };
+    await loadRoom(null, p.id);
+    const shown = () => [...roomFacts(p).querySelectorAll("h3, button.link")].map((x) => x.textContent);
+    void prepareInvite(p);
+    await settle();
+    expect(signInOverlay()).not.toBeNull();
+    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(shown()).toEqual(["Invite someone to this project"]);
+  });
+
   it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
@@ -109,7 +122,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site" });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
@@ -185,7 +198,7 @@ describe("sign-in", () => {
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
-      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and sign in again." };
+      if (cmd === command) throw { kind: "auth", message: "Yoke's server didn't accept your sign-in. Sign out and log in again." };
       return original(cmd, ...args);
     });
     vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
@@ -235,11 +248,8 @@ describe("sign-in", () => {
     expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
   });
 
-  it("joins under the email's name, then the account id, when the Clerk profile has no name", async () => {
-    for (const [as, name] of [
-      [{ ...ANA, name: " " }, "ana"],
-      [{ ...ANA, name: "", email: "" }, "user_1"],
-    ] as const) {
+  it("asks for a name before joining when the Clerk profile has none, never joining under the email", async () => {
+    for (const as of [{ ...ANA, name: " " }, { ...ANA, name: "", email: "" }, { ...ANA, name: ANA.email }]) {
       resetSignIn(); resetAccountMenu();
       backend(null, as);
       await loadPerson();
@@ -248,7 +258,9 @@ describe("sign-in", () => {
       form.dispatchEvent(new Event("submit", { cancelable: true }));
       await signInFromStep("Join this project");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
+      expect(document.querySelector("dialog.join-name")).not.toBeNull();
+      expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_join")).toBe(false);
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
     }
   });
 
@@ -412,14 +424,29 @@ async function signInFrom(as = ANA, id = "p5") {
 }
 
 
-it("Log in starts the same browser sign-in as Sign up and then shares", async () => {
+it("Log in starts the same browser sign-in as Sign up, opened on Log in, and then shares", async () => {
   await loadRoom(null, "logs-in");
   click(roomFacts({ ...project, id: "logs-in" }), "Invite someone to this project");
   click(signInOverlay()!, "Log in");
   await settle();
   expect(signInOverlay()).toBeNull();
-  expect(calls()).toContain("auth_sign_in");
+  expect(app.call).toHaveBeenCalledWith("auth_sign_in", { logIn: true });
   expect(calls()).toContain("room_create");
+});
+
+it("the account row's offer to sign in opens Sign up or log in, with Log in beside Sign up", async () => {
+  backend();
+  await loadPerson();
+  const row = accountMenu().querySelector<HTMLButtonElement>("button.sign-in")!;
+  expect(row.textContent).toBe("Sign up or log in");
+  row.click();
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Sign up or log in");
+  expect(step.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("Sign up or log in");
+  const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  expect(labels).toEqual(["Close", "Log in", "Sign up"]);
+  expect(step.querySelector(".btn.primary")!.textContent).toBe("Sign up");
+  expect(step.querySelector("button.link")!.textContent).toBe("Log in");
 });
 
 it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
@@ -467,18 +494,23 @@ it("shares after a sign-in that brought no organization, and never says to sign 
   expect(calls()).toContain("room_create");
   expect(signInOverlay()).toBeNull();
 });
-it("only a sign-in for sharing goes through the page that sets up project access", async () => {
+it("joining and sharing ask for the same sign-in, which always goes through the relay's page", async () => {
+  // The backend has no way left to skip the page (auth.rs sign_in), so each caller sends only logIn.
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
-  signedIn("join this project", () => {});
+  app.state.role = "fresh";
+  backend();
+  const form = welcome(() => {}).querySelector("form")!;
+  form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
   await signInFromStep("Join this project");
-  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+  expect(signIns()).toEqual([{ logIn: false }]);
 
   app.call.mockReset(); resetSignIn(); resetAccountMenu();
   const p = { ...project, id: "hosted-org-setup" };
   await loadRoom(null, p.id, ANA);
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign up"); await settle();
-  expect(signIns()).toEqual([{ prepareOrganization: true }]);
+  expect(signIns()).toEqual([{ logIn: false }]);
 });
 
 describe("Remove this Mac and Delete account", () => {
@@ -724,7 +756,7 @@ describe("a saved sign-in that couldn't be checked", () => {
     await loadPerson();
     expect(signedInPerson()).toBeNull();
     expect(rowText()).toBe("Couldn't reach sign-in");
-    expect(rowText()).not.toContain("Sign up / Sign in");
+    expect(rowText()).not.toContain("Sign up or log in");
     reachable = true;
     window.dispatchEvent(new Event("online"));
     await settle();
@@ -802,9 +834,9 @@ describe("a saved sign-in that couldn't be checked", () => {
     expect(signedInPerson()?.user_id).toBe("user_1");
   });
 
-  it("a signed-out answer still says Sign up / Sign in", async () => {
+  it("a signed-out answer still says Sign up or log in", async () => {
     app.call.mockImplementation(async () => null);
     await loadPerson();
-    expect(rowText()).toBe("Sign up / Sign in");
+    expect(rowText()).toBe("Sign up or log in");
   });
 });

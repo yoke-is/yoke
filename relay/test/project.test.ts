@@ -111,6 +111,135 @@ describe("tasks on the server", () => {
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
   });
 
+  it("says in its creator's list of rooms that a project is kept on the server, until it is erased", async () => {
+    const p = await project({ moved: false });
+    const mine = async () => ((await call(p.host, "GET", "/api/rooms")).body.rooms as Record<string, unknown>[]).find((r) => r.room === p.room);
+    expect(await mine()).not.toHaveProperty("on_server");
+    await p.move([{ id: "a", title: "Only copy" }]);
+    await runInDurableObject(p.stub, (_, ctx) => { ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('name', 'Launch plan')"); });
+    expect(await mine()).toMatchObject({ kind: "project", on_server: true, name: "Launch plan" });
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    expect(await mine()).toBeUndefined();
+  });
+
+  it("won't delete a room that holds a moved project unless the request says it means to", async () => {
+    const p = await project({ moved: false });
+    await p.move([{ id: "a", title: "Only copy" }]);
+    const ada = await p.member("ada");
+    for (const path of ["", "?erase=", "?erase=1"]) {
+      expect(await p.rooms("DELETE", path)).toMatchObject({ status: 409, body: { error: "tasks_on_server" } });
+    }
+    expect((await call(ada, "DELETE", `/api/rooms/${p.room}?erase=project`)).body).toEqual({ error: "host_only" });
+    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toMatchObject([{ id: "a", title: "Only copy" }]);
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    expect((await p.api(p.host, "GET", "/tasks")).status).toBe(404);
+  });
+
+  it("deletes a room whose project hasn't moved, a started import included, with no more asked", async () => {
+    const p = await project({ moved: false });
+    await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+  });
+
+  /** Has `release` answer for the directory when `p`'s room frees its owner's slot; `real` is the directory's own.
+   *  `noted` holds back the directory's answer once it has listed the room. */
+  const releasing = (p: Awaited<ReturnType<typeof project>>, release: (real: () => Promise<void>) => Promise<void>, noted = async () => {}) => runInDurableObject(p.stub, (room) => {
+    const it = room as unknown as { env: { DIRECTORY: DurableObjectNamespace } };
+    const all = it.env.DIRECTORY;
+    const get = (id: DurableObjectId) => {
+      const real = all.get(id) as unknown as Record<"accountDeleted" | "releaseRoom" | "noteRoom", (...a: unknown[]) => Promise<never>>;
+      return { accountDeleted: () => real.accountDeleted(), noteRoom: async (...a: unknown[]) => { await real.noteRoom(...a); await noted(); }, releaseRoom: (id: string) => release(() => real.releaseRoom(id)) };
+    };
+    it.env = { ...it.env, DIRECTORY: { idFromName: (n: string) => all.idFromName(n), get } as unknown as DurableObjectNamespace };
+  });
+  const staged = async () => {
+    const p = await project({ moved: false });
+    const held = (await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true })).body;
+    return { p, finish: () => p.api(p.host, "POST", "/import/finish", held) };
+  };
+
+  it("takes no move that would finish while its room is being deleted", async () => {
+    const { p, finish } = await staged();
+    let said: unknown;
+    await releasing(p, async (real) => { said = await finish(); await real(); });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    expect(said).toMatchObject({ status: 409, body: { error: "room_deleting" } });
+  });
+
+  it("never erases a move that finished between two deletions, the first of which failed", async () => {
+    const { p, finish } = await staged();
+    let asked = 0;
+    let finished!: () => void;
+    let bothIn!: () => void;
+    const after = new Promise<void>((r) => (finished = r));
+    const both = new Promise<void>((r) => (bothIn = r));
+    await runInDurableObject(p.stub, (room) => {
+      const it = room as unknown as { destroy(): Promise<Response> };
+      const destroy = it.destroy.bind(room);
+      let deletes = 0;
+      it.destroy = () => { if (++deletes === 2) bothIn(); return destroy(); };
+    });
+    await releasing(p, async (real) => {
+      if (++asked === 1) {
+        await both;
+        throw new Error("directory down");
+      }
+      // Only a second deletion that runs on its own gets here.
+      await after;
+      await real();
+    });
+    const first = p.rooms("DELETE", "");
+    await vi.waitFor(() => expect(asked).toBe(1));
+    const second = p.rooms("DELETE", "");
+    expect((await first).status).toBe(503);
+    const said = await finish();
+    finished();
+    expect((await second).status).toBe(503);
+    expect(said.status).toBe(200);
+    expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+  });
+
+  it("takes the move once a deletion that failed is over, and lists the room for its creator again", async () => {
+    const { p, finish } = await staged();
+    let down = true;
+    await releasing(p, async (real) => {
+      await real();
+      if (down) throw new Error("the answer was lost");
+    });
+    expect((await p.rooms("DELETE", "")).status).toBe(503);
+    down = false;
+    expect((await finish()).status).toBe(200);
+    expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(1);
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).toContain(p.room);
+  });
+
+  it("doesn't list a room again when it is read while being deleted", async () => {
+    const { p } = await staged();
+    await releasing(p, async (real) => { await real(); await p.api(p.host, "GET", "/tasks"); });
+    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).not.toContain(p.room);
+  });
+
+  it("lists a room again when a deletion failed while it was being listed", async () => {
+    const { p } = await staged();
+    await runInDurableObject(p.stub, (_, ctx) => { ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'listed'"); });
+    let noting!: () => void;
+    let answer!: () => void;
+    const noted = new Promise<void>((r) => (noting = r));
+    const answered = new Promise<void>((r) => (answer = r));
+    await releasing(p, async (real) => { await real(); throw new Error("the answer was lost"); }, () => { noting(); return answered; });
+    const read = p.api(p.host, "GET", "/tasks");
+    await noted;
+    expect((await p.rooms("DELETE", "")).status).toBe(503);
+    answer();
+    await read;
+    await p.api(p.host, "GET", "/tasks");
+    const listed = (await call(p.host, "GET", "/api/rooms")).body.rooms as { room: string }[];
+    expect(listed.map((r) => r.room)).toContain(p.room);
+  });
+
   it("refuses a finish that names no import, an older one, or counts it didn't receive, and keeps the sealed copy", async () => {
     const p = await project({ moved: false });
     const old = await socket(p.room, p.host, 0, false);
@@ -390,7 +519,7 @@ describe("who may read and write", () => {
     expect((await call(host, "GET", `/api/projects/${room}/tasks`)).status).toBe(404);
     const p = await project();
     await p.api(p.host, "POST", "/tasks", { title: "T" });
-    expect((await p.rooms("DELETE", "")).status).toBe(204);
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
     expect((await p.api(p.host, "GET", "/tasks")).body).toEqual({ error: "no_room" });
     expect(await (await socket(p.room, p.host)).closed).toBe(4005);
   });

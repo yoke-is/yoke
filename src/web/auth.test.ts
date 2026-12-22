@@ -88,6 +88,18 @@ describe("PKCE", () => {
   });
 });
 
+describe("which way the sign-in page opens", () => {
+  it.each([[{ logIn: true }, "#log-in"], [{ logIn: false }, ""], [{}, ""]])("auth_sign_in with %j opens it at %j", async (args, hash) => {
+    const s = setup();
+    const to = await new Promise<string>((resolve) => {
+      s.env.navigate = resolve;
+      void s.auth.answer("auth_sign_in", args);
+    });
+    expect(new URL(to).hash).toBe(hash);
+    expect(new URL(new URL(to).searchParams.get("resume")!).hash, "the mark is the page's, not Clerk's").toBe("");
+  });
+});
+
 describe("callback", () => {
   it("signs in: the exchange sends the code and verifier, and auth_person names the person", async () => {
     const s = setup();
@@ -320,6 +332,33 @@ describe("commands", () => {
     const s = setup();
     await signIn(s);
     await expect(s.auth.answer("auth_delete_account", { expectedUser: "user_2" })).rejects.toMatchObject({ kind: "account" });
+    expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
+  });
+});
+
+describe("auth_set_name", () => {
+  it("keeps the name on the account through the relay, and the tab's person carries it", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Maria", photo: null }));
+    expect(await s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "Ana Maria" })).toMatchObject({ user_id: "user_1", name: "Ana Maria" });
+    const patch = s.c.fetch.mock.calls.find(([u, init]) => u === "https://relay.test/api/account" && init?.method === "PATCH")!;
+    expect(patch[1]).toMatchObject({ headers: { authorization: `Bearer ${ACCESS}` }, body: JSON.stringify({ name: "Ana Maria" }) });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Maria" });
+  });
+
+  it("says so in words when the relay refuses, and leaves the name as it was", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "name_refused" }, { status: 400 }));
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "x" })).rejects.toMatchObject({ kind: "account", message: "Your name couldn't be changed. Try another." });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Lima" });
+  });
+
+  it("changes no one's name when someone else is signed in now", async () => {
+    const s = setup();
+    await signIn(s);
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_2", name: "Ana" })).rejects.toMatchObject({ kind: "account" });
     expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
   });
 });
