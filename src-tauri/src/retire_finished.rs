@@ -2,7 +2,8 @@
 //! this decides whether the agent is finished: one waiting on a job it left running is not, and
 //! one that still has tasks in progress is asked for a short handoff first and retired once it
 //! has answered. The ask is a line in the project's chat, and that line is also how the next look
-//! knows it was made, so a restart never loses it.
+//! knows it was made. The window's clock starts over on a restart or a long sleep, so one of those
+//! an hour or more after the ask means asking once more.
 
 use serde::Serialize;
 
@@ -122,7 +123,12 @@ fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
                 text,
                 at,
                 ..
-            } if to.name == cook && text.contains(ASK) => Some(heard(*at)),
+            } if to.name == cook
+                && (text.strip_prefix("Yoke, not a person, asks: "))
+                    .is_some_and(|said| said.starts_with(ASK)) =>
+            {
+                Some(heard(*at))
+            }
             Event::AgentChat {
                 activity:
                     Some(AgentActivity::Ticket | AgentActivity::Hired | AgentActivity::ClockedOut),
@@ -426,10 +432,34 @@ mod tests {
     fn a_job_the_handoff_left_running_holds_the_agent_too() {
         let s = Swarm::new(TASK);
         assert_eq!(s.look(false).unwrap(), Look::Asked);
-        s.heard(AgentActivity::Report, JOBS);
+        // Its report is on Yoke's own ask, so the thread leaves it out and only the checkpoint has it.
+        let audit = s.rig.bridge.store().dir().join("threads/agent-audit");
+        std::fs::create_dir_all(&audit).unwrap();
+        let read = |left: bool| {
+            let eng =
+                serde_json::json!({"execution":"e1","ready":true,"baseline":true,"job_left":left});
+            let checkpoint =
+                serde_json::json!({"kitchen":"i1","cursor":"c.1","roster":{"eng":eng}});
+            std::fs::write(
+                audit.join(format!("{}.json", s.project.id)),
+                checkpoint.to_string(),
+            )
+            .unwrap();
+        };
+        read(true);
         assert_eq!(s.look(false).unwrap(), Look::Waiting);
         assert!(s.calls("clock-out").is_empty());
-        assert_eq!(s.look(true).unwrap(), Look::Retired);
+        read(false);
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_ticket_that_only_quotes_the_ask_is_work_of_its_own() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.heard(AgentActivity::Ticket, &format!("Reword \"{ASK}\""));
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        assert!(s.calls("clock-out").is_empty());
     }
 
     #[test]
