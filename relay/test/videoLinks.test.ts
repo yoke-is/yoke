@@ -267,21 +267,27 @@ describe("a day's bucket requests", () => {
     expect((await v.create("anyone", 5)).status).toBe(409);
     expect(await v.opens(null)).toEqual([401, 401]);
     expect(await v.opens(p.host)).toEqual([200, 200]);
-    expect(await counts(p.host)).toEqual({ write: 3, read: 1 });
+    expect(await counts(p.host)).toEqual({ write: 3, member: 1 });
   });
 
-  it("stops at 50,000 chunks read, over all of a person's links, and asks the bucket for none past it", async () => {
+  it("stops at 25,000 chunks read by people who aren't members, over all of a person's links, and members' reads apart", async () => {
     const p = await project({ moved: false });
     const [v, other] = [links(p), links(p)];
     await v.share("anyone");
-    await other.share("members");
-    await used(p.host, "read", 49_999);
+    await other.share("anyone");
+    const [ann, outsider] = [await p.member("ann"), await person("out")];
+    await used(p.host, "anyone", 24_999);
     expect(await said(await v.send(null, "GET", "/chunks/0"))).toEqual([200, null]);
     const bucket = await holdBucket(p, "get");
     expect(await said(await v.send(null, "GET", "/chunks/0"))).toEqual(refused);
-    expect(await said(await other.send(p.host, "GET", "/chunks/0"))).toEqual(refused);
+    expect(await said(await other.send(outsider, "GET", "/chunks/0"))).toEqual(refused);
     expect(bucket.asked).toBe(0);
-    expect(await counts(p.host)).toMatchObject({ read: 50_000 });
+    await runInDurableObject(p.stub, () => bucket.answer());
+    expect(await said(await v.send(p.host, "GET", "/chunks/0"))).toEqual([200, null]);
+    await used(p.host, "member", 24_999);
+    expect(await said(await v.send(ann, "GET", "/chunks/0"))).toEqual([200, null]);
+    expect(await said(await v.send(ann, "GET", "/chunks/0"))).toEqual(refused);
+    expect(await counts(p.host)).toMatchObject({ anyone: 25_000, member: 25_000 });
     // Another can still be made.
     await links(p).share("anyone");
   });
@@ -315,7 +321,7 @@ describe("a day's bucket requests", () => {
     expect(p.host.user).not.toBe(q.host.user);
     const v = links(q);
     await v.share("anyone");
-    await used(p.host, "read", 50_000);
+    await used(p.host, "anyone", 25_000);
     expect(await v.opens(null)).toEqual([200, 200]);
   });
 

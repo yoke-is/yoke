@@ -891,7 +891,7 @@ export class Room extends DurableObject<RoomEnv> {
       return json({ sealed: video.sealed, bytes: video.bytes });
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
-    if (!await this.videos.count("read")) return videoDayUsed();
+    if (!await this.videos.count(reader.member ? "member" : "anyone")) return videoDayUsed();
     const chunk = await this.videos.read(id, part);
     if (!chunk) return error("not_found", 404);
     // The link may have been narrowed or revoked, or this member removed, while the bucket answered:

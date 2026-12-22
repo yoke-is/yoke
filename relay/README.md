@@ -375,9 +375,10 @@ alarm tries again every minute, and the quota counts them until they are gone. D
 host's account ends every link in it, and isn't done until their chunks are deleted.
 
 In a UTC day, one person's links over all their rooms may ask the bucket to keep 10,000 times (each link
-made and each chunk sent) and to read 50,000 chunks, whoever opened them: about 48 GiB. Past either, the
-relay answers 429 `video_day_limit` without asking the bucket, until the next day. Reads and writes are
-counted apart, so a link opened over and over doesn't stop its host making another. A delete is never refused.
+made and each chunk sent), to read 25,000 chunks (about 24 GiB) for the host and admitted members, and
+25,000 for everyone else. Past one of these, the relay answers 429 `video_day_limit` to that kind of request
+without asking the bucket, until the next day. They are counted apart, so one running out
+doesn't stop the others. A delete is never refused.
 
 The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`

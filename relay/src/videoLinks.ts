@@ -9,9 +9,10 @@ export const VIDEO_MAX = 250 * 1024 * 1024;
 export const VIDEO_QUOTA = 5 * 1024 * 1024 * 1024;
 export const VIDEOS_MAX = 500;
 /** What one person's links may ask of the bucket in a UTC day, over all their rooms. `write`: a link
- *  made or a chunk sent. `read`: a chunk asked for, whoever opened the link. Deletes are never
- *  refused: each link is deleted once, so the writes that made them bound those too. */
-export const VIDEO_OPS = { write: 10_000, read: 50_000 };
+ *  made or a chunk sent. `member`: a chunk read by the host or an admitted member. `anyone`: one read
+ *  by someone else, counted apart so whoever holds a public link can't use up the members' share.
+ *  Deletes are never refused: each link is deleted once, so the writes that made them bound those too. */
+export const VIDEO_OPS = { write: 10_000, member: 25_000, anyone: 25_000 };
 export type VideoOp = keyof typeof VIDEO_OPS;
 /** A link ends this long after it was last opened; an upload, this long after its last chunk. */
 export const VIDEO_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
