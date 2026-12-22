@@ -1171,10 +1171,10 @@ Production routes `yoke.is/api/credits*` to the relay; without a token it answer
 
 `GET /api/credits` requires a valid Clerk OAuth bearer token. The verified subject
 selects one `CreditAccount` Durable Object across devices and organizations. The
-first authenticated access provisions a single 100-credit signup grant. The relay
-has no signup webhook; this is lazy provisioning, not a Clerk account-created
-handler. Existing users receive the same once-only grant on first access. It is
-never renewed monthly.
+first access signed in through the main instance (`CLERK_ISSUER`) provisions a single
+100-credit signup grant; one through `CLERK_ALT_ISSUER` starts the account at 0. The
+relay has no signup webhook; this is lazy provisioning, not a Clerk account-created
+handler. An account already started keeps its balance. The grant is never renewed monthly.
 
 The response is `{ balance_units, units_per_credit, entries, next_before }`, with
 `Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance
