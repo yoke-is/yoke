@@ -39,6 +39,8 @@ pub struct Known {
     pub projects: Vec<String>,
     /// Each project's folder name, with that project's place in `projects`.
     pub folders: Vec<(usize, String)>,
+    /// The other Macs the projects run on, in the order `mac-N` numbers them.
+    pub macs: Vec<String>,
 }
 
 impl Known {
@@ -342,6 +344,13 @@ pub fn gather(
     let mut seen = HashSet::new();
     let same = |n: &str| plain(n.trim()).to_lowercase();
     names.retain(|n| !n.trim().is_empty() && seen.insert(same(n)));
+    let mut macs: Vec<String> = Vec::new();
+    for p in projects.iter().filter(|p| !p.is_local()) {
+        let host = p.kitchen.host.rsplit('@').next().unwrap_or("").trim();
+        if !host.is_empty() && !macs.iter().any(|m| m.eq_ignore_ascii_case(host)) {
+            macs.push(host.to_string());
+        }
+    }
     let folders = projects
         .iter()
         .filter_map(|p| {
@@ -354,6 +363,7 @@ pub fn gather(
         agents: tidy(agents),
         projects: names,
         folders,
+        macs,
     })
 }
 
@@ -773,97 +783,178 @@ const ORDINARY: [&str; 14] = [
     "was",
 ];
 
-/// Words that name a device wherever they stand; `mac`, `mini`, `mbp`, `mba` and `air` need an end.
-const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop";
+/// Words that name a device wherever they stand; `mac`, `mini`, `mba` and `air` need both ends.
+const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop|mbp";
 
-/// Where the name `re` finds starts a word that says whose something is. A device's name has it
-/// with an ending from the owner's language: `danas-macbook-pro`, and `DananoMacBook-Pro` and
-/// `Danaui-MacBookPro`, the network names of `DanaのMacBook Pro` and `Dana의 MacBook Pro`. With a
-/// capital, a bare s is enough (`Danas Beats`).
+/// Where the name `re` finds is followed by an s: before a device (`danas airpods`), or with a
+/// capital before anything (`Danas Beats`). `Thi` and an s are `This`, so ordinary words stay.
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)^(?:'?s[-_\s]|([a-z]{{0,3}})[-_]?)(?:{DEVICES}|((?:mac|mini|mbp|mba|air)(?:[^a-z]|$)))"))
+        Regex::new(&format!(
+            r"(?i)^\s(?:{DEVICES}|(?:mac|mini|mba|air)(?:[^a-z]|$))"
+        ))
         .unwrap()
     });
     re.find_iter(text).filter_map(|m| {
-        if text[..m.start()].ends_with(char::is_alphabetic) {
-            return None;
-        }
-        let after = &text[m.end()..];
-        let s = m.end() + usize::from(after.starts_with(['s', 'S']));
-        // `Thi` and an s are `This`, so an ordinary word counts only in a Mac's own name for
-        // itself (`this-mac`).
+        let s = m.end() + usize::from(text[m.end()..].starts_with(['s', 'S']));
+        let after = &text[s..];
         let word = text[m.start()..s].to_lowercase();
-        let ordinary =
-            ORDINARY.contains(&word.as_str()) && text[s..].starts_with(char::is_whitespace);
         let owns = s > m.end()
-            && !text[s..].starts_with(char::is_alphabetic)
-            && !m.as_str().starts_with(char::is_lowercase);
-        // One or two letters and an ending spell ordinary words before a short device word
-        // (`pair`, `gemini`).
-        let short = m.as_str().chars().count() < 3;
-        let ending = DEVICE
-            .captures(after)
-            .filter(|c| !(short && c.get(1).is_some() && c.get(2).is_some()))
-            .map(|c| c.get(1).map_or(0, |e| e.len()));
-        let end = match ending {
-            _ if ordinary => return None,
-            Some(ending) => s.max(m.end() + ending),
-            None if owns => s,
-            None => return None,
-        };
-        Some(m.start()..end)
+            && !text[..m.start()].ends_with(char::is_alphabetic)
+            && !after.starts_with(char::is_alphabetic)
+            && !ORDINARY.contains(&word.as_str());
+        let capital = !m.as_str().starts_with(char::is_lowercase);
+        (owns && (capital || DEVICE.is_match(after))).then(|| m.start()..s)
     })
 }
 
-/// Every word of `text` that names a device, a Mac's network name above all.
-fn devices(text: &str) -> Vec<Range<usize>> {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
-    static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mbp|mba|air)(?:[^a-z]|$)"
-        ))
-        .unwrap()
-    });
-    let words = WORD.find_iter(text);
-    let words = words.filter(|w| DEVICE.is_match(w.as_str()));
-    words.map(|w| w.range()).collect()
-}
-
-/// Words of a network name, or of a model beside one, that hold a short name.
-const HOST_WORDS: [&str; 9] = [
-    "airpods", "gemini", "imac", "iphone", "local", "macbook", "mini", "studio", "tail",
+/// What stays readable in a word that names a device: devices, network names, models and
+/// agents, and the small words between them.
+const PLAIN_WORDS: [&str; 72] = [
+    "a",
+    "air",
+    "airpods",
+    "an",
+    "and",
+    "antigravity",
+    "app",
+    "book",
+    "chatgpt",
+    "claude",
+    "codex",
+    "com",
+    "da",
+    "de",
+    "del",
+    "des",
+    "desktop",
+    "di",
+    "du",
+    "fable",
+    "flash",
+    "for",
+    "gemini",
+    "gpt",
+    "grok",
+    "haiku",
+    "home",
+    "imac",
+    "inch",
+    "ip",
+    "ipad",
+    "iphone",
+    "is",
+    "la",
+    "lan",
+    "laptop",
+    "lite",
+    "local",
+    "mac",
+    "macbook",
+    "macmini",
+    "macos",
+    "macpro",
+    "macstudio",
+    "max",
+    "mba",
+    "mbp",
+    "mini",
+    "my",
+    "net",
+    "new",
+    "no",
+    "not",
+    "of",
+    "office",
+    "old",
+    "on",
+    "opus",
+    "other",
+    "plus",
+    "preview",
+    "pro",
+    "sonnet",
+    "studio",
+    "the",
+    "this",
+    "to",
+    "ts",
+    "van",
+    "von",
+    "work",
+    "yoke",
 ];
 
-/// Where the name `re` finds stands in one of `devices`, first or last or between, as each
-/// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have
-/// one or two letters before it (`dEmma`, the initial in `jsmith-mbp`) and up to three after it.
-/// A name of two letters counts only between marks, and an initial never: both are in too many
-/// other words.
-fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usize>> {
-    static ENDING: LazyLock<Regex> = LazyLock::new(|| {
+/// Whatever else stands in a word that names a device, as `[name]`: a Mac's network name says
+/// whose it is in more ways than names can be looked for (`DananoMacBook-Pro`, `jsmith-mbp`,
+/// `macbook-pro-de-dana`), so all but `PLAIN_WORDS`, single letters and an agent's name goes.
+fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i)^([a-z]{{0,3}}?)(?:[^\p{{L}}]|$|{DEVICES}|mac|mini|mbp|mba)"
+            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mba|air)(?:[^a-z]|$)"
         ))
         .unwrap()
     });
+    // A tailnet's own label, then a run of letters; in a run, a device word joined to a name.
+    static RUN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\btail[0-9a-f]+\b|[\p{L}\p{M}]+").unwrap());
+    static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i:airpods|macbook(?:pro|air)?|macmini|imac|iphone|ipad|laptop)|MBP|MBA|Mac$")
+            .unwrap()
+    });
+    let agents: HashSet<String> = known
+        .agents
+        .iter()
+        .map(|a| a.trim().to_lowercase())
+        .collect();
     let mut hits = Vec::new();
-    for d in devices {
-        let word = &text[d.clone()];
-        for m in re.find_iter(word) {
-            let before = &word[..m.start()];
-            let glued = &before[before.trim_end_matches(char::is_alphabetic).len()..];
-            let Some(ending) = ENDING.captures(&word[m.end()..]).and_then(|c| c.get(1)) else {
+    for word in WORD.find_iter(text).filter(|w| NAMES.is_match(w.as_str())) {
+        if agents.contains(&word.as_str().to_lowercase()) {
+            continue;
+        }
+        for run in RUN.find_iter(word.as_str()) {
+            let lower = run.as_str().to_lowercase();
+            if run.as_str().contains(|c: char| c.is_ascii_digit())
+                || lower.chars().count() == 1
+                || PLAIN_WORDS.contains(&lower.as_str())
+                || agents.contains(&lower)
+            {
                 continue;
-            };
-            let whole = glued.is_empty() && ending.is_empty();
-            // `Min` and an i are `mini`, and `Cal` is in `local`.
-            let found = format!("{glued}{}{}", m.as_str(), ending.as_str()).to_lowercase();
-            let own = !whole && HOST_WORDS.contains(&found.as_str());
-            let starts = glued.chars().count() <= 2;
-            let long = m.as_str().chars().count() >= if whole { 2 } else { 3 };
-            if starts && long && !own {
-                hits.push(d.start + m.start()..d.start + m.end() + ending.len());
+            }
+            let from = word.start() + run.start();
+            let mut at = 0;
+            let ends = [run.len()..run.len()];
+            for d in JOINED
+                .find_iter(run.as_str())
+                .map(|d| d.range())
+                .chain(ends)
+            {
+                if d.start > at {
+                    hits.push((from + at..from + d.start, "[name]".to_string()));
+                }
+                at = d.end;
+            }
+        }
+    }
+    hits
+}
+
+/// The other Macs the projects run on as `mac-N`, by the name Yoke reaches them at or its first
+/// part, with whatever domain follows.
+fn mac_hits(text: &str, known: &Known) -> Vec<Hit> {
+    let joined = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_".contains(c));
+    let mut hits = Vec::new();
+    for (i, host) in known.macs.iter().enumerate() {
+        let first = match host.parse::<std::net::IpAddr>() {
+            Ok(_) => host.as_str(),
+            Err(_) => host.split('.').next().unwrap_or(host),
+        };
+        let re = sized(&format!(r"(?i){}(?:\.[\w-]+)*", regex::escape(first)));
+        for m in re.find_iter(text) {
+            let before = text[..m.start()].chars().next_back();
+            if !joined(before) && before != Some('.') && !joined(text[m.end()..].chars().next()) {
+                hits.push((m.range(), format!("mac-{}", i + 1)));
             }
         }
     }
@@ -872,8 +963,8 @@ fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usi
 
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
-/// a surname) is hidden only where it starts with a capital, follows an `@` or names a device
-/// (`danas-macbook-pro`), so the words it also is stay readable, however it was recorded; only
+/// a surname) is hidden only where it starts with a capital, follows an `@` or has
+/// something (`Danas Beats`), so the words it also is stay readable, however it was recorded; only
 /// a full name's first word, recorded in lower case, is hidden in lower case. An agent's name stays.
 fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     let agent = |n: &str| {
@@ -895,7 +986,6 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     };
     let mut hits: Vec<Range<usize>> = Vec::new();
     let mut one: HashMap<String, bool> = HashMap::new();
-    let devices = devices(text);
     let mut forms: HashSet<Vec<String>> = HashSet::new();
     for name in &known.people {
         let name = plain(name.trim());
@@ -956,7 +1046,6 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
         let words: Vec<&str> = form.iter().map(String::as_str).collect();
         let re = pattern(&words);
         hits.extend(owners(&re, text));
-        hits.extend(in_devices(&re, text, &devices));
         hits.extend(alone(&re, text, runs_on(&words.concat())));
     }
     for (word, lower) in &one {
@@ -967,7 +1056,6 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         hits.extend(owners(&re, text));
-        hits.extend(in_devices(&re, text, &devices));
     }
     hits.into_iter()
         .map(|r| (r, "[name]".to_string()))
@@ -1065,8 +1153,10 @@ pub fn clean(
         .map(|m| (m.range(), "[member]".to_string()));
     let hits: Vec<Hit> = accounts
         .into_iter()
+        .chain(device_hits(&text, known))
         .chain(project_hits(&text, known))
         .chain(name_hits(&text, known))
+        .chain(mac_hits(&text, known))
         .chain(marks)
         .chain(secrets)
         .chain(others)
@@ -1098,7 +1188,7 @@ pub fn text(
         "Yoke {version}\n{os}\n\nYoke's recent log ({} lines), cleaned on this Mac before copying: keys and tokens, \
          email addresses, phone numbers, street and IP addresses, links, home folder names, the names of people \
          in your projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; \
-         projects are shown as project-1, project-2 and so on.\n\n",
+         projects are shown as project-1, project-2 and so on, and the Macs they run on as mac-1, mac-2.\n\n",
         lines.len()
     );
     let room = crate::report::MAX_DIAGNOSTICS.saturating_sub(head.len());
@@ -1856,6 +1946,7 @@ mod tests {
         ];
         let out = text("1", "mac", &lines, &Known::default(), None, &mut |_| {});
         assert!(out.contains("street and IP addresses, links, "), "{out}");
+        assert!(out.contains("the Macs they run on as mac-1"), "{out}");
         assert!(
             out.ends_with("yoke: GET [link] failed\nyoke: GET [link] failed"),
             "{out}"
@@ -2292,7 +2383,7 @@ mod tests {
                 "yoke: @pawel-malecki; branch pawel-malecki/fix; author Pawel Malecki; Malecki; maria-garcia; danas-mini",
                 &known
             ),
-            "yoke: @[name]; branch [name]/fix; author [name]; [name]; [name]; danas-mini"
+            "yoke: @[name]; branch [name]/fix; author [name]; [name]; [name]; [name]-mini"
         );
         let known = from_records("Moonbase", "/tmp/x9", &["Dana Whitfield"]);
         assert_eq!(
@@ -2355,10 +2446,10 @@ mod tests {
             &["Dana Whitfield", "İrem Yıldız", "Zoe Park", "Ben Carter"],
         );
         for (device, want) in [
-            ("DanaのAirPods Pro", "[name]のAirPods Pro"),
-            ("Dana的AirPods Pro", "[name]的AirPods Pro"),
+            ("DanaのAirPods Pro", "[name]AirPods Pro"),
+            ("Dana的AirPods Pro", "[name]AirPods Pro"),
             ("Dana의 AirPods Pro", "[name]의 AirPods Pro"),
-            ("Dana Whitfield的AirPods", "[name]的AirPods"),
+            ("Dana Whitfield的AirPods", "[name]AirPods"),
             ("Danas AirPods Pro", "[name] AirPods Pro"),
             ("Danas Beats Studio Pro", "[name] Beats Studio Pro"),
             ("Zoes AirPods Pro", "[name] AirPods Pro"),
@@ -2415,7 +2506,7 @@ mod tests {
                 "[name]-macbookpro.tail1a2b.ts.net",
             ),
             ("DanaWhitfielddeMac-mini.local", "[name]Mac-mini.local"),
-            ("dana-whitfields-macbook-pro", "[name]-macbook-pro"),
+            ("dana-whitfields-macbook-pro", "[name]-[name]-macbook-pro"),
             ("DanasMBP.local", "[name]MBP.local"),
             (
                 "macbook-pro-de-dana.tail1a2b.ts.net",
@@ -2427,21 +2518,30 @@ mod tests {
             ),
             ("imac-de-jurgen", "imac-de-[name]"),
             ("macbook-pro-dana", "macbook-pro-[name]"),
-            ("MacBook-Pro-dEmma.local", "MacBook-Pro-d[name].local"),
-            ("macbook-pro-demma.ts.net", "macbook-pro-d[name].ts.net"),
+            ("MacBook-Pro-dEmma.local", "MacBook-Pro-[name].local"),
+            ("macbook-pro-demma.ts.net", "macbook-pro-[name].ts.net"),
             ("dana-work-mbp", "[name]-work-mbp"),
             ("danas-14-macbook-pro", "[name]-14-macbook-pro"),
             ("dana-laptop", "[name]-laptop"),
             ("macmini-de-dana", "macmini-de-[name]"),
-            ("jweiss-mbp", "j[name]-mbp"),
-            ("JWeiss-MBP.local", "J[name]-MBP.local"),
-            ("wkjaers-macbook-pro.ts.net", "w[name]-macbook-pro.ts.net"),
-            ("mjkaya-mba", "mj[name]-mba"),
+            ("jweiss-mbp", "[name]-mbp"),
+            ("JWeiss-MBP.local", "[name]-MBP.local"),
+            ("wkjaers-macbook-pro.ts.net", "[name]-macbook-pro.ts.net"),
+            ("mjkaya-mba", "[name]-mba"),
             ("weissj-mbp", "[name]-mbp"),
             ("dana-work-macmini", "[name]-work-macmini"),
-            ("imac-de-dana-whitfields", "imac-de-[name]"),
+            // Nobody on record, and every other way to write an owner.
+            ("tvandyke-mbp.local", "[name]-mbp.local"),
+            ("TVanDyke-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
+            ("jvdberg-mbp", "[name]-mbp"),
+            ("bogdana-macbook", "[name]-macbook"),
+            ("macbookdana", "macbook[name]"),
+            ("jsmithmbp.local", "[name].local"),
+            ("LisMBP", "[name]MBP"),
+            ("zos-macbook-pro", "[name]-macbook-pro"),
+            ("imac-de-dana-whitfields", "imac-de-[name]-[name]"),
             ("dana whitfields airpods", "[name] airpods"),
-            ("Aydin-MacBook-Prosu.local", "[name]-MacBook-Prosu.local"),
+            ("Aydin-MacBook-Prosu.local", "[name]-MacBook-[name].local"),
             ("Isils-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
             ("AYDIN", "[name]"),
             ("Juergen and Jurgen Weiss", "[name] and [name]"),
@@ -2453,7 +2553,7 @@ mod tests {
                 format!("stop: reopened kitchen k on {want}")
             );
         }
-        let line = "yoke: danger: this machine and that airflow macro may act; bogdana-macbook; dana on this mac";
+        let line = "yoke: danger: this machine and that airflow macro may act; dana on this mac";
         assert_eq!(cleaned(line, &known), line);
         let known = from_records(
             "Moonbase",
@@ -2478,6 +2578,33 @@ mod tests {
         assert_eq!(
             cleaned("yoke: LinoMacBook-Pro", &known),
             "yoke: [name]MacBook-Pro"
+        );
+    }
+
+    #[test]
+    fn a_projects_mac_is_numbered_wherever_the_log_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        for (name, host) in [
+            ("One", "local"),
+            ("Two", "dana-server"),
+            ("Three", "pat@studio.tail1a2b.ts.net"),
+            ("Four", "Dana-Server"),
+        ] {
+            let kitchen = crate::store::KitchenRef {
+                host: host.into(),
+                name: String::new(),
+            };
+            store.add_project(name, "/tmp/x9", kitchen).unwrap();
+        }
+        let projects = store.load_projects().unwrap().unwrap();
+        let known = gather(d.path(), &projects, &|_| Vec::new(), None).unwrap();
+        assert_eq!(
+            cleaned(
+                "stop: k on dana-server; ssh: connect to host DANA-SERVER.local port 22; pat@studio.tail1a2b.ts.net; studio: down; local dana-server2 studios",
+                &known
+            ),
+            "stop: k on mac-1; ssh: connect to host mac-1 port 22; [email]; mac-2: down; local dana-server2 studios"
         );
     }
 }
