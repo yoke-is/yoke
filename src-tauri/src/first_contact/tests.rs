@@ -970,10 +970,13 @@ fn a_revoked_or_certificate_authority_line_never_makes_a_key_trusted() {
     let f = Fake::new(ReachStep::HostKey);
     f.write(
         "ssh/known_hosts",
-        &format!("100.64.0.7 ssh-ed25519 {KEY}\n@revoked * ssh-ed25519 {KEY}\n"),
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n@revoked old-mini ssh-ed25519 {KEY}\n"),
     );
     let c = look(&f, "Mini.local").unwrap();
-    assert_eq!((c.step, c.known_key, c.known_as), ("trust", false, None));
+    assert_eq!(
+        (c.step, c.known_key, c.known_as, c.fingerprint),
+        ("revoked", false, None, None)
+    );
     f.write(
         "ssh/known_hosts",
         &format!("@cert-authority *.local ssh-ed25519 {KEY}\n"),
@@ -1025,10 +1028,10 @@ fn a_revocation_beside_bytes_that_arent_utf8_still_counts() {
         &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
     );
     let mut revoked = b"# caf\xe9\n".to_vec();
-    revoked.extend(format!("@revoked * ssh-ed25519 {KEY}\n").as_bytes());
+    revoked.extend(format!("@revoked old-mini ssh-ed25519 {KEY}\n").as_bytes());
     std::fs::write(f.dir.path().join("ssh/known_hosts2"), revoked).unwrap();
     let c = look(&f, "Mini.local").unwrap();
-    assert_eq!((c.known_key, c.known_as), (false, None));
+    assert_eq!((c.step, c.known_key), ("revoked", false));
 }
 
 #[test]
@@ -1083,16 +1086,21 @@ fn a_host_name_is_named_before_a_pattern_and_a_pattern_before_a_hashed_entry() {
 }
 
 #[test]
-fn a_mac_that_also_offers_a_key_revoked_here_is_never_called_trusted() {
+fn a_mac_that_offers_a_key_revoked_here_is_shown_as_revoked_and_none_of_its_keys_is_saved() {
     let f = Fake::new(ReachStep::HostKey);
     let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAABrsa";
-    f.write(
-        "ssh/known_hosts",
-        &format!("100.64.0.7 ssh-rsa {rsa}\n@revoked * ssh-ed25519 {KEY}\n"),
-    );
+    let hosts = format!("100.64.0.7 ssh-rsa {rsa}\n@revoked old-mini ssh-ed25519 {KEY}\n");
+    f.write("ssh/known_hosts", &hosts);
     let c = look(&f, "Mini.local").unwrap();
     assert_eq!(
-        (c.known_key, c.known_as, c.key_type.as_deref()),
-        (false, None, Some("ssh-ed25519"))
+        (c.step, c.fingerprint, c.known_key, c.known_as),
+        ("revoked", None, false, None)
     );
+    // A window drawn before the key was revoked can't save either of the Mac's keys.
+    for fingerprint in ["SHA256:abc", "SHA256:rsa"] {
+        let c = trust(&f, "Mini.local", fingerprint).unwrap();
+        assert_eq!(c.step, "revoked");
+    }
+    assert_eq!(f.hosts(), hosts);
+    assert!(f.log_text().is_empty());
 }

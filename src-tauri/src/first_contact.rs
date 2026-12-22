@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 pub struct Contact {
     /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
     /// (the Mac doesn't let this Mac's key in yet), `proxied` (an unsaved host key on a Mac the ssh
-    /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
+    /// config reaches through another machine, which ssh itself has to confirm), `revoked` (a key
+    /// it offers is marked revoked here, so Yoke won't trust any of them) or `unreachable`.
     pub step: &'static str,
     pub address: String,
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
@@ -275,11 +276,12 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
                 // A key already trusted under another name is shown first, whatever its type, so
                 // Trust saves that same key under the new name.
                 let saved: Vec<Saved> = lines.iter().map(|(l, _)| saved(&files, l)).collect();
-                // A Mac that also offers a key revoked here, or one Yoke can't check, is never
-                // called trusted: that is the sign to look closer, not to reassure.
-                let doubtful = saved
-                    .iter()
-                    .any(|s| matches!(s, Saved::Revoked | Saved::Unreadable));
+                if saved.contains(&Saved::Revoked) {
+                    contact.step = "revoked";
+                    return Ok(contact);
+                }
+                // A Mac with a key Yoke can't check is never called trusted: it might be revoked.
+                let doubtful = saved.contains(&Saved::Unreadable);
                 let known = lines
                     .iter()
                     .zip(saved)
@@ -308,7 +310,8 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
 enum Saved {
     /// A file that exists couldn't be read, so it might revoke the key.
     Unreadable,
-    /// A `@revoked` line holds it, which ssh honours under any name.
+    /// A `@revoked` line holds it. ssh applies one only to the names it lists; Yoke takes a key
+    /// revoked under any name as untrusted, which is stricter.
     Revoked,
     /// A plain line trusts it: under a host name when one does, else a pattern (`*.lan`), else
     /// `None` when only hashed entries hold it.
@@ -412,6 +415,14 @@ pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> 
     }
     let (target, name, lines) = offers(link, &reach)?;
     if link.known(&name, &target.files())? {
+        return look(link, host);
+    }
+    // Checked again here, so a window drawn before a key was revoked can't save it.
+    let files = target.files();
+    if lines
+        .iter()
+        .any(|(l, _)| saved(&files, l) == Saved::Revoked)
+    {
         return look(link, host);
     }
     let file = target.user_files.first().ok_or_else(|| {

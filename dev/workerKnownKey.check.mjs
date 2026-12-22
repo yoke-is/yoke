@@ -1,6 +1,7 @@
 // Headless check: a worker Mac whose key this Mac already trusts under another of its names
 // (`?worker-new-mac&worker-known-key`). Setup says where the key is already saved, still shows the
-// fingerprint and the command to check it on that Mac, and trusts it at the press.
+// fingerprint and the command to check it on that Mac, and trusts it at the press. A Mac offering a
+// key revoked here (`&worker-revoked-key`) is told so, with no Trust.
 //   python3 scripts/check-ui.py -- node dev/workerKnownKey.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -43,6 +44,37 @@ try {
   await step.locator('h4', { hasText: 'Let this Mac connect to Pool House iMac' }).waitFor();
   assert.deepEqual(errors, []);
   console.log('ok known key');
+
+  // A Mac that offers a key revoked here: the window says so and offers nothing to trust.
+  const revoked = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  revoked.on('pageerror', (e) => errors.push(e.message));
+  await revoked.goto(`${process.env.YOKE_MOCK_URL}?worker-new-mac&worker-revoked-key&worker-one-mac&update=none`);
+  await revoked.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(revoked);
+  await revoked.locator('section.macs-section').getByRole('button', { name: 'Add a Mac' }).click();
+  const setup2 = revoked.locator('section.worker-setup');
+  await setup2.locator('.worker-mac input:checked').waitFor();
+  await setup2.getByLabel('Project folder on that Mac').fill('/Users/ana/projects/app');
+  await setup2.getByRole('button', { name: 'Check this Mac' }).click();
+  const step2 = setup2.locator('.worker-contact-step');
+  await step2.locator('h4').waitFor();
+  await step2.scrollIntoViewIfNeeded();
+  await step2.screenshot({ path: `${out}/revoked-key-${tag}.png` });
+  const told = {
+    title: await step2.locator('h4').textContent(),
+    say: await step2.locator('h4 + p').textContent(),
+    trust: await step2.getByRole('button', { name: 'Trust this Mac' }).count(),
+    fingerprint: await step2.locator('.worker-fingerprint').count(),
+  };
+  console.log(JSON.stringify(told));
+  assert.deepEqual(told, {
+    title: "Pool House iMac's key is revoked on this Mac",
+    say: "A key Pool House iMac (Pool-House-iMac.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+    trust: 0,
+    fingerprint: 0,
+  });
+  assert.deepEqual(errors, []);
+  console.log('ok revoked key');
 } finally {
   await browser.close();
 }

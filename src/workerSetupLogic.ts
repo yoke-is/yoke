@@ -73,7 +73,7 @@ export function keyCopyCommand(host: string): string | null {
 export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 /** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
 export interface WorkerContact {
-  step: "ready" | "trust" | "changed" | "login" | "proxied" | "unreachable";
+  step: "ready" | "trust" | "changed" | "revoked" | "login" | "proxied" | "unreachable";
   address: string;
   fingerprint: string | null;
   key_type: string | null;
@@ -101,6 +101,10 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   if (c.step === "changed") return {
     title: `${mac} doesn't match the Mac Yoke knows`,
     say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "revoked") return {
+    title: `${mac}'s key is revoked on this Mac`,
+    say: `A key ${mac} (${c.address}) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.`,
   };
   if (c.step === "proxied") return {
     title: `Connect to ${mac} once yourself`,
