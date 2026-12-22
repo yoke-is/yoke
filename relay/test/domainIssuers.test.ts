@@ -5,7 +5,7 @@ import { exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
-import type { Room } from "../src/room";
+import { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
 import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
@@ -70,6 +70,19 @@ describe("which instances' addresses count", () => {
       expect(await p.offered(who)).toBe(false);
       expect(await p.join(who)).toEqual({ status: 403, body: { error: "not_at_domain" } });
     }
+  });
+
+  it("the creator is told while none do: the list says so, and no domain can be added", async () => {
+    const p = await open("https://clerk.yoke.tset");
+    expect((await p.api(p.host, "GET", "/domains")).body).toEqual({ domains: [expect.objectContaining({ domain: "ibm.com" })], not_set_up: true });
+    const add = () => p.api(p.host, "POST", "/domains", { domain: "acme.example" });
+    expect(await add()).toMatchObject({ status: 409, body: { error: "domains_not_set_up" } });
+    // Named, whichever instance it is, both work again. The domain already there can be removed either way.
+    await p.set(NEXT);
+    expect((await p.api(p.host, "GET", "/domains")).body).not.toHaveProperty("not_set_up");
+    expect((await add()).status).toBe(201);
+    await p.set(undefined);
+    expect((await p.api(p.host, "DELETE", "/domains/ibm.com")).status).toBe(200);
   });
 
   it("only the one named: someone from the other neither lists nor joins the project", async () => {
@@ -166,7 +179,7 @@ describe("once a member's instance no longer counts", () => {
   const withRoom = <T,>(p: { stub: DurableObjectStub }, run: (room: Room) => Promise<T>) =>
     runInDurableObject(p.stub as never, (room) => run(room as unknown as Room));
 
-  it("their node reads, takes and holds nothing, while an outage leaves it all three", async () => {
+  it("their node reads, takes and holds nothing until the server can judge them again, while an outage leaves it all three", async () => {
     const { p, ada } = await member();
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
     const task = async () => (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
@@ -183,8 +196,8 @@ describe("once a member's instance no longer counts", () => {
 
     clerk.answers = Infinity;
     await p.set(undefined);
-    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
-    expect(await take(third, "c")).toEqual({ status: 403, body: { error: "not_member" } });
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "unread" });
+    expect(await take(third, "c")).toEqual({ status: 503, body: { error: "unread" } });
     expect(await withRoom(p, (room) => room.nodeRenew(ada.user, "n1", held))).toEqual({ lost: [first], stops: [] });
     expect(await p.joined()).toBe(1);
 
@@ -192,7 +205,66 @@ describe("once a member's instance no longer counts", () => {
     expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
   });
 
-  it("their connected Mac is let go of the project over its own socket", async () => {
+  it("their Mac still hears of a Stop in a project it no longer follows, once they can be judged again", async () => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const k = await nodeKey();
+    const { body: { node } } = await pair(ada, k);
+    const mac = await connect(ada.user, node.id, k);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    await mac.until("live");
+    mac.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await mac.until("answer")).toMatchObject({ status: 200 });
+    mac.send({ type: "detach", project: p.room });
+    mac.send({ type: "ping" });
+    await mac.until("pong");
+
+    await p.set(undefined);
+    await p.stale(ada);
+    const left = vi.spyOn(Room.prototype, "nodeLeft");
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    await vi.waitFor(() => expect(left).toHaveBeenCalled(), { timeout: 3000 });
+    expect(await Promise.all(left.mock.results.map((r) => r.value))).toEqual(left.mock.results.map(() => ({ holding: true, stops: [] })));
+    expect(mac.got.filter((m) => m.type === "leases")).toEqual([]);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", "/tasks", { title: "Another change" });
+    expect(await mac.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
+  it("their node is told they are gone once they are really removed, judged or not", async () => {
+    const { p, ada } = await member();
+    await p.set(undefined);
+    await p.stale(ada);
+    expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
+    await p.set(FIRST);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
+  });
+
+  it("their node is told they are gone when they are removed while the server asks Clerk, in an org's room", async () => {
+    const { p, ada } = await member();
+    // An org's room asks Clerk for org membership, not for a guest, so only the members row says who was removed.
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    await p.set(undefined);
+    await p.stale(ada);
+    // Held at the second ask, for their verified addresses, which comes after the room read how they joined.
+    let first!: () => void, second!: () => void;
+    clerk.gate = new Promise((r) => (first = r));
+    const asked = clerk.asked;
+    const read = withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"));
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 1));
+    clerk.gate = new Promise((r) => (second = r));
+    first();
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 2));
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM members WHERE id = ?", ada.user));
+    clerk.gate = null;
+    second();
+    expect(await read).toEqual({ error: "not_member" });
+  });
+
+  it("their connected Mac is let go of the project over its own socket, and follows it again once they can be judged", async () => {
     const { p, ada } = await member();
     const k = await nodeKey();
     const { body: { node } } = await pair(ada, k);
@@ -202,8 +274,12 @@ describe("once a member's instance no longer counts", () => {
     await p.set(undefined);
     await p.stale(ada);
     await p.api(p.host, "POST", "/tasks", { title: "After" });
-    expect(await mac.until("detached")).toMatchObject({ project: p.room, reason: "not_member" });
+    expect(await mac.until("detached")).toMatchObject({ project: p.room, reason: "unread" });
     expect(JSON.stringify(mac.got)).not.toContain("After");
+
+    await p.set(FIRST);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    expect(await mac.until("event", (m) => m.project === p.room && m.data?.title === "After")).toBeTruthy();
   });
 
   it("their open sockets close, to try again, while an outage leaves them open", async () => {
