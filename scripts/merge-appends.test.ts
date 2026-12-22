@@ -121,6 +121,12 @@ it("names each line both sides added, which it keeps twice", () => {
   expect(run.stdout).toContain("tests.rs: warning: both sides added this line, so it is there twice:\n  - both (first at line 11)\n");
 });
 
+it("names a line two added tests share, but not their braces or an attribute the file already used", () => {
+  const { run } = conflicted(withTest("b"));
+  expect(run.stdout).toContain("there twice:\n          assert_eq!(1, 1); (first at line 9)\n");
+  expect(run.stdout).not.toMatch(/#\[test\]|^ *}/m);
+});
+
 it("says nothing of a shared line when the two blocks have only a blank one in common", () => {
   const { run } = conflictedFrom(doc, doc + lines("", "- mine"), doc + lines("", "- theirs"));
   expect(run.status).toBe(0);

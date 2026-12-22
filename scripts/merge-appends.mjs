@@ -11,8 +11,9 @@
 // one block of added lines at the same spot, it takes theirs, then ours. A change only one side
 // made, or both made alike, is kept, as git keeps it. When every such place is resolved it writes
 // the file, from those three versions, and stages it; otherwise it leaves the file as git left it
-// and says which place needs you. It warns of each non-blank line that both blocks hold, since the
-// result has it twice. FILE is relative to where you run it. For `git merge` only: a rebase or
+// and says which place needs you. It warns of each line that both blocks hold, since the
+// result has it twice, except lines any two blocks share: one with no letter or digit (a brace) or
+// one the base already had (#[test]). FILE is relative to where you run it. For `git merge` only: a rebase or
 // cherry-pick swaps stages 2 and 3. Exit: 0 every file resolved; 1 one or more left for you; 2 usage.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -72,6 +73,7 @@ for (const file of args) {
     // `./` reads each version at FILE as given from here; a bare path is read from the top of the repo.
     const baseSpec = ref ? `${ref}:./${file}` : `:1:./${file}`;
     const base = lines(git("show", baseSpec));
+    const had = new Set(base.map((l) => l.trim()));
     const changes = [[":2", "mine"], [":3", "theirs"]].flatMap(([stage, side]) => changesIn(base, baseSpec, `${stage}:./${file}`).map((c) => ({ ...c, side })));
     // Changes that touch are one place; every other line of the base stays.
     const places = [];
@@ -94,7 +96,7 @@ for (const file of args) {
       if (no) { why.push(`${no} near line ${lo + 1} of the merge base`); continue; }
       both++;
       out.push(...base.slice(lo, lo + m.at));
-      const shared = new Set(m.added.map((l) => l.trimEnd()).filter(Boolean));
+      const shared = new Set(m.added.map((l) => l.trimEnd()).filter((l) => /[\p{L}\p{N}]/u.test(l) && !had.has(l.trim())));
       t.added.forEach((l, n) => { if (shared.delete(l.trimEnd())) twice.push(`${l.trimEnd()} (first at line ${out.length + n + 1})`); });
       out.push(...t.added, ...m.added, ...base.slice(lo + m.at, hi));
     }
