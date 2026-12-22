@@ -33,6 +33,18 @@ describe("placing the selection popover", () => {
     ]) onScreen(placePopover(sel, vw, vh, 420), 420);
   });
 
+  it("with no room either side, grows from the screen's edge over the selection, so replies get room", () => {
+    // More room below: held at the foot, growing up. More above: held at the top, growing down.
+    expect(placePopover({ left: 100, top: 0, right: 300, bottom: 500 }, vw, vh, 420)).toEqual({ left: 100, width: 520, bottom: 8, maxHeight: vh - 16 });
+    expect(placePopover({ left: 100, top: 400, right: 300, bottom: 790 }, vw, vh, 420)).toEqual({ left: 100, width: 520, top: 8, maxHeight: vh - 16 });
+  });
+
+  it("never asks for a negative size, however small the window", () => {
+    const p = placePopover({ left: 0, top: 0, right: 5, bottom: 5 }, 10, 10, 420);
+    expect(p.width).toBeGreaterThanOrEqual(0);
+    expect(p.maxHeight).toBeGreaterThanOrEqual(0);
+  });
+
   it("fits a short window, giving the popover all of it", () => {
     const p = placePopover({ left: 0, top: 100, right: 50, bottom: 200 }, vw, 300, 420);
     onScreen(p, 420, 300);

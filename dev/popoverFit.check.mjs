@@ -32,20 +32,37 @@ try {
     await page.waitForTimeout(200);
     const text = await pop.innerText();
     assert.doesNotMatch(text, /screened|may miss secrets/, `${name}: no screening copy`);
+    const reachable = async (when) => {
     for (const [what, loc] of [['the message field', pop.locator('.vc-text').first()], ['Send', send]]) {
       const box = await loc.boundingBox();
-      assert.ok(box, `${name}: ${what} is drawn`);
+      assert.ok(box, `${name}, ${when}: ${what} is drawn`);
       assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 0.5 && box.y + box.height <= viewport.height + 0.5,
-        `${name}: ${what} is on screen (${JSON.stringify(box)})`);
+        `${name}, ${when}: ${what} is on screen (${JSON.stringify(box)})`);
       // Nothing of the popover clips it: what is drawn at its middle is it.
       const hit = await loc.evaluate((el) => {
         const r = el.getBoundingClientRect();
         const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         return at === el || el.contains(at);
       });
-      assert.ok(hit, `${name}: ${what} can be pressed`);
+      assert.ok(hit, `${name}, ${when}: ${what} can be pressed`);
     }
+    };
+    await reachable('as it opens');
     await page.screenshot({ path: `${out}/${name.replace(/[^a-z]+/g, '-')}.png` });
+    // Replies and a failed send arrive later: the thread gets room to show them, and the composer
+    // stays where it can be pressed, with no scrolling.
+    await pop.evaluate((el) => {
+      const thread = el.querySelector('.yk-pop-thread');
+      thread.hidden = false;
+      thread.replaceChildren(Object.assign(document.createElement('div'), { className: 'msg', style: 'height: 600px', textContent: 'A long answer' }));
+      const failed = [...el.querySelectorAll('p.muted')].find((p) => p.hidden);
+      failed.textContent = 'Couldn’t ask “What is this?”: Yoke couldn’t reach the agent. Try again.';
+      failed.hidden = false;
+    });
+    await reachable('once an answer and a failed send arrived');
+    const shown = await pop.locator('.yk-pop-thread').evaluate((el) => el.getBoundingClientRect().height);
+    assert.ok(shown >= 60, `${name}: the thread shows its answer (${shown}px)`);
+    await page.screenshot({ path: `${out}/${name.replace(/[^a-z]+/g, '-')}-grown.png` });
     assert.deepEqual(errors, [], `${name}: no page errors`);
     await page.close();
     console.log(`${name}: composer on screen and reachable`);
