@@ -6940,7 +6940,7 @@ async fn room_domains(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     id: String,
-) -> R<Option<Vec<domains::Domain>>> {
+) -> R<Option<domains::Domains>> {
     let (b, guest) = (Arc::clone(b.inner()), Arc::clone(g.inner()));
     on_rooms(r, move |_| match domain_server(&b, &guest, &id)? {
         Some(server) => domains::list(&server).map(Some),
