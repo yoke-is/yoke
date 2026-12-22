@@ -300,7 +300,8 @@ fn a_direct_message_read_before_is_not_brought_back_by_going_back_for_others() {
     p.reach_from(f, "m2");
     assert_eq!(p.dms("m2"), ["dm-old"]);
     p.g.dms().forget("m2", 1).unwrap();
-    // With no new key yet, and again with one.
+    // With no new key yet, over a quit, and again with one.
+    p.g = reopened(&p.g.dir);
     p.reconnect();
     assert!(p.dms("m2").is_empty());
     assert!(p.dms(HOST_ID).is_empty());
@@ -314,6 +315,31 @@ fn a_direct_message_read_before_is_not_brought_back_by_going_back_for_others() {
     p.reconnect();
     assert_eq!(p.dms(HOST_ID), ["dm-late", "dm-new"]);
     assert!(p.dms("m2").is_empty());
+
+    // A frame no key of this Mac's opens yet makes it go back twice, over a delete in between.
+    let ahead = RoomKey::random().at(5);
+    let unread = Frame {
+        v: 1,
+        kind: "beads".into(),
+        body: Some(ahead.seal(Sender::Host, "beads", ROOM, "b9", b"{}")),
+        ..Frame::default()
+    };
+    p.reach_guest(unread);
+    let f = p.dm(&new, "dm-next", HOST_ID);
+    p.reach_guest(f);
+    p.reconnect();
+    p.g.dms().forget(HOST_ID, 2).unwrap();
+    p.reconnect();
+    assert!(p.dms(HOST_ID).is_empty());
+    // Its place in another room says nothing about this one.
+    let (relay, room) = (p.g.j.relay.clone(), "f".repeat(32));
+    let to = crate::guest::Moving {
+        relay,
+        room,
+        secret: "s".into(),
+    };
+    p.g.moved(&to, SAM.into()).unwrap();
+    assert!(p.g.j.dms_taken.is_empty() && p.g.j.unread_from.is_none());
 }
 
 #[test]

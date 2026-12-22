@@ -17,7 +17,7 @@ use crate::room::{
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -356,10 +356,10 @@ pub struct Joined {
     /// move `last_seq` on, so the next connection goes back to this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unread_from: Option<u64>,
-    /// The newest direct message taken in: its `seq`, and the epoch of this Mac's key then. Going
-    /// back to `unread_from` replays the ones it read, which it may have deleted since.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dm_taken: Option<(u64, u64)>,
+    /// The `seq` of each direct message taken in after `unread_from`: going back there replays
+    /// them, and this person may have deleted them since.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    dms_taken: BTreeSet<u64>,
     #[serde(default)]
     admitted: bool,
     /// The host removed this guest, or the guest left the host's organization.
@@ -762,7 +762,7 @@ impl GuestRoom {
             project: i.name,
             last_seq: 0,
             unread_from: None,
-            dm_taken: None,
+            dms_taken: BTreeSet::new(),
             admitted: false,
             removed: false,
             revoked: false,
@@ -1480,10 +1480,7 @@ impl GuestRoom {
             Sender::Guest
         };
         let body = f.body.as_deref().unwrap_or("");
-        let replayed = f.seq.zip(self.j.dm_taken).is_some_and(|(s, (to, read))| {
-            s <= to && crate::seal::epoch_of(body).is_ok_and(|e| e <= read)
-        });
-        if replayed {
+        if f.seq.is_some_and(|s| self.j.dms_taken.contains(&s)) {
             return self.dm_handled(f.seq);
         }
         let store = self.dms();
@@ -1553,9 +1550,8 @@ impl GuestRoom {
             return;
         };
         self.j.last_seq = seq;
-        // With a new key just in, earlier ones under it are still to come on the next connection.
-        if !self.rejoin && self.j.dm_taken.is_none_or(|(to, _)| seq > to) {
-            self.j.dm_taken = Some((seq, self.key.epoch()));
+        if self.j.unread_from.is_some() {
+            self.j.dms_taken.insert(seq);
         }
         self.persist();
     }
@@ -1837,7 +1833,7 @@ impl GuestRoom {
         self.j.member = member;
         self.j.last_seq = 0;
         self.j.unread_from = None;
-        self.j.dm_taken = None;
+        self.j.dms_taken.clear();
         self.j.moving = None;
         // Its host key and chain are the old room's.
         self.j.device = None;

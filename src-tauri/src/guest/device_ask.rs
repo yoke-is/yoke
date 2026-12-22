@@ -323,6 +323,8 @@ impl GuestRoom {
         if let Some(first) = self.j.unread_from.take() {
             self.j.last_seq = self.j.last_seq.min(first.saturating_sub(1));
         }
+        let from = self.j.last_seq;
+        self.j.dms_taken.retain(|&s| s > from);
         self.j.last_seq
     }
 
