@@ -39,8 +39,9 @@ export function safeHref(href: string): string | null {
 
 /**
  * The path a link's destination names when it is a Markdown or text document's: from the project's
- * folder, or absolute. Null for any scheme, a web address without one (yoke.is/robots.txt), a
- * hidden name, a ".." or another kind of file. Whether the file may be read is the core's to decide
+ * folder, or absolute. Null for any scheme, a hidden name, a ".." or another kind of file, and for
+ * a web address without a scheme (yoke.is/robots.txt) that has one of DOMAIN_ENDINGS; a folder
+ * named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
  * (`document.rs`).
  */
 export function docPath(dest: string): string | null {

@@ -22,12 +22,12 @@ const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
 #[cfg(not(target_os = "macos"))]
 const NO_LINKS: i32 = libc::O_NOFOLLOW;
 
-const NO_FOLDER: &str = "Yoke can't find this project's folder on this Mac.";
+const NO_FOLDER: &str = "Yoke can't open this project's folder on this Mac.";
 const UNREADABLE: &str = "Yoke couldn't read this document.";
 const OUTSIDE: &str = "Yoke only opens documents inside the project's folder.";
 const NOT_ONE: &str = "Yoke only opens Markdown and text documents here.";
 const MISSING: &str = "There is no such document in the project's folder.";
-const LINKED: &str = "That is a link to another file, so Yoke doesn't open it.";
+const LINKED: &str = "That path goes through a link to another place, so Yoke doesn't open it.";
 const TOO_LONG: &str = "This document is over 1 MB, too long to show here.";
 const NOT_TEXT: &str = "This document isn't plain text, so it can't be shown here.";
 

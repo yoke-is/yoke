@@ -160,9 +160,38 @@ describe("live view", () => {
       expect(el.querySelector(".live-line")!.textContent).toContain("inished another thing");
       expect(el.querySelector(".live-line a")).toBe(link);
       expect(document.activeElement).toBe(link);
+      link.click();
+      expect(call).toHaveBeenLastCalledWith("document_read", { id: "p", path: "docs/plan.md" });
+      document.querySelector<HTMLElement>(".doc-close")!.click();
+      // The same words for another document are another link.
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Wrote [the plan](docs/plan-2.md)." } });
+      lv.liveOverlay();
+      el.querySelector<HTMLElement>(".live-line a")!.click();
+      expect(call).toHaveBeenLastCalledWith("document_read", { id: "p", path: "docs/plan-2.md" });
+      document.querySelector<HTMLElement>(".doc-close")!.click();
     } finally {
       lv.closeLive();
       Object.assign(app.state, { role: undefined });
+    }
+  });
+
+  it("asks for a document in the agent's own project while another Mac's live view shows over this one", async () => {
+    const mac = { id: "m", name: "Studio", folder: "/m", kitchen: { host: "studio", name: "m" }, remote_agent: true };
+    Object.assign(app.state, { role: "host", projects: [p, mac] });
+    call.mockImplementation(async (cmd: string) => cmd === "agent_brief" ? { tickets: {}, last_reports: { lead: "Wrote [the plan](docs/plan.md)." } } : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null);
+    const lv = await import("./liveView");
+    lv.openLive(mac as never, "lead");
+    const el = lv.liveOverlay()!;
+    document.body.replaceChildren(el);
+    try {
+      await vi.waitFor(() => { lv.liveOverlay(); expect(el.querySelector(".live-line a")).not.toBeNull(); });
+      expect(app.state.selected).toBe("p");
+      el.querySelector<HTMLElement>(".live-line a")!.click();
+      expect(call).toHaveBeenLastCalledWith("document_read", { id: "m", path: "docs/plan.md" });
+      document.querySelector<HTMLElement>(".doc-close")!.click();
+    } finally {
+      lv.closeLive();
+      Object.assign(app.state, { role: undefined, projects: [] });
     }
   });
 

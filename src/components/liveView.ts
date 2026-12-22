@@ -204,7 +204,7 @@ function paint() {
   const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
   if (line !== live.headerText) {
     const header = live.header;
-    const next = h("div", {}, ...markdown(line));
+    const next = h("div", {}, ...markdown(line, undefined, undefined, undefined, undefined, live.project.id));
     // Clock updates keep an unchanged link's element and keyboard focus.
     const links = [...header.querySelectorAll<HTMLElement>('a[role="link"]')];
     keepingFocus(() => {
