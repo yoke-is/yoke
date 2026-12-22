@@ -360,7 +360,6 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
-    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
     "machine_pair",
@@ -817,27 +816,10 @@ async fn sync_project_tasks(
 }
 
 #[tauri::command]
-async fn linear_destinations(
-    b: State<'_, Bridge>,
-    id: String,
-    key: String,
-) -> R<Vec<storage::Destination>> {
+async fn change_task_tracker(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        Ok(storage::linear_destinations(b.store(), &id, &key)?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn change_task_tracker(
-    b: State<'_, Bridge>,
-    id: String,
-    selection: Option<storage::Selection>,
-) -> R<storage::Tasks> {
-    blocking(&b, move |b| {
-        let checked = storage::verify_selection(b.store(), &id, selection)?;
         let _guard = b.swarm_lock();
-        Ok(storage::switch(b.store(), &id, checked)?)
+        Ok(storage::switch_to_beads(b.store(), &id)?)
     })
     .await
 }
@@ -9646,7 +9628,6 @@ pub fn run() {
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
-            linear_destinations,
             ensure_project_swarms,
             project_registry,
             rename_project,

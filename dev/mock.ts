@@ -1847,10 +1847,9 @@ mockIPC(async (cmd, args) => {
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
     case "change_task_tracker": {
-      const task_tracker = a.selection ? "linear" : "beads";
-      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
-      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
-      return task_tracker;
+      const storage = { ...mockRegistry(a.id).storage, tasks: "beads" } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker: "beads", storage } : p));
+      return null;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
