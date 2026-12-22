@@ -8,6 +8,7 @@ import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
 import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
+import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
 import { previewAccess, previewLogin } from "./deployAccess";
@@ -20,8 +21,10 @@ import { jsonWithin } from "./body";
 import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
+import { Identity } from "./identity";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData };
+// Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -170,6 +173,7 @@ const handler = {
     if (sharedItem && request.method === "GET") {
       return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
     }
+    if (pathname.startsWith("/m/") && request.method === "GET") return messageLinkPage(pathname.slice(3), request.headers.get("user-agent"));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);

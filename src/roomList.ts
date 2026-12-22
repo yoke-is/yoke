@@ -6,6 +6,10 @@ import type { Call } from "./settings";
 
 export interface OwnedRoom {
   room: string;
+  /** The server it is on, which its Stop sharing names back. */
+  relay: string;
+  /** On Yoke's test server, not this app's own: not counted against the limit. */
+  test_server: boolean;
   /** Milliseconds since the epoch. */
   created: number;
   /** The project on this Mac the room serves, if it is still here. */
@@ -15,7 +19,10 @@ export interface OwnedRoom {
 
 export interface OwnedRooms {
   rooms: OwnedRoom[];
-  quota: number;
+  /** Null when this app's own server couldn't be read. */
+  quota: number | null;
+  /** Each server that couldn't be read, and why. */
+  unlisted: string[];
 }
 
 const message = (e: unknown) =>
@@ -35,7 +42,8 @@ export function roomCount(rooms: number, quota: number): string {
 export function roomListSection(call: Call): HTMLElement {
   const el = h("section", { class: "room-list" });
   let rooms: OwnedRoom[] = [];
-  let quota = 0;
+  let quota: number | null = null;
+  let unlisted: string[] = [];
   let loaded = false;
   let listError = "";
   let status = "";
@@ -47,7 +55,8 @@ export function roomListSection(call: Call): HTMLElement {
     try {
       const r = await call<OwnedRooms>("room_owned");
       rooms = Array.isArray(r?.rooms) ? r.rooms : [];
-      quota = typeof r?.quota === "number" ? r.quota : 0;
+      quota = typeof r?.quota === "number" ? r.quota : null;
+      unlisted = Array.isArray(r?.unlisted) ? r.unlisted : [];
       listError = "";
       loaded = true;
     } catch (e) {
@@ -62,7 +71,7 @@ export function roomListSection(call: Call): HTMLElement {
     confirming = null;
     draw();
     try {
-      await call("room_delete", { room: r.room });
+      await call("room_delete", { room: r.room, relay: r.relay });
       rooms = rooms.filter((x) => x.room !== r.room);
       const what = r.name ? r.name : "that project";
       status = `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
@@ -84,7 +93,11 @@ export function roomListSection(call: Call): HTMLElement {
       "span",
       { class: "room-name" },
       roomLabel(r),
-      h("span", { class: "help" }, ` · shared ${when}`),
+      h(
+        "span",
+        { class: "help" },
+        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}`,
+      ),
     );
     if (confirming === r.room) {
       return h(
@@ -119,14 +132,21 @@ export function roomListSection(call: Call): HTMLElement {
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Shared projects"),
       h("p", { class: "help" }, "Stopping disconnects everyone."),
-      settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
+      settingsHelp("Each project you invite people to is shared through Yoke's server. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
-      loaded ? h("p", { class: "help" }, roomCount(rooms.length, quota)) : null,
+      ...unlisted.map((u) => h("p", { class: "notice" }, u)),
+      loaded && quota !== null
+        ? h(
+            "p",
+            { class: "help" },
+            roomCount(rooms.filter((r) => !r.test_server).length, quota),
+          )
+        : null,
       loaded && rooms.length
         ? h("ul", { class: "room-rows" }, ...rooms.map(row))
         : null,
-      loaded && !rooms.length
+      loaded && !rooms.length && !unlisted.length
         ? h("p", { class: "help" }, "You haven't shared any projects.")
         : null,
     ];

@@ -595,6 +595,27 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("reaction:{id}:{target}"));
             f
         }
+        Event::AskedAgain {
+            id,
+            at,
+            resent,
+            author,
+            ..
+        } => {
+            let how = if *resent {
+                "sent a message again"
+            } else {
+                "reminded an agent of a message"
+            };
+            let mut f = Fact::new(
+                *at,
+                "ask-again",
+                format!("{} {how}", author.name),
+                Actor::person(author),
+            );
+            f.link = Some(format!("message:{id}"));
+            f
+        }
     }
 }
 

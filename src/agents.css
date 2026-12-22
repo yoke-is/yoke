@@ -35,6 +35,8 @@
 .agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
+/* The Concierge's row: how long the oldest person's message has waited, on a line of its own. */
+.agent .oldest-wait { grid-column: 2 / 4; color: var(--muted); font-size: 12px; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
 /* Closed, the task pill takes the name's place beside the mark and arrow, on one line. */
@@ -46,7 +48,7 @@
 .agent .preview[hidden] { display: none; }
 .agent .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 /* Whose agent it is, under the name. */
-.agent .owner, .agent .agent-autonomy { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent .owner { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
 .projects li:hover .trash, .trash:focus-visible { opacity: 1; }
@@ -57,6 +59,7 @@
 .agent .mark .count { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; font: 600 8px/1 var(--display, inherit); font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark .count { display: flex; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark:has(.count) .kind { visibility: hidden; }
+.agent .agent-asks { grid-column: 2 / 4; justify-self: start; text-align: left; color: var(--danger); font-size: 12px; }
 .agent .retire-line { grid-column: 2 / 4; display: none; font-size: 11px; color: var(--muted); }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .retire-line { display: block; }
 .agent .retire-line .link { font-size: inherit; }
@@ -72,6 +75,10 @@
 /* The row's line and preview, one button that opens the live view. */
 .agent .peek { grid-column: 2 / 4; display: block; min-width: 0; text-align: left; font: inherit; color: inherit; padding: 2px 4px; margin: 0 -4px; border-radius: 5px; cursor: pointer; }
 .agent .peek:hover, .agent .peek[aria-pressed="true"] { background: rgba(21, 20, 15, 0.05); }
+/* Open, the line starts with a monitor icon. */
+.agent .peek:has(> .icon) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 5px; }
+.agent .peek > .icon { margin-top: 3px; color: var(--muted); }
+.agent .peek > span { grid-column: 2; }
 .agent .peek .now { display: block; }
 .agent .peek .hint { display: block; font-size: 11.5px; color: var(--faint); }
 
@@ -80,14 +87,16 @@
 .live-view.entering { animation: live-in 0.18s ease-out; }
 @keyframes live-in { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .live-view.entering { animation: none; } }
-.live-view header { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); }
-.live-view .live-name { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; flex-wrap: wrap; }
+.live-view header { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); }
+.live-view .live-name { flex: 1 1 0; display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; flex-wrap: wrap; }
 .live-view .live-owner { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .live-view .live-name .kind { width: 16px; height: 16px; display: inline-flex; }
 .live-view .live-close { font-size: 18px; line-height: 1; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); }
 .live-view .live-close:hover { background: rgba(21, 20, 15, 0.06); }
 .live-view .live-popout { display: inline-flex; align-items: center; justify-content: center; }
-.live-view .live-line { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; }
+.live-view .live-autonomy { flex: none; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+.live-view .live-autonomy[hidden] { display: none; }
+.live-view .live-line { flex: 1 0 100%; min-width: 0; margin: 0; color: var(--muted); font-size: 12.5px; }
 .live-view .live-line p { margin: 0; }
 .live-view .live-line a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .live-view .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
@@ -132,6 +141,16 @@
 .plow-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .plow-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plow-group .note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.owner-agents-group h2 { margin-top: 22px; }
+.owner-agents { list-style: none; margin: 0; padding: 0; }
+.owner-agents-head { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; color: var(--muted); }
+.owner-agent { display: flex; flex-direction: column; padding: 4px 0 4px 22px; }
+.owner-agent-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.owner-agent-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.owner-agent-who .kind { flex: none; color: var(--muted); }
+.owner-agent-who .kind svg { width: 14px; height: 14px; }
+.owner-agent-who .owner-agent-remove { margin-inline-start: auto; padding: 2px 10px; font-size: 12px; }
+.owner-agent .note { font-size: 12px; color: var(--muted); }
 .agent .badge { font-size: 10.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em; color: var(--muted); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .remote-cooks { list-style: none; margin-block-end: 8px; }
 .agent-child, .remote-cooks { margin-inline-start: 16px; }
@@ -139,6 +158,9 @@
 .remote-switch { margin: -4px 0 10px; }
 .keep-improving { display: flex; gap: 6px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
 /* ⋯ shows on a hovered or focused row, and while its menu is open, so at rest the name keeps the room. */
+/* An agent row's ⋯ isn't displayed until then, so `getByRole` skips it. A headless check waits for it `attached`,
+   selects `button.more-btn[aria-label="More for NAME"]` and presses it with
+   `locator.evaluate((b) => b.click())`, as dev/keepPaused.check.mjs does. */
 .more-btn { display: none; width: 24px; height: 22px; border-radius: 5px; color: var(--faint); align-items: center; justify-content: center; }
 .agent:hover .more-btn, .agent:focus-within .more-btn, .more-btn[aria-expanded="true"], .session-group .more-btn { display: inline-flex; }
 .more-btn svg { width: 15px; height: 15px; }
@@ -186,6 +208,10 @@
 .agents > .owner-head { display: flex; align-items: center; gap: 7px; margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
 .owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
+/* Add agents, from the viewer's own row: just right of their name, as quiet as the row's other marks. */
+.owner-head .owner-add-agent { flex: none; display: inline-flex; padding: 3px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
+.owner-head .owner-add-agent:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.owner-head .owner-add-agent svg { width: 14px; height: 14px; }
 /* A person's and a Mac's row: how many of its agents show each mark colour, as a small square in
    that colour beside the number, which stays in plain text so it reads at any colour. */
 .agent-counts { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 11.5px; font-weight: 400; font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -195,6 +221,14 @@
 .agent-count.count-amber::before { background: var(--warn-mark); }
 .agent-count.count-red::before { background: var(--bad); }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
+/* A person's and a Mac's row fold their agents from a caret like an agent's. */
+.fold-caret { flex: none; display: inline-flex; align-items: center; padding: 0; border-radius: 5px; background: transparent; color: var(--muted); }
+.fold-caret > svg { width: 14px; height: 14px; transition: transform 0.12s; }
+.fold-caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
+/* Under a person's row, their Macs sit one step in, and each Mac's agents a step further. */
+.agents > .owner-head ~ .mac-head { margin-inline-start: 16px; }
+.agents > .owner-head ~ .agent.on-mac, .agents > .owner-head ~ .remote-cooks { margin-inline-start: 32px; }
+.agents > .owner-head ~ .agent.agent-child.on-mac { margin-inline-start: 48px; }
 
 /* Leads view: a Leads | All agents control, then one row per job that opens to its exceptions and agents. */
 .agents-view { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.06); }
@@ -231,3 +265,9 @@
 /* A Front desk an earlier version saved: where the chat goes, and the way back to the Concierge. */
 .front-desk-saved { margin: 2px 0 8px; }
 .front-desk-saved .front-desk-clear { padding: 0; background: none; border: 0; font: inherit; color: var(--mention-text); text-decoration: underline; cursor: pointer; }
+
+/* The agents panel while Yoke starts a project's agents again, or after it couldn't. */
+.restart-failed p { margin: 0 0 8px; }
+.restart-failed .restart-retry { margin-bottom: 8px; }
+.restart-details summary { cursor: pointer; color: var(--muted); }
+.restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }

@@ -30,7 +30,8 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release
 
 It builds with voice, signs, checks the signature, notarizes the DMG, staples the app and the DMG,
 and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/release.yml) does the
-same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
+same on a GitHub-hosted Mac when started by hand (from a `v*` tag, it attaches the DMG to that
+release's draft); a tag alone starts no run. Its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
@@ -43,6 +44,19 @@ checkout of the current commit and run a noninteractive test from its root. The
 checkout holds only tracked files, so include any setup the test needs, such as
 `npm ci`. Check that the test passes on the unpatched commit before treating a
 failure as a caught mutation.
+
+To mutate the working tree itself (uncommitted work, with its warm build), use
+`scripts/mutate.py FILE OLD NEW -- COMMAND`, for example
+`scripts/mutate.py src/agoLogic.ts 'm < 1)' 'm < 0)' -- npx vitest run src/heldLogic.test.ts`
+from the checkout's root, which ends with
+`mutate: CAUGHT by: src/heldLogic.test.ts > heldSince > says how long ago it was held (src/heldLogic.test.ts:8:64)`.
+It refuses unless OLD occurs exactly once in FILE (overlapping matches count), restores the
+file when the command ends or the helper is interrupted (a command that ignores the
+interrupt is ended after 2 seconds), keeps a copy of the original
+in a temp folder until the restore is confirmed, and ends by naming the tests that went
+red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
+the mutation survived, or that the command failed without naming a test, as a build error
+does. It exits with the command's status. Apply one mutation per run.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
@@ -58,6 +72,8 @@ A dev build has no Clerk settings built in by default, so it can't sign in or jo
 "Sign-in isn't available yet" until it finds them. Set `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`
 (both public; the repo's Actions variables, `gh variable list`) when you start it, or write them
 as `{"issuer": …, "client_id": …}` to `clerk.json` in the installed app's folder (or in `YOKE_DATA_DIR`).
+A release build ignores `clerk.json` and signs in with the Clerk settings it was built with; the
+two variables still override them.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 `cd src-tauri && cargo build --features dev-tools`. Then, to check the swarm bridge end to end,

@@ -34,6 +34,7 @@ export default defineConfig({
           CLERK_JWT_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
           CLERK_SECRET_KEY: "sk_test_not_a_real_key",
           CLERK_API_URL: "https://api.clerk.test",
+          CLERK_DOMAIN_ISSUERS: "https://clerk.yoke.test",
           TEST_JWT_PRIVATE: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           RESEND_API_KEY: "re_test_fake",
           APNS_KEY: apns.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),

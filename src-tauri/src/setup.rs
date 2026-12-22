@@ -252,12 +252,103 @@ pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) ->
     open_with_storage(b, host, folder, name, Default::default())
 }
 
+/// The folder a new project is added in. One picked by the person is used as it is. A project
+/// named on this Mac with no folder gets a new folder under `~/Projects` (made if missing),
+/// named after it with letters, digits, `.`, `_` and `-` kept and spaces as `-`; a name already
+/// taken there, by a folder or a file, gets `-2`, `-3`, …, so an existing folder is never reused.
+/// The second value is the folder made here, for the caller to take away again (while still
+/// empty) when the add fails. Another Mac's project still needs its folder named.
+pub(crate) fn folder_for_new(
+    home: &Path,
+    host: &str,
+    folder: &str,
+    name: &str,
+) -> BResult<(String, Option<PathBuf>)> {
+    let folder = folder.trim();
+    if !folder.is_empty() {
+        return Ok((folder.to_string(), None));
+    }
+    if host != LOCAL {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "Name the project's folder on that Mac.".into(),
+        ));
+    }
+    let base: String = name
+        .trim()
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_whitespace() => Some('-'),
+            c if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') => Some(c),
+            _ => None,
+        })
+        .collect();
+    // Well short of the 255-byte limit on a folder's name, with room for a -N; cut on a char.
+    let mut base = base.trim_start_matches('.').to_string();
+    while base.len() > 200 {
+        base.pop();
+    }
+    let base = if base.is_empty() {
+        "Project".to_string()
+    } else {
+        base
+    };
+    let parent = home.join("Projects");
+    let failed = |e: std::io::Error| {
+        eprintln!("yoke: making a project folder in {}: {e}", parent.display());
+        crate::bridge::BridgeError::Failed(
+            "Couldn't make a folder for it in ~/Projects. Use an existing folder instead.".into(),
+        )
+    };
+    std::fs::create_dir_all(&parent).map_err(failed)?;
+    for n in 1..=1000 {
+        let dir = match n {
+            1 => parent.join(&base),
+            n => parent.join(format!("{base}-{n}")),
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((dir.to_string_lossy().into_owned(), Some(dir))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err(crate::bridge::BridgeError::Failed(format!(
+        "Every folder name for {base} in ~/Projects is taken. Use an existing folder instead."
+    )))
+}
+
 pub(crate) fn open_with_storage(
     b: &KitchenBridge,
     host: &str,
     folder: &str,
     name: &str,
+    storage: crate::storage::Setup,
+) -> BResult<Project> {
+    open_in(b, host, folder, name, storage, None)
+}
+
+/// Add project from its form: in the folder picked, or in a new one under `home`'s `~/Projects`
+/// when none is (`folder_for_new`).
+pub(crate) fn add_project(
+    b: &KitchenBridge,
+    home: &Path,
+    host: &str,
+    folder: &str,
+    name: &str,
+    storage: crate::storage::Setup,
+) -> BResult<Project> {
+    let (folder, made) = folder_for_new(home, host, folder, name)?;
+    open_in(b, host, &folder, name, storage, made.as_deref())
+}
+
+/// `made`: a folder made just now for this add, taken away again (while still empty) only when
+/// its swarm couldn't start, since a later failure leaves that swarm running in it.
+fn open_in(
+    b: &KitchenBridge,
+    host: &str,
+    folder: &str,
+    name: &str,
     mut storage: crate::storage::Setup,
+    made: Option<&Path>,
 ) -> BResult<Project> {
     let _guard = b.swarm_lock();
     if !folder.starts_with('/') {
@@ -267,6 +358,9 @@ pub(crate) fn open_with_storage(
     }
     let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
         eprintln!("yoke: preparing project swarm: {e}");
+        if let Some(dir) = made {
+            let _ = std::fs::remove_dir(dir);
+        }
         let detail = e.to_string();
         let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
             "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
@@ -349,7 +443,7 @@ pub(crate) fn open_with_storage(
         p.kitchen.clone(),
     ) {
         eprintln!("yoke: logging the add of {}: {e}", p.name);
-        if let Err(r) = b.store().remove_project(&p.id) {
+        if let Err(r) = crate::project_forget::remove_unasked(b, &p.id) {
             eprintln!("yoke: forgetting {} after its log failed: {r}", p.name);
         }
         return Err(crate::bridge::BridgeError::Invalid(format!(
@@ -909,6 +1003,162 @@ fn tempfile_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_named_project_with_no_folder_gets_a_new_folder_under_projects() {
+        let home = tempfile::tempdir().unwrap();
+        let (folder, made) =
+            super::folder_for_new(home.path(), super::LOCAL, "", "Alligator Simulator").unwrap();
+        let want = home.path().join("Projects/Alligator-Simulator");
+        assert_eq!(folder, want.to_str().unwrap());
+        assert_eq!(made.as_deref(), Some(want.as_path()));
+        assert!(want.is_dir());
+    }
+
+    #[test]
+    fn a_taken_folder_name_gets_a_free_variant_and_is_never_reused() {
+        let home = tempfile::tempdir().unwrap();
+        let taken = home.path().join("Projects/Game");
+        std::fs::create_dir_all(&taken).unwrap();
+        std::fs::write(taken.join("keep.txt"), "mine").unwrap();
+        std::fs::write(home.path().join("Projects/Game-2"), "a file, not a folder").unwrap();
+        let (folder, _) = super::folder_for_new(home.path(), super::LOCAL, " ", "Game").unwrap();
+        assert_eq!(
+            folder,
+            home.path().join("Projects/Game-3").to_str().unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(taken.join("keep.txt")).unwrap(),
+            "mine"
+        );
+        assert_eq!(std::fs::read_dir(&taken).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_name_that_would_leave_projects_stays_inside_it() {
+        for (name, want) in [
+            ("../etc", "etc"),
+            ("a/b: c", "ab-c"),
+            ("...", "Project"),
+            ("", "Project"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (folder, _) = super::folder_for_new(home.path(), super::LOCAL, "", name).unwrap();
+            assert_eq!(
+                folder,
+                home.path().join("Projects").join(want).to_str().unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_name_gets_a_folder_name_the_disk_takes() {
+        // 3-byte letters: 66 fit in 200 bytes, so the cut falls inside the 67th and drops it.
+        // 4-byte letters (CJK Extension B): 50 fit.
+        for (name, kept) in [
+            ("é".repeat(300), "é".repeat(100)),
+            ("字".repeat(100), "字".repeat(66)),
+            ("𠀀".repeat(80), "𠀀".repeat(50)),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (folder, _) = super::folder_for_new(home.path(), super::LOCAL, "", &name).unwrap();
+            assert_eq!(
+                folder,
+                home.path().join("Projects").join(kept).to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_made_says_so_in_plain_words() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("Projects"), "a file, not a folder").unwrap();
+        let e = super::folder_for_new(home.path(), super::LOCAL, "", "Chef").unwrap_err();
+        assert!(matches!(
+            e,
+            crate::bridge::BridgeError::Failed(m)
+                if m == "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."
+        ));
+    }
+
+    #[test]
+    fn a_new_folder_goes_again_only_when_its_swarm_couldnt_start() {
+        // Both cases stay off this Mac's own ~/.claude.json: a local kitchen the rig doesn't list
+        // would have its folder trusted there. The first goes to another Mac through the rig's
+        // ssh; the second to the rig's kitchen already running in /work/chef.
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path().join("New");
+        std::fs::create_dir(&dir).unwrap();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.kitchen_cases(
+            "  ls) echo '{\"kitchens\":[]}' ;;\n  open) echo 'no room' >&2; exit 1 ;;",
+        );
+        let e = super::open_in(
+            &rig.bridge,
+            "box",
+            "/work/new",
+            "New",
+            Default::default(),
+            Some(&dir),
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("Could not prepare this project's swarm"),
+            "{e}"
+        );
+        assert!(!dir.exists());
+
+        // Its log can't be written: the add fails after its swarm started there, so it stays.
+        std::fs::create_dir(&dir).unwrap();
+        let rig = crate::bridge::tests::Rig::new();
+        let other = rig
+            .bridge
+            .store()
+            .add_project(
+                "Yoke",
+                "/y",
+                crate::store::KitchenRef {
+                    host: super::LOCAL.into(),
+                    name: "yoke".into(),
+                },
+            )
+            .unwrap();
+        crate::project_forget::tests::seed(&rig.bridge, &other.id, true);
+        std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
+        let e = super::open_in(
+            &rig.bridge,
+            super::LOCAL,
+            "/work/chef",
+            "Chef",
+            Default::default(),
+            Some(&dir),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("couldn't record the add"), "{e}");
+        assert!(dir.is_dir());
+        // A project forgotten this way is new, so nothing of its own is left; another's stays.
+        crate::project_forget::tests::assert_kept(&rig.bridge, &other.id, true);
+        let libraries: Vec<_> = std::fs::read_dir(rig.bridge.store().dir().join("library"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(libraries, [other.id.as_str()]);
+        assert_eq!(rig.bridge.config().sparkle_projects, [other.id.as_str()]);
+    }
+
+    #[test]
+    fn a_chosen_folder_or_another_mac_adds_as_before() {
+        let home = tempfile::tempdir().unwrap();
+        let (folder, made) =
+            super::folder_for_new(home.path(), super::LOCAL, " /tmp/mine ", "Mine").unwrap();
+        assert_eq!((folder.as_str(), made), ("/tmp/mine", None));
+        let (folder, made) = super::folder_for_new(home.path(), "imac", "/Users/x/p", "P").unwrap();
+        assert_eq!((folder.as_str(), made), ("/Users/x/p", None));
+        assert!(super::folder_for_new(home.path(), "imac", "", "P").is_err());
+        assert!(!home.path().join("Projects").exists());
+    }
+
     #[test]
     fn bundled_worker_architectures_are_read_without_launching_developer_tools() {
         let mut fat = vec![0u8; 48];

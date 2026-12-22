@@ -36,7 +36,7 @@ fn chief(project: &Project) -> &str {
     }
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -985,7 +985,8 @@ impl Threads {
     }
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), "Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.")
+        let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
+        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
     }
 }
 
@@ -1308,7 +1309,7 @@ mod tests {
         assert_eq!(transport.0.get(), 1);
         let events = threads.load(&source.id).unwrap();
         assert!(
-            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.contains("could not confirm delivery"))
+            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.starts_with("<!-- yoke:urgent -->\nYoke could not confirm delivery"))
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
@@ -2045,6 +2046,36 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(tickets(&rig).len(), 2 * MAX_AGENT_POSTS_IN_A_ROW);
         assert_eq!(paused(&t), 2);
+    }
+
+    #[test]
+    fn a_long_backlog_goes_out_six_posts_for_each_word_from_the_person() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let backlog = 2 * MAX_AGENT_POSTS_IN_A_ROW + 2;
+        for n in 0..backlog {
+            let text = format!("@eng1 point {n:02}");
+            thread_post(&rig, &source, &format!("p{n:02}.md"), "AD", &text);
+        }
+        let notes = || {
+            let events = t.load(&source.id).unwrap();
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Posted { file, .. } if file.starts_with("agent-thread-paused-")))
+                .count()
+        };
+        let sweep = || {
+            // A second read sends nothing more.
+            for _ in 0..2 {
+                t.outbox(&rig.bridge, &source.id).unwrap();
+            }
+            (tickets(&rig).len(), notes())
+        };
+        assert_eq!(sweep(), (6, 1));
+        person_says(&t, &source, "first", false);
+        assert_eq!(sweep(), (12, 2), "six more, then a note of its own");
+        person_says(&t, &source, "second", false);
+        assert_eq!(sweep(), (14, 2), "the rest, with nothing left to hold");
     }
 
     #[test]

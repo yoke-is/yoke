@@ -1,13 +1,16 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
 //! some other way is put back to what the server says, and named. The app doesn't move a project
-//! yet; it uses only [`moved`] and [`remember`], so agents save memories once one has moved.
+//! yet; for one that has moved, it keeps bd's copy current (`bd_mirror`) and sends the Board's
+//! writes ([`board`]) and agents' memories ([`remember`]) to the server.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub mod board;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -66,7 +69,8 @@ pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
 }
 
-/// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
+/// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -78,6 +82,10 @@ impl From<Refusal> for String {
         r.why
     }
 }
+
+/// Said when the server doesn't take the sign-in Yoke sent.
+pub(crate) const SIGN_IN_AGAIN: &str =
+    "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
 
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
@@ -92,6 +100,11 @@ impl Project {
             token,
         }
     }
+}
+
+/// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
+fn retried(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429)
 }
 
 impl Server for Project {
@@ -119,12 +132,19 @@ impl Server for Project {
             };
             let failed = match answer {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
-                Err(ureq::Error::Status(code, r)) if code < 500 => {
+                // The sign-in wasn't taken: like being signed out, the server wasn't asked.
+                Err(ureq::Error::Status(401, _)) => {
+                    return Err(unasked(SIGN_IN_AGAIN.into()));
+                }
+                // A timeout or a busy server is worth asking again, like a 5xx.
+                Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
                     let named = said["task"].as_str().map(|t| format!(" for {t}"));
                     let error = said["error"].as_str().unwrap_or("no reason given");
+                    // It answered, so it has a code even when its body names none.
+                    let named_code = said["error"].as_str().map(str::to_string);
                     return Err(Refusal {
-                        code: said["error"].as_str().map(str::to_string),
+                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
                         why: format!(
                             "The project server refused ({code} {error}){}.",
                             named.unwrap_or_default()
@@ -180,7 +200,9 @@ impl Bd {
     fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
         all.extend(args);
-        self.run(&all, stdin)
+        let said = self.run(&all, stdin);
+        crate::beads::wrote(&self.folder);
+        said
     }
 
     fn export(&self) -> Result<Held, String> {
@@ -528,6 +550,16 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     }
 }
 
+/// Whether an import finished, so the project is the server's. bd's own read-only line can't say: it
+/// is there from the import's start, and stays when the end of one couldn't be learned.
+pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
+    match server.ask("GET", "/import?after=0", None) {
+        Ok(_) => Ok(false),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => Ok(true),
+        Err(r) => Err(r.why),
+    }
+}
+
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
@@ -645,25 +677,51 @@ pub struct Mirrored {
     /// Tasks bd was sent the server's version of but didn't take as it was, such as one linked to a
     /// task bd doesn't have.
     pub not_taken: Vec<String>,
+    /// Why bd, written, still doesn't match the server, if it doesn't. What was found above holds.
+    pub error: Option<String>,
 }
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
-pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, String> {
+pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, NotMirrored> {
     mirror_while(bd, server, since, &|| true)
 }
 
-/// Why a [`mirror_while`] ended early.
-pub const STOPPED: &str = "Everything was stopped before bd was brought up to date.";
+/// Why a [`mirror_while`] didn't bring bd up to date.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotMirrored {
+    /// Everything was stopped first, so bd wasn't written.
+    Stopped,
+    /// What went wrong, as the host reads it.
+    Failed(String),
+}
 
-/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, before the
-/// memories are read, and once more before bd is written, which happens only after everything was
-/// read, so a mirror that stops writes nothing to bd.
+impl From<String> for NotMirrored {
+    fn from(why: String) -> Self {
+        NotMirrored::Failed(why)
+    }
+}
+
+impl From<&str> for NotMirrored {
+    fn from(why: &str) -> Self {
+        NotMirrored::Failed(why.into())
+    }
+}
+
+impl From<Refusal> for NotMirrored {
+    fn from(r: Refusal) -> Self {
+        NotMirrored::Failed(r.why)
+    }
+}
+
+/// [`mirror`], ending with [`NotMirrored::Stopped`] once `go_on` says to stop: before each task,
+/// before the memories are read, and once more before bd is written, which happens only after
+/// everything was read, so a mirror that stops writes nothing to bd.
 pub fn mirror_while(
     bd: &Bd,
     server: &dyn Server,
     since: u64,
     go_on: &dyn Fn() -> bool,
-) -> Result<Mirrored, String> {
+) -> Result<Mirrored, NotMirrored> {
     bd.lock()?;
     let mut done = Mirrored {
         seq: since,
@@ -722,7 +780,7 @@ pub fn mirror_while(
     let mut prepared = Vec::new();
     for row in sent {
         if !go_on() {
-            return Err(STOPPED.into());
+            return Err(NotMirrored::Stopped);
         }
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
@@ -778,7 +836,7 @@ pub fn mirror_while(
     done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
 
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
     }
     let sent = server.ask("GET", "/memories", None)?;
     let sent = sent["memories"]
@@ -810,7 +868,7 @@ pub fn mirror_while(
         }
     }
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
     }
     for (held, task) in &prepared {
         prepare(bd, held, task)?;
@@ -835,8 +893,9 @@ pub fn mirror_while(
         .filter(|(key, text)| remembered.get(*key) != Some(*text))
         .map(|(key, _)| key.as_str())
         .collect();
+    // bd was written: what this pass found holds, beside why bd still differs.
     if !wrong.is_empty() {
-        return Err(format!(
+        done.error = Some(format!(
             "bd didn't take the project server's version of {}.",
             few(&wrong)
         ));
@@ -951,17 +1010,28 @@ pub fn moved(folder: &Path) -> bool {
         .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
 }
 
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
-pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    #[derive(serde::Deserialize)]
-    struct Saved {
-        relay: String,
-        room: String,
-    }
-    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
+#[derive(serde::Deserialize)]
+struct SavedRoom {
+    relay: String,
+    room: String,
+}
+
+fn saved_room(dir: &Path, project: &str) -> Option<SavedRoom> {
+    crate::store::read_json::<SavedRoom>(&crate::room::path(dir, project))
         .ok()
         .flatten()
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+}
+
+/// The id of the room this Mac keeps for `project`, whose log its server is.
+pub fn room_of(dir: &Path, project: &str) -> Option<String> {
+    saved_room(dir, project).map(|s| s.room)
+}
+
+/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
+    let saved = saved_room(dir, project).ok_or(
+        "This Mac doesn't keep this project's sharing details, so Yoke can't reach its server.",
+    )?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
@@ -970,24 +1040,34 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
     Ok(Project::new(&saved.relay, &saved.room, token))
 }
 
-/// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
-/// when `text` is none. `id` names the write, so the same request sent again is run once.
+/// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or
+/// forgets the memory under `key` when `text` is none. `id` names the write, so the same request
+/// sent again is run once. A refusal keeps the server's code, so a caller can tell one it named
+/// from no answer at all.
 pub fn remember(
     server: &dyn Server,
     id: &str,
-    agent: &str,
+    agent: Option<&str>,
     key: &str,
     text: Option<&str>,
-) -> Result<(), String> {
-    let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
+) -> Result<(), Refusal> {
+    let mut body = json!({ "id": id, "key": key, "text": text });
+    if let Some(agent) = agent {
+        body["agent"] = json!(agent);
+    }
     match server.ask("POST", "/memories", Some(body)) {
         Ok(_) => Ok(()),
-        Err(r) => Err(match r.code.as_deref() {
-            Some("no_memory") => format!("No memory is saved under mem-{key}."),
-            Some("bad_text") => "The project server can't keep a memory that long.".into(),
-            Some("viewer") => "Viewers can't save memories.".into(),
-            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
-            _ => r.why,
+        Err(r) => Err(Refusal {
+            code: r.code.clone(),
+            why: match r.code.as_deref() {
+                Some("no_memory") => format!("No memory is saved under mem-{key}."),
+                Some("bad_text") => "The project server can't keep a memory that long.".into(),
+                Some("viewer") => "Viewers can't save memories.".into(),
+                Some("tasks_not_here") => {
+                    "This project's memories aren't on its server yet.".into()
+                }
+                _ => board::words(r),
+            },
         }),
     }
 }

@@ -64,13 +64,13 @@ describe("Your phone", () => {
     // Unpaired, then the new code fails: nothing is shown as paired.
     state.failUnpair = false;
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
+      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach Yoke's server" };
       if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
       return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
     });
     pairButton(el).click();
     await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
+    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach Yoke's server"]);
   });
 
   it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
@@ -179,12 +179,12 @@ describe("Your phone", () => {
     const el = mount(call);
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(unpairAll(el)).toBeDefined();
-    state.listError = "couldn't reach the relay";
+    expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
+    state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach Yoke's server");
     expect(unpairAll(el)).toBeDefined();
   });
 
@@ -310,13 +310,13 @@ describe("Your phone", () => {
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "phone_devices") return { paired: false, devices: [], error: null };
-      throw { kind: "failed", message: "Sign in first to pair a phone." };
+      throw { kind: "failed", message: "Sign up or log in first to pair a phone." };
     });
     const el = mount(call);
     await flush();
     pairButton(el).click();
     await flush();
-    expect(el.textContent).toContain("Sign in first to pair a phone.");
+    expect(el.textContent).toContain("Sign up or log in first to pair a phone.");
     expect(pairButton(el).disabled).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 //! `yoked`, the seed of a Yoke node, run by launchd in the person's session. `yoked run` (or no
 //! argument) serves; `yoked call` carries stdin's messages to the running one (the path over
-//! SSH) and prints what it answers.
+//! SSH) and prints what it answers. `yoked install --from BIN` installs BIN as this Mac's node
+//! as the app does, and `yoked uninstall` removes it, for runs of a real node without the app.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
-const USAGE: &str = "Usage: yoked [run | call | --version]";
+const USAGE: &str = "Usage: yoked [run | call | install --from BIN | uninstall | --version]";
 
 fn main() -> ExitCode {
     // Every file and socket yoked makes is the person's alone.
@@ -29,6 +30,16 @@ fn main() -> ExitCode {
             let code = call::client(&dir, &mut std::io::stdin(), &mut std::io::stdout());
             ExitCode::from(code as u8)
         }
+        Some("install") => match args.get(1..) {
+            Some([flag, bin]) if flag == "--from" => {
+                said(yoke_lib::node_local::install_from(&home, Path::new(bin)))
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("uninstall") if args.len() == 1 => said(yoke_lib::node_local::uninstall(&home)),
         Some("--version") => {
             println!(
                 "yoked {} (protocol {} to {})",
@@ -41,6 +52,20 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// Print what an install or uninstall did, or why it didn't.
+fn said(r: Result<String, String>) -> ExitCode {
+    match r {
+        Ok(s) => {
+            println!("{s}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("yoked: {e}");
+            ExitCode::from(1)
         }
     }
 }
@@ -97,6 +122,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         confirm: Arc::new(yoked::confirm::Owner),
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
+        talks: Mutex::default(),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
