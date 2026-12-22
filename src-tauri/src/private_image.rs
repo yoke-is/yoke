@@ -460,8 +460,10 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
     let made = there(&place.bundle)?;
     if made && !open {
         // A close cut short can leave it out of its folder and unlocked all the same.
-        (disk.eject(&place.bundle, false))
-            .map_err(|e| format!("the image is still unlocked: {e:?}"))?;
+        disk.eject(&place.bundle, false).map_err(|e| match e {
+            Closing::Failed(e) => format!("couldn't make sure the image is locked: {e}"),
+            _ => "a program is using the image outside its folder".into(),
+        })?;
     }
     let making = place.making();
     let (id, making_id) = (place.id()?, place.making_id()?);
@@ -621,7 +623,8 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
 /// into the image. It is locked whatever `hdiutil` says: one that was given up on may open later.
 ///
 /// Such a program can also write while the image is opening. What it left is never covered up, nor
-/// deleted, since it may be the only copy: the image is closed again and the file is named.
+/// deleted, since it may be the only copy: the image is closed again and the file is named. Bringing
+/// such a file into the image is for the piece that moves files in.
 fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     open_at(&place.at)?;
@@ -630,15 +633,17 @@ fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<()
     let locked = covered
         .set_permissions(std::fs::Permissions::from_mode(0o500))
         .map_err(|e| format!("couldn't lock the folder the image opens at: {e}"));
-    let empty = || match first_in(&covered) {
+    let empty = || {
+        match first_in(&covered) {
         Ok(None) => Ok(()),
         Ok(Some(name)) => Err(format!(
-            "{} is where the image opens, and a file was written there outside it: {name}",
+            "{} is where the image opens, and a file was written there outside it: {name}. The folder is locked",
             place.at.display()
         )),
         Err(e) => Err(format!(
             "couldn't look in the folder the image opens at: {e}"
         )),
+    }
     };
     (opened.and(locked).and_then(|()| empty())).map_err(|e| shut(place, disk, bundle, e))
 }

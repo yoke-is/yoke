@@ -644,14 +644,17 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
     disk.stays.set(true);
     close(&p, &disk, true).unwrap_err();
     let looked = settle(&p, &keys, &disk).unwrap_err();
-    assert!(looked.contains("still unlocked"), "{looked}");
+    assert!(looked.contains("couldn't make sure"), "{looked}");
     disk.stays.set(false);
     assert_eq!(settle(&p, &keys, &disk), Ok(State::Closed));
     assert!(disk.attached.borrow().is_empty());
     // One a program is using somewhere else is ejected only when forced.
     disk.attached.borrow_mut().insert(p.bundle.clone());
     disk.busy.set(true);
+    let looked = settle(&p, &keys, &disk).unwrap_err();
+    assert!(looked.contains("a program is using"), "{looked}");
     assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
+    assert!(disk.attached.borrow().contains(&p.bundle));
     assert_eq!(close(&p, &disk, true), Ok(()));
     // Still open: that is an error, whatever it said.
     let (_d, _keys, disk, p) = opened();
