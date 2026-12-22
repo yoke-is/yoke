@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
-use crate::preamble::{self, Scope};
+use crate::preamble::{self, Scope, GUEST};
 use crate::store::{read_json, write_json, Project};
 
 pub(crate) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
@@ -354,9 +354,9 @@ pub(super) fn desk_prompt(
     let name = display_name(&author.name);
     let scope = display_name(&project.name);
     let guest = if author.role == Role::Guest {
-        preamble::guest_lines(b.admin_merges(project, author))
+        GUEST
     } else {
-        String::new()
+        ""
     };
     let help = if preamble::is_help(text) {
         preamble::HELP
@@ -528,7 +528,7 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
-            admin: b.asked_by_admin(project, author),
+            owner: b.asked_by_owner(project, author),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1820,6 +1820,50 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+    }
+
+    #[test]
+    fn a_helper_handed_an_owners_message_at_yolo_is_told_their_merges_follow_the_threshold() {
+        use crate::room::RoomRole;
+        for (role, merges) in [(RoomRole::Owner, true), (RoomRole::Collaborator, false)] {
+            let r = rig();
+            let p = r.project("box", "chef", "/work/chef");
+            let dir = r.bridge.store().dir();
+            let yolo = crate::risk::Definitions {
+                autonomy: Some(crate::risk::Autonomy::Yolo),
+                ask_before_merging_at: crate::risk::Level::VeryHigh,
+                ..Default::default()
+            };
+            crate::risk::save(dir, &yolo).unwrap();
+            let mut room = crate::room::new_room(&p.id, "https://relay.invalid", "r1", "org", 0);
+            room.members.push(crate::room::Member {
+                id: "member-a".into(),
+                name: "Fran".into(),
+                admitted: true,
+                role,
+                ..Default::default()
+            });
+            crate::room::HostRoom::new(dir, room).unwrap();
+            let t = Threads::new(dir);
+            r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+            let fran = Author::guest("member-a", "Fran");
+            let text = "Fix the typo and merge it.";
+            let Event::Sent { id, .. } = t
+                .send_intake_with(&r.bridge, &p.id, &p, text, None, &fran)
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask")
+            };
+            let reply = progress(&id);
+            write_reply(&r, &reply.file, &reply.text);
+            t.poll(&r.bridge, &p.id).unwrap();
+            let never = "never authorizes queueing or merging a PR";
+            // The desk only passes work on and has no merge policy to follow.
+            assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?}");
+            let handed = &tickets_to(&r, "fern")[0];
+            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
+            assert_eq!(handed.contains(never), !merges, "{handed}");
+        }
     }
 
     #[test]

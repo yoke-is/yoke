@@ -1560,9 +1560,9 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
-/// Whether `member` is someone the host let in to `project` and invited as an Admin (role
+/// Whether `member` is someone the host let in to `project` and invited as an Owner (role
 /// `owner`), by the host's own saved record. A record that can't be read says no.
-pub fn is_admitted_admin(app_dir: &Path, project: &str, member: &str) -> bool {
+pub fn is_admitted_owner(app_dir: &Path, project: &str, member: &str) -> bool {
     match HostRoom::load(app_dir, project) {
         Ok(Some(h)) => {
             !h.room.item_shares_only
@@ -1571,7 +1571,7 @@ pub fn is_admitted_admin(app_dir: &Path, project: &str, member: &str) -> bool {
         }
         Ok(None) => false,
         Err(e) => {
-            eprintln!("yoke: whether an invited person is an Admin of {project}: {e}");
+            eprintln!("yoke: whether an invited person is an Owner of {project}: {e}");
             false
         }
     }

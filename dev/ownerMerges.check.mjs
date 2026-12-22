@@ -1,6 +1,6 @@
-// Headless check of Settings → Autonomy → Fine-tune this level in the mock: merging what Admins
+// Headless check of Settings → Autonomy → Fine-tune this level in the mock: merging what Owners
 // ask for is offered only at YOLO, on by default there, and stays off once turned off and saved.
-//   python3 scripts/check-ui.py -- node dev/adminMerges.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py -- node dev/ownerMerges.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { openSettings } from './settings.mjs';
@@ -18,25 +18,25 @@ try {
   const slider = page.getByRole('slider', { name: 'How autonomous should Yoke be?' });
   await slider.waitFor();
   const level = (i) => slider.evaluate((el, v) => { el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); }, i);
-  const box = page.getByRole('checkbox', { name: 'Merge what Admins ask for without asking me' });
+  const box = page.getByRole('checkbox', { name: 'Merge what Owners ask for without asking me' });
   const section = page.locator('section.autonomy');
   await level(3);
-  await page.getByText('Fine-tune this level').click();
+  await page.getByText('Fine-tune this level', { exact: true }).click();
   assert.deepEqual([await box.isChecked(), await box.isDisabled()], [false, true], 'nothing to choose below YOLO');
-  await section.screenshot({ path: `${out}/admin-merges-senior-after.png` });
+  await section.screenshot({ path: `${out}/owner-merges-senior-after.png` });
   await level(4);
   assert.deepEqual([await box.isChecked(), await box.isDisabled()], [true, false], 'on by default at YOLO');
-  await section.screenshot({ path: `${out}/admin-merges-yolo-after.png` });
+  await section.screenshot({ path: `${out}/owner-merges-yolo-after.png` });
   await box.uncheck();
-  await page.getByText('Merges Admins ask for: wait for you').waitFor();
+  await page.getByText('Merges Owners ask for: wait for you').waitFor();
   await page.getByRole('button', { name: 'Save autonomy' }).click();
   await page.getByText('Saved autonomy.').waitFor();
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-risk-levels')).admin_merges), false);
-  await section.screenshot({ path: `${out}/admin-merges-off-after.png` });
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-risk-levels')).owner_merges), false);
+  await section.screenshot({ path: `${out}/owner-merges-off-after.png` });
   await page.reload();
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await openSettings(page);
-  await page.getByText('Merges Admins ask for: wait for you').waitFor();
+  await page.getByText('Merges Owners ask for: wait for you').waitFor();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
