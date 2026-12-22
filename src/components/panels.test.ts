@@ -1462,6 +1462,7 @@ describe("sidebar", () => {
     expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
     const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).toContain("Forget Yoke?");
+    expect(ask.textContent).toContain("Its folder stays, and its Library and past sketches are deleted.");
     expect(ask.textContent).toContain("Links you shared from it stop working.");
     expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
     expect(ask.textContent).toContain("retries on launch or sign-in");
