@@ -45,12 +45,20 @@ class Sketch {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   /** While expanded, focus that lands behind the sketch comes back to it, so aria-modal stays true.
-   *  A modal opened over it (the emergency-stop confirmation, the canvas's Export image) keeps its
-   *  focus; Yoke's other overlays, such as the shortcut sheet, are drawn behind it. */
+   *  What is drawn over it (the emergency-stop confirmation, the canvas's Export image, a picture's
+   *  viewer) keeps its focus. */
   private readonly keepFocus = (e: FocusEvent) => {
     const target = e.target as Element;
-    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.('dialog[open], .excalidraw [aria-modal="true"]')) this.takeFocus();
+    if (this.root.isConnected && !this.root.contains(target) && this.covers(target)) this.takeFocus();
   };
+  /** Whether the expanded sketch is what shows where `target` is (or, when it is off the window, at
+   *  the nearest edge): asked of the page, since overlays are drawn both above and below it. */
+  private covers(target: Element): boolean {
+    const r = target.getBoundingClientRect();
+    const within = (at: number, size: number) => Math.min(Math.max(at, 0), size - 1);
+    const shown = document.elementFromPoint(within(r.left + r.width / 2, innerWidth), within(r.top + r.height / 2, innerHeight));
+    return !shown || this.root.contains(shown);
+  }
   /** WebKit keeps a text box's caret when a button is focused, and typing then still goes into the
    *  box, so the caret goes too. */
   private takeFocus() {

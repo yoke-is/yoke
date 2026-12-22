@@ -12,7 +12,10 @@ function rig(saved:SketchDraft|null=null){
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
-afterEach(()=>{dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
+// jsdom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
+// over everything.
+let shown:Element|null=null;document.elementFromPoint=()=>shown??document.querySelector("dialog[open]");
+afterEach(()=>{shown=null;dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
 it("reopens a disk draft and preserves its editor and note when hidden",async()=>{
  const r=rig({scene:scene("saved"),note:"Move the heading"});const root=await r.open();
  expect(r.mount.mock.calls[0][1]).toBe(scene("saved"));expect(root.querySelector("input")!.value).toBe("Move the heading");
@@ -116,14 +119,10 @@ it("while expanded, focus that lands behind the sketch comes back to it; collaps
  behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
  expander.click();behind.focus();expect(document.activeElement).toBe(expander);
  expander.click();behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
- const dialog=document.createElement("dialog");dialog.setAttribute("open","");const confirm=document.createElement("button");dialog.append(confirm);document.body.append(dialog);
- expander.click();confirm.focus();expect(document.activeElement).toBe(confirm);
- // Yoke's own overlays (the shortcut sheet) are drawn behind the sketch, so they don't keep it.
- const overlay=document.createElement("div");overlay.setAttribute("aria-modal","true");const cancel=document.createElement("button");overlay.append(cancel);document.body.append(overlay);
- cancel.focus();expect(document.activeElement).toBe(expander);
- // The canvas's own dialogs (Reset the canvas, Export image) are a modal div on the page's body.
- const canvas=document.createElement("div");canvas.className="excalidraw";document.body.append(canvas);canvas.append(overlay);
- cancel.focus();expect(document.activeElement).toBe(cancel);
+ // An overlay keeps the focus when it is what shows there, not when the sketch covers it too.
+ const overlay=document.createElement("div");const cancel=document.createElement("button");overlay.append(cancel);document.body.append(overlay);
+ expander.click();shown=root;cancel.focus();expect(document.activeElement).toBe(expander);
+ shown=overlay;cancel.focus();expect(document.activeElement).toBe(cancel);shown=null;
  dropSketches(new Set());behind.focus();expect(document.activeElement).toBe(behind);
 });
 

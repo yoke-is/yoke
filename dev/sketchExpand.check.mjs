@@ -1,11 +1,12 @@
 // Headless check of the sketch's expand control in the mock: inline, over the whole window, and back.
 // 1000 px tall: in a shorter window the thread covers the inline sketch's header (a separate bug).
-//   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+//   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR   (BROWSER=webkit for WebKit)
+import * as engines from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const engine = process.env.BROWSER ?? 'chromium';
+const browser = await engines[engine].launch({ headless: true, ...(engine === 'chromium' && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   const errors = [];
@@ -53,6 +54,22 @@ try {
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'the sketch stays expanded under it');
+
+  // Yoke's picture viewer is drawn over
+  // the sketch and keeps the keyboard too; its shortcut sheet is drawn behind it and doesn't.
+  await page.evaluate(async () => { (await import('/src/components/attachmentViewer.ts')).openViewer({ name: 'shot.png', picture: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', pdf: false }); });
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('.image-scrim')), true, 'the picture viewer keeps the focus');
+  await page.keyboard.press('Escape');
+  await page.locator('.image-scrim').waitFor({ state: 'detached' });
+  assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'the sketch stays expanded under the viewer');
+  await page.keyboard.press('Meta+/');
+  const sheet = page.locator('.shortcut-sheet');
+  await sheet.waitFor();
+  await sheet.locator('button').first().evaluate((b) => b.focus());
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('.inline-sketch')), true, 'focus in the sheet behind the sketch comes back');
+  await sheet.locator('button').first().evaluate((b) => b.click());
+  await sheet.waitFor({ state: 'detached' });
 
   await sketch.locator('input[aria-label="Sketch note"]').press('Escape');
   await page.waitForTimeout(500);
