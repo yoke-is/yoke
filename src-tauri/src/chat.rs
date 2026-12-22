@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::HANDOFF;
+pub(crate) use front_desk::{forget_held as forget_lead_tickets, HANDOFF};
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::slug as project_handle;
@@ -2000,7 +2000,6 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
-        self.send_held_lead_tickets(bridge, thread);
         if self.desk_sweep_due(thread) {
             if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
                 eprintln!("yoke: moving reply files left behind in {thread}: {e}");
@@ -2078,6 +2077,7 @@ impl Threads {
         let _done = Done(&self.polling, key);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
+            self.send_held_lead_tickets(bridge, &project, deliver);
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {

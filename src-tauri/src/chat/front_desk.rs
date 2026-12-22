@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -264,19 +264,27 @@ fn excerpt(text: &str, chars: usize, file: &str) -> String {
     format!("{cut}\n\n(Cut here. All of it is in ~/.yoke/replies/shown/{file}.)")
 }
 
-/// A ticket for the lead that Yoke holds while everything is stopped, in `lead-tickets/`.
+/// A ticket for the lead that Yoke holds while everything is stopped, in `lead-tickets/<project id>/`.
 #[derive(Serialize, Deserialize)]
 struct LeadTicket {
     /// The message it is about.
     id: String,
-    thread: String,
-    project: String,
     /// It asks for work; otherwise it is a notice.
     ask: bool,
     text: String,
 }
 
-const HELD: &str = "lead-tickets";
+fn held_dir(store: &Path, project: &str) -> PathBuf {
+    store.join("lead-tickets").join(project)
+}
+
+/// Delete the lead's tickets held for a removed project. A project with none is fine.
+pub(crate) fn forget_held(store: &Path, project: &str) -> std::io::Result<()> {
+    match fs::remove_dir_all(held_dir(store, project)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// Whether `text` @-mentions `project`'s lead, by its name, its project's or its role.
 fn names_lead(project: &Project, text: &str) -> bool {
@@ -490,7 +498,7 @@ impl Threads {
         if crate::remote_recovery::running(b).is_ok() {
             return self.send_lead_ticket(b, project, &ticket);
         }
-        let held = b.store().dir().join(HELD);
+        let held = held_dir(b.store().dir(), &project.id);
         let kept = fs::create_dir_all(&held)
             .and_then(|()| write_json(&held.join(format!("{}.json", ticket.id)), &ticket));
         if let Err(error) = kept {
@@ -502,27 +510,27 @@ impl Threads {
         }
     }
 
-    /// Send what [`Self::tell_lead`] held for `thread` while everything was stopped, each once.
-    pub(super) fn send_held_lead_tickets(&self, b: &KitchenBridge, thread: &str) {
-        if crate::remote_recovery::running(b).is_err() {
-            return;
-        }
-        let Ok(held) = fs::read_dir(b.store().dir().join(HELD)) else {
+    /// Send the lead what [`Self::tell_lead`] held for `project` while everything was stopped,
+    /// each once. For a poll that reaches every project: an answered message is no longer polled.
+    pub(super) fn send_held_lead_tickets(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        deliver: &dyn Fn() -> bool,
+    ) {
+        let Ok(held) = fs::read_dir(held_dir(b.store().dir(), &project.id)) else {
             return;
         };
         for path in held.flatten().map(|entry| entry.path()) {
-            let Ok(Some(ticket)) = read_json::<LeadTicket>(&path) else {
-                continue;
-            };
-            if ticket.thread != thread {
-                continue;
+            if !deliver() || crate::remote_recovery::running(b).is_err() {
+                return;
             }
-            let Ok(project) = b.store().get_project(&ticket.project) else {
+            let Ok(Some(ticket)) = read_json::<LeadTicket>(&path) else {
                 continue;
             };
             // Gone from disk first, so a ticket that may have been queued is never sent again.
             if fs::remove_file(&path).is_ok() {
-                self.send_lead_ticket(b, &project, &ticket);
+                self.send_lead_ticket(b, project, &ticket);
             }
         }
     }
@@ -583,8 +591,6 @@ impl Threads {
             answered.unseen && (sent.as_ref()).is_some_and(|(text, ..)| names_lead(project, text));
         let ticket = |ask, text| LeadTicket {
             id: id.into(),
-            thread: thread.into(),
-            project: project.id.clone(),
             ask,
             text,
         };
@@ -1623,14 +1629,37 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert!(tickets_to(&r, "sous").is_empty());
 
-        // Yoke was quit while stopped; another start sends it.
+        t.outbox_with_delivery(&r.bridge, &p.id, false).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert!(tickets_to(&r, "sous").is_empty());
+
+        // Yoke was quit while stopped. The message is answered, so after the next start only the
+        // outbox poll, which reaches every project, still runs for it.
         fs::remove_file(&stop).unwrap();
         let t = Threads::new(r.bridge.store().dir());
-        t.poll(&r.bridge, &p.id).unwrap();
-        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(t.open_messages(&p.id).unwrap().is_empty());
+        t.outbox(&r.bridge, &p.id).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
         let lead = tickets_to(&r, "sous");
         assert_eq!(lead.len(), 1, "{lead:?}");
         assert!(lead[0].contains("Fix the login page"), "{}", lead[0]);
+    }
+
+    #[test]
+    fn a_removed_projects_held_tickets_go_with_it_and_no_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        for project in ["gone", "kept"] {
+            fs::create_dir_all(dir.path().join("lead-tickets").join(project)).unwrap();
+            fs::write(
+                dir.path().join("lead-tickets").join(project).join("m.json"),
+                "{}",
+            )
+            .unwrap();
+        }
+        forget_held(dir.path(), "gone").unwrap();
+        forget_held(dir.path(), "never-had-any").unwrap();
+        assert!(!dir.path().join("lead-tickets/gone").exists());
+        assert!(dir.path().join("lead-tickets/kept/m.json").exists());
     }
 
     #[test]
