@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { SOON, SOON_BATCH } from "./renderSoon";
+import { Arrival, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
@@ -105,20 +105,29 @@ export const state = {
   beads: new Map<string, boolean | UiError>(),
 };
 
-let renderFn: () => void = () => {};
-export function onRender(fn: () => void) {
+type Draw = (arrived?: ReadonlySet<string>) => void;
+let renderFn: Draw = () => {};
+/** `fn` draws the window; given `arrived`, all that changed since its last draw is what came to
+ *  those projects' threads. */
+export function onRender(fn: Draw) {
   renderFn = fn;
+  whole = true;
 }
+/** Something other than an arrival asked for the next draw, so it can't be told what changed. */
+let whole = true;
+const arrived = new Set<string>();
 let soonFrame = 0;
 let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let drewAt = -Infinity;
 
-/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+/** With SOON or an Arrival, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
  *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
   // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
-  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
-  if (when === SOON) {
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
+  if (when instanceof Arrival) arrived.add(when.project);
+  else whole = true;
+  if (when === SOON || when instanceof Arrival) {
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {
@@ -149,7 +158,16 @@ function draw() {
   // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
   if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
   drewAt = performance.now();
-  renderFn();
+  const only = whole ? undefined : new Set(arrived);
+  whole = false;
+  arrived.clear();
+  try {
+    renderFn(only);
+  } catch (e) {
+    // What this draw left undone is unknown.
+    whole = true;
+    throw e;
+  }
 }
 
 export function selectedProject(): Project | undefined {

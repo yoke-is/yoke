@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { onRender, render } from "./app";
-import { SOON, SOON_BATCH } from "./renderSoon";
+import { Arrival, SOON, SOON_BATCH } from "./renderSoon";
 
 const frames = vi.hoisted(() => {
   const frames = new Map<number, FrameRequestCallback>();
@@ -119,4 +119,58 @@ it("draws a pending background read at once when anything else draws first", () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** A window drawn a while ago, so a waiting redraw comes at the next frame. */
+function quiet(draw: (came?: ReadonlySet<string>) => void) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onRender(draw);
+  render();
+  vi.advanceTimersByTime(SOON_BATCH.ms + 1);
+}
+const came = (draws: { mock: { calls: unknown[][] } }) => draws.mock.calls.map(([c]) => (c ? [...(c as Set<string>)] : "everything"));
+
+it("draws messages that arrive together once, at the next frame, naming the projects they came to", () => {
+  const draws = vi.fn();
+  quiet(draws);
+  render(new Arrival("a"));
+  render(new Arrival("b"));
+  render(new Arrival("a"));
+  expect(draws).toHaveBeenCalledTimes(1);
+  frame();
+  expect(came(draws)).toEqual(["everything", ["a", "b"]]);
+  // Told once: the next draw names only what came after.
+  vi.advanceTimersByTime(SOON_BATCH.ms + 1);
+  render(new Arrival("b"));
+  frame();
+  expect(came(draws)).toEqual(["everything", ["a", "b"], ["b"]]);
+});
+
+it("draws everything when anything else asked too, in either order", () => {
+  const draws = vi.fn();
+  quiet(draws);
+  render(new Arrival("a"));
+  render(SOON);
+  frame();
+  vi.advanceTimersByTime(SOON_BATCH.ms + 1);
+  render(SOON);
+  render(new Arrival("a"));
+  frame();
+  render(new Arrival("a"));
+  render();
+  expect(came(draws)).toEqual(["everything", "everything", "everything", "everything"]);
+});
+
+it("draws everything after a draw that failed, and for a view that has drawn nothing yet", () => {
+  let fail = true;
+  const draws = vi.fn(() => { if (fail) throw new Error("mid-draw"); });
+  quiet(() => {});
+  onRender(draws);
+  render(new Arrival("a"));
+  expect(frame).toThrow("mid-draw");
+  fail = false;
+  vi.advanceTimersByTime(SOON_BATCH.ms + 1);
+  render(new Arrival("a"));
+  frame();
+  expect(came(draws)).toEqual(["everything", "everything"]);
 });
