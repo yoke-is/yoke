@@ -81,6 +81,11 @@ try {
     assert.deepEqual([r.b.drawn, r.b.enlarge, r.b.missing, r.b.says, r.b.after], [false, false, true, "This image can't be shown.", ["media-caption", "media-missing"]]);
     assert.deepEqual([r.c.drawn, r.c.enlarge, r.c.missing, r.c.says], [false, false, true, "This image can't be shown."]);
   }
+  // A screen reader hears that the picture couldn't load, with the note after the caption.
+  const spoken = await media("Option B: wide header").ariaSnapshot();
+  console.log(spoken);
+  assert.match(spoken, /button "Option B: wide header \(couldn'?'t load\)" \[disabled\]/);
+  assert.match(spoken, /text: "Option B: wide header This image can't be shown\."/);
   await media("Option A: tighter header").locator("button.message-image").click();
   const viewer = page.locator(".viewer-head").locator("xpath=..").getByRole("img", { name: "Option A: tighter header", exact: true });
   await viewer.waitFor();

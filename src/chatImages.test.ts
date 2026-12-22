@@ -140,6 +140,13 @@ describe("a message's referenced image", () => {
       ["message-image", "sized", "missing"],
       `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>')}`,
     ]);
+    expect(decoded.querySelector(".message-image")!.getAttribute("aria-label")).toBe("tall (couldn't load)");
+    // Drawn again from the bytes already fetched, it falls back the same way.
+    const again = messageImage(`yoke-image:01T.122.0.${PNG.length}.640.480`, "tall", "01T");
+    const redrawn = again.querySelector("img")!;
+    expect(redrawn.getAttribute("src")).toBe(PNG);
+    redrawn.dispatchEvent(new Event("error"));
+    expect([[...again.querySelector(".message-image")!.classList], redrawn.getAttribute("src")?.startsWith("data:image/svg+xml,")]).toEqual([["message-image", "sized", "missing"], true]);
   });
 
   it("says it can't be shown when the bytes it got aren't a picture, and offers nothing to enlarge", async () => {

@@ -34,7 +34,8 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const lazy = ready === undefined;
   // Until it arrives, a blank picture of the image's own size takes its place, so the layout
   // is the same before and after and nothing above the view moves.
-  const stand = lazy && ref?.size ? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${ref.size.width}" height="${ref.size.height}"/>`)}` : undefined;
+  const stand = ref?.size ? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${ref.size.width}" height="${ref.size.height}"/>`)}` : undefined;
+  // A redraw of bytes already fetched isn't lazy, but its box can still fall back to that size.
   const img = h("img", lazy ? (stand ? { src: stand, alt } : { alt }) : { src: ready, alt, loading: "lazy" }) as HTMLImageElement;
   const button = h("button", { type: "button", class: lazy ? (stand ? "message-image loading sized" : "message-image loading") : "message-image", "aria-label": `Enlarge ${alt || "image"}` }, img);
   let shown = ready ?? null;
@@ -54,6 +55,8 @@ export function messageImage(src: string, alt: string, project: string | null, t
     button.classList.add("missing");
     button.disabled = true;
     img.alt = `${alt || "Image"} (couldn't load)`;
+    // The picture is hidden, so the button's own name says it.
+    button.setAttribute("aria-label", img.alt);
     media.append(h("span", { class: "media-missing" }, "This image can't be shown."));
     missing?.();
   };
