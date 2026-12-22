@@ -7081,10 +7081,12 @@ pub(crate) mod tests {
         let ana = FakeMembers(vec![member("ana", RoomRole::Owner)]);
         h.refresh(&ana).unwrap();
         assert!(is("ana") && !is("ben"));
-        // Made a Collaborator, then the room closed.
         h.merge(vec![member("ana", RoomRole::Collaborator)]);
         assert!(!is("ana"));
-        h.merge(vec![member("ana", RoomRole::Owner)]);
+        // An Owner again: they wait for Admit first.
+        h.merge(ana.0.clone());
+        assert!(!is("ana"));
+        h.admit("ana", &FakeSous::default(), &ana).1.unwrap();
         assert!(is("ana"));
         h.close().unwrap();
         assert!(!is("ana"));
