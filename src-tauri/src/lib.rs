@@ -1276,7 +1276,7 @@ async fn on_support<T: Send + 'static>(
 }
 
 /// Help's Create ticket: a ticket on yoke.is for the signed-in person, with `message` as its first
-/// words. Its secret link stays on this Mac; the window gets the number, link and thread.
+/// words. Its secret link is kept on this Mac; the window gets it with the number and thread.
 #[tauri::command]
 async fn support_ticket_create<Rt: tauri::Runtime>(
     app: tauri::AppHandle<Rt>,

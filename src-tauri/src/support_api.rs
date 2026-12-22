@@ -48,7 +48,7 @@ pub struct Kept {
     pub at: u64,
 }
 
-/// What the side panel draws: the secret link's token never goes to the window.
+/// What the side panel draws. `url` is the secret link, so the window gets the token inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub number: u64,

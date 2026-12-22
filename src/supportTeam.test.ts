@@ -62,13 +62,13 @@ describe("Yoke's support group", () => {
     const team = await import("./supportTeam");
     let answer!: (v: unknown) => void;
     app.call.mockReturnValueOnce(new Promise((r) => { answer = r; }));
-    const then = vi.fn();
-    expect(team.supportTeamNow("user_a", then)).toEqual([]);
-    team.forgetSupportTeam();
-    answer([ADA]);
-    await vi.waitFor(() => expect(then).toHaveBeenCalled());
+    const late = team.supportTeam("user_a");
     app.call.mockResolvedValueOnce([SAM]);
-    expect(await team.supportTeam("user_a")).toEqual([SAM]);
+    expect(await team.supportTeam("user_b")).toEqual([SAM]);
+    answer([ADA]);
+    await late;
+    expect(await team.supportTeam("user_b")).toEqual([SAM]);
+    expect(app.call).toHaveBeenCalledTimes(2);
   });
 
   it("offers members by the start of a name only once picking one opens something", async () => {

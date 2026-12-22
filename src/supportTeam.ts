@@ -57,13 +57,6 @@ export function supportTeamNow(user: string | null, then: () => void, now = Date
   return kept?.user === user ? kept.members : [];
 }
 
-/** Forgets the group, as at a sign-out. */
-export function forgetSupportTeam() {
-  kept = null;
-  readFor = null;
-  reading = null;
-}
-
 /** What picking a member in the @ menu does, in project `p`. */
 export type SupportMentionAction = (p: Project, member: SupportMember) => void;
 let action: SupportMentionAction | null = null;
@@ -79,7 +72,7 @@ export function provideSupportMention(open: SupportMentionAction | null, o: { fa
 
 export const supportMentionAction = () => action ?? fallback;
 
-/** The members whose name or handle starts with `query`, by name, or none while nothing would open. */
+/** The members whose name starts with `query`, by name, or none while nothing would open. */
 export function supportChoices(members: readonly SupportMember[], query: string): SupportMember[] {
   if (!supportMentionAction()) return [];
   const q = mentionKey(query);
