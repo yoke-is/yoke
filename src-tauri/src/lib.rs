@@ -9242,6 +9242,7 @@ pub fn run() {
         follower.set(true);
     }
     stop.subscribe(move |stopped| follower.set(stopped));
+    node_server::follow_each_node(store_dir.clone());
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {

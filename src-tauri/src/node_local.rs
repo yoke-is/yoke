@@ -805,7 +805,7 @@ impl Follower {
 }
 
 /// Which socket file the node in `dir` serves on, if any.
-fn socket_of(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn socket_of(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(dir.join(contract::CALL_SOCKET)).ok()?;
     Some((m.dev(), m.ino()))
