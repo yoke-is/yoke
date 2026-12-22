@@ -1319,7 +1319,7 @@ fn lead_paused(lead: &crate::bridge::AgentState) -> bool {
 }
 
 /// Ticket `lead`, `project`'s Concierge, `text` from Yoke: an ask, or a notice. A ticket to one
-/// `paused` on its usage limit is still queued, for when its limit resets.
+/// `paused` ([`lead_paused`]) is still queued, for when it resumes.
 fn send_to_concierge(
     b: &KitchenBridge,
     project: &crate::store::Project,
@@ -1466,7 +1466,7 @@ fn tell_stalled(
                     store,
                     &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
                 )?;
-                // Told, but paused until its limit resets: the person hears it waits.
+                // Told, but paused until it resumes: the person hears it waits.
                 if how == Told::Paused {
                     log_unreached_why(store, project, cook, cook, now, UNREACHED_PAUSED)?;
                 }
@@ -2042,7 +2042,7 @@ trait Hands {
     /// answer silently. A ticket that may have gone counts as sent, so it is never sent twice.
     fn tell_concierge(&self, text: &str, ask: bool) -> Result<Told>;
     /// Record, for the person, that the Concierge couldn't be told what Yoke left of the
-    /// handover from `m`'s agent to `name`, or holds it `paused` on its usage limit.
+    /// handover from `m`'s agent to `name`, or holds it while `paused` ([`lead_paused`]).
     fn concierge_unreached(&self, m: &Move, name: &str, paused: bool) -> Result<()>;
     /// Hold `m`'s agent, which may still run beside its replacement, for [`RETRY_AFTER`]
     /// ([`OLD_UNCONFIRMED`]).
