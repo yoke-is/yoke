@@ -84,7 +84,7 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
 .compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
 .compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
-.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts, .stop-act) { order: 3; }
+.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts) { order: 3; }
 .compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
@@ -259,7 +259,7 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
-   Here/Away and Stop always show. */
+   Here/Away always shows. */
 .app-bar .page-breadcrumb > * { flex: none; }
 .app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
@@ -272,15 +272,14 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
-/* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
-   as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
+/* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
+   name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
-@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 1060px) { .app-bar .bar-act .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
+/* Under 800px the bar's controls tighten so the tabs keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
-@container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
@@ -1417,6 +1416,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
 .share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
+.share-expiry { color: var(--muted); font-size: 12px; }
+.share-lasts-row { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.share-lasts { font-size: 12px; }
+.share-invite-lasts { margin-top: 4px; }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
