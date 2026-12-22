@@ -78,6 +78,31 @@ pub fn log_stream(
     }
 }
 
+/// Opening a project on the project server to an email domain, or closing it, in
+/// `room-links.jsonl` with its undo: the domain and its role, never a token or an address.
+pub fn log_domain(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    domain: &str,
+    role: Option<room::RoomRole>,
+    undo: &str,
+) {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(), "project": project, "action": action, "domain": domain,
+        "role": role, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a sharing domain for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -237,6 +262,9 @@ pub struct RoomView {
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
+    /// People a domain let in whom the relay took out when their mailbox there lapsed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
 }
@@ -492,7 +520,7 @@ impl Rooms {
     /// one of its links, until Stop sharing deletes both.
     pub fn move_room(&self, project: &str) -> Result<RoomView, String> {
         if self.halted.load(Ordering::SeqCst) {
-            return Err("Everything is stopped. Resume to move this project.".into());
+            return Err("Everything is stopped. Resume to move sharing.".into());
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
@@ -1020,6 +1048,7 @@ impl Rooms {
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
             owner_agents: h.shared_owner_agents(true),
+            left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -1755,8 +1784,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
 }
 
 /// Moving a room that isn't on Yoke's test server while this app uses the live one.
-pub const NOT_MOVABLE: &str =
-    "Only a project shared on Yoke's test server can move to the live server.";
+pub const NOT_MOVABLE: &str = "Only sharing on Yoke's test server can move to the live server.";
 /// Stop sharing a moved project when its old room can't be deleted.
 pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: sharing for this project on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
 

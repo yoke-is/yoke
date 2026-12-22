@@ -382,7 +382,7 @@ export class GuestRoom {
         const members = JSON.parse(new TextDecoder().decode(opened.plain))?.members;
         if (opened.id !== id || !Array.isArray(members) || !members.every(m =>
           m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
-          && (m.role === undefined || ['owner', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
+          && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
         request.finish(members);
       } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
     }
