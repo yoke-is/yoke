@@ -24,11 +24,12 @@ import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
+import { watchChannels } from "./components/channelsPanel";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
+import { chat, dropReviewStatus, loadBots, noteDraw, startPolling } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
@@ -113,6 +114,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
 }
 
 function render() {
+  const began = performance.now();
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
@@ -128,6 +130,7 @@ function render() {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
@@ -406,6 +409,7 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchChannels();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();
