@@ -1,0 +1,295 @@
+use super::*;
+use crate::device::ask::{Asking, Seat};
+use crate::device::DeviceKey;
+use crate::room::key_change::tests::{hello, keys, member, Kc, Relay, ANN, BO};
+use crate::room::tests::{host_room, FakeSous};
+use std::cell::Cell;
+
+/// A room whose key change is on, with Ann and Bo let in, that lists waiting devices.
+struct World {
+    dir: tempfile::TempDir,
+    relay: Relay,
+    dev: Kc,
+    kc: Kc,
+    h: HostRoom,
+    seq: Cell<u64>,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = host_room(dir.path());
+    h.room.members = vec![member(ANN, "Ann"), member(BO, "Bo")];
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert!(h.room.migrated);
+    h.device_asks.on = true;
+    World {
+        dir,
+        relay,
+        dev,
+        kc,
+        h,
+        seq: Cell::new(100),
+    }
+}
+
+impl World {
+    fn frame(&mut self, from: &str, body: &str) -> Vec<Frame> {
+        self.seq.set(self.seq.get() + 1);
+        let f = Frame {
+            v: 1,
+            seq: Some(self.seq.get()),
+            from: Some(from.into()),
+            kind: KIND.into(),
+            body: Some(body.into()),
+            ..Frame::default()
+        };
+        self.h.on_frame(f, &FakeSous::default(), &self.relay)
+    }
+
+    /// `member`'s device asks and gets as far as its code.
+    fn ask(&mut self, member: &str, me: &DeviceKey, name: &str) -> Asking {
+        let (mut asking, first) = Asking::start("r1", member, me, name);
+        let answers = self.frame(member, &first);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].to.as_deref(), Some(member));
+        let reveal = asking.take(read(&answers[0])).unwrap().unwrap();
+        assert!(self.frame(member, &reveal).is_empty());
+        asking
+    }
+
+    fn admit(&mut self, id: &str) -> Result<Vec<Frame>, String> {
+        self.h.admit_device(id, &self.relay, 5_000)
+    }
+}
+
+fn read(f: &Frame) -> FromHost {
+    assert_eq!(f.kind, KIND);
+    serde_json::from_str(f.body.as_deref().unwrap()).unwrap()
+}
+
+/// A six-digit code that isn't `code`.
+fn wrong(code: &str) -> String {
+    format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000)
+}
+
+fn seat(asking: &mut Asking, me: &DeviceKey, frames: &[Frame]) -> Option<Seat> {
+    for f in frames {
+        asking.take(read(f)).unwrap();
+    }
+    asking.confirm();
+    asking.seat(me)
+}
+
+#[test]
+fn the_app_refuses_every_device_ask_and_lists_none_until_who_may_ask_is_checked() {
+    let mut w = world();
+    w.h.device_asks = DeviceAsks::default();
+    let (_, first) = Asking::start("r1", ANN, &DeviceKey::random(), "MacBook");
+    assert!(w.frame(ANN, &first).is_empty());
+    assert!(w.h.device_asks().is_empty() && w.h.device_asks.waiting.is_empty());
+}
+
+#[test]
+fn admit_opens_only_with_the_rows_own_code_and_hands_over_the_current_key_alone() {
+    let mut w = world();
+    // The room is past its first epoch, so there is an older key to leave out.
+    w.h.revoke(BO, &w.relay).unwrap();
+    assert_eq!(w.h.key.epoch(), 2);
+    w.relay.rows.borrow_mut().clear();
+    let me = DeviceKey::random();
+    let mut asking = w.ask(ANN, &me, "Ann’s MacBook");
+    let code = asking.code().unwrap().to_string();
+    let rows = w.h.device_asks();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (
+            rows[0].member.as_str(),
+            rows[0].device.as_str(),
+            rows[0].matched
+        ),
+        (ANN, "Ann’s MacBook", false)
+    );
+    // The window can't show the code, so the host can't copy it into its own field.
+    assert!(!serde_json::to_string(&rows).unwrap().contains(&code));
+    let id = rows[0].id.clone();
+
+    assert_eq!(w.admit(&id).unwrap_err(), TYPE_FIRST);
+    let bad = wrong(&code);
+    assert_eq!(w.h.type_device_code(&id, &bad, 1).unwrap_err(), MISMATCH);
+    assert!(!w.h.device_asks()[0].matched);
+    assert_eq!(w.admit(&id).unwrap_err(), TYPE_FIRST);
+    assert!(w
+        .h
+        .room
+        .chains
+        .as_ref()
+        .unwrap()
+        .trusted_devices()
+        .is_empty());
+    assert!(
+        w.relay.rows.borrow().is_empty(),
+        "a wrong code wraps nothing"
+    );
+
+    let spaced = format!("{} {}", &code[..3], &code[3..]);
+    w.h.type_device_code(&id, &spaced, 2).unwrap();
+    assert!(w.h.device_asks()[0].matched);
+    let frames = w.admit(&id).unwrap();
+    assert!(w.h.device_asks().is_empty());
+    let seat = seat(&mut asking, &me, &frames).expect("the key");
+    assert_eq!(seat.keys.sealing().unwrap().encode(), w.h.key.encode());
+    let stored: Vec<_> = (w.relay.rows.borrow().iter())
+        .map(|(r, _)| (r.body.member.clone(), r.body.device.clone(), r.body.epoch))
+        .collect();
+    assert_eq!(stored, vec![(ANN.to_string(), me.id(), 2)]);
+    // Saved: the next key change wraps to this device too.
+    let back = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
+    assert_eq!(
+        back.room.chains.unwrap().trusted_devices(),
+        vec![(ANN.to_string(), me.public())]
+    );
+}
+
+#[test]
+fn a_code_is_six_digits_and_anything_else_counts_as_no_mismatch() {
+    let mut w = world();
+    let asking = w.ask(ANN, &DeviceKey::random(), "Mac");
+    let id = w.h.device_asks()[0].id.clone();
+    for typed in ["", "12345", "1234567", "12345a", "١٢٣٤٥٦"] {
+        assert_eq!(
+            w.h.type_device_code(&id, typed, 1).unwrap_err(),
+            "The code is six digits."
+        );
+    }
+    let code = asking.code().unwrap().to_string();
+    for t in 1..=2 {
+        w.h.type_device_code(&id, &wrong(&code), t).unwrap_err();
+    }
+    w.h.type_device_code(&id, &code, 3).unwrap();
+}
+
+#[test]
+fn three_wrong_codes_close_a_members_asks_for_an_hour_and_a_restart_keeps_that() {
+    let mut w = world();
+    let asking = w.ask(ANN, &DeviceKey::random(), "Mac");
+    let code = asking.code().unwrap().to_string();
+    let id = w.h.device_asks()[0].id.clone();
+    let now = crate::chat::now_ms();
+    for _ in 0..3 {
+        let e = w.h.type_device_code(&id, &wrong(&code), now).unwrap_err();
+        assert_eq!(e, MISMATCH);
+    }
+    assert_eq!(w.h.type_device_code(&id, &code, now).unwrap_err(), LOCKED);
+    // Under a new device key as well, and after Yoke starts again.
+    w.h = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
+    w.h.use_device_keys(keys(&w.dev, &w.kc), 2);
+    w.h.device_asks.on = true;
+    let (_, first) = Asking::start("r1", ANN, &DeviceKey::random(), "Mac");
+    assert!(w.frame(ANN, &first).is_empty());
+    // Bo's aren't closed.
+    w.ask(BO, &DeviceKey::random(), "Bo’s Mac");
+}
+
+#[test]
+fn someone_removed_or_not_let_in_gets_no_answer_and_a_removal_drops_a_waiting_ask() {
+    let mut w = world();
+    let mut asking = w.ask(ANN, &DeviceKey::random(), "Mac");
+    let id = w.h.device_asks()[0].id.clone();
+    let code = asking.code().unwrap().to_string();
+    w.h.type_device_code(&id, &code, 1).unwrap();
+    w.h.revoke(ANN, &w.relay).unwrap();
+    assert!(w.h.device_asks().is_empty());
+    assert_eq!(w.admit(&id).unwrap_err(), GONE);
+    asking.confirm();
+    let (_, first) = Asking::start("r1", ANN, &DeviceKey::random(), "Mac");
+    assert!(w.frame(ANN, &first).is_empty(), "removed");
+    w.h.room.members[0].admitted = false;
+    let (_, first) = Asking::start("r1", BO, &DeviceKey::random(), "Mac");
+    assert!(w.frame(BO, &first).is_empty(), "waiting for Admit");
+    let (_, first) = Asking::start("r1", "user_no", &DeviceKey::random(), "Mac");
+    assert!(w.frame("user_no", &first).is_empty(), "not a member");
+}
+
+#[test]
+fn a_reveal_its_commitment_does_not_cover_lists_nothing() {
+    let mut w = world();
+    let me = DeviceKey::random();
+    let (mut asking, first) = Asking::start("r1", ANN, &me, "Mac");
+    let answers = w.frame(ANN, &first);
+    let reveal = asking.take(read(&answers[0])).unwrap().unwrap();
+    let relays = DeviceKey::random().public();
+    let swapped = reveal.replace(&me.public().kx, &relays.kx);
+    assert_ne!(swapped, reveal);
+    // Another member's reveal of it isn't theirs to send.
+    assert!(w.frame(BO, &reveal).is_empty());
+    assert!(w.h.device_asks().is_empty());
+    w.frame(ANN, &swapped);
+    assert!(w.h.device_asks().is_empty());
+    w.frame(ANN, &reveal);
+    assert!(w.h.device_asks().is_empty(), "that ask is over");
+}
+
+#[test]
+fn a_replayed_ask_is_not_answered_twice() {
+    let mut w = world();
+    let (_, first) = Asking::start("r1", ANN, &DeviceKey::random(), "Mac");
+    assert_eq!(w.frame(ANN, &first).len(), 1);
+    assert!(w.frame(ANN, &first).is_empty());
+}
+
+#[test]
+fn a_keychain_that_cannot_be_written_holds_the_key_until_admit_is_pressed_again() {
+    let mut w = world();
+    let me = DeviceKey::random();
+    let mut asking = w.ask(ANN, &me, "Mac");
+    let id = w.h.device_asks()[0].id.clone();
+    let code = asking.code().unwrap().to_string();
+    w.h.type_device_code(&id, &code, 1).unwrap();
+    w.kc.stuck(true);
+    assert_eq!(w.admit(&id).unwrap_err(), KEYCHAIN_NOT_SAVED);
+    assert!(w.relay.rows.borrow().is_empty(), "nothing was wrapped");
+    assert_eq!(w.h.device_asks().len(), 1);
+    assert!(w.admit(&id).is_err(), "still stuck");
+    w.kc.stuck(false);
+    let frames = w.admit(&id).unwrap();
+    assert!(seat(&mut asking, &me, &frames).is_some());
+    assert!(w.h.device_asks().is_empty());
+}
+
+#[test]
+fn a_new_host_key_is_pinned_through_another_ask() {
+    let mut w = world();
+    let me = DeviceKey::random();
+    let mut asking = w.ask(ANN, &me, "Mac");
+    let admit = |w: &mut World, asking: &mut Asking| {
+        let id = w.h.device_asks()[0].id.clone();
+        let code = asking.code().unwrap().to_string();
+        w.h.type_device_code(&id, &code, 1).unwrap();
+        let frames = w.admit(&id).unwrap();
+        seat(asking, &me, &frames).unwrap()
+    };
+    let before = admit(&mut w, &mut asking);
+    let chain = before.view.chain.clone();
+
+    // The Mac's Keychain lost the device key; the room file is still there.
+    w.dev = Kc::default();
+    w.h = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
+    w.h.use_device_keys(keys(&w.dev, &w.kc), 2);
+    w.h.on_frame(hello(), &FakeSous::default(), &w.relay);
+    w.h.device_asks.on = true;
+    assert_eq!(w.h.key.epoch(), 2, "announced again under the new key");
+    // What the new key signs is nothing to the device until it asks.
+    let (_, a) = w.relay.epochs.borrow().last().cloned().unwrap();
+    let mut keys_before = before.keys.clone();
+    assert!(!keys_before.announced(&a));
+
+    let mut again = w.ask(ANN, &me, "Mac");
+    let after = admit(&mut w, &mut again);
+    assert_ne!(after.view.host, before.view.host);
+    assert_eq!(after.view.chain, chain, "she keeps her chain");
+    assert_eq!(after.view.generation, 1);
+    assert_eq!(after.keys.sealing().unwrap().encode(), w.h.key.encode());
+}

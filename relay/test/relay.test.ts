@@ -1807,6 +1807,67 @@ describe("sockets", () => {
     expect(await host.next()).toMatchObject({ from: d.member, body: keyAsk.body });
   });
 
+  const b43 = (c: string) => c.repeat(43);
+  const commit = `devask.d1.commit.${b43("c")}`;
+  const reveal = `devask.d1.reveal.${["c", "s", "k", "n"].map(b43).join(".")}.TWFj`;
+
+  it("carries a member's device ask to the host's Mac alone, and the host's answer to that member alone", async () => {
+    const r = await createRoom();
+    const vi = await guest(r, { name: "Vi", access: "viewer" });
+    const bo = await guest(r, { name: "Bo" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const phone = await remote(r.room, r.hostToken);
+    const vc = await authed(r.room, vi.token);
+    const bc = await authed(r.room, bo.token);
+    for (const body of [commit, reveal]) {
+      vc.send({ type: "devask", body });
+      expect(await host.next()).toMatchObject({ type: "devask", from: vi.member, body });
+    }
+    host.send({ type: "devask", to: vi.member, body: "answer" });
+    const got = await vc.next();
+    expect(got).toMatchObject({ type: "devask", from: r.host, device: "host", body: "answer" });
+    expect(got.to).toBeUndefined();
+    await Promise.all([phone.quiet(), bc.quiet()]);
+    // The host was away: the ask waits for it, and Bo's reconnect doesn't bring it to him.
+    const again = await authed(r.room, r.hostToken);
+    const back = [];
+    for (let i = 0; i < 4; i++) back.push((await again.next()).body);
+    expect(back).toEqual(expect.arrayContaining([commit, reveal]));
+    await (await authed(r.room, bo.token)).quiet();
+  });
+
+  it("refuses a device ask of another shape, from someone waiting, or a host's with no one to take it", async () => {
+    const r = await createRoom();
+    const vi = await guest(r, { name: "Vi", access: "viewer" });
+    const waiting = await guest(r, { name: "Wai", admit: false });
+    const host = await authed(r.room, r.hostToken, 2);
+    const vc = await authed(r.room, vi.token);
+    const wc = await authed(r.room, waiting.token);
+    for (const body of ["hi", `${commit} hi`, `${commit}\nhi`, reveal + "A".repeat(83), "devask.d1.answer.x"]) {
+      vc.send({ type: "devask", body });
+      expect(await vc.next(), body).toMatchObject({ type: "error", error: "bad_devask" });
+    }
+    wc.send({ type: "devask", body: commit });
+    expect(await wc.next()).toMatchObject({ type: "error", error: "not_admitted" });
+    for (const to of [undefined, "", r.host, waiting.member, "user_nobody"]) {
+      host.send({ type: "devask", ...(to !== undefined && { to }), body: "answer" });
+      expect(await host.next()).toMatchObject({ type: "error", error: "bad_devask" });
+    }
+  });
+
+  it(`takes ${HELD_MAX} device asks a day from one member, apart from their key asks`, async () => {
+    const r = await createRoom();
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const cc = await authed(r.room, c.token);
+    for (let i = 0; i < HELD_MAX; i++) cc.send({ type: "devask", body: i % 2 ? reveal : commit });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).type).toBe("devask");
+    cc.send({ type: "devask", body: commit });
+    expect(await cc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    cc.send({ type: "send", body: keyAsk.body });
+    expect(await host.next()).toMatchObject({ type: "send", body: keyAsk.body });
+  });
+
   it("a waiting guest's key asks, one for each time they reconnect, don't use up the messages they may leave", async () => {
     const r = await createRoom();
     const g = await guest(r, { admit: false });

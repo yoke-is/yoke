@@ -32,6 +32,9 @@ const LIBRARY_REPLY = "library-reply";
 const DM = "dm";
 /** The host's signed announcement of the room's current key epoch, to one member still sealing under an older one. */
 const EPOCH = "epoch";
+/** A member's new device asking the host to let it have the room key, and the host's answers
+ *  (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md, K4). Unsealed: the device has no key yet. */
+const DEVASK = "devask";
 /** A thread event in a private channel, sealed with that channel's own key, which only its members hold.
  *  Stored and broadcast like `event`: everyone admitted receives it, and the relay can't tell which channel. */
 const CHANNEL = "channel";
@@ -46,10 +49,10 @@ const LIBRARY_PREFIX = "lib-";
 /** The project API's answer once the log went with its creator's account: gone for everyone, unlike
  *  `not_member` (the log is there, without this caller) or `no_room` (the whole room was deleted). */
 export const ERASED = "project_erased";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "registry", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "registry", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, DEVASK, CHANNEL, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
-const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
+const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM, DEVASK]);
 // The owner's phone asks the host to act; it never speaks for the host.
 const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
@@ -128,6 +131,9 @@ export const JOIN_REQUESTS_MAX = 50;
 /** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
  *  exact shape, so a Viewer, who may send nothing else this way, has nowhere to put words. */
 const KEY_ASK = /^keyask\.k1\.[\w-]{43}\.[\w-]{43}$/;
+/** What a device ask from a member may say (src-tauri/src/device/ask.rs): its commitment, or its keys,
+ *  nonce and name once the host answered. The exact shape, for the same reason. */
+const DEVICE_ASK = /^devask\.d1\.(?:commit\.[\w-]{43}|reveal(?:\.[\w-]{43}){4}\.[\w-]{0,86})$/;
 /** The `from` of frames the relay itself writes. No client can send these. */
 export const RELAY = "relay";
 /** Push devices a control room keeps. */
@@ -193,7 +199,7 @@ interface Attachment {
   /** This guest had HELD_MAX key asks, or HELD_MAX other frames, in the backlog: the seq of the one
    *  whose leaving puts them under the cap. While it is still there, another is refused without
    *  counting the backlog again. */
-  heldFull?: { ask?: number; other?: number };
+  heldFull?: { ask?: number; device?: number; other?: number };
   /** A client of the project's log, which gets its events and none of the room's frames: still being
    *  sent what it missed, up to `since`, or up to date and sent each event as it happens. */
   log?: "behind" | "live";
@@ -2289,7 +2295,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    const to = type === LIBRARY_REPLY || type === DM || type === EPOCH ? msg.to : undefined;
+    const to = type === LIBRARY_REPLY || type === DM || type === EPOCH || (type === DEVASK && att.role === "host") ? msg.to : undefined;
     if (type === LIBRARY_REPLY) {
       if (att.role !== "host") return this.reject(ws, "host_only");
       if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
@@ -2299,31 +2305,35 @@ export class Room extends DurableObject<RoomEnv> {
     if (type === EPOCH && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
       return this.reject(ws, "bad_epoch");
     }
+    if (type === DEVASK && (att.role === "host" ? typeof to !== "string" || to === att.member || !this.admitted(to) : !DEVICE_ASK.test(msg.body))) {
+      return this.reject(ws, "bad_devask");
+    }
     if (type === DM && att.admitted && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
       return this.reject(ws, "bad_dm");
     }
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
-    if (att.role === "guest" && (!att.admitted || keyAsk)) {
-      // Key asks and messages each have their own count: someone who wrote a lot today can still join
+    if (att.role === "guest" && (!att.admitted || keyAsk || type === DEVASK)) {
+      // Key asks, device asks and messages each have their own count: someone who wrote a lot today can still join
       // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
       // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
       // to tell. Counting reads the whole day's backlog, so once they are at the cap the socket
       // remembers which frame has to leave first (by age, eviction or a new invite), and refuses
       // while that one row is still there.
-      const kind = keyAsk ? "ask" : "other";
+      const kindOf = (t: string, body: string) => (t === DEVASK ? "device" : KEY_ASK.test(body) ? "ask" : "other");
+      const kind = kindOf(type, msg.body);
       const since = Date.now() - BACKLOG_MS;
       const pin = att.heldFull?.[kind];
       if (pin !== undefined && this.sql.exec("SELECT 1 FROM frames WHERE seq = ? AND ts >= ?", pin, since).toArray().length) {
         return this.reject(ws, "held_full");
       }
       const held = this.sql
-        .exec<{ body: string; seq: number }>(
-          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body, seq FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+        .exec<{ type: string; body: string; seq: number }>(
+          "SELECT json_extract(frame, '$.type') AS type, substr(json_extract(frame, '$.body'), 1, 98) AS body, seq FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
           since,
         )
         .toArray()
-        .filter((f) => KEY_ASK.test(f.body) === keyAsk)
+        .filter((f) => kindOf(f.type, f.body) === kind)
         .map((f) => f.seq)
         .sort((a, b) => a - b);
       if (held.length >= HELD_MAX) {
@@ -2444,6 +2454,7 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
   if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
+  if (frame.type === DEVASK) return false;
   if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control" && frame.type !== SHARE_REPLY;
   return !!to.admitted && !OWNER_TYPES.has(frame.type);

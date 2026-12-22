@@ -25,6 +25,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::Message;
 
+mod device_ask;
+pub use device_ask::{DeviceStep, DeviceView};
+
 /// No presence or other frame from the host for this long while connected:
 /// "Host offline". Room contract: the host beats at most every 20 s (now 5 s,
 /// `relay::PRESENCE_EVERY`), and a beat can wait behind a slow kitchen read on
@@ -338,6 +341,10 @@ pub struct Joined {
     key_ask: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key_token: Option<String>,
+    /// This Mac's place in the room once the host confirmed it: the host key it pinned, and the
+    /// key of each epoch since. `key` is then the newest of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<Box<crate::device::ask::Seat>>,
     pub member: String,
     pub name: String,
     /// The project's name from the invite link; empty when the link named none.
@@ -461,6 +468,9 @@ pub struct GuestView {
     /// This Owner's new agents the host kept for their Approve, with how each went. Kept in
     /// memory only, so a quit forgets them.
     pub hires: Vec<HeldHire>,
+    /// The host needs to confirm this Mac, or is being asked to; none otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceView>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -486,10 +496,11 @@ pub struct GuestRoom {
     /// A host frame came under an epoch newer than this guest's key, at this seq: it sends
     /// nothing until it has that epoch's key (K6a). The label and the seq are the relay's to
     /// write, so a relay can hold this guest here or let it out early. That is availability only
-    /// (the host still drops what it sends under an old key), and it lasts until the guest checks
-    /// the host's signed announcements, as `device::epochs::DeviceKeys` does, once it has a
-    /// pinned host key.
+    /// (the host still drops what it sends under an old key), and it lasts until this Mac has a
+    /// place of its own in the room (`Joined::device`), whose pinned host key then decides.
     newer: Option<(u64, Option<u64>)>,
+    device: device_ask::DeviceAsk,
+    load_device_key: fn() -> Result<crate::device::DeviceKey, String>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
     /// The relay refused this Yoke's sign-in: another account than the one that joined. Not
@@ -737,6 +748,7 @@ impl GuestRoom {
             key: i.key.unwrap_or_default(),
             key_ask,
             key_token: i.token,
+            device: None,
             member,
             name,
             project: i.name,
@@ -775,7 +787,13 @@ impl GuestRoom {
             ));
         }
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "unreadable key");
+        let mut j = j;
+        let seat = device_ask::seat_key(j.device.as_deref(), &j.room);
+        if seat.is_none() {
+            j.device = None;
+        }
         let (key, key_ask) = match (j.key.as_str(), &j.key_ask, &j.key_token) {
+            _ if seat.is_some() => (seat.ok_or_else(bad)?, None),
             // Nothing is opened or sealed with this one: frames wait for the real key.
             ("", Some(s), Some(t)) if crate::keywrap::valid_token(t) => (
                 RoomKey::random(),
@@ -783,7 +801,6 @@ impl GuestRoom {
             ),
             (k, _, _) => (RoomKey::decode(k).ok_or_else(bad)?, None),
         };
-        let mut j = j;
         if key_ask.is_none() {
             j.key_ask = None;
             j.key_token = None;
@@ -798,6 +815,8 @@ impl GuestRoom {
             host_seen: None,
             problem: None,
             newer: None,
+            device: Default::default(),
+            load_device_key: device_ask::load_device_key,
             closed: false,
             other_account: false,
             not_let_in: false,
@@ -894,7 +913,7 @@ impl GuestRoom {
         if self.j.access == crate::room::RoomRole::Viewer {
             return Err(format!("{}.", crate::room::VIEWER_ONLY));
         }
-        if self.newer.is_some() {
+        if self.behind() {
             return Err(crate::device::epochs::WAITING.into());
         }
         self.j.outbox.push(Pending {
@@ -1165,6 +1184,7 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
+        self.device_connected();
         self.other_account = false;
         self.not_let_in = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
@@ -1314,7 +1334,8 @@ impl GuestRoom {
         body: &str,
         seq: Option<u64>,
     ) -> Option<(String, T)> {
-        match self.key.open(Sender::Host, kind, &self.j.room, body) {
+        let key = self.opening(body, seq);
+        match key.open(Sender::Host, kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
                 Ok(v) => {
                     if self.problem.as_deref() == Some(crate::seal::UPDATE_REQUIRED) {
@@ -1449,7 +1470,8 @@ impl GuestRoom {
         let body = f.body.as_deref().unwrap_or("");
         let store = self.dms();
         let me = self.j.member.clone();
-        match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
+        let key = self.opening(body, f.seq);
+        match dm::open(&key, sender, &self.j.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
                 // Not kept: left for the relay to replay on the next connection.
                 if let Err(e) = store.keep(&me, &m, now_ms()) {
@@ -1513,6 +1535,16 @@ impl GuestRoom {
 
     /// Take in one frame from the relay.
     pub fn on_frame(&mut self, f: Frame, now: Instant) {
+        if f.kind == crate::device::ask::KIND {
+            // `last_seq` stays put: what this Mac can't read yet came before it.
+            if self.is_host(f.from.as_deref()) {
+                self.on_device(f.body.as_deref().unwrap_or_default());
+            }
+            return;
+        }
+        if (f.kind == crate::dm::KIND || self.is_host(f.from.as_deref())) && self.unread(&f) {
+            return;
+        }
         // From the host or another person let in; the relay routes them to us alone.
         if f.kind == crate::dm::KIND {
             self.on_dm(&f);
@@ -1630,7 +1662,12 @@ impl GuestRoom {
                     .map(|(_, v)| v)
                     .or(self.j.agents.take())
             }
-            "yjs" => match crate::canvas_room::open(&self.key, Sender::Host, &self.j.room, &body) {
+            "yjs" => match crate::canvas_room::open(
+                &self.opening(&body, f.seq),
+                Sender::Host,
+                &self.j.room,
+                &body,
+            ) {
                 Ok(p) => {
                     crate::canvas_room::push(&mut self.canvas_in, p);
                     if let Some(n) = &self.on_canvas {
@@ -1772,6 +1809,8 @@ impl GuestRoom {
         self.j.member = member;
         self.j.last_seq = 0;
         self.j.moving = None;
+        // Its host key and chain are the old room's.
+        self.j.device = None;
         if let Err(e) = self.save() {
             self.j = was;
             // Left under the new id, it comes along when the move goes through.
@@ -1796,7 +1835,7 @@ impl GuestRoom {
 
     /// Let in, and not waiting for a newer room key.
     fn may_send(&self) -> Result<(), String> {
-        if self.newer.is_some() {
+        if self.behind() {
             return Err(crate::device::epochs::WAITING.into());
         }
         self.let_in()
@@ -2042,6 +2081,11 @@ impl GuestRoom {
     /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
     /// Taken together, so a Send to agents queued after an edit never overtakes it.
     fn outgoing(&mut self, sent: &HashSet<String>) -> Vec<(Option<String>, Frame)> {
+        // An ask for this Mac needs no key.
+        if !self.device.out.is_empty() {
+            let out = std::mem::take(&mut self.device.out);
+            return out.into_iter().map(|f| (None, f)).collect();
+        }
         // Without the key only the ask for it can go, once per connection; messages wait.
         if let Some(s) = &self.key_ask {
             let token = self.j.key_token.as_deref().unwrap_or_default();
@@ -2059,7 +2103,7 @@ impl GuestRoom {
             };
             return vec![(Some(KEY_ASK_ID.into()), ask)];
         }
-        if self.newer.is_some() {
+        if self.behind() {
             // Under the old key the host would drop it: it waits in the outbox instead.
             return Vec::new();
         }
@@ -2173,6 +2217,7 @@ impl GuestRoom {
                     })
                 })
                 .collect(),
+            device: self.device_view(),
         }
     }
 
@@ -2613,6 +2658,14 @@ fn session(
             return greeted;
         }
         if greeted {
+            let due = lock().keys_due(Instant::now());
+            if let Some((relay, room, device)) = due {
+                match device_ask::read_keys(&relay, &room, &device, &token) {
+                    Ok(kept) => lock().take_keys(kept),
+                    Err(e) => eprintln!("yoke: reading this device's room keys: {e}"),
+                }
+                changed();
+            }
             let out = lock().outgoing(&sent);
             for (id, f) in out {
                 // Stop may land while the read above waited: nothing queued leaves after it.
@@ -7605,7 +7658,7 @@ pub(crate) mod tests {
     }
 
     /// The room `pair` joined under `d`, saved as from this app's own relay, so a restart opens it.
-    fn joined_room(d: &Path) -> GuestRoom {
+    pub(crate) fn joined_room(d: &Path) -> GuestRoom {
         let (_, mut room) = pair(d);
         room.j.relay = crate::relay::base();
         room.save().unwrap();

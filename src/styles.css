@@ -1698,3 +1698,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .camera-bubble-resize::after { content: ""; position: absolute; inset: 6px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; }
 .camera-bubble-off { top: 4%; left: 4%; }
 .camera-bubble:hover .camera-bubble-resize, .camera-bubble:hover .camera-bubble-off, .camera-bubble:focus-within .camera-bubble-resize, .camera-bubble:focus-within .camera-bubble-off { opacity: 1; }
+.device-ask { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; }
+.device-ask + .device-ask { border-top: 1px solid var(--line); padding-top: 12px; }
+.device-ask p { margin: 0; }
+.device-ask-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.device-ask-do { display: flex; align-items: center; gap: 10px; }
+.device-ask-code { width: 9em; font-variant-numeric: tabular-nums; }
+.device-ask-matched { color: var(--ok-text); }
+.device-ask-error { color: var(--danger); }
+.device-code { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.device-notice { flex-wrap: wrap; }
+.device-notice-say { flex: 1 1 260px; }
+.device-notice-do { display: flex; align-items: center; gap: 12px; }
+.device-notice-do button { white-space: nowrap; }

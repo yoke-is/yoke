@@ -382,6 +382,8 @@ const HOST_ONLY: &[&str] = &[
     "room_act",
     "room_create",
     "room_delete",
+    "room_device_admit",
+    "room_device_code",
     "room_domain_add",
     "room_domain_remove",
     "room_domains",
@@ -541,6 +543,8 @@ const GUEST_SAFE: &[&str] = &[
     // list names.
     "app_mode",
     "choose_host",
+    "guest_device_ask",
+    "guest_device_confirm",
     "guest_dismiss",
     "guest_join",
     "guest_leave",
@@ -1483,6 +1487,37 @@ fn guest_canvas_send(g: GuestState<'_>, id: String, parts: Vec<canvas_room::Part
 #[tauri::command]
 fn guest_canvas_cursor(g: GuestState<'_>, id: String, cursor: canvas_room::Cursor) -> R<()> {
     from_room(g.send_cursor(&id, &cursor))
+}
+
+/// Ask the host to confirm this Mac for the joined project, under the name this Mac goes by.
+#[tauri::command]
+async fn guest_device_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<guest::GuestView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        let name = yoked::pairing::mac_name();
+        from_room(g.with(&id, |r| r.ask_for_device(&name)).and_then(|r| r))?;
+        Ok(g.view())
+    })
+    .await
+}
+
+/// The person says the host sees the code on this Mac: what the host sends for it is taken.
+#[tauri::command]
+async fn guest_device_confirm(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<guest::GuestView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.with(&id, |r| r.host_sees_code()).and_then(|r| r))?;
+        Ok(g.view())
+    })
+    .await
 }
 
 /// Forget a message the host refused, or one that failed.
@@ -7697,6 +7732,42 @@ async fn room_act(
     .await
 }
 
+/// The host typed `code` into the row of a member's waiting device `ask`.
+#[tauri::command]
+async fn room_device_code(
+    r: RoomsState<'_>,
+    id: String,
+    ask: String,
+    code: String,
+) -> R<Option<rooms::RoomView>> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, _| {
+            (h.type_device_code(&ask, &code, chat::now_ms()), Vec::new())
+        })?;
+        Ok(r.view(&id))
+    })
+    .await
+}
+
+/// Let in a member's waiting device `ask`, once its code was typed.
+#[tauri::command]
+async fn room_device_admit(
+    r: RoomsState<'_>,
+    id: String,
+    ask: String,
+) -> R<Option<rooms::RoomView>> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, api| {
+            match h.admit_device(&ask, api, chat::now_ms()) {
+                Ok(frames) => (Ok(()), frames),
+                Err(e) => (Err(e), Vec::new()),
+            }
+        })?;
+        Ok(r.view(&id))
+    })
+    .await
+}
+
 /// The live view's box: type one line into a cook and press Enter.
 #[tauri::command]
 async fn agent_type(
@@ -9709,6 +9780,8 @@ pub fn run() {
             room_domain_remove,
             room_old_links,
             room_act,
+            room_device_code,
+            room_device_admit,
             app_mode,
             choose_host,
             setup_status,
@@ -9716,6 +9789,8 @@ pub fn run() {
             setup_open,
             guest_join,
             guest_view,
+            guest_device_ask,
+            guest_device_confirm,
             guest_leave,
             guest_dismiss,
             guest_invite,

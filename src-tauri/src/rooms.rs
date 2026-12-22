@@ -262,6 +262,9 @@ pub struct RoomView {
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
+    /// Members' new devices waiting for the host to type their code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub device_asks: Vec<room::DeviceAskRow>,
     /// People a domain let in whom the relay took out when their mailbox there lapsed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_domain: Vec<room::LeftDomain>,
@@ -1083,6 +1086,7 @@ impl Rooms {
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
             owner_agents: h.shared_owner_agents(true),
+            device_asks: h.device_asks(),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {

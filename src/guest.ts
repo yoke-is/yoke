@@ -33,6 +33,7 @@ import { browserGuest } from "./platform";
 import { invitationWords, type Invitation } from "./serverProjectLogic";
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
+import { deviceNotice } from "./components/deviceAsk";
 import { confirmDialog } from "./components/confirmDialog";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
@@ -655,6 +656,13 @@ async function refreshGuest() {
 export function guestBanner(p?: Project): HTMLElement | null {
   const v = state.joined;
   if (!v || !isGuestIn(p?.id)) return null;
+  if (v.device && !shutOut(v) && !v.other_account && !v.not_let_in && v.connected) {
+    const did = (cmd: string) => async () => {
+      const now = await call<GuestView | null>(cmd, { id: v.room });
+      if (now && state.joined?.room === now.room) state.joined = now;
+    };
+    return deviceNotice(v.device, { ask: did("guest_device_ask"), confirm: did("guest_device_confirm") }, render);
+  }
   const why = v.server && v.deleted
     ? "This project was deleted. Leave it to close it here."
     : v.deleted

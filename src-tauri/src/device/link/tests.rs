@@ -119,7 +119,7 @@ fn two_macs_of_one_person_pair_and_the_new_one_gets_every_key_the_old_one_holds(
     let new = DeviceKey::random();
     let (mine, theirs) = paired(&new, &w.old);
     let h = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
-    let mut opened = h.open(&new, &mine).unwrap();
+    let opened = h.open(&new, &mine).unwrap();
     assert_eq!(opened.keys.host, w.host.public().sign);
     assert_eq!(opened.view.chain, w.view.chain);
     assert!(opened.view.trusts(&w.old.id()));

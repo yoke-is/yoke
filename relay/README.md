@@ -408,6 +408,7 @@ refuses it. Alerts for one room replace each other on the phone
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
+| `devask` | an admitted guest (a Viewer too), or the host | a guest's goes to the host's Mac only; the host's to the admitted guest named in `to` | yes |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
@@ -488,8 +489,17 @@ and redeeming another single-use invite drops them and starts the count again.
 The host's app answers with an `ack` frame that only that guest can open. Both go
 in the backlog like any other frame.
 
+An admitted member's new device, which has no room key, asks the host for it in
+`devask` frames, unsealed too: `devask.d1.commit.<hash>`, then, once the host's app
+has answered, `devask.d1.reveal.<hash>.<Ed25519 key>.<X25519 key>.<nonce>.<device name>`
+(`src-tauri/src/device/ask.rs`). Any other body gets `bad_devask`, as does a host's
+with no admitted member in `to`. The relay takes at most 20 a day from one member,
+counted apart from their key asks and messages. The host's app hands the key over
+only after the host typed the code that device shows, sealed to the device's own key.
+No released app sends one yet.
+
 Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
-`yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
+`yjs` (a Viewer's app asks for canvases over `yjs`) and those asks for the key, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
 Collaborator deletes. An invited Owner may do everything any invited person can.

@@ -54,6 +54,9 @@ pub enum Why {
     Migration,
     /// The host removed this member.
     Remove(String),
+    /// This Mac's device key is a new one: members' devices take no row or announcement of its
+    /// until they pin it, so the room's epoch is announced again under it.
+    HostKey,
 }
 
 /// A key change under way, kept in the room file. No Debug: it holds the new key.
@@ -105,6 +108,9 @@ impl HostRoom {
             Ok(c) => {
                 self.room.chains = Some(c);
                 self.halt = None;
+                self.host_keys = Some(keys);
+                self.new_host_key(now);
+                return;
             }
             Err(h) => {
                 self.room.chains = file;
@@ -112,6 +118,49 @@ impl HostRoom {
             }
         }
         self.host_keys = Some(keys);
+    }
+
+    /// Whether the room's epoch was announced by another device key than this Mac's: it was lost,
+    /// with the Keychain, since.
+    fn host_key_changed(&self) -> bool {
+        let Some(keys) = &self.host_keys else {
+            return false;
+        };
+        let sign = keys.key.public().sign;
+        (self.room.announcement.as_ref()).is_some_and(|a| a.body.host != sign)
+    }
+
+    /// After this Mac's device key was lost (K2a): countersign the chains again under a new
+    /// generation, and change the key, so the new key announces an epoch. Members' devices
+    /// refuse both until each pins the new host key through a device ask (K4).
+    fn new_host_key(&mut self, now: u64) {
+        if !self.host_key_changed() {
+            return;
+        }
+        let (Some(keys), Some(mut chains)) = (self.host_keys.clone(), self.room.chains.clone())
+        else {
+            return;
+        };
+        let mut room = self.room.clone();
+        room.rekey = true;
+        let changed = chains.change(
+            &keys.key,
+            &keys.numbers,
+            |c| {
+                room.chains = Some(c.clone());
+                super::write_room(&self.path, &room).map_err(|e| e.to_string())
+            },
+            now,
+            |c, host| c.rekey(host),
+        );
+        match changed {
+            Ok(_) => {
+                room.chains = Some(chains);
+                self.room = room;
+            }
+            // Tried again at the next launch: the announcement still names the old key.
+            Err(h) => self.key_failed = Some(h.message().into()),
+        }
     }
 
     /// At migration, the room waits for its key change.
@@ -195,6 +244,7 @@ impl HostRoom {
             if self.room.key_change.is_none() {
                 let why = match (self.room.migrated, self.room.rekey) {
                     (false, _) => Why::Migration,
+                    (true, true) if self.host_key_changed() => Why::HostKey,
                     (true, true) => {
                         Why::Remove(self.room.revoked.last().cloned().unwrap_or_default())
                     }
@@ -395,4 +445,4 @@ impl HostRoom {
 const ROWS_PER_WRITE: usize = 100;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

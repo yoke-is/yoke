@@ -252,6 +252,11 @@ impl Shown {
         &self.compared.code
     }
 
+    /// Whether the new device's keys are `keys`.
+    pub(crate) fn is_for(&self, keys: &DevicePublic) -> bool {
+        self.compared.new == *keys
+    }
+
     /// The person said the codes match: the new device's keys, which may now be signed in,
     /// unless that person's exchanges closed while this one was open.
     pub fn confirmed(self, count: &dyn Count, now: u64) -> Result<Compared, Refused> {

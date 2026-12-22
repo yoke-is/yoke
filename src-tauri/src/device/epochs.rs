@@ -451,6 +451,11 @@ impl DeviceKeys {
             .copied()
     }
 
+    /// The key of [`DeviceKeys::current`].
+    pub fn newest(&self) -> Option<RoomKey> {
+        self.key(self.current()?)
+    }
+
     /// It knows of a newer epoch than it can use, so it sends nothing.
     pub fn waiting(&self) -> bool {
         self.current().is_none_or(|c| self.heard > c)
@@ -467,13 +472,19 @@ impl DeviceKeys {
     /// Open a frame sealed by `sender`. `seq` is its place in the room's order, None for a
     /// frame the relay doesn't store.
     pub fn open(
-        &mut self,
+        &self,
         sender: Sender,
         kind: &str,
         body: &str,
         seq: Option<u64>,
     ) -> Result<(String, Vec<u8>), Unread> {
-        let epoch = crate::seal::epoch_of(body).map_err(Unread::Seal)?;
+        self.reading(crate::seal::epoch_of(body).map_err(Unread::Seal)?, seq)?
+            .open(sender, kind, &self.room, body)
+            .map_err(Unread::Seal)
+    }
+
+    /// The key that opens a frame under `epoch` at `seq`, or why this device reads none there.
+    pub fn reading(&self, epoch: u64, seq: Option<u64>) -> Result<RoomKey, Unread> {
         let current = self.current();
         // A body's epoch is the relay's to write until the body opens, so it isn't kept: the
         // caller reads the announcements, and only a signed one makes this device wait.
@@ -490,8 +501,7 @@ impl DeviceKeys {
                 return Err(Unread::Late);
             }
         }
-        key.open(sender, kind, &self.room, body)
-            .map_err(Unread::Seal)
+        Ok(key)
     }
 }
 
