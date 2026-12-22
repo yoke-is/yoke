@@ -1147,6 +1147,9 @@ pub trait Members {
     fn set_name(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// The room's socket connected again: the reads above open a new connection to the relay
+    /// instead of trusting the one kept from before, which a network change may have dropped.
+    fn fresh_connection(&self) {}
     /// Whether anyone let in is connected to the room now, by the relay's member list. An error
     /// when it can't say, as from a relay whose list doesn't say who is connected.
     fn online(&self) -> Result<bool, String> {
@@ -1606,6 +1609,8 @@ pub struct HostRoom {
     /// A name the relay refused to keep for good, not asked again until the name changes. Never
     /// kept: the next launch asks once more, in case the relay has been updated.
     name_refused: Option<String>,
+    /// Reads of the requests to join that failed since the last one that went through.
+    join_read_failures: u32,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1749,6 +1754,7 @@ impl HostRoom {
             halt: None,
             key_failed: None,
             name_refused: None,
+            join_read_failures: 0,
         })
     }
 
@@ -5723,6 +5729,17 @@ impl HostRoom {
         let unsent = |n: &Option<String>| n.as_deref() != Some(name.as_str());
         (!name.is_empty() && unsent(&self.room.name_sent) && unsent(&self.name_refused))
             .then_some(name)
+    }
+
+    /// Count a failed read of the requests to join: true when the one before it failed too.
+    pub fn join_read_failed(&mut self) -> bool {
+        self.join_read_failures += 1;
+        self.join_read_failures >= 2
+    }
+
+    /// A read of the requests to join went through.
+    pub fn join_read_ok(&mut self) {
+        self.join_read_failures = 0;
     }
 
     /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.
@@ -10519,7 +10536,7 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert!(h.room.held.is_empty());
-        // Sending reads the roster first, to see whether the lead is busy.
+        // Sending can read the roster first.
         let calls: Vec<_> = rig
             .calls()
             .into_iter()

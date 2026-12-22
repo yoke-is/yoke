@@ -277,6 +277,14 @@ pub struct RequestView {
     pub item: Option<crate::item_shares::Target>,
 }
 
+/// What a Stop sharing ended.
+#[derive(Debug, PartialEq)]
+pub struct Ended {
+    pub rooms: Vec<String>,
+    /// Only the room the project moved from: the server still keeps and shares the project.
+    pub still_shared: bool,
+}
+
 /// One of the host's project rooms on the relay, and the project on this Mac it serves, if any.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct OwnedRoomView {
@@ -288,8 +296,13 @@ pub struct OwnedRoomView {
     /// Milliseconds since the epoch.
     pub created: u64,
     pub project: Option<String>,
-    /// The project's name, when it is still on this Mac.
+    /// The project's name, when it is still on this Mac or kept on the server.
     pub name: Option<String>,
+    /// Its project is kept on the server: Stop sharing would erase it, so the server refuses.
+    pub on_server: bool,
+    /// The room its project moved from, while the server keeps the project in the new one:
+    /// ending it leaves the project shared.
+    pub old_room: bool,
 }
 
 /// The host's project rooms, oldest first, and how many they may have on this app's server
@@ -758,7 +771,7 @@ impl Rooms {
     /// The signed-in person's project rooms (phone links aren't listed: they don't count against
     /// the limit) on this app's server and on each Yoke server a project here is shared on, each
     /// with the project here it serves. A moved project's old room is left out while its new one
-    /// is listed: that row's Stop sharing ends both. A server that can't be read is named in
+    /// is listed: that row's Stop sharing ends both, unless the server keeps the project. A server that can't be read is named in
     /// `unlisted`, and the others are listed still.
     pub fn owned(&self) -> Result<OwnedRoomsView, String> {
         let here = self.here();
@@ -788,13 +801,17 @@ impl Rooms {
         if listed.is_empty() && unlisted.len() == servers.len() {
             return Err(unlisted.join(" "));
         }
-        let ids: Vec<String> = listed.iter().map(|(_, r)| r.room.clone()).collect();
+        // One kept on the server has no Stop sharing, so the room it moved from keeps its own.
+        let (kept, ids): (Vec<_>, Vec<_>) = (listed.iter())
+            .map(|(_, r)| (r.on_server, r.room.clone()))
+            .partition(|(on_server, _)| *on_server);
+        let has = |rooms: &[(bool, String)], id: &String| rooms.iter().any(|(_, r)| r == id);
         let old_of = |room: &str| {
             shared
                 .iter()
                 .find(|(_, _, _, f)| f.as_ref().is_some_and(|f| f.room == room))
         };
-        listed.retain(|(_, r)| !old_of(&r.room).is_some_and(|(_, _, now, _)| ids.contains(now)));
+        listed.retain(|(_, r)| !old_of(&r.room).is_some_and(|(_, _, now, _)| has(&ids, now)));
         listed.sort_by_key(|(_, r)| r.created);
         let projects = self
             .bridge
@@ -811,8 +828,10 @@ impl Rooms {
                 let name = project
                     .as_ref()
                     .and_then(|p| projects.iter().find(|x| x.id == *p))
-                    .map(|p| p.name.clone());
+                    .map(|p| p.name.clone())
+                    .or(r.name);
                 OwnedRoomView {
+                    old_room: old_of(&r.room).is_some_and(|(_, _, now, _)| has(&kept, now)),
                     room: r.room,
                     test_server: !same_relay(&relay, &self.relay)
                         && same_relay(&relay, relay::STAGING_RELAY),
@@ -820,6 +839,7 @@ impl Rooms {
                     created: r.created,
                     project,
                     name,
+                    on_server: r.on_server,
                 }
             })
             .collect();
@@ -833,8 +853,9 @@ impl Rooms {
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. The rooms deleted.
-    pub fn delete(&self, room: &str, server: &str) -> Result<Vec<String>, String> {
+    /// people in when the new one can't be deleted. What ended: only the old one when that
+    /// was asked for and the server keeps the project in the new one.
+    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
         if !self.trusts(server) {
             return Err("That project is shared on a server Yoke doesn't know.".into());
         }
@@ -852,7 +873,10 @@ impl Rooms {
         let Some((on, relay, now, from)) = here else {
             relay::delete_room(server, &self.token, room)?;
             self.forget(room);
-            return Ok(vec![room.to_string()]);
+            return Ok(Ended {
+                rooms: vec![room.to_string()],
+                still_shared: false,
+            });
         };
         if !same_relay(&on, server) || !self.trusts(&relay) {
             return Err("That project is no longer shared on that server.".into());
@@ -863,9 +887,20 @@ impl Rooms {
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
-        relay::delete_room(&relay, &self.token, &now)?;
+        match relay::delete_room(&relay, &self.token, &now) {
+            Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
+                return Ok(Ended {
+                    rooms: vec![room.to_string()],
+                    still_shared: true,
+                });
+            }
+            r => r?,
+        }
         self.forget(&now);
-        Ok(from.map(|f| f.room).into_iter().chain([now]).collect())
+        Ok(Ended {
+            rooms: from.map(|f| f.room).into_iter().chain([now]).collect(),
+            still_shared: false,
+        })
     }
 
     /// Whether the host's rooms on `server` may be listed and deleted with their sign-in.
@@ -1593,6 +1628,8 @@ struct Seen {
     requests: Vec<room::JoinRequest>,
     /// Answers made there, so a read an answer overtook isn't kept.
     answers: u64,
+    /// Reads of it that failed since the last one that went through.
+    failures: u32,
 }
 
 impl JoinRooms {
@@ -1631,7 +1668,7 @@ impl JoinRooms {
                         ..Seen::default()
                     };
                 }
-                Some((r.room.clone(), Api::with_token(&r, self.token.clone())))
+                Some((r.room.clone(), self.own.alongside(&r, self.token.clone())))
             }
             None => {
                 *seen = Default::default();
@@ -1678,6 +1715,9 @@ impl room::Members for JoinRooms {
     fn set_name(&self, name: &str) -> Result<bool, String> {
         room::Members::set_name(&self.own, name)
     }
+    fn fresh_connection(&self) {
+        room::Members::fresh_connection(&self.own)
+    }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
     /// room has them. A failed read of the project room keeps the last list; of the links room,
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
@@ -1688,10 +1728,22 @@ impl room::Members for JoinRooms {
             let read = room::Members::join_requests(&links);
             let mut seen = self.seen();
             match read {
-                // Unless the room changed or an answer landed while it was read.
-                Ok(list) if seen.room == id && seen.answers == before => seen.requests = list,
-                Ok(_) => {}
-                Err(e) => eprintln!("yoke: reading the requests to join of a links room: {e}"),
+                Ok(list) => {
+                    seen.failures = 0;
+                    // Unless the room changed or an answer landed while it was read.
+                    if seen.room == id && seen.answers == before {
+                        seen.requests = list;
+                    }
+                }
+                // As for the project room's: said only when the read before failed too.
+                Err(e) => {
+                    seen.failures += 1;
+                    if seen.failures >= 2 {
+                        eprintln!(
+                            "yoke: reading the requests to join of a links room failed twice in a row: {e}"
+                        );
+                    }
+                }
             }
             for r in seen.requests.iter().cloned() {
                 if !all.iter().any(|o| o.member == r.member) {
@@ -2449,6 +2501,13 @@ mod tests {
         r
     }
 
+    fn ended(rooms: &[&str], still_shared: bool) -> Ended {
+        Ended {
+            rooms: rooms.iter().map(|r| r.to_string()).collect(),
+            still_shared,
+        }
+    }
+
     fn listed(r: &Rooms) -> Vec<(String, String, Option<String>)> {
         let v = r.owned().unwrap();
         (v.rooms.into_iter())
@@ -2521,6 +2580,68 @@ mod tests {
     }
 
     #[test]
+    fn a_project_kept_on_the_server_is_listed_as_one_and_a_refused_stop_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":1,"on_server":true,"name":"Launch plan"}},{{"room":"{TEST_ROOM}","org":"o","kind":"project","created":2}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let r = on_servers(d.path(), &own, NOWHERE);
+        let rooms = r.owned().unwrap().rooms;
+        let shown: Vec<_> = (rooms.iter())
+            .map(|o| (o.name.as_deref(), o.on_server))
+            .collect();
+        assert_eq!(shown, [(Some("Launch plan"), true), (None, false)]);
+        let refused = r.delete(ROOM, &own).unwrap_err();
+        assert_eq!(refused, relay::KEPT_ON_SERVER);
+    }
+
+    #[test]
+    fn the_room_a_server_kept_project_moved_from_can_still_be_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":9,"on_server":true}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let (test, test_held) = server(&[OLD_ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+
+        let name = Some("Moved".to_string());
+        assert_eq!(
+            listed(&r),
+            [
+                (OLD_ROOM.to_string(), test.clone(), name.clone()),
+                (ROOM.to_string(), own.clone(), name),
+            ]
+        );
+        let old: Vec<bool> = (r.owned().unwrap().rooms.iter())
+            .map(|o| o.old_room)
+            .collect();
+        assert_eq!(old, [true, false], "ending the old one leaves it shared");
+        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), ended(&[OLD_ROOM], true));
+        assert!(test_held.lock().unwrap().is_empty());
+        assert!(
+            room::path(d.path(), "Moved").exists(),
+            "still shared from the server"
+        );
+        assert_eq!(listed(&r).len(), 1);
+    }
+
+    #[test]
     fn stop_sharing_a_project_on_the_test_server_deletes_it_there() {
         let d = tempfile::tempdir().unwrap();
         let up = Arc::default();
@@ -2547,7 +2668,10 @@ mod tests {
         );
         assert!(room::path(d.path(), "Test").exists());
 
-        assert_eq!(r.delete(TEST_ROOM, &test).unwrap(), [TEST_ROOM]);
+        assert_eq!(
+            r.delete(TEST_ROOM, &test).unwrap(),
+            ended(&[TEST_ROOM], false)
+        );
         assert!(test_held.lock().unwrap().is_empty());
         assert_eq!(
             *own_held.lock().unwrap(),
@@ -2612,7 +2736,10 @@ mod tests {
         );
 
         own_down.store(false, Ordering::SeqCst);
-        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), [OLD_ROOM, ROOM]);
+        assert_eq!(
+            r.delete(OLD_ROOM, &test).unwrap(),
+            ended(&[OLD_ROOM, ROOM], false)
+        );
         assert!(own_held.lock().unwrap().is_empty());
         assert_eq!(
             *test_held.lock().unwrap(),
@@ -2626,6 +2753,42 @@ mod tests {
         format!(
             r#"{{"member":"{member}","name":"Vera","email":"{member}@example.com","photo":null,"share":"{share}","status":"open","created":{created}}}"#
         )
+    }
+
+    #[test]
+    fn the_links_room_is_read_over_the_project_rooms_connection() {
+        use std::sync::atomic::Ordering;
+        const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
+        let (base, opened, rx) = relay::keep_alive_relay();
+        let d = tempfile::tempdir().unwrap();
+        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let own = room::new_room("p", &base, ROOM, "org_1", 0);
+        let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
+        item.item_shares_only = true;
+        save_item_room(d.path(), &item).unwrap();
+        let rooms = JoinRooms::new(
+            Api::with_token(&own, token.clone()),
+            d.path(),
+            "p",
+            &base,
+            token,
+            LinksSeen::default(),
+        );
+        let members = &rooms as &dyn room::Members;
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        let lines: Vec<String> = rx.try_iter().collect();
+        assert_eq!(lines.len(), 4, "both rooms, read twice: {lines:?}");
+        assert!(lines.iter().any(|l| l.contains(ITEM_ROOM)));
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            1,
+            "a read opened a new connection"
+        );
+        // A new socket: both rooms' next reads go over one new connection.
+        members.fresh_connection();
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -2695,6 +2858,11 @@ mod tests {
             ["user_both"],
             "a links room that can't be read holds up none of the project room's requests"
         );
+        assert_eq!(
+            rooms.seen().failures,
+            1,
+            "one failed read of the links room is counted"
+        );
         links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
@@ -2704,6 +2872,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("user_links", "s_links"), ("user_both", "s_own")],
             "both rooms' requests, oldest first, and one who asked in both shows once"
+        );
+        assert_eq!(
+            rooms.seen().failures,
+            0,
+            "a read that went through starts the count again"
         );
         let before = h.answers();
         assert!(h.set_requests(listed, before));

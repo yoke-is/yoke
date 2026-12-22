@@ -1180,7 +1180,7 @@ it("opening Share again after a failed read drops the error and reads once more"
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return openRoom;
     if (cmd === "room_history" && failing) throw { message: "Sharing is busy right now." };
-    return [];
+    return cmd === "room_domains" ? null : [];
   });
   const p = project("sharing-reopen-after-failure");
   mount(p);
