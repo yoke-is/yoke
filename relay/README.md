@@ -603,6 +603,8 @@ and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). Th
 and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
 `xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
 disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
+Where no sign-in counts for domains (`CLERK_DOMAIN_ISSUERS`, below), adding one is refused (409 `domains_not_set_up`) and the
+list also says `not_set_up: true`, so the creator learns that no one can join through the domains in it.
 A domain's role is fixed: adding it again at the same role answers 200 with it as it is, at another 409 `domain_exists`.
 
 `POST /api/projects/<room>/join` `{domain}` lets the caller in at once at the domain's role, with no Admit, when Clerk says
