@@ -1639,7 +1639,8 @@ export class Room extends DurableObject<RoomEnv> {
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
-    if (unjudged) return { error: "unread" };
+    // Someone removed while Clerk was asked can't be judged either, but is gone all the same.
+    if (unjudged) return { error: this.access(user) ? "unread" : "not_member" };
     const role = known ? this.access(user) : undefined;
     return role ? { role } : { error: "not_member" };
   }

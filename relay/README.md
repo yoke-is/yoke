@@ -596,9 +596,10 @@ member already in keeps their role and how they joined, and gets 200 with `alrea
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
-doesn't count for domains or isn't from the instance that knew them here; their Macs then are told `detached` with reason
-`unread`, are sent nothing and given no work there (what a node holds there is lost, and what it writes is 503 `unread`), and attach again after
-a wait, so they follow the project again once the server can judge them, and their open sockets close with 4013. Removing the domain takes out everyone it let in
+doesn't count for domains or isn't from the instance that knew them here, and then their open sockets close with 4013.
+Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
+and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
+judge them. Removing the domain takes out everyone it let in
 (those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
 through the creator's Admit, even if the domain is added again.
 
@@ -741,7 +742,7 @@ so it misses nothing, a Stop included, and its other projects go on.
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
 says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again. A `take` sent again after its task was stopped,
+write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again. A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project

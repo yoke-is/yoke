@@ -202,6 +202,27 @@ describe("once a member's instance no longer counts", () => {
     expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
   });
 
+  it("their node is told they are gone when they are removed while the server asks Clerk, in an org's room", async () => {
+    const { p, ada } = await member();
+    // An org's room asks Clerk for org membership, not for a guest, so only the members row says who was removed.
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    await p.set(undefined);
+    await p.stale(ada);
+    // Held at the second ask, for their verified addresses, which comes after the room read how they joined.
+    let first!: () => void, second!: () => void;
+    clerk.gate = new Promise((r) => (first = r));
+    const asked = clerk.asked;
+    const read = withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"));
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 1));
+    clerk.gate = new Promise((r) => (second = r));
+    first();
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 2));
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM members WHERE id = ?", ada.user));
+    clerk.gate = null;
+    second();
+    expect(await read).toEqual({ error: "not_member" });
+  });
+
   it("their connected Mac is let go of the project over its own socket, and follows it again once they can be judged", async () => {
     const { p, ada } = await member();
     const k = await nodeKey();
