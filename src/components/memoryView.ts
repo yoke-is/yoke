@@ -663,6 +663,12 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   return list;
 }
 
+/** `row` with its pills keyed too, so a redraw keeps the keyboard on whichever had it. */
+function keyedRow(row: HTMLElement, id: string): HTMLElement {
+  row.querySelectorAll<HTMLElement>("button:not([data-focus-key]), a:not([data-focus-key])").forEach((el, i) => focusKeyed(el, `mem-row-${id}-${i}`, `mem-row-${id}`));
+  return row;
+}
+
 function savedRow(p: Project, it: Item): HTMLElement {
   const open = () => {
     selectItem(it.id);
@@ -683,7 +689,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
   const actions = h("span", { class: "mem-actions" }, focusKeyed(iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), `mem-edit-${it.id}`), remove);
   const items = libraryRefsIn(it.text);
   const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
-  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, focusKeyed(memoryPill(it.key!, open, { project: p.id, text: it.text }), `mem-pill-${it.id}`), credit(it, true));
+  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -856,7 +862,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       const row = savedRow(p, it);
       row.dataset.thought = `item:${it.id}`;
       row.classList.toggle("on", selected === `item:${it.id}`);
-      list.append(row); continue;
+      list.append(keyedRow(row, it.id)); continue;
     }
     const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
     const dismiss = guest ? null : focusKeyed(button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss"), `mem-dismiss-${it.id}`, `mem-row-${it.id}`);
@@ -870,14 +876,14 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         focusKeyed(button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"), `mem-row-${it.id}`),
-        it.category === "memory" ? focusKeyed(memoryPill(it.id, () => {
+        it.category === "memory" ? memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
-        }, { project: p.id, source: "sparkle", text: it.text }), `mem-pill-${it.id}`) : null,
+        }, { project: p.id, source: "sparkle", text: it.text }) : null,
         credit(it, true),
         dismiss,
       ),
     );
-    list.append(row);
+    list.append(keyedRow(row, it.id));
   }
   return list;
 }

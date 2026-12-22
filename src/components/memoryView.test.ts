@@ -540,7 +540,20 @@ describe("the Memory view", () => {
       expect(was.isConnected, control).toBe(false);
       expect(document.activeElement, control).toBe(document.querySelector(control));
     }
-    // Dismiss find is off during a read, so its row takes the keyboard.
+    const controls = [...document.querySelectorAll<HTMLElement>(".mem-timeline :is(button, a, select)")];
+    expect(controls.filter((x) => !x.dataset.focusKey).map((x) => x.outerHTML)).toEqual([]);
+    expect(new Set(controls.map((x) => x.dataset.focusKey)).size).toBe(controls.length);
+    // Delete is off while it runs, and Dismiss find during a read, so the row takes the keyboard.
+    const remove = document.querySelector<HTMLButtonElement>('[data-id="mem:never-idle"] .mem-delete')!;
+    const before = saved;
+    remove.focus();
+    remove.click();
+    keepingFocus(() => document.body.replaceChildren(memoryView(p)));
+    expect(document.activeElement).toBe(document.querySelector('[data-id="mem:never-idle"] .mem-open'));
+    await flush();
+    document.body.replaceChildren(memoryView(p));
+    expect(document.querySelector<HTMLElement>(".mem-undo")!.dataset.focusKey).toBe("mem-undo");
+    saved = before;
     leaveMemory();
     holdRead = new Promise<void>(() => {});
     document.querySelector<HTMLElement>('[data-id="a"] .mem-dismiss')!.focus();
