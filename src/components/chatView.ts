@@ -30,7 +30,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -1140,8 +1140,10 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] 
   const who = grouped ? `${name}: ` : "";
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
-  const how = t.askedAgain.resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
-  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(t.askedAgain.at)}`)];
+  const { at, resent, retry } = t.askedAgain;
+  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}Retry ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
