@@ -4,6 +4,7 @@
 import { prepareSpeech, spokenRange, type SpokenParagraph } from "./prepare";
 import type { PlayerState } from "./player";
 import { followsReading, type Span } from "./followAlongLogic";
+import { STILL, whenStill } from "../scrollStill";
 
 export type Painter = {
   /** `word` is the word being said, `said` what was read before it, `block` its paragraph. */
@@ -117,7 +118,9 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     return latest?.up ?? false;
   };
 
+  let callOff = () => {};
   const reset = () => {
+    callOff();
     key = null;
     paragraph = -1;
     start = -1;
@@ -172,7 +175,13 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
       const before = paragraph > 0 ? blockOf(spokenRange(ps[paragraph - 1], 0, ps[paragraph - 1].text.length)) : null;
       const reading = before ?? block.closest(".reply-body") ?? block;
       // Someone scrolling up, away from the reading, keeps their place even while it's in view.
-      if (!scrolledAway(reading) && followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      const follow = () => {
+        if (!scrolledAway(reading) && followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      };
+      callOff();
+      const box = scrollerOf(reading);
+      if (box && STILL.ms) callOff = whenStill(box, () => false, follow);
+      else follow();
     }
   };
 }

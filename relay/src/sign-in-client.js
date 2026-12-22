@@ -121,14 +121,16 @@ function accountPortal(issuer) {
 /** A hosted login may resume only this client's authorization, back to an approved native or web
  *  callback, at one of the places Clerk sends it from: the issuer's
  *  authorize endpoints, or the consent page on the issuer's account portal. `mac` is the Mac app's
- *  own client, whose authorizations may return only to the Mac's loopback listener. */
-export function resumeUrl(value, issuer, client, mac) {
+ *  own client, whose authorizations may return only to the Mac's loopback listener; `web` is the web
+ *  app's own client, whose authorizations may return only to the web app's callbacks. With its
+ *  consent screen off, a client's sign-in comes back here from `/oauth/authorize/continue`. */
+export function resumeUrl(value, issuer, client, mac, web) {
   if (!value) return null;
   let url;
   try { url = new URL(value); } catch { throw new Error('invalid_resume'); }
   const origin = new URL(issuer).origin;
   const allowed = url.origin === origin
-    ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
+    ? ['/oauth/authorize', '/oauth/authorize-with-immediate-redirect', '/oauth/authorize/continue'].includes(url.pathname)
     : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
   const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
   const returnsToWeb = ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'].includes(one('redirect_uri'));
@@ -137,8 +139,9 @@ export function resumeUrl(value, issuer, client, mac) {
   const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
   const returnsToApp = returnsToMac || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
   const forMac = !!mac && mac !== client && one('client_id') === mac;
+  const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      !(forMac ? returnsToMac : client && one('client_id') === client) || one('response_type') !== 'code' ||
+      !(forMac ? returnsToMac : forWeb ? returnsToWeb : client && one('client_id') === client) || one('response_type') !== 'code' ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
       (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')) ||
       !(returnsToApp || returnsToWeb))
@@ -156,25 +159,35 @@ export function errorCode(error) {
 const BLOCKED = new Set(['action_blocked']);
 
 /** Set just before this page sends the person on, so Clerk's bounce straight back here continues
- *  without asking again. It is used once, for the same session, within two minutes. */
+ *  without asking again. It is used once, for the same session and the same client, within two
+ *  minutes: another client's sign-in in this tab still asks, and picks a team where it must. */
 const CONTINUE = 'yoke-sign-in-continue';
-function rememberContinue(clerk) {
-  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, at: Date.now() })); } catch { /* storage off: ask as before */ }
+const clientOf = (next) => (next ? new URL(next).searchParams.get('client_id') : null);
+/** What a continue is for: the client `next` resumes, or with nothing to resume this page's own
+ *  home. A home whose sign-in uses the relay's own client (`homeClient`, the web app's) counts as that
+ *  client, so a Continue on yoke.is carries into the web app's sign-in; no other home does. */
+const continueFor = (next, config) => (next ? clientOf(next) : config.homeClient ?? `home:${config.home}`);
+function rememberContinue(clerk, next, config) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueFor(next, config), at: Date.now() })); } catch { /* storage off: ask as before */ }
 }
-function takeContinue(clerk) {
+function takeContinue(clerk, next, config) {
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
-  return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
+  const target = continueFor(next, config);
+  // A saved continue that names nothing matches nothing: it asks again.
+  return !!clerk.session?.id && saved?.session === clerk.session.id && typeof saved.client === 'string' && !!target &&
+    saved.client === target && Date.now() - saved.at < 120000;
 }
 
-/** Whether `next` resumes the Mac app's own client. Its consent screen is off, so Clerk shows no team
- *  picker and would sign a person in several teams into whichever one it last used. */
-function forMacApp(next, config) {
-  if (!next || !config.mac || config.mac === config.client) return false;
-  return new URL(next).searchParams.get('client_id') === config.mac;
+/** Whether `next` resumes one of Yoke's own clients with Clerk's consent screen off (the Mac's, the
+ *  web app's). Clerk then shows no team picker and would sign a person in several teams into
+ *  whichever one it last used, so this page asks. */
+function skipsConsent(next, config) {
+  const client = clientOf(next);
+  return !!client && client !== config.client && (client === config.mac || client === config.web);
 }
 
-/** Ask a person in several teams which one the Mac signs into, make it the session's active team
+/** Ask a person in several teams which one this client signs into, make it the session's active team
  *  (the one Clerk puts in the token), then `proceed`. A failure at either step stays on the list
  *  to try again. Says whether it asked: one team, or none, needs no question. */
 async function pickTeam(clerk, root, proceed) {
@@ -213,7 +226,7 @@ async function pickTeam(clerk, root, proceed) {
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -229,11 +242,11 @@ export function mountExistingSession(clerk, config, root = document) {
       await ensureOrganization(clerk);
       const proceed = async () => {
         // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-        if (pressed) rememberContinue(clerk);
+        if (pressed) rememberContinue(clerk, next, config);
         await clerk.redirectWithAuth(next ?? config.home);
       };
       // An automatic continue comes straight back from a pick already made, so only a press asks.
-      if (pressed && forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+      if (pressed && skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
       await proceed();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
@@ -246,7 +259,7 @@ export function mountExistingSession(clerk, config, root = document) {
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
   // Going straight on keeps "Signing you in…" up; otherwise ask.
-  if (takeContinue(clerk)) go(false); else settle(root);
+  if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -258,7 +271,7 @@ export function mountEmailPage(clerk, config, root = document) {
   // once, so the toggle's reload opens on Sign up, as its label says.
   let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
   if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;
@@ -271,10 +284,10 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      const proceed = async () => { rememberContinue(clerk); await clerk.redirectWithAuth(next ?? config.home); };
+      const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
       try {
         await ensureOrganization(clerk);
-        if (forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+        if (skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
       }
       catch {
         mountExistingSession(clerk, config, root);
