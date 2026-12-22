@@ -432,8 +432,8 @@ impl Agents {
     /// out only once a listing shows nothing of it runs and its own pid has ended; when the
     /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
     /// counts. An unconfirmed one, which may have been spawned before the node stopped, counts the
-    /// same way by the tag its processes carry; with no tag saved there is nothing to look for, so
-    /// it never does. The caller holds the node's lock, so an agent started meanwhile is already
+    /// same way by the tag its processes carry; one saved with no tag never does, as its bare id
+    /// may be another node's agent. The caller holds the node's lock, so an agent started meanwhile is already
     /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
     /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {

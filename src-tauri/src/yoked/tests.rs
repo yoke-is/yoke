@@ -5669,14 +5669,20 @@ fn listed_empty() -> Option<Vec<super::tree::Proc>> {
     Some(Vec::new())
 }
 
+/// The tag [`starting_when_it_stopped`] saves for agent `id`: this run's own, since a listing also
+/// holds what another checkout's tests started.
+fn mid_start_tag(id: &str) -> String {
+    format!("{id}-tag.{}", std::process::id())
+}
+
 /// Agents the node was starting when it stopped, one per id, as they were saved then: each with a
-/// tag, `<id>-tag`, and no pid.
+/// tag and no pid.
 fn starting_when_it_stopped(home: &Path, ids: &[String]) {
     let agents: serde_json::Map<String, Value> = ids
         .iter()
         .map(|id| {
             let a = json!({"id": id, "name": id, "project": "p1", "folder": "/",
-                "runtime": "claude", "life": "starting", "at": 1, "tag": format!("{id}-tag")});
+                "runtime": "claude", "life": "starting", "at": 1, "tag": mid_start_tag(id)});
             (id.clone(), a)
         })
         .collect();
@@ -5691,7 +5697,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     let home = tempfile::tempdir().unwrap();
     let live = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
     starting_when_it_stopped(home.path(), &["a1".into()]);
-    let mut child = tagged_sleep(home.path(), "a1-tag");
+    let mut child = tagged_sleep(home.path(), &mid_start_tag("a1"));
     let _end = EndSession(child.id() as i32);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(agents.get("a1").unwrap().life, Life::Unconfirmed);
@@ -5706,7 +5712,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
     assert!(live(&agents).is_empty());
-    // With no tag saved there is nothing to look for, so it takes no place for good.
+    // With no tag saved, its bare id may be another node's agent: it takes no place for good.
     unconfirmed(home.path(), "old", None);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
     agents.set_listing(unlisted);
@@ -5723,7 +5729,7 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
     starting_when_it_stopped(home.path(), &ids);
     let mut children: Vec<_> = ids
         .iter()
-        .map(|id| tagged_sleep(home.path(), &format!("{id}-tag")))
+        .map(|id| tagged_sleep(home.path(), &mid_start_tag(id)))
         .collect();
     let _ends: Vec<_> = children.iter().map(|c| EndSession(c.id() as i32)).collect();
     let n = node(home.path(), Arc::default(), Timing::default());
