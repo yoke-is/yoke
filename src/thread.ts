@@ -1117,8 +1117,6 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
     // A second copy of the same reply file is drawn once, as the first.
     const own = (n ? byKey.get(`${key}#${n}`) : undefined) ?? byKey.get(key);
     if (own || !("text" in e)) return own;
-    // It corrects nothing, though it names the message it was about.
-    if (onlyExpired(e, e.text)) return undefined;
     const posted = e.type === "posted" ? postedEdit(e, e.text) : null;
     const reviews = e.type === "reply" ? reviewed(e, e.text) : null;
     return posted ? byKey.get(`posted|${posted.of}`) : reviews ? byKey.get(`reply|${e.id}|${reviews.file}`) : undefined;
@@ -1144,7 +1142,8 @@ function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edi
   own.forEach((k, i) => {
     if (!firstOf.has(k)) firstOf.set(k, i);
   });
-  const copies = own.map((k, i) => firstOf.get(k) !== i);
+  // So is the notice that no reviewer came, which names a message and changes nothing in it.
+  const copies = events.map((e, i) => firstOf.get(own[i]) !== i || ("text" in e && onlyExpired(e, e.text)));
   const edits = own.map((k, i) => keys[i] !== k && !copies[i]);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {

@@ -1110,6 +1110,9 @@ describe("Yoke's notes that a message didn't get through", () => {
     const shown = reply("m0", true, { text: "_Shown before review._\n\nThe tests pass." });
     const edit = reply("m0", true, { file: "edit.md", text: "_Reviewer edit: shorter_\n\nTests pass.\n\n<!-- yoke:reviews m0.true.md -->" });
     expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), edit)).toBe(1);
+    // Nor is an earlier version's notice that no reviewer came.
+    const gone = reply("m0", true, { file: "gone.md", text: "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews m0.true.md -->" });
+    expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), gone)).toBe(1);
   });
 
   it("keeps a message whose ticket was cut short waiting after its agent answers another", () => {
