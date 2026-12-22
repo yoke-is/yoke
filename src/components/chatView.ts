@@ -111,7 +111,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -332,7 +332,10 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
+  // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
+  const col = (s.col ??= h("div", { class: "col" }));
+  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
+  if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   // Whatever arrives, the person's own message too, leaves a reader further up where they are.
@@ -481,8 +484,9 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const roster = rosterOf(p);
   // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
   const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
-  // Anything else changed: every turn is drawn anew.
-  const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
+  // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
+  const drawn = kept.get(p.id);
+  const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
   for (const group of groups) {
     for (const t of group) {
@@ -495,9 +499,13 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       }
       else {
         const after: Replay[] = [];
-        k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
+        const nodes = [...turn(p, t, known, after, group).childNodes];
+        const was = drawn?.turns.get(t.id);
+        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
+        // replaced, and with them the replays that point at them.
+        k = was && sameNodes(was.nodes, nodes) ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
       }
-      if (key !== null) now.set(t.id, k);
+      now.set(t.id, k);
       for (const replay of k.after) replay(prompts);
       for (const node of k.nodes) {
         const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
@@ -520,11 +528,18 @@ export const keepTurns = { on: true };
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
+/** A turn's nodes from a draw. `key` is null for a turn still changing, which is drawn anew. */
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
-/** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
- *  A turn is kept only while it and its world are the same; agent pill colours and whether a
- *  person pill's panel is open are repainted. */
+/** Each project's turns from its last draw, by turn id, and the world they were drawn in. A settled
+ *  turn is kept without being drawn while it and its world are the same (agent pill colours and
+ *  whether a person pill's panel is open are repainted); any other turn is drawn, and keeps its old
+ *  nodes when it comes out the same. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+/** Whether two draws of a turn made the same nodes. */
+function sameNodes(was: Node[], now: Node[]): boolean {
+  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+}
 
 const ids = new WeakMap<object, number>();
 let nextId = 0;
