@@ -11,7 +11,7 @@ import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, 
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
-import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
+import { DEFAULT_DELAY_MS, STANDBY_MS, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
@@ -563,7 +563,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
     retireBox.checked = autoRetire.on;
-    const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
+    const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[DEFAULT_DELAY_MS, 3600_000, 2 * 3600_000, 4 * 3600_000, 8 * 3600_000].map((ms) => h("option", { value: String(ms) }, shortTime(ms))));
     delay.value = String(autoRetire.delayMs);
     const saveRetire = () => {
       autoRetire.on = retireBox.checked;
@@ -796,7 +796,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
+        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. One with tasks still in progress is asked for a short handoff first. A reviewer, or an agent waiting on a job it left running, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

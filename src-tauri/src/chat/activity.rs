@@ -225,6 +225,15 @@ impl Threads {
         (!why.is_empty()).then(|| (activity_key(thread), why))
     }
 
+    /// Whether the last read of the project's activity failed, so its newest reports may be missing.
+    pub(crate) fn activity_unread(&self, thread: &str) -> bool {
+        let errors = self
+            .activity_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        errors.contains_key(thread)
+    }
+
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
     fn capture_activity(
         &self,

@@ -4,7 +4,7 @@
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
-import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
+import { STANDBY_MS, clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime, standBy, waitOf } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
 import { ownProjects } from "./role";
@@ -95,6 +95,18 @@ export async function retireAgent(project: string, cook: string, warned: boolean
   }
 }
 
+/** Auto-retire's look at an idle agent: retired, asked for a handoff first, or waiting on a job
+ *  it left running. `waited`: it has had the long wait too. */
+async function retireFinished(project: string, cook: string, waited: boolean): Promise<"retired" | "asked" | "waiting" | UiError> {
+  try {
+    return (await call<{ state: "retired" | "asked" | "waiting" }>("agent_retire_finished", { id: project, cook, waited })).state;
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    void refreshProject(project);
+  }
+}
+
 export const autoRetire = loadAutoRetire();
 
 /** Pin an agent so auto-retire passes it by, or let the clock run again. */
@@ -131,12 +143,20 @@ export async function sweepIdle(now = Date.now()) {
         const k = clockKey(p.id, cook);
         if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
-        const idle = shortTime(autoRetire.delayMs);
-        // Not warned: the backend refuses one that picked up work since this read.
-        const err = await retireAgent(p.id, cook, false);
-        // A failed one waits a whole delay before the next try.
-        if (err) autoRetire.idleSince.delete(k);
-        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${idle}`);
+        const wait = waitOf(autoRetire, k);
+        // The backend refuses one that picked up work since this read.
+        const did = await retireFinished(p.id, cook, wait >= STANDBY_MS);
+        if (did === "waiting") {
+          standBy(autoRetire, k);
+          continue;
+        }
+        // One that was asked for a handoff, or that failed, gets a whole delay before the next try.
+        if (did !== "retired") autoRetire.idleSince.delete(k);
+        said.push(
+          did === "retired" ? `Retired ${shown} in ${p.name}, idle ${shortTime(wait)}`
+          : did === "asked" ? `Asked ${shown} in ${p.name} for a handoff before it retires`
+          : `Couldn't auto-retire ${shown} in ${p.name}: ${did.message}`,
+        );
       }
     }),
   );

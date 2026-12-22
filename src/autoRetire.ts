@@ -2,6 +2,8 @@
 // by the host app. Kitchen gives no idle-since time, so the clock starts when
 // Yoke first sees the agent idle and starts over on any work it sees, and after
 // any gap in its readings (asleep, host unreachable) long enough to hide work.
+// The host app has the last look: an agent still waiting on a job it left running, like a reviewer
+// between reviews, waits `STANDBY_MS` instead.
 // A kept (pinned) agent and the Concierge are never retired, nor, while its project has Keep
 // improving on, the agent named improver: it sits idle between lessons by design, and kitchen
 // pauses the improve schedule once it is gone.
@@ -12,14 +14,20 @@ import type { AgentState } from "./logic";
 export interface AutoRetire {
   on: boolean;
   delayMs: number;
-  /** `project:cook` → when it was first seen idle, and last seen at all. */
-  idleSince: Map<string, { since: number; seen: number }>;
+  /** `project:cook` → when it was first seen idle, last seen at all, and how long it waits when
+   *  that isn't `delayMs`. */
+  idleSince: Map<string, { since: number; seen: number; wait?: number }>;
   kept: Set<string>;
   /** Staffing owns these clocks and their audit trail; do not show the separate auto-retire timer. */
   staffed?: Set<string>;
 }
 
-export const DEFAULT_DELAY_MS = 2 * 3600_000;
+export const DEFAULT_DELAY_MS = 2 * 60_000;
+/** The least a reviewer, or an agent waiting on a job it left running, is given. */
+export const STANDBY_MS = 2 * 3600_000;
+/** The default until version 2 of the saved settings, which any Keep saved along with the pin:
+ *  read from an older save, it isn't a choice. */
+const OLD_DEFAULT_MS = 2 * 3600_000;
 /** Readings further apart than this may have missed work: the clock starts over. */
 export const GAP_MS = 5 * 60_000;
 const SETTINGS = "yoke.autoRetire";
@@ -34,13 +42,23 @@ const IMPROVER = "improver";
 const spared = (s: AutoRetire, k: string, cook: string, improving: boolean) => s.kept.has(k) || (improving && cook === IMPROVER);
 
 export function loadAutoRetire(store: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): AutoRetire {
-  const s = JSON.parse(store?.getItem(SETTINGS) ?? "{}") as { on?: boolean; delayMs?: number };
-  return { on: s.on ?? true, delayMs: s.delayMs ?? DEFAULT_DELAY_MS, idleSince: new Map(), kept: new Set(JSON.parse(store?.getItem(KEPT) ?? "[]")) };
+  const s = JSON.parse(store?.getItem(SETTINGS) ?? "{}") as { on?: boolean; delayMs?: number; v?: number };
+  const delayMs = s.v || s.delayMs !== OLD_DEFAULT_MS ? s.delayMs : undefined;
+  return { on: s.on ?? true, delayMs: delayMs ?? DEFAULT_DELAY_MS, idleSince: new Map(), kept: new Set(JSON.parse(store?.getItem(KEPT) ?? "[]")) };
 }
 
 export function saveAutoRetire(s: AutoRetire, store: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
-  store?.setItem(SETTINGS, JSON.stringify({ on: s.on, delayMs: s.delayMs }));
+  store?.setItem(SETTINGS, JSON.stringify({ on: s.on, delayMs: s.delayMs, v: 2 }));
   store?.setItem(KEPT, JSON.stringify([...s.kept]));
+}
+
+/** How long the agent whose clock is `k` is left idle in all. */
+export const waitOf = (s: AutoRetire, k: string) => s.idleSince.get(k)?.wait ?? s.delayMs;
+
+/** Give the agent whose clock is `k` the long wait, from when it went idle. */
+export function standBy(s: AutoRetire, k: string) {
+  const c = s.idleSince.get(k);
+  if (c) c.wait = Math.max(s.delayMs, STANDBY_MS);
 }
 
 /** Update the idle clocks from a status read; returns the cooks now due for retiring. */
@@ -59,9 +77,10 @@ export function observe(s: AutoRetire, project: string, list: AgentState[], now:
     const c = s.idleSince.get(k);
     // Off or kept, the clock stays full, so switching back on gives the whole delay.
     const keep = spared(s, k, a.name, improving);
-    const since = !c || now - c.seen > GAP_MS || !s.on || keep ? now : c.since;
-    s.idleSince.set(k, { since, seen: now });
-    if (s.on && !keep && !s.staffed?.has(k) && now - since >= s.delayMs) due.push(a.name);
+    if (!c || now - c.seen > GAP_MS || !s.on || keep) s.idleSince.set(k, { since: now, seen: now });
+    else c.seen = now;
+    if (a.role === "reviewer") standBy(s, k);
+    if (s.on && !keep && !s.staffed?.has(k) && now - s.idleSince.get(k)!.since >= waitOf(s, k)) due.push(a.name);
   }
   return due;
 }
@@ -79,7 +98,7 @@ export function retiresIn(s: AutoRetire, project: string, cook: string, now: num
   const c = s.idleSince.get(k);
   // Not read lately: the next reading starts it over, so there's nothing true to count down.
   if (!s.on || !c || spared(s, k, cook, improving) || s.staffed?.has(k) || now - c.seen > GAP_MS) return null;
-  return Math.max(0, s.delayMs - (now - c.since));
+  return Math.max(0, waitOf(s, k) - (now - c.since));
 }
 
 /** Time left before an auto-retire as the agents list shows it: "1.9" hrs, then "36" min in the

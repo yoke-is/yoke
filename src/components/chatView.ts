@@ -1458,7 +1458,7 @@ export function tickClocks() {
     el.textContent = retireText(left, el.dataset.show === "ring");
     // The ring beside the count drains with it, without a whole-window redraw.
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
 }
 

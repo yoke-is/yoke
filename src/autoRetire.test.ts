@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retireCount, retireText, retiresIn, setDelay, shortTime, type AutoRetire } from "./autoRetire";
+import { clockKey, loadAutoRetire, observe, retireCount, retireText, retiresIn, saveAutoRetire, setDelay, shortTime, standBy, type AutoRetire } from "./autoRetire";
 import type { AgentState } from "./logic";
 
 const H = 3600_000;
@@ -82,11 +82,42 @@ describe("auto-retire", () => {
     expect(observe(s, "b", [agent("rev")], 2 * H + M)).toEqual([]);
   });
 
-  it("defaults to on after 2 h, and reads saved settings and pins", () => {
-    expect(loadAutoRetire(undefined)).toMatchObject({ on: true, delayMs: DEFAULT_DELAY_MS });
+  it("defaults to on after 2 minutes, and reads saved settings and pins", () => {
+    expect(loadAutoRetire(undefined)).toMatchObject({ on: true, delayMs: 120_000 });
     const saved: Record<string, string> = { "yoke.autoRetire": '{"on":false,"delayMs":3600000}', "yoke.kept": '["p:rev"]' };
     const s = loadAutoRetire({ getItem: (k) => saved[k] ?? null });
     expect([s.on, s.delayMs, s.kept.has("p:rev")]).toEqual([false, H, true]);
+  });
+
+  it("reads the old default, which any Keep saved, as no choice, and keeps a choice of 2 h made since", () => {
+    const store = new Map([["yoke.autoRetire", '{"on":true,"delayMs":7200000}']]);
+    const disk = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const s = loadAutoRetire(disk);
+    expect(s.delayMs).toBe(120_000);
+    setDelay(s, 7_200_000);
+    saveAutoRetire(s, disk);
+    expect(loadAutoRetire(disk).delayMs).toBe(7_200_000);
+  });
+
+  it("gives a reviewer, and an agent told to stand by, 2 hours however short the delay", () => {
+    const s = fresh();
+    s.delayMs = 2 * M;
+    const list = [agent("rev", { role: "reviewer" }), agent("waits"), agent("done")];
+    expect(watch(s, list, 0, M)).toEqual([]);
+    expect(observe(s, "p", list, 2 * M)).toEqual(["waits", "done"]);
+    standBy(s, clockKey("p", "waits"));
+    expect(observe(s, "p", list, 3 * M)).toEqual(["done"]);
+    expect([retiresIn(s, "p", "waits", 3 * M), retiresIn(s, "p", "rev", 3 * M)]).toEqual([117 * M, 117 * M]);
+    expect(watch(s, list, 4 * M, 2 * H - M)).toEqual(["done"]);
+    expect(observe(s, "p", list, 2 * H)).toEqual(["rev", "waits", "done"]);
+    // Work ends the long wait: the next idle spell gets the usual delay.
+    observe(s, "p", [agent("waits", { state: "busy" })], 2 * H + M);
+    observe(s, "p", list, 2 * H + 2 * M);
+    expect(retiresIn(s, "p", "waits", 2 * H + 2 * M)).toBe(2 * M);
+    // A longer choice holds for them too.
+    setDelay(s, 4 * H);
+    observe(s, "p", list, 2 * H + 3 * M);
+    expect(retiresIn(s, "p", "rev", 2 * H + 3 * M)).toBe(4 * H);
   });
 
   it("says the time left in hours and minutes, rounding up", () => {
