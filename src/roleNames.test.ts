@@ -21,8 +21,16 @@ const MATCHED = '"only the host can update agent requests":';
 const AGENTS = /src-tauri\/src\/(preamble|unblocker|reply_review|agent_transport|instructions|roundtrip)\.rs$|\/tests?(\/|\.rs$)|_tests?\.rs$/;
 /** A log line, or one inside a ticket to an agent. */
 const LOG_OR_AGENT = /eprintln|"yoke: |not the host|approval from the host|\(the host\)|"only the host can update/;
-/** A file without its Rust test module. */
-const shown = (f: string) => readFileSync(f, "utf8").split(/\n#\[cfg\(test\)\]\s*\n(?:#\[.*\n)*(?:pub(?:\(crate\))? )?mod \w+ \{/)[0];
+/** Rust without its test modules, each message wrapped over lines joined on its first line. */
+const rust = (text: string) => text
+  .replace(/^#\[cfg\(test\)\]\n(?:#\[.*\n)*(?:pub(?:\(crate\))? )?mod \w+ \{\n[\s\S]*?^\}$/gm, (m) => m.replace(/[^\n]/g, ""))
+  .replace(/(?:[^\n]*\\\n)+[^\n]*/g, (m) => m.replace(/\\\n\s*/g, "") + "\n".repeat(m.split("\n").length - 1));
+const shown = (f: string) => (f.endsWith(".rs") ? rust(readFileSync(f, "utf8")) : readFileSync(f, "utf8"));
+
+it("reads Rust past a test module, and a message wrapped over lines", () => {
+  const text = 'a();\n#[cfg(test)]\nmod tests {\n    "the host";\n}\n"Ask \\\n    the host";\nb();';
+  expect(rust(text).split("\n")).toEqual(["a();", "", "", "", "", '"Ask the host";', "", "b();"]);
+});
 
 it("never shows people the word host, or the stored role's name", () => {
   const files = execFileSync("git", ["ls-files", "src", "web", "relay/src", "src-tauri/src"], { encoding: "utf8" }).split("\n")
