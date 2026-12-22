@@ -70,7 +70,7 @@ pub trait Server {
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
-/// status but named none), or none when it couldn't be asked.
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
@@ -200,7 +200,9 @@ impl Bd {
     fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
         all.extend(args);
-        self.run(&all, stdin)
+        let said = self.run(&all, stdin);
+        crate::beads::wrote(&self.folder);
+        said
     }
 
     fn export(&self) -> Result<Held, String> {

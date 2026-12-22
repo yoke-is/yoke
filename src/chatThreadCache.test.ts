@@ -57,7 +57,7 @@ async function launched() {
     batches.push(e);
     await vi.advanceTimersByTimeAsync(15000);
   };
-  return { events, answers, arrive, polls };
+  return { chat, events, answers, arrive, polls };
 }
 
 it("reads the thread once at launch: the first poll goes on from where the history stopped", async () => {
@@ -159,4 +159,18 @@ it("logs a slow redraw once a minute, with the thread's size and none of its wor
     ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen" }],
     ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen" }],
   ]);
+});
+
+it("keeps each event it shows when a room's thread comes whole, by a push or a poll", async () => {
+  const { chat, events } = await launched();
+  const first = events()[0];
+  const whole = (...ids: string[]) => structuredClone([asked, ...ids.map((id) => ({ ...asked, id, file: `${id}.md` }))]);
+  chat.replaceThread("p", whole("o2"));
+  expect(events().map((e) => e.id)).toEqual(["o1", "o2"]);
+  expect(events()[0]).toBe(first);
+  // A joined room's answer: the whole thread, with no cursor.
+  app.call.mockImplementation(async (cmd: string) => (cmd === "chat_poll" || cmd === "chat_outbox" ? { events: whole("o2", "o3"), errors: [], agent_requests: [], cursor: null, full: true } : null));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(events().map((e) => e.id)).toEqual(["o1", "o2", "o3"]);
+  expect(events()[0]).toBe(first);
 });

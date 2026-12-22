@@ -10,6 +10,9 @@ tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf 
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO CARGO_TARGET_DIR \
   CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WRAPPER
 export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_LOAD=0 YOKE_CARGO_MIN_FREE_GIB=0 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+# Several tests run the real cargo, which a shell's PATH may leave out though rustup put it here.
+export PATH="$CARGO_HOME/bin:$PATH"
+command -v cargo > /dev/null || { echo "FAIL cargo is neither on PATH nor in $CARGO_HOME/bin, and several of these tests run it"; exit 1; }
 # Other builds on this Mac don't count, except in the test that looks for them.
 export YOKE_CARGO_PS="" YOKE_CARGO_PRUNE_WAIT=1 YOKE_CARGO_PRUNE_EVERY=0 YOKE_CARGO_PRUNE_WAIT_EVERY=0
 # The real builds below leave objects behind only when they are incremental, which CI's Rust cache turns off.
