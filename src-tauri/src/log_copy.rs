@@ -780,7 +780,7 @@ const ORDINARY: [&str; 14] = [
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))",
+            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|((?:mac|mini|mbp|air)(?:[^a-z]|$)))",
         )
         .unwrap()
     });
@@ -798,8 +798,12 @@ fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>
         let owns = s > m.end()
             && !text[s..].starts_with(char::is_alphabetic)
             && !m.as_str().starts_with(char::is_lowercase);
+        // One or two letters and an ending spell ordinary words before a short device word
+        // (`pair`, `gemini`).
+        let short = m.as_str().chars().count() < 3;
         let ending = DEVICE
             .captures(after)
+            .filter(|c| !(short && c.get(1).is_some() && c.get(2).is_some()))
             .map(|c| c.get(1).map_or(0, |e| e.len()));
         let end = match ending {
             _ if ordinary => return None,
@@ -2368,5 +2372,16 @@ mod tests {
         }
         let line = "yoke: danger: this machine and that airflow macro may act";
         assert_eq!(cleaned(line, &known), line);
+        let known = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &["P. Khan", "Ge Wang", "Ma Jun", "Li Wei"],
+        );
+        let line = "yoke: pair this Mac again; gemini on mac-mini";
+        assert_eq!(cleaned(line, &known), line);
+        assert_eq!(
+            cleaned("yoke: LinoMacBook-Pro", &known),
+            "yoke: [name]MacBook-Pro"
+        );
     }
 }
