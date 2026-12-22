@@ -104,8 +104,8 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
-    /// Set once the app has said what to follow since the node started, and cleared when a
-    /// `node.follow` fails. Until then no output goes: the list the node has may name a project
+    /// Set once the app has said what to follow since the node started, and cleared by any
+    /// `node.follow` that fails. Until then no output goes: the list the node has may name a project
     /// the app removed meanwhile.
     follow_told: bool,
     /// While the connection is up: its pairing, and the followed projects the server said it has.
@@ -536,6 +536,7 @@ impl Server {
                     .get("projects")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let Some(projects) = projects else {
+                    self.follow_told = false;
                     return reply(Message::error(id, "node.follow sends projects: [room ids]"));
                 };
                 let ids = match params.get("project_ids") {
@@ -545,6 +546,7 @@ impl Server {
                         Err(_) => {
                             let e =
                                 "node.follow sends project_ids: {room id: the app's project id}";
+                            self.follow_told = false;
                             return reply(Message::error(id, e));
                         }
                     },

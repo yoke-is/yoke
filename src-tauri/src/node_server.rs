@@ -205,29 +205,38 @@ const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 /// sends no output until it is told in its own run, so one that restarted, was updated, or came
 /// up after the app would otherwise wait for the next change in this Mac's rooms.
 pub fn follow_each_node(app_dir: std::path::PathBuf) {
-    // process-lifetime: a look at the node's socket every NODE_LOOK, and a node.follow for each new node.
+    // It goes on through a Stop: a node.follow only narrows what the node may send, and a stopped
+    // node's connections are closed anyway.
+    // process-lifetime: a look at the node's socket every NODE_LOOK, and a node.follow when one is owed.
     std::thread::spawn(move || {
         let home = crate::store::home();
         let dir = crate::yoked::contract::dir(&home);
         let never = std::sync::atomic::AtomicBool::new(false);
-        tell_each_node(&dir, NODE_LOOK, &never, || follow(&app_dir, &home).is_ok());
+        let owed = || OWED.load(std::sync::atomic::Ordering::SeqCst);
+        tell_each_node(&dir, NODE_LOOK, &never, owed, || {
+            follow(&app_dir, &home).is_ok()
+        });
     });
 }
 
-/// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't there before: each node
-/// binds a socket of its own. One `tell` couldn't reach is told at the next look. The node there
-/// at the start was told as the app opened.
+/// Set while the last [`follow`] failed, so the node may be waiting to be told.
+static OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't told yet: one whose
+/// socket is new (each node binds its own), the first one seen, or any while `owed`. One `tell`
+/// didn't reach is asked again at the next look.
 fn tell_each_node(
     dir: &std::path::Path,
     every: std::time::Duration,
     quit: &std::sync::atomic::AtomicBool,
+    owed: impl Fn() -> bool,
     mut tell: impl FnMut() -> bool,
 ) {
-    let mut told = crate::node_local::socket_of(dir);
+    let mut told = None;
     while !quit.load(std::sync::atomic::Ordering::SeqCst) {
         std::thread::sleep(every);
         let now = crate::node_local::socket_of(dir);
-        if now.is_some() && now != told && tell() {
+        if now.is_some() && (now != told || owed()) && tell() {
             told = now;
         }
     }
@@ -256,16 +265,19 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
     let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
+        OWED.store(false, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
     let ids = project_ids(app_dir, &projects);
-    crate::node_local::ask(
+    let told = crate::node_local::ask(
         &dir,
         "node.follow",
         json!({ "projects": projects, "project_ids": ids }),
     )
-    .map(|_| ())
+    .map(|_| ());
+    OWED.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
+    told
 }
 
 /// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
@@ -484,7 +496,7 @@ mod tests {
     fn each_new_node_is_told_what_to_follow_and_one_not_reached_is_told_again() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().to_path_buf();
         let socket = dir.join(crate::yoked::contract::CALL_SOCKET);
@@ -496,43 +508,60 @@ mod tests {
             l
         };
         let _first = start_node(0);
-        let (told, reach, quit) = (
+        let (told, reach, owed, quit) = (
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
         );
-        let (t, r, q, at) = (told.clone(), reach.clone(), quit.clone(), dir.clone());
+        let (t, r, o, q, at) = (
+            told.clone(),
+            reach.clone(),
+            owed.clone(),
+            quit.clone(),
+            dir.clone(),
+        );
         // one-shot: ends when the test sets quit.
         let watch = std::thread::spawn(move || {
-            super::tell_each_node(&at, Duration::from_millis(10), &q, || {
+            let owed = || o.load(Ordering::SeqCst);
+            super::tell_each_node(&at, Duration::from_millis(10), &q, owed, || {
                 t.fetch_add(1, Ordering::SeqCst);
                 r.load(Ordering::SeqCst)
             })
         });
-        let settle = || std::thread::sleep(Duration::from_millis(100));
-        settle();
-        assert_eq!(
-            told.load(Ordering::SeqCst),
-            0,
-            "the node the app opened with"
+        let reaches = |n: usize, what: &str| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while told.load(Ordering::SeqCst) < n {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Told once, to stay so: some looks without a change ask nothing more.
+        let stays = |what: &str| {
+            let had = told.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(told.load(Ordering::SeqCst), had, "{what}");
+        };
+        reaches(
+            1,
+            "the node the app opened with, in case its first tell was lost",
         );
+        stays("the node the app opened with, once told");
         let _second = start_node(1);
-        settle();
-        assert_eq!(told.load(Ordering::SeqCst), 1, "a node that started since");
+        reaches(2, "a node that started since");
+        stays("a node that started since, once told");
         reach.store(false, Ordering::SeqCst);
         let _third = start_node(2);
-        settle();
-        let tries = told.load(Ordering::SeqCst);
-        assert!(tries > 2, "one not reached is asked again: {tries}");
+        reaches(4, "one not reached is asked again");
         reach.store(true, Ordering::SeqCst);
-        settle();
-        let after = told.load(Ordering::SeqCst);
-        settle();
-        assert_eq!(
-            told.load(Ordering::SeqCst),
-            after,
-            "and once it was told, no more"
-        );
+        let n = told.load(Ordering::SeqCst);
+        reaches(n + 1, "until it is reached");
+        stays("and once it was, no more");
+        // A tell that failed elsewhere is owed to the same node.
+        owed.store(true, Ordering::SeqCst);
+        let n = told.load(Ordering::SeqCst);
+        reaches(n + 1, "a node owed a tell");
+        owed.store(false, Ordering::SeqCst);
         quit.store(true, Ordering::SeqCst);
         watch.join().unwrap();
     }
