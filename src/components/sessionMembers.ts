@@ -68,9 +68,16 @@ function shellWord(word: string): string {
   return "'" + word.replaceAll("'", "'\\''") + "'";
 }
 
-/** The command is pasted on this Mac: for a project on another Mac it reaches that Mac's inbox over ssh. */
-export function sessionSetup(p: Project, name: string): HTMLElement {
+/** The command is pasted on the Mac the session runs on. On this Mac, one for a project on another Mac
+ *  reaches that Mac's inbox over ssh; on the project's own Mac (`there` picks it first) it needs no ssh. */
+export function sessionSetup(p: Project, name: string, there = false): HTMLElement {
   const local = p.kitchen.host === "local";
+  const runsOn = local ? null : h("select", { class: "session-runs-on" },
+    h("option", { value: "here" }, "This Mac"),
+    h("option", { value: "there" }, p.kitchen.host),
+  );
+  if (runsOn && there) runsOn.value = "there";
+  const onHost = () => runsOn?.value === "there";
   const client = h("select", {},
     h("option", { value: "claude" }, "Claude Code"),
     h("option", { value: "codex" }, "Codex"),
@@ -79,43 +86,60 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
   const where = h("p", { class: "help" });
   // Claude Code's default scope is the folder it runs in; `codex mcp add` writes the account's Codex config.
   const explain = () => {
-    const there = local ? [] : [` The session reaches the project on `, h("strong", {}, p.kitchen.host), ` through Yoke’s SSH connection.`];
+    if (onHost()) {
+      const host = h("strong", {}, p.kitchen.host);
+      where.replaceChildren(...(client.value === "codex"
+        ? ["Run this on ", host, `, in the account Yoke connects to there. Codex saves it for that account, so every Codex session there can use it as ${name}. Then restart Codex.`]
+        : ["Run this in the session’s working folder on ", host, ", in the account Yoke connects to there. Then restart the client."]));
+      return;
+    }
+    const overSsh = local ? [] : [` The session reaches the project on `, h("strong", {}, p.kitchen.host), ` through Yoke’s SSH connection.`];
     where.replaceChildren(...(client.value === "codex"
-      ? [`Run this on this Mac, under your macOS account. Codex saves it for that account, so every Codex session there can use it as ${name}.`, ...there, " Then restart Codex."]
-      : ["Run this in the session’s working folder on this Mac.", ...there, " Then restart the client."]));
+      ? [`Run this on this Mac, under your macOS account. Codex saves it for that account, so every Codex session there can use it as ${name}.`, ...overSsh, " Then restart Codex."]
+      : ["Run this in the session’s working folder on this Mac.", ...overSsh, " Then restart the client."]));
   };
   client.addEventListener("change", explain);
   explain();
   const setup = h("div", { class: "session-setup" },
+    runsOn ? h("label", {}, h("span", {}, "Session runs on"), runsOn) : null,
     h("label", {}, h("span", {}, "Session client"), client),
     where,
     command,
-    local ? null : h("p", { class: "help" }, `If Yoke is installed elsewhere on ${p.kitchen.host}, replace the app path before running the command.`),
+    local ? null : h("p", { class: "help" }, `${p.kitchen.host} needs Yoke in its Applications folder. If Yoke is installed elsewhere there, replace the app path before running the command.`),
   );
+  let draw: (() => void) | null = null;
+  client.addEventListener("change", () => draw?.());
   const show = (launch: string) => {
     const alias = shellWord(`yoke-${p.id}-${name}`.toLowerCase());
-    const draw = () => {
+    draw = () => {
       const add = client.value === "codex" ? "codex mcp add" : "claude mcp add --transport stdio";
       command.replaceChildren(codeBlock(`${add} ${alias} -- ${launch}`));
     };
-    client.addEventListener("change", draw);
     draw();
   };
-  command.textContent = "Finding the setup command…";
-  // A failed call is the helper's path here, or the connection to the project's Mac; any other
-  // refusal (Stop, a name) says why in the core's own words.
-  void call<string>("session_launch", { project: p.id, name }).then(show, (e: Partial<UiError> | undefined) => {
-    command.textContent = e?.kind && e.kind !== "failed" && e.message
-      ? plainSentence(call, e, { from: p.kitchen.host, failed: "Yoke couldn't make the setup command." })
-      : local
-        ? "Couldn't find Yoke’s session helper path."
-        : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
-  });
+  let asked = 0;
+  const ask = () => {
+    const mine = ++asked;
+    draw = null;
+    command.textContent = "Finding the setup command…";
+    // A failed call is the helper's path here, or the connection to the project's Mac; any other
+    // refusal (Stop, a name) says why in the core's own words.
+    void call<string>("session_launch", { project: p.id, name, ...(onHost() ? { there: true } : {}) }).then((launch) => { if (mine === asked) show(launch); }, (e: Partial<UiError> | undefined) => {
+      if (mine !== asked) return;
+      command.textContent = e?.kind && e.kind !== "failed" && e.message
+        ? plainSentence(call, e, { from: p.kitchen.host, failed: "Yoke couldn't make the setup command." })
+        : local
+          ? "Couldn't find Yoke’s session helper path."
+          : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
+    });
+  };
+  runsOn?.addEventListener("change", () => { explain(); ask(); });
+  ask();
   return setup;
 }
 
-/** Add agent's form for a session the person already runs. */
-export function connectSessionForm(p: Project): HTMLFormElement {
+/** Add agent's form for a session the person already runs; `there`: on the project's own Mac. */
+export function connectSessionForm(p: Project, there = false): HTMLFormElement {
   const name = h("input", { name: "session", "aria-label": "Name", autocomplete: "off", spellcheck: "false", maxlength: "40" });
   const add = h("button", { type: "submit", class: "btn primary" }, "Connect");
   const out = h("div", { class: "hire-status", role: "status" });
@@ -124,7 +148,7 @@ export function connectSessionForm(p: Project): HTMLFormElement {
   const form = h(
     "form",
     { class: "hire", "aria-label": "Connect a session" },
-    h("p", { class: "help" }, "A session you run yourself, such as Claude Code or Codex."),
+    h("p", { class: "help" }, there ? `A session you run yourself on ${p.name}, such as Claude Code or Codex.` : "A session you run yourself, such as Claude Code or Codex."),
     h("label", {}, h("span", {}, "Name"), name),
     h("div", { class: "actions" }, add),
     out,
@@ -141,14 +165,14 @@ export function connectSessionForm(p: Project): HTMLFormElement {
     add.disabled = false;
     if (err) return say(plainSentence(call, err, { from: "the project's Mac", failed: `Yoke couldn't connect ${n}.` }));
     name.value = "";
-    const instructions = sessionSetup(p, n);
+    const instructions = sessionSetup(p, n, there);
     const undo = button("Undo", async () => {
       const failed = await change("session_disconnect", p, n);
       if (!setup.contains(instructions)) return;
       if (!failed) setup.replaceChildren();
       say(failed ? plainSentence(call, failed, { from: "the project's Mac", failed: `Yoke couldn't disconnect ${n}.` }) : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. Agents in this project can address it as @${n}. `, undo);
+    say(`Connected ${n}. ${there ? `Agents on ${p.name}` : "Agents in this project"} can address it as @${n}. `, undo);
     setup.replaceChildren(instructions);
   });
   return form;

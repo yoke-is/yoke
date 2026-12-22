@@ -59,7 +59,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
-import { dialogOverlay } from "./components/dialogs";
+import { dialogOverlay, overSettings } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
@@ -310,8 +310,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
-  // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
-  const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
+  // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
+  // Add agents opened from its Mac setup among them.
+  const dialog = state.mode.kind === "settings" && !overSettings() ? null : dialogOverlay();
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
