@@ -253,7 +253,7 @@ impl Held {
 /// The app's held drafts.
 pub static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
-/// Whose words the window holds: the account signed in when it loaded, or the first to sign in
+/// Whose words the window holds: the account signed in when its page began, or the first to sign in
 /// after it loaded with nobody signed in. A later sign-in as someone else doesn't make them theirs.
 #[derive(Default)]
 pub struct Shown(Mutex<Option<Window>>);
@@ -267,6 +267,14 @@ struct Window {
 impl Shown {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Window>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A page began in the window, before anything can be typed in it, with `who` signed in.
+    pub fn page_began(&self, who: Option<Account>) {
+        *self.lock() = Some(Window {
+            who,
+            handed_over: false,
+        });
     }
 
     /// The window asked for its drafts, with the data folder `dir`: whether it may have them. Not
@@ -691,6 +699,17 @@ mod tests {
         assert_eq!(shown.writer(Some(bea())), Some(ada()));
         shown.first_load(Some(bea()));
         assert_eq!(shown.writer(Some(ada())), Some(bea()));
+    }
+
+    #[test]
+    fn words_typed_before_the_first_take_are_whoever_is_signed_in_then() {
+        let shown = Shown::default();
+        shown.page_began(Some(ada()));
+        shown.handed_over();
+        // Bea signed in, and types before the new page has listed its projects.
+        shown.page_began(Some(bea()));
+        assert_eq!(shown.writer(Some(ada())), Some(bea()));
+        assert!(shown.signed_in(&ada()), "another sign-in then is seen too");
     }
 
     #[test]

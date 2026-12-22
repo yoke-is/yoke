@@ -98,9 +98,9 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 type Take = { project: string; blob: Blob; url: string; length: number; at: Date };
 let take: Take | null = null;
-/** Recordings a reload handed back, each until its project's Library opens and shows it. Leaving the
- *  Library doesn't drop them. */
-const carriedTakes = new Map<string, Take>();
+/** Recordings a reload handed back, oldest first, each until its project's Library shows it: one at a
+ *  time, the next once Save or Discard ended the last. Leaving the Library doesn't drop them. */
+const carriedTakes = new Map<string, Take[]>();
 
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
@@ -448,7 +448,7 @@ carry("library-fields", () => {
     const f = fields.get(c.project);
     if (!f) {
       const had = carriedFields.get(c.project);
-      carriedFields.set(c.project, had ? { paste: after(had.paste, typed.paste, "\n"), title: after(had.title, typed.title, " "), url: had.url.trim() ? had.url : typed.url, adder: had.adder ?? typed.adder } : typed);
+      carriedFields.set(c.project, had ? { paste: after(had.paste, typed.paste, "\n"), title: after(had.title, typed.title, " "), url: typed.url.trim() ? typed.url : had.url, adder: had.adder ?? typed.adder } : typed);
       continue;
     }
     // The Library is already drawn: the carried words go after any typed since.
@@ -617,23 +617,27 @@ async function finishRecording(): Promise<void> {
 // Save or Discard, in its own project.
 carry("library-recording", async () => {
   await finishRecording();
-  const takes = [...(take ? [take] : []), ...[...carriedTakes.values()].filter((t) => t.project !== take?.project)];
+  const takes = [...(take ? [take] : []), ...[...carriedTakes.values()].flat()];
   return Promise.all(takes.map(async (t) => ({ project: t.project, place: "library-recording", key: t.project, text: JSON.stringify({ mime: t.blob.type, data: await blobToBase64(t.blob), length: t.length, at: t.at.getTime() }) })));
 }, (items) => {
   for (const c of items) {
-    if (!c.project || take?.project === c.project || carriedTakes.has(c.project)) continue;
+    if (!c.project) continue;
     const kept = JSON.parse(c.text) as { mime: string; data: string; length: number; at: number };
+    const waiting = carriedTakes.get(c.project) ?? [];
+    // The same recording, carried twice, is one.
+    if ([...waiting, ...(take?.project === c.project ? [take] : [])].some((t) => t.at.getTime() === kept.at)) continue;
     const blob = new Blob([fromBase64(kept.data) as Uint8Array<ArrayBuffer>], { type: kept.mime });
-    carriedTakes.set(c.project, { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) });
+    carriedTakes.set(c.project, [...waiting, { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) }]);
   }
   render();
 });
 
 /** The recording a reload handed back for `project`, now its take, when nothing else is. */
 function showCarriedTake(project: string) {
-  const t = carriedTakes.get(project);
+  const [t, ...rest] = carriedTakes.get(project) ?? [];
   if (!t || take || recording) return;
-  carriedTakes.delete(project);
+  if (rest.length) carriedTakes.set(project, rest);
+  else carriedTakes.delete(project);
   take = t;
   shelf(project).adder = "record";
 }

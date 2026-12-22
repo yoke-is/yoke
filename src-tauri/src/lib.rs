@@ -790,6 +790,24 @@ impl Reloads {
 
 static RELOADS: Reloads = Reloads::new();
 
+/// `now` signed in: the reload to ask of the window when it still holds someone else's words.
+fn switched(
+    reloads: &Reloads,
+    shown: &held_drafts::Shown,
+    now: &project_access::Account,
+) -> Option<u64> {
+    // Begun before asking whose words the window holds: one that hands over meanwhile is seen to
+    // have, and isn't asked twice.
+    let asked = reloads.begin();
+    let someone_else = shown.signed_in(now);
+    let at = asked?;
+    if !someone_else {
+        reloads.cancel(at);
+        return None;
+    }
+    Some(at)
+}
+
 /// Has the window hand over what it holds and reload, the reload begun as `asked`.
 fn reload_window(app: &tauri::AppHandle, asked: u64) {
     use tauri::{Emitter, Manager};
@@ -9812,6 +9830,15 @@ pub fn run() {
             let stopped = app.state::<Arc<stop::Stop>>().is_stopped();
             previews.response(request.uri().path().trim_start_matches('/'), stopped)
         })
+        .on_page_load(|webview, load| {
+            use tauri::Manager;
+            if webview.label() != "main" || load.event() != tauri::webview::PageLoadEvent::Started {
+                return;
+            }
+            if let Some(b) = webview.try_state::<Bridge>() {
+                held_drafts::SHOWN.page_began(project_access::account(b.store().dir()));
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -9869,14 +9896,8 @@ pub fn run() {
                 let Some(now) = project_access::account(b.store().dir()) else {
                     return;
                 };
-                // Begun before asking whose words the window holds: one that hands over meanwhile
-                // is seen to have, and isn't asked twice.
-                let asked = RELOADS.begin();
-                let someone_else = held_drafts::SHOWN.signed_in(&now);
-                match asked {
-                    Some(at) if someone_else => reload_window(&switching, at),
-                    Some(at) => RELOADS.cancel(at),
-                    None => {}
+                if let Some(at) = switched(&RELOADS, &held_drafts::SHOWN, &now) {
+                    reload_window(&switching, at);
                 }
             });
             // The launch's own batch went out before the hook above was there: shells of a
@@ -11439,6 +11460,29 @@ mod tests {
         let shown = crate::open_cards(cards, &|id| id.starts_with("closed"));
         let names: Vec<&str> = shown.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["shared", "idle"]);
+    }
+
+    #[test]
+    fn a_sign_in_reloads_only_a_window_that_holds_someone_elses_words() {
+        let who = |id: &str| crate::project_access::Account {
+            issuer: "https://clerk.example".into(),
+            id: id.into(),
+        };
+        let r = crate::Reloads::new();
+        let shown = crate::held_drafts::Shown::default();
+        shown.page_began(None);
+        assert_eq!(crate::switched(&r, &shown, &who("ada")), None);
+        assert_eq!(crate::switched(&r, &shown, &who("ada")), None);
+        let at = crate::switched(&r, &shown, &who("bea")).expect("the window holds ada's words");
+        assert_eq!(
+            crate::switched(&r, &shown, &who("bea")),
+            None,
+            "a reload is under way"
+        );
+        assert!(r.unanswered(at), "and that one still counts");
+        shown.handed_over();
+        assert_eq!(crate::switched(&r, &shown, &who("bea")), None);
+        assert!(r.begin().is_some(), "no reload is left begun");
     }
 
     #[test]

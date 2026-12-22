@@ -139,6 +139,20 @@ describe("a recording a reload handed back", () => {
     expect(show().textContent).not.toContain("Save to Library");
   });
 
+  it("waits behind the one shown, and neither is dropped", async () => {
+    const { restore, handOver } = await import("../carry");
+    const recordings = async () => (await handOverItems(handOver)).filter((c) => c.place === "library-recording" && c.project === "p1").length;
+    restore([kept("p1", 1), kept("p1", 2)]);
+    restore([kept("p1", 2)]);
+    expect(await recordings()).toBe(2);
+    expect(show().textContent).toContain("Save to Library");
+    expect(await recordings()).toBe(2);
+    press("Discard");
+    expect(show().textContent).toContain("Save to Library");
+    press("Discard");
+    expect(show().textContent).not.toContain("Save to Library");
+  });
+
   it("goes across the next reload too while its Library hasn't opened", async () => {
     const { restore, handOver } = await import("../carry");
     restore([kept("p2", 2)]);
