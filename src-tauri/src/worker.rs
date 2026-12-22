@@ -411,7 +411,7 @@ fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
     remote.log_app(
         target,
         &format!(
-            "put Yoke {} in that Mac's Applications folder if it has none",
+            "put Yoke {} in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash",
             app.version
         ),
     )?;
@@ -5724,7 +5724,7 @@ chmod 755 "$root/bin/$t""#,
         assert_eq!(
             *f.placed.lock().unwrap(),
             [
-                "put Yoke 9.9.9 in that Mac's Applications folder if it has none",
+                "put Yoke 9.9.9 in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash",
                 "Yoke 9.9.9 is at /Applications/Yoke.app; to undo, move it to the Trash there"
             ]
         );
