@@ -2521,6 +2521,10 @@ mod tests {
             "/tmp/x9",
             &["Dana Whitfield", "İrem Yıldız", "Zoe Park", "Ben Carter"],
         );
+        assert_eq!(
+            cleaned("yoke: İREM left; Danas Beats is on", &known),
+            "yoke: [name] left; [name] Beats is on"
+        );
         for (device, want) in [
             ("DanaのAirPods Pro", "[name]AirPods Pro"),
             ("Dana的AirPods Pro", "[name]AirPods Pro"),
