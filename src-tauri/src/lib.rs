@@ -3749,9 +3749,8 @@ async fn beads_list(
         let project = b.store().get_project(&id)?;
         // Without `known` the answer is the list itself, as it always was.
         let Some(known) = known else {
-            return Ok(
-                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
-            );
+            let beads = beads::recent(b, &project, beads::READ_TIMEOUT)?;
+            return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
         };
         let (version, beads) = beads::list_since(b, &project, Some(&known))?;
         let mut answer = serde_json::json!({ "version": version });
