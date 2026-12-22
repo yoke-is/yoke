@@ -35,6 +35,8 @@
 .agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
+/* The Concierge's row: how long the oldest person's message has waited, on a line of its own. */
+.agent .oldest-wait { grid-column: 2 / 4; color: var(--muted); font-size: 12px; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
 /* Closed, the task pill takes the name's place beside the mark and arrow, on one line. */
