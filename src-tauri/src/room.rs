@@ -5494,9 +5494,16 @@ impl HostRoom {
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
-                // Listed but waiting (back through a single-use invite since): out too.
-                Ok(list) if !list.iter().any(|m| m.id == id && m.admitted) => {}
-                Ok(_) => return,
+                Ok(mut list) => {
+                    // Listed but waiting (back through a single-use invite since): out too.
+                    if !list.iter().any(|m| m.id == id && m.admitted) {
+                        self.gone(id);
+                        list.retain(|m| m.id != id);
+                    }
+                    // It may also give them, or anyone else, another role.
+                    self.merge(list);
+                    return;
+                }
                 Err(e) => {
                     eprintln!("yoke: checking whether a member let in has left: {e}");
                     if !self.unchecked_leaves.iter().any(|u| u == id) {
@@ -11164,6 +11171,45 @@ pub(crate) mod tests {
         h.admit("m1", &sous, &sam()).1.unwrap();
         h.merge_read(m1_waiting().0, before);
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+    }
+
+    #[test]
+    fn the_list_read_to_check_a_leave_also_applies_the_roles_it_gives() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let member = |id: &str, role| Member {
+            id: id.into(),
+            name: id.into(),
+            admitted: true,
+            role,
+            ..Default::default()
+        };
+        let list =
+            |roles: [(&str, RoomRole); 2]| FakeMembers(roles.map(|(id, r)| member(id, r)).into());
+        let (owner, collaborator) = (RoomRole::Owner, RoomRole::Collaborator);
+        let mut room = new_room("P", "https://relay.invalid", "r1", "org", 0);
+        let both = list([("ana", owner), ("ben", owner)]);
+        room.members = both.0.clone();
+        let mut h = HostRoom::new(d.path(), room).unwrap();
+        h.refresh(&both).unwrap();
+        let is = |who: &str| is_admitted_owner(d.path(), "P", who);
+        assert!(is("ana") && is("ben"));
+        let left = |seq: u64, id: &str| {
+            relay_frame(&format!(
+                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{id}","left":true}}"#
+            ))
+        };
+        // Still in, but a Collaborator now.
+        let now = list([("ana", collaborator), ("ben", owner)]);
+        h.on_frame(left(1, "ana"), &sous, &now);
+        assert!(matches!(h.member("ana"), Some(m) if m.admitted && m.role == collaborator));
+        assert!(!is("ana") && is("ben"));
+        // Ana is out, and the same list has Ben as a Collaborator.
+        let now = FakeMembers(vec![member("ben", collaborator)]);
+        h.on_frame(left(2, "ana"), &sous, &now);
+        assert!(h.member("ana").is_none());
+        assert!(matches!(h.member("ben"), Some(m) if m.admitted && m.role == collaborator));
+        assert!(!is("ben"));
     }
 
     #[test]
