@@ -606,6 +606,16 @@ it("for a live stream, makes a members stream with no Hide and never offers to o
   expect(dialog.textContent).toContain("stop this live stream and start a new one");
 });
 
+it("for a live stream whose visibility isn't confirmed, picking the one it had is a choice for new links too", async () => {
+  localStorage.setItem("yoke.secret-share.visibility", "anyone");
+  const dialog = open({ ...stream, link: { url, visibility: "members", hide: false, pending: "visibility" } }, service());
+  expect(visibility(dialog).value).toBe("");
+  choose(dialog, "members");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Link updated."));
+  dialog.close();
+  expect(visibility(open(item, service())).value).toBe("members");
+});
+
 it("for a live stream, says Only you when the project's links are apart from its members", () => {
   const dialog = open({ ...stream, membersApart: true, link: { url, visibility: "members", hide: false } }, service());
   expect(visibility(dialog).querySelector('option[value="members"]')!.textContent).toBe("Only you");
