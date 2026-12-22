@@ -667,6 +667,20 @@ describe("toolbar", () => {
     expect(dialogOverlay()).toBeNull();
   });
 
+  it("draws the whole Share dialog first when the sidebar already read that the project isn't shared", async () => {
+    const { waitingToJoin } = await import("../room");
+    const { dialogOverlay, openDialog } = await import("./dialogs");
+    waitingToJoin(p as never);
+    await flush();
+    const drawn: (string | null)[][] = [];
+    app.render.mockImplementation(() => {
+      const d = dialogOverlay();
+      if (d) drawn.push([...d.querySelectorAll("h3, button.link")].map((x) => x.textContent));
+    });
+    openDialog("invite", "p");
+    expect(drawn[0]).toEqual(["Share a secret link", "Invite by email"]);
+  });
+
   /** Add agents, with the Plow chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
