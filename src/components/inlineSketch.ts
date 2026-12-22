@@ -45,10 +45,11 @@ class Sketch {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   /** While expanded, focus that lands behind the sketch comes back to it, so aria-modal stays true.
-   *  A native modal opened over it (the emergency-stop confirmation) keeps its focus. */
+   *  A modal opened over it (the emergency-stop confirmation, the canvas's Export image) keeps its
+   *  focus. */
   private readonly keepFocus = (e: FocusEvent) => {
     const target = e.target as Element;
-    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.("dialog[open]")) this.takeFocus();
+    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.('dialog[open], [aria-modal="true"]')) this.takeFocus();
   };
   /** WebKit keeps a text box's caret when a button is focused, and typing then still goes into the
    *  box, so the caret goes too. */

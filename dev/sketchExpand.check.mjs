@@ -42,6 +42,18 @@ try {
     assert.ok(inside, `Tab ${i + 1} left the expanded sketch`);
   }
 
+  // The canvas's own dialogs open on the page's body, outside the sketch, and keep the keyboard:
+  // Escape closes the dialog, not the sketch under it.
+  await sketch.locator('[data-testid="main-menu-trigger"]').click();
+  await page.locator('[data-testid="image-export-button"]').click();
+  const dialog = page.locator('[role="dialog"][aria-modal="true"]:not(.inline-sketch)');
+  await dialog.waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await dialog.evaluate((el) => el.contains(document.activeElement)), true, "the canvas's dialog keeps the focus");
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'the sketch stays expanded under it');
+
   await sketch.locator('input[aria-label="Sketch note"]').press('Escape');
   await page.waitForTimeout(500);
   assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), false, 'Escape collapses it');

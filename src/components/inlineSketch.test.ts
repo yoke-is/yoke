@@ -118,6 +118,9 @@ it("while expanded, focus that lands behind the sketch comes back to it; collaps
  expander.click();behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
  const dialog=document.createElement("dialog");dialog.setAttribute("open","");const confirm=document.createElement("button");dialog.append(confirm);document.body.append(dialog);
  expander.click();confirm.focus();expect(document.activeElement).toBe(confirm);
+ // The canvas's own dialogs (Reset the canvas, Export image) are a modal div on the page's body.
+ const canvas=document.createElement("div");canvas.setAttribute("role","dialog");canvas.setAttribute("aria-modal","true");const cancel=document.createElement("button");canvas.append(cancel);document.body.append(canvas);
+ cancel.focus();expect(document.activeElement).toBe(cancel);
  dropSketches(new Set());behind.focus();expect(document.activeElement).toBe(behind);
 });
 
