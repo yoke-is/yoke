@@ -10,6 +10,8 @@ const app = {
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 /** A microphone track and a MediaRecorder that only remember what was done to them. */
 class Track { stopped = false; stop() { this.stopped = true; } }
@@ -119,6 +121,91 @@ describe("Library recording and Stop", () => {
     expect(show().textContent).not.toContain("Stopped.");
   });
 });
+
+describe("a recording a reload handed back", () => {
+  const kept = (projectId: string, at: number) => ({ project: projectId, place: "library-recording", key: projectId, text: JSON.stringify({ mime: "audio/webm", data: "eA==", length: 3, at }) });
+  const other = { id: "p2", name: "Other", folder: "/", kitchen: { host: "local", name: "p2" } } as never;
+
+  it("waits through other screens and another project until its own project's Library shows it", async () => {
+    const { restore } = await import("../carry");
+    // Back on Chat, with another project's Library open next: neither drops it.
+    restore([kept("p1", 1), kept("p2", 2)]);
+    leaveLibrary();
+    document.body.replaceChildren(libraryView(other));
+    expect(document.body.textContent).toContain("Save to Library");
+    leaveLibrary();
+    expect(show().textContent).toContain("Save to Library");
+    press("Discard");
+    expect(show().textContent).not.toContain("Save to Library");
+  });
+
+  it("waits behind the one shown, and neither is dropped", async () => {
+    const { restore, handOver } = await import("../carry");
+    const recordings = async () => (await handOverItems(handOver)).filter((c) => c.place === "library-recording" && c.project === "p1").length;
+    restore([kept("p1", 1), kept("p1", 2)]);
+    restore([kept("p1", 2)]);
+    expect(await recordings()).toBe(2);
+    expect(show().textContent).toContain("Save to Library");
+    expect(await recordings()).toBe(2);
+    press("Discard");
+    expect(show().textContent).toContain("Save to Library");
+    press("Discard");
+    expect(show().textContent).not.toContain("Save to Library");
+  });
+
+  it("goes across the next reload too while its Library hasn't opened", async () => {
+    const { restore, handOver } = await import("../carry");
+    restore([kept("p2", 2)]);
+    leaveLibrary();
+    const given = await handOverItems(handOver);
+    expect(given.filter((c) => c.place === "library-recording").map((c) => c.project)).toEqual(["p2"]);
+  });
+});
+
+describe("words typed into the Library's forms, across a reload", () => {
+  it("go with the reload, and come back in the same form when that Library opens", async () => {
+    const { restore, handOver } = await import("../carry");
+    press("Paste content");
+    const pasted = show().querySelector<HTMLTextAreaElement>('textarea[aria-label="Content to add"]')!;
+    pasted.value = "Notes from the call";
+    const given = await handOverItems(handOver);
+    const mine = given.filter((c) => c.place === "library-fields") as unknown as { project: string; text: string }[];
+    expect(mine.map((c) => [c.project, JSON.parse(c.text)])).toEqual([["p1", { paste: "Notes from the call", title: "", url: "", adder: "paste" }]]);
+    // A project whose Library this window hasn't drawn yet gets them when it does.
+    const later = { id: "p3", name: "Later", folder: "/", kitchen: { host: "local", name: "p3" } } as never;
+    restore([{ project: "p3", place: "library-fields", key: "p3", text: JSON.stringify({ paste: "", title: "", url: "https://example.com/spec", adder: "url" }) }]);
+    document.body.replaceChildren(libraryView(later));
+    expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Web address"]')?.value).toBe("https://example.com/spec");
+    pasted.value = "";
+  });
+
+  it("are all kept when two reloads carried some before that Library was drawn", async () => {
+    const { restore } = await import("../carry");
+    const typed = (paste: string, title: string) => ({ project: "p4", place: "library-fields", key: "p4", text: JSON.stringify({ paste, title, url: "", adder: "paste" }) });
+    restore([typed("First words", "Notes"), typed("Later words", "Notes")]);
+    document.body.replaceChildren(libraryView({ id: "p4", name: "Twice", folder: "/", kitchen: { host: "local", name: "p4" } } as never));
+    expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Content to add"]')?.value).toBe("First words\nLater words");
+  });
+
+  it("go into a Library already drawn, after the words typed there since", async () => {
+    const { restore } = await import("../carry");
+    show();
+    restore([{ project: "p1", place: "library-fields", key: "p1", text: JSON.stringify({ paste: "Carried words", title: "", url: "", adder: "paste" }) }]);
+    const box = show().querySelector<HTMLTextAreaElement>('textarea[aria-label="Content to add"]')!;
+    expect(box.value).toBe("Carried words");
+    box.value = "";
+  });
+});
+
+/** What `handOver` gives the core, read from the call it makes. */
+async function handOverItems(handOver: () => Promise<void>) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const spy = vi.mocked(invoke);
+  spy.mockClear();
+  await handOver();
+  const call = spy.mock.calls.find((c) => c[0] === "drafts_keep");
+  return ((call?.[1] as { drafts?: { project: string; place: string }[] })?.drafts ?? []);
+}
 
 describe("the microphone prompt", () => {
   it("doesn't promise audio stays on this Mac, since a shared Library keeps recordings on the host's", () => {

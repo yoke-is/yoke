@@ -101,7 +101,18 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
+    relay: String,
+    room: String,
     token: crate::relay::Token,
+}
+
+/// Whether a read of `path` returns the project's own contents, so a success shows the account is
+/// a member. Others, such as `/members` and `/import`, can answer someone not let in yet.
+fn reads_contents(method: &str, path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or("");
+    method == "GET"
+        && (["/tasks", "/events", "/memories", "/channels"].contains(&route)
+            || route.starts_with("/tasks/"))
 }
 
 /// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
@@ -113,6 +124,8 @@ impl Project {
     pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
         Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            relay: relay.to_string(),
+            room: room.to_string(),
             token,
         }
     }
@@ -146,7 +159,18 @@ impl Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => {
+                    let read = r.into_json().map_err(|e| unasked(e.to_string()))?;
+                    if reads_contents(method, path) {
+                        crate::project_access::server_said(
+                            &self.relay,
+                            &self.room,
+                            crate::auth::account_of(&token),
+                            true,
+                        );
+                    }
+                    return Ok(read);
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));
@@ -158,6 +182,14 @@ impl Project {
                     let error = said["error"].as_str().unwrap_or("no reason given");
                     // It answered, so it has a code even when its body names none.
                     let named_code = said["error"].as_str().map(str::to_string);
+                    if code == 403 && matches!(error, "not_member" | "project_erased") {
+                        crate::project_access::server_said(
+                            &self.relay,
+                            &self.room,
+                            crate::auth::account_of(&token),
+                            false,
+                        );
+                    }
                     return Err(Refusal {
                         code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
                         why: format!(

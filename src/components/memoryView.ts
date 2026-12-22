@@ -6,6 +6,7 @@ import { memoryStorage } from "./memoryStorage";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
+import { carry } from "../carry";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -127,6 +128,21 @@ let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
 const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
+// Unsaved memory edits go across a reload; words typed since stay, with the carried ones after them.
+carry("memory", () => [...drafts].map(([id, d]) => {
+  const [project, key] = JSON.parse(id) as [string, string];
+  return { project, place: "memory", key, text: JSON.stringify(d) };
+}), (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const id = draftKey(c.project, c.key);
+    const kept = JSON.parse(c.text) as { text: string; priority: number | null };
+    const now = drafts.get(id);
+    if (!now) drafts.set(id, kept);
+    else if (now.text !== kept.text) drafts.set(id, { ...now, text: now.text.trim() ? `${now.text}\n${kept.text}` : kept.text });
+  }
+  render();
+});
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;

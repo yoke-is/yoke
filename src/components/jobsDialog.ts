@@ -5,18 +5,68 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { admittedOwner, isGuestIn } from "../role";
 import { browserGuest } from "../platform";
+import { carry } from "../carry";
 import { JOB_KEYS, JOB_NAMES, canEditJobs, choices, emptyJob, emptyRule, readJobs, ruleLine, splitNames, type Job, type JobKey, type JobsView, type Rule } from "../jobsLogic";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 /** The dialog's body for project `p`. It keeps its own drafts, so a window render doesn't lose
  *  what is typed. */
+/** A job changed in the form and not saved, with the change count of the saved job it began from. */
+interface Unsaved { job: Job; base: number }
+/** The open form's jobs, by project, with what it read; and those a reload carried for a form not
+ *  open yet. */
+const open = new Map<string, { drafts: Map<JobKey, Job>; bases: Map<JobKey, number>; origins: Map<JobKey, Job> }>();
+const carried = new Map<string, Map<JobKey, Unsaved>>();
+/** A job as the form edits it, so one opened and left as it was compares equal to the saved one. */
+const asEdited = (job: Job | undefined): Job => {
+  const d = structuredClone(job ?? emptyJob());
+  d.workers ??= [];
+  d.rules ??= [];
+  return d;
+};
+carry("jobs", () => {
+  const out = [];
+  const edited = new Set<string>();
+  for (const [project, f] of open) {
+    for (const [k, job] of f.drafts) {
+      // Left as it began: a change someone else saved since doesn't make it this person's edit.
+      const origin = f.origins.get(k);
+      if (origin && JSON.stringify(job) === JSON.stringify(origin)) continue;
+      const kept: Unsaved = { job, base: f.bases.get(k) ?? 0 };
+      out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
+      edited.add(`${project}\n${k}`);
+    }
+  }
+  // A job the open form has an edit of goes as that edit.
+  for (const [project, jobs] of carried) for (const [k, kept] of jobs) if (!edited.has(`${project}\n${k}`)) out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
+  return out;
+}, (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const into = carried.get(c.project) ?? new Map<JobKey, Unsaved>();
+    carried.set(c.project, into);
+    into.set(c.key as JobKey, JSON.parse(c.text) as Unsaved);
+  }
+});
+
+/** The form closed: what it held unsent is gone with it, as before a reload. */
+export function jobsFormClosed() {
+  open.clear();
+}
+
 export function jobsForm(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const edits = canEditJobs(guest, !browserGuest && !!admittedOwner(p.id));
   const root = h("div", { class: "jobs-form" }, h("p", { class: "help" }, "Loading…"));
   let view: JobsView = { jobs: {}, changes: {} };
   const drafts = new Map<JobKey, Job>();
+  // The change count a carried job began from: its save expects it, so a change made since is
+  // refused rather than overwritten.
+  const bases = new Map<JobKey, number>();
+  /** Each draft's job as it began, to tell a person's edit from one left as it was. */
+  const origins = new Map<JobKey, Job>();
+  open.set(p.id, { drafts, bases, origins });
   const notes = new Map<JobKey, string>();
   const undoable = new Set<JobKey>();
 
@@ -29,6 +79,13 @@ export function jobsForm(p: Project): HTMLElement {
     try {
       view = readJobs(await call("jobs_list", { id: p.id }));
       drafts.clear();
+      bases.clear();
+      origins.clear();
+      for (const [k, kept] of carried.get(p.id) ?? []) {
+        drafts.set(k, kept.job);
+        bases.set(k, kept.base);
+      }
+      carried.delete(p.id);
       draw();
     } catch (e) {
       const why = message(e);
@@ -49,10 +106,11 @@ export function jobsForm(p: Project): HTMLElement {
   const draftOf = (k: JobKey): Job => {
     let d = drafts.get(k);
     if (!d) {
-      d = structuredClone(view.jobs[k] ?? emptyJob());
-      d.workers ??= [];
-      d.rules ??= [];
+      d = asEdited(view.jobs[k]);
       drafts.set(k, d);
+      // Saved against the job as it was when editing began, so a change made since is refused.
+      origins.set(k, asEdited(view.jobs[k]));
+      if (!bases.has(k)) bases.set(k, view.changes[k] ?? 0);
     }
     return d;
   };
@@ -62,9 +120,11 @@ export function jobsForm(p: Project): HTMLElement {
     draw();
     try {
       const after = undo ? null : draftOf(k);
-      const expect = view.changes[k] ?? 0;
+      const expect = bases.get(k) ?? view.changes[k] ?? 0;
       view = readJobs(await call("jobs_set", { id: p.id, job: k, after, expect }));
       drafts.delete(k);
+      bases.delete(k);
+      origins.delete(k);
       // A save that changed nothing isn't logged, so Undo would take back an earlier change.
       const changed = (view.changes[k] ?? 0) > expect;
       notes.set(k, undo ? "Put back as it was." : changed ? "Saved." : "Nothing changed.");
@@ -77,6 +137,8 @@ export function jobsForm(p: Project): HTMLElement {
       if (/changed this job since/.test(message(e))) {
         view = readJobs(await call("jobs_list", { id: p.id }).catch(() => view));
         drafts.delete(k);
+        bases.delete(k);
+        origins.delete(k);
       }
     }
     draw();

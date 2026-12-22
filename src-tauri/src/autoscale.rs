@@ -70,6 +70,9 @@ pub struct Managed {
 pub struct State {
     pub enabled: bool,
     pub note: String,
+    /// The project whose agent `note` names, none for a note that names nobody.
+    #[serde(default)]
+    note_of: Option<String>,
     pub last: Option<Change>,
     pub pending: Option<Change>,
     #[serde(default)]
@@ -485,6 +488,38 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         at,
     }
 }
+/// Added to a note when the change it tells of couldn't be written to the audit log.
+const AUDIT_NOTE: &str = ". The staffing audit log needs checking.";
+
+impl State {
+    /// What the window may see of this: nothing about a project `closed` names, whose agents
+    /// its own fields key by project, and no note about a change in one.
+    pub fn without(mut self, closed: &dyn Fn(&str) -> bool) -> State {
+        let of = |k: &str, sep: char| k.split_once(sep).is_some_and(|(p, _)| closed(p));
+        let hides = |c: &Option<Change>| c.as_ref().is_some_and(|c| closed(&c.project));
+        // One saved before notes said whose they are is known by the agent it names.
+        let hidden = match self.note_of.take() {
+            Some(p) => closed(&p),
+            None => (self.last.iter().chain(&self.pending))
+                .any(|c| closed(&c.project) && self.note.contains(&c.name)),
+        };
+        if hidden {
+            let warned = self.note.ends_with(AUDIT_NOTE);
+            self.note = AUDIT_NOTE[2..].repeat(usize::from(warned));
+        }
+        if hides(&self.last) {
+            self.last = None;
+        }
+        if hides(&self.pending) {
+            self.pending = None;
+        }
+        self.kept.retain(|k| !of(k, ':'));
+        self.idle_since.retain(|k, _| !of(k, '/'));
+        self.managed.retain(|m| !closed(&m.change.project));
+        self
+    }
+}
+
 fn key(project: &str, name: &str) -> String {
     format!("{project}/{name}")
 }
@@ -831,9 +866,7 @@ impl Runner {
         let audited = self.audit(change, outcome);
         saved?;
         if let Err(error) = audited {
-            state
-                .note
-                .push_str(". The staffing audit log needs checking.");
+            state.note.push_str(AUDIT_NOTE);
             let _ = self.save(state);
             crate::applog::write(&format!(
                 "Automatic staffing audit could not be written: {error}"
@@ -918,6 +951,7 @@ impl Runner {
             self.save(&current)?;
             if let Err(error) = self.audit(&c, "attempted") {
                 current.pending = None;
+                current.note_of = None;
                 current.note =
                     "Staffing did not start because its audit log needs checking.".into();
                 self.save(&current)?;
@@ -936,6 +970,7 @@ impl Runner {
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut current = self.state()?;
         if current.pending.as_ref() != Some(&c) {
+            current.note_of = None;
             current.note="The staffing record changed during a command. Check that agent's swarm before continuing.".into();
             let _ = self.record_outcome(&mut current, &c, "unconfirmed_metadata_changed");
             *state = current;
@@ -957,6 +992,7 @@ impl Runner {
                         });
                     }
                 }
+                current.note_of = Some(c.project.clone());
                 current.note = format!(
                     "{} {} ({})",
                     if c.work {
@@ -995,12 +1031,14 @@ impl Runner {
             Err(ApplyError::Refused(reason)) => {
                 current.pending = None;
                 if !current.note.contains("needs checking") {
+                    current.note_of = None;
                     current.note =
                         "Staffing skipped because conditions changed; it will check again.".into();
                 }
                 (false, format!("refused: {reason}"))
             }
             Err(ApplyError::Unknown(error)) => {
+                current.note_of = None;
                 current.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
                 self.record_outcome(&mut current, &c, "unconfirmed")?;
                 *state = current;
@@ -1894,6 +1932,71 @@ mod tests {
         h.pools[0].available.clear();
         assert!(pick(&mut State::default(), &[h], 0).is_none());
     }
+    #[test]
+    fn the_window_sees_nothing_of_a_closed_projects_agents_in_staffing() {
+        let mut s = State {
+            note: "Added Atlas (codex)".into(),
+            ..State::default()
+        };
+        s.last = Some(pick(&mut State::default(), &[host()], 0).unwrap());
+        let project = s.last.as_ref().unwrap().project.clone();
+        s.kept.insert(format!("{project}:Atlas"));
+        s.kept.insert("other:Birch".into());
+        s.idle_since.insert(key(&project, "Atlas"), 0);
+        s.idle_since.insert(key("other", "Birch"), 0);
+        let shown = s.clone().without(&|p| p == project);
+        assert!(shown.last.is_none());
+        assert_eq!(shown.note, "");
+        assert_eq!(shown.kept.into_iter().collect::<Vec<_>>(), ["other:Birch"]);
+        assert_eq!(shown.idle_since.keys().collect::<Vec<_>>(), ["other/Birch"]);
+        let open = s.without(&|_| false);
+        assert_eq!(
+            (open.note.as_str(), open.kept.len()),
+            ("Added Atlas (codex)", 2)
+        );
+    }
+
+    #[test]
+    fn a_staffing_note_goes_with_the_closed_project_it_names_and_no_other() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        let mut c = pick(&mut State::default(), &[host()], 0).unwrap();
+        // Queued work names an agent and leaves no change to undo.
+        c.work = true;
+        r.apply(&w, &mut s, c.clone()).unwrap();
+        assert!(s.note.contains(&c.name) && s.last.is_none(), "{}", s.note);
+        let closed = |p: &str| p == c.project;
+        assert_eq!(s.clone().without(&closed).note, "");
+        assert_eq!(s.clone().without(&|p| p == "other").note, s.note);
+        // One about an open project stays, though its agent's name holds a closed project's agent's.
+        let mut near = s.clone();
+        near.last = Some(c.clone());
+        near.note = format!("Queued ready work for {}-2 (codex)", c.name);
+        near.note_of = Some("other".into());
+        assert_eq!(near.clone().without(&closed).note, near.note);
+        // What it says of nobody stays: the audit log's warning.
+        let mut warned = s.clone();
+        warned.note.push_str(AUDIT_NOTE);
+        assert_eq!(
+            warned.without(&closed).note,
+            "The staffing audit log needs checking."
+        );
+        // A pause, which names nobody, is still shown beside a closed project's change.
+        let on = State {
+            enabled: true,
+            last: Some(c.clone()),
+            ..State::default()
+        };
+        let paused = shown(on, Some(Pause::Stopped));
+        assert_eq!(paused.clone().without(&closed).note, paused.note);
+    }
+
     #[test]
     fn undo_turns_staffing_off_even_when_a_busy_agent_or_stop_prevents_it() {
         let d = tempfile::tempdir().unwrap();

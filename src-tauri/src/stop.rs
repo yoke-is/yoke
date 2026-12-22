@@ -98,6 +98,18 @@ pub struct KitchenStop {
 }
 
 impl KitchenStop {
+    fn of(k: &KitchenRef) -> KitchenStop {
+        KitchenStop {
+            host: k.host.clone(),
+            name: k.name.clone(),
+            id: None,
+            before: None,
+            result: Outcome::Suspended,
+            problem: None,
+            failed_at: None,
+        }
+    }
+
     fn is(&self, k: &KitchenRef) -> bool {
         self.host == k.host && self.name == k.name
     }
@@ -177,6 +189,29 @@ pub struct StopState {
     pub node_unconfirmed: bool,
 }
 
+/// The swarms the window may name: every one, or while a project is closed to whoever is signed in
+/// here (`project_access`), only those the open projects use or used. Any other may be the closed
+/// one's, by its folder or from before a repair, so its row stays without its name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Named {
+    All,
+    Only(Vec<KitchenRef>),
+}
+
+impl Named {
+    fn has(&self, k: &KitchenStop) -> bool {
+        match self {
+            Named::All => true,
+            Named::Only(open) => open.iter().any(|r| k.names(r)),
+        }
+    }
+}
+
+/// A swarm shown without its name, by its place among them.
+fn hidden_swarm(at: usize) -> String {
+    format!("Hidden swarm {}", at + 1)
+}
+
 type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 type Watcher = std::sync::Arc<dyn Fn() + Send + Sync>;
 
@@ -249,7 +284,11 @@ pub struct Stop {
     reopening: Mutex<Vec<KitchenStop>>,
     /// Kitchens dropped from that list because no project uses them, named on the bar until
     /// the next stop.
-    dropped: Mutex<Vec<String>>,
+    dropped: Mutex<Vec<KitchenRef>>,
+    /// The swarms shown without their names, in the order they were first shown: each is "Hidden
+    /// swarm N" by its place, the same until Yoke quits, so a row picked to reopen still says
+    /// which it is.
+    unnamed: Mutex<Vec<KitchenRef>>,
     watchers: Mutex<Vec<Watcher>>,
     /// `REOPEN_WAITS`, shortened by tests.
     reopen_waits: Mutex<Vec<Duration>>,
@@ -319,6 +358,7 @@ impl Stop {
             passing: AtomicUsize::new(0),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
+            unnamed: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
             reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
         }
@@ -424,17 +464,71 @@ impl Stop {
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
     }
 
+    /// What `k` is called where its name isn't shown.
+    fn unnamed(&self, k: &KitchenRef) -> String {
+        let mut all = self.unnamed.lock().unwrap_or_else(|e| e.into_inner());
+        let at = all.iter().position(|u| u == k).unwrap_or_else(|| {
+            all.push(k.clone());
+            all.len() - 1
+        });
+        hidden_swarm(at)
+    }
+
+    /// `picked` with each swarm `unnamed` stood in for named again.
+    pub fn named(&self, picked: Vec<KitchenRef>) -> Vec<KitchenRef> {
+        let all = (self.unnamed.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        (picked.into_iter())
+            .map(|k| {
+                (all.iter().enumerate())
+                    .find(|(at, u)| u.host == k.host && hidden_swarm(*at) == k.name)
+                    .map_or(k, |(_, u)| u.clone())
+            })
+            .collect()
+    }
+
+    /// `list` as the window may see it, naming only `named`.
+    pub fn list_naming(&self, list: Vec<KitchenRef>, named: &Named) -> Vec<KitchenRef> {
+        (list.into_iter())
+            .map(|k| self.row_naming(KitchenStop::of(&k), named).kitchen())
+            .collect()
+    }
+
+    /// `k`, or when it isn't among `named`, the same row without what could name it.
+    fn row_naming(&self, k: KitchenStop, named: &Named) -> KitchenStop {
+        // One whose swarm isn't known has no name to hide, and its reason says so.
+        if k.name.is_empty() || named.has(&k) {
+            return k;
+        }
+        KitchenStop {
+            name: self.unnamed(&k.kitchen()),
+            id: None,
+            problem: (k.problem.as_ref())
+                .map(|_| "it may belong to a project closed to you".into()),
+            ..k
+        }
+    }
+
     pub fn state(&self) -> StopState {
+        self.state_naming(&Named::All)
+    }
+
+    /// `state` for a window that may name only `named`: every other row stays, without its name.
+    pub fn state_naming(&self, named: &Named) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
             .as_ref()
             .map(|s| s.kitchens.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| self.row_naming(k, named))
+            .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
         let settled = self.passing.load(Ordering::SeqCst) == 0
             && kitchens.iter().all(|k| k.result != Outcome::Pending);
-        let reopening = self.reopening().clone();
+        let reopening: Vec<KitchenStop> = (self.reopening().clone().into_iter())
+            .map(|k| self.row_naming(k, named))
+            .collect();
         StopState {
             stopped: saved.is_some(),
             at: saved.as_ref().map(|s| s.at),
@@ -453,7 +547,11 @@ impl Stop {
                 .filter(|e| e.problem.is_some())
                 .filter_map(|e| e.failed_at)
                 .min(),
-            left_suspended: self.dropped.lock().unwrap().clone(),
+            left_suspended: self
+                .list_naming(self.dropped.lock().unwrap().clone(), named)
+                .iter()
+                .map(|k| format!("{} on {}", k.name, k.host))
+                .collect(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
             node_unconfirmed: self.flag.load(Ordering::SeqCst)
@@ -945,10 +1043,7 @@ impl Stop {
                     "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
                     e.name, e.host
                 );
-                self.dropped
-                    .lock()
-                    .unwrap()
-                    .push(format!("{} on {}", e.name, e.host));
+                self.dropped.lock().unwrap().push(e.kitchen());
                 self.reopened(e, Ok(()));
             } else {
                 self.reopened(e, Err(why));
@@ -1513,6 +1608,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "terminal_close",
     "terminal_open",
     "terminal_resize",
+    "terminal_still_open",
     "terminal_write",
     "voice_forget",
     "voice_log",
@@ -1538,6 +1634,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Unsent text a window keeps across a reload, and the projects closed to it.
+    "closed_projects",
+    "drafts_keep",
+    "drafts_return",
+    "drafts_take",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
@@ -2717,6 +2818,74 @@ mod tests {
         assert!(s.suspended(&kref("local", "k1")));
         assert!(!s.suspended(&kref("box", "k1")));
         assert!(!s.suspended(&kref("local", "")));
+    }
+
+    #[test]
+    fn a_closed_projects_swarm_keeps_its_row_and_retry_without_its_name() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "atlas"), ("local", "birch"), ("box", "cedar")],
+            &[(
+                "local",
+                vec![
+                    info("k-atlas", "atlas", true),
+                    info("k-birch", "birch", true),
+                ],
+            )],
+        ));
+        fake.refuse.lock().unwrap().push("k-atlas".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        // An open project may name its swarm by kitchen's id.
+        let named = Named::Only(vec![kref("local", "k-birch")]);
+        let text = |st: &StopState| serde_json::to_string(st).unwrap();
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        let shown = s.state_naming(&named);
+        assert!(!text(&shown).contains("atlas") && !text(&shown).contains("cedar"));
+        assert_eq!(
+            (shown.kitchens.iter().map(|k| (k.name.as_str(), k.result))).collect::<Vec<_>>(),
+            [
+                ("Hidden swarm 1", Outcome::Running),
+                ("birch", Outcome::Suspended),
+                ("Hidden swarm 2", Outcome::Unreachable),
+            ],
+            "every row stays, and an open project's swarm keeps its name"
+        );
+        assert_eq!(s.state().kitchens[0].name, "atlas");
+        // A project whose swarm isn't known names nothing, so its row keeps its reason.
+        let unknown = KitchenStop {
+            problem: Some("Yoke couldn't find this project's swarm".into()),
+            ..KitchenStop::of(&kref("local", ""))
+        };
+        assert_eq!(s.row_naming(unknown.clone(), &named), unknown);
+        s.dropped.lock().unwrap().push(kref("local", "dogwood"));
+        assert_eq!(
+            s.state_naming(&named).left_suspended,
+            ["Hidden swarm 3 on local"]
+        );
+    }
+
+    #[test]
+    fn a_closed_projects_swarm_reopens_from_its_unnamed_row_and_a_failure_doesnt_name_it() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "atlas")],
+            &[("local", vec![info("k-atlas", "atlas", false)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("atlas".into());
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE), "not json").unwrap();
+        let s = stop_with(d.path(), &fake);
+        let named = Named::Only(Vec::new());
+        let picks = s.list_naming(suspended_now(&*fake).unwrap(), &named);
+        assert_eq!(picks, [kref("local", "Hidden swarm 1")]);
+        assert_eq!(s.named(picks.clone()), [kref("local", "atlas")]);
+        s.resume(&s.named(picks)).unwrap();
+        until("the reopen ran", || !s.state().not_reopened.is_empty());
+        assert_eq!(
+            s.state_naming(&named).not_reopened,
+            ["Hidden swarm 1 on local: it may belong to a project closed to you"]
+        );
+        assert!(s.state().not_reopened[0].starts_with("atlas on local: "));
     }
 
     #[test]

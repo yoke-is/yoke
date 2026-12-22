@@ -380,6 +380,12 @@ fn open_in(
         .into_iter()
         .find(|p| p.kitchen.host == host && same_project_folder(host, &p.folder, folder))
     {
+        // Not given back: the window shows nothing of a project closed to whoever is signed in.
+        if crate::project_access::is_closed(b.store().dir(), &p.id) {
+            return Err(crate::bridge::BridgeError::Refused(
+                "This folder already has a project.".into(),
+            ));
+        }
         // Matching provider names don't mean the same database, team or folder.
         let existing = b.store().storage(&p.id)?;
         if existing.remote() || existing != storage.plan {
@@ -1244,6 +1250,16 @@ mod tests {
     // kitchen v0.1.0-32's own SHA256SUMS and signature.
     const SUMS: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS");
     const SIG: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS.minisig");
+
+    #[test]
+    fn adding_the_folder_of_a_closed_project_again_says_so_without_naming_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert_eq!(open_named(&rig.bridge, "/work/chef", "Again").unwrap(), p);
+        crate::project_access::close_for_test(rig.bridge.store().dir(), &p.id);
+        let e = open_named(&rig.bridge, "/work/chef", "Again").unwrap_err();
+        assert_eq!(e.to_string(), "This folder already has a project.");
+    }
 
     #[test]
     fn kitchens_sums_are_taken_only_with_its_release_signature() {

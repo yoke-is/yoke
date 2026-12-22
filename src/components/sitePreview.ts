@@ -2,6 +2,7 @@ import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
+import { carry } from "../carry";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
@@ -143,6 +144,30 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
 
 type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };
 const drafts = new Map<string, Draft>();
+/** Carried products that met a different one already typed: kept for the next reload, never dropped. */
+const heldProducts = new Map<string, Draft>();
+// A product's name and folder, not yet deployed, go across a reload.
+carry("deploy-product", () => [
+  ...[...drafts].filter(([, d]) => d.name.trim() || d.folder).map(([project, d]) => ({ project, place: "deploy-product", key: project, text: JSON.stringify({ name: d.name, folder: d.folder }) })),
+  ...[...heldProducts].map(([project, d]) => ({ project, place: "deploy-product", key: `${project}#held`, text: JSON.stringify(d) })),
+], (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const kept = JSON.parse(c.text) as Draft;
+    const now = drafts.get(c.project);
+    if (!now || (!now.name.trim() && !now.folder)) drafts.set(c.project, { ...now, name: kept.name, folder: kept.folder });
+    else if (now.name !== kept.name || now.folder !== kept.folder) heldProducts.set(c.project, kept);
+  }
+  render();
+});
+
+/** The product form is done with its draft: one a reload held behind it takes its place. */
+function doneWithDraft(id: string) {
+  const held = heldProducts.get(id);
+  heldProducts.delete(id);
+  if (held) drafts.set(id, held);
+  else drafts.delete(id);
+}
 
 async function deployProduct(p: Project, state: Preview, draft: Draft) {
   if (draft.busy || draft.choosing || !draft.name.trim() || !draft.folder) return;
@@ -153,7 +178,7 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
     const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } });
     if (!entry.ok) draft.error = entry.reason ?? "That didn't go through. Try again.";
     else {
-      drafts.delete(p.id);
+      doneWithDraft(p.id);
       previews.delete(entry.project);
       await load(p.id, state);
     }
@@ -188,7 +213,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
   const allowSubmit = () => { submit.disabled = !!draft.busy || !!draft.choosing || !draft.name.trim() || !draft.folder; };
   allowSubmit();
   name.addEventListener("input", () => { draft.name = name.value; allowSubmit(); });
-  const cancel = focusKeyed(button("Cancel", () => { drafts.delete(p.id); render(); }, "btn"), "deploy-product-cancel", "deploy-add-product");
+  const cancel = focusKeyed(button("Cancel", () => { doneWithDraft(p.id); render(); }, "btn"), "deploy-product-cancel", "deploy-add-product");
   cancel.disabled = !!draft.busy;
   const price = state.value?.pack;
   const form = h("form", { class: "deploy-note deploy-product-form", "aria-label": "Add a product" },

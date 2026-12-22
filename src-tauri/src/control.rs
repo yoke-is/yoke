@@ -1241,9 +1241,10 @@ pub struct AppHost {
 
 impl AppHost {
     fn project(&self, id: &str) -> Result<crate::store::Project, String> {
+        // The phone shows nothing of a project closed to whoever is signed in here.
         self.bridge
             .store()
-            .get_project(id)
+            .get_open_project(id)
             .map_err(|e| e.to_string())
     }
 
@@ -1273,13 +1274,14 @@ impl AppHost {
 
 impl Host for AppHost {
     fn stop_all(&self) -> crate::stop::StopState {
-        self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
+        self.stop.stop_and_wait("phone", STOP_REPORT_WAIT);
+        self.stop.state_naming(&crate::named_swarms(&self.bridge))
     }
     fn projects(&self) -> Result<Vec<(String, String)>, String> {
         Ok(self
             .bridge
             .store()
-            .load_projects()
+            .open_projects()
             .map_err(|e| e.to_string())?
             .unwrap_or_default()
             .into_iter()
@@ -1308,6 +1310,7 @@ impl Host for AppHost {
         .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
+        self.project(project)?;
         self.threads
             .poll(&self.bridge, project)
             .map(|p| p.events)

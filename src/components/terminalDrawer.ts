@@ -7,6 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render } from "../app";
+import { carry, type Carried } from "../carry";
 import { h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
 import { plainWords, type Project } from "../logic";
@@ -59,6 +60,7 @@ function setNote(note: string) {
 
 /** Output for a session the drawer hasn't been told about yet (it starts printing at once). */
 const early = new Map<number, TermEvent[]>();
+const EARLY_MOST = 200;
 let listening: Promise<unknown> | null = null;
 
 function listenOnce(): Promise<unknown> {
@@ -69,13 +71,16 @@ function listenOnce(): Promise<unknown> {
 function deliver(e: TermEvent) {
   const tab = drawer.tabs.find((t) => t.id === e.id);
   if (!tab) {
-    early.set(e.id, [...(early.get(e.id) ?? []), e]);
+    // A shell kept for a project closed to whoever is signed in prints to no tab: keep its latest only.
+    early.set(e.id, [...(early.get(e.id) ?? []), e].slice(-EARLY_MOST));
     return;
   }
   if (e.kind === "output") {
     tab.lastOutput = Date.now();
     if (!tab.ended) tab.term.write(e.data);
   } else {
+    // Told once: the answer after a reload can say so before the event does.
+    if (tab.ended) return;
     tab.ended = true;
     tab.term.write("\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n");
     render();
@@ -90,7 +95,7 @@ const THEME = {
   selectionBackground: "#ffe3a3",
 };
 
-function newTab(p: Project): Tab {
+function newTab(project: string, title: string, folder: string): Tab {
   const term = new Terminal({
     fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
     fontSize: 12.5,
@@ -117,7 +122,7 @@ function newTab(p: Project): Tab {
   });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
-  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
+  const tab: Tab = { project, title, folder, id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
   term.onData((data) => {
     if (drawer.note) setNote("");
     if (tab.id === null || tab.ended) return;
@@ -137,6 +142,13 @@ async function start(tab: Tab) {
   tab.fit.fit();
   if (drawer.tabs[drawer.active] === tab) tab.term.focus();
   await listenOnce();
+  if (tab.id !== null) {
+    // A shell this window had before it reloaded: what it printed is already written to it.
+    void call("terminal_resize", { id: tab.id, cols: tab.term.cols, rows: tab.term.rows }).catch(() => {});
+    tab.markStarted();
+    render();
+    return;
+  }
   const [cols, rows] = [tab.term.cols, tab.term.rows];
   try {
     const id = await call<number>("terminal_open", { folder: tab.folder, cols, rows });
@@ -169,7 +181,7 @@ function show(i: number) {
 }
 
 function openNew(p: Project): Tab {
-  const tab = newTab(p);
+  const tab = newTab(p.id, tabTitle(p, drawer.tabs), startFolder(p));
   drawer.tabs.push(tab);
   show(drawer.tabs.length - 1);
   return tab;
@@ -182,6 +194,41 @@ function closeTab(i: number) {
   tab.term.dispose();
   drawer.active = afterClose(drawer.tabs.length + 1, drawer.active, i);
   if (drawer.active < 0) drawer.open = false;
+  render();
+}
+
+// Open shells go across a reload: the core keeps them running, and each tab is taken up again, in
+// its own project, with what it printed last.
+carry("terminal", () => drawer.tabs.filter((t) => t.id !== null && !t.ended).map((t) => ({ project: t.project, place: "terminal", key: String(t.id), text: JSON.stringify({ title: t.title, attach: t.attach }) })), (items) => void takeUp(items));
+
+async function takeUp(items: Carried[]) {
+  await listenOnce();
+  let open: { id: number; folder: string; seen: string; ended?: boolean }[] = [];
+  try {
+    open = await call("terminal_still_open");
+  } catch {
+    return;
+  }
+  // What each printed before this answer is in its `seen`, so its early output is never replayed;
+  // an early word that it ended is kept, since the answer may predate it.
+  const exited = new Set<number>();
+  for (const o of open) {
+    if (early.get(o.id)?.some((e) => e.kind === "exit")) exited.add(o.id);
+    early.delete(o.id);
+  }
+  for (const c of items) {
+    const o = open.find((x) => String(x.id) === c.key);
+    if (!o || !c.project || drawer.tabs.some((t) => t.id === o.id)) continue;
+    const kept = JSON.parse(c.text) as { title: string; attach: boolean };
+    const tab = newTab(c.project, kept.title, o.folder);
+    tab.id = o.id;
+    tab.attach = kept.attach;
+    // Written now, before anything it prints next, which goes straight to the tab.
+    tab.term.write(o.seen);
+    drawer.tabs.push(tab);
+    if (o.ended || exited.has(o.id)) deliver({ kind: "exit", id: o.id, code: null });
+    if (drawer.active < 0) drawer.active = drawer.tabs.length - 1;
+  }
   render();
 }
 

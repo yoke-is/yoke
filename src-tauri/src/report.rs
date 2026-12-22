@@ -252,7 +252,13 @@ pub fn report_preview<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Preview {
     let version = app.package_info().version.to_string();
     let os = os_line();
     let home = std::env::var("HOME").ok();
-    let diagnostics = diagnostics(&version, &os, &recent(), home.as_deref());
+    use tauri::Manager;
+    let lines = recent();
+    let lines = match app.try_state::<std::sync::Arc<crate::bridge::KitchenBridge>>() {
+        Some(b) => without_closed(b.store(), lines),
+        None => lines,
+    };
+    let diagnostics = diagnostics(&version, &os, &lines, home.as_deref());
     Preview {
         version,
         os,
@@ -282,6 +288,30 @@ pub fn ticket_body(r: &Report, version: &str, os: &str) -> serde_json::Value {
 pub struct ReportError {
     kind: String,
     message: String,
+}
+
+/// `lines` without each one that names a project closed to whoever is signed in here, by its id or
+/// its name: the person sees the report before sending it, and nothing of such a project shows.
+fn without_closed(store: &crate::store::Store, lines: Vec<String>) -> Vec<String> {
+    let closed = crate::project_access::closed(store.dir());
+    if closed.is_empty() {
+        return lines;
+    }
+    let projects = store.load_projects().ok().flatten().unwrap_or_default();
+    let words: Vec<String> = (closed.keys().cloned())
+        .chain(
+            (projects.into_iter())
+                .filter(|p| closed.contains_key(&p.id) && !p.name.trim().is_empty())
+                .map(|p| p.name.trim().to_string()),
+        )
+        .map(|w| w.to_lowercase())
+        .collect();
+    (lines.into_iter())
+        .filter(|l| {
+            let l = l.to_lowercase();
+            !words.iter().any(|w| l.contains(w.as_str()))
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -336,6 +366,37 @@ fn post_ticket(body: serde_json::Value) -> Result<String, ReportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_report_shows_no_log_line_about_a_closed_project() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let kitchen = || crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: String::new(),
+        };
+        let mut moved = store.add_project("Atlas", "/work/a", kitchen()).unwrap();
+        moved.id = "p-moved".into();
+        let mut here = store.add_project("Birch", "/work/b", kitchen()).unwrap();
+        here.id = "p-here".into();
+        store.save_projects(&[moved, here]).unwrap();
+        let lines = || {
+            [
+                "opened atlas",
+                "synced p-moved",
+                "synced p-here",
+                "opened Birch",
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        assert_eq!(without_closed(&store, lines()), lines());
+        crate::project_access::close_for_test(d.path(), "p-moved");
+        assert_eq!(
+            without_closed(&store, lines()),
+            ["synced p-here", "opened Birch"]
+        );
+    }
 
     #[test]
     fn redacts_secret_shapes_and_the_home_folder() {

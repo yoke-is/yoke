@@ -111,3 +111,78 @@ describe("the Jobs dialog", () => {
     expect(el.querySelector("button")?.textContent).toBe("Start over");
   });
 });
+
+describe("the Jobs dialog across a reload", () => {
+  const editWords = (el: HTMLElement, text: string) => {
+    const words = el.querySelector<HTMLTextAreaElement>('[aria-label="Rule 1 words"]')!;
+    words.value = text;
+    words.dispatchEvent(new Event("input"));
+  };
+  const jobsCarried = async () => (await import("../carry").then((c) => c.gather())).filter((c) => c.place === "jobs");
+
+  beforeEach(async () => {
+    isGuestIn.mockReturnValue(false);
+    admittedOwner.mockReturnValue(null);
+    (await import("./jobsDialog")).jobsFormClosed();
+  });
+
+  it("carries only a job changed in the form, with the change count it began from", async () => {
+    const el = jobsForm(project);
+    await settle();
+    expect(await jobsCarried()).toEqual([]);
+    editWords(el, "Only the Copywriter writes copy.");
+    const carried = await jobsCarried();
+    expect(carried.map((c) => [c.project, c.key, JSON.parse(c.text).base, JSON.parse(c.text).job.rules[0].text])).toEqual([
+      ["p", "marketing", 1, "Only the Copywriter writes copy."],
+    ]);
+  });
+
+  it("saves a carried job against the count it began from, so a change made since isn't overwritten", async () => {
+    const { restore } = await import("../carry");
+    const job = { ...structuredClone(saved.jobs.marketing), lead: "reed" };
+    restore([{ project: "p", place: "jobs", key: "marketing", text: JSON.stringify({ job, base: 1 }) }]);
+    // Someone else saved Marketing meanwhile.
+    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? { ...structuredClone(saved), changes: { marketing: 2 } } : null));
+    const el = jobsForm(project);
+    await settle();
+    expect(el.querySelector<HTMLSelectElement>('[aria-label="Marketing lead"]')!.value).toBe("reed");
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!.click();
+    await settle();
+    const [, args] = call.mock.calls.find(([cmd]) => cmd === "jobs_set")!;
+    expect(args).toMatchObject({ job: "marketing", expect: 1 });
+  });
+
+  it("carries an edit with the change count it was made from, and saves against it", async () => {
+    const el = jobsForm(project);
+    await settle();
+    editWords(el, "Only the Copywriter writes copy.");
+    // Saving Engineering brings back someone else's change to Marketing.
+    call.mockImplementation(async (cmd: string) =>
+      cmd === "jobs_set" || cmd === "jobs_list" ? { ...structuredClone(saved), changes: { marketing: 2, engineering: 1 } } : null,
+    );
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=engineering] button")].find((b) => b.textContent === "Save")!.click();
+    await settle();
+    expect((await jobsCarried()).map((c) => [c.key, JSON.parse(c.text).base])).toEqual([["marketing", 1]]);
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!.click();
+    await settle();
+    const sets = call.mock.calls.filter(([cmd]) => cmd === "jobs_set").map(([, a]) => a as { job: string; expect: number });
+    expect(sets.find((a) => a.job === "marketing")?.expect).toBe(1);
+  });
+
+  it("still carries a job a reload carried while the form was open and untouched", async () => {
+    jobsForm(project);
+    await settle();
+    const { restore } = await import("../carry");
+    const job = { ...structuredClone(saved.jobs.marketing), lead: "reed" };
+    restore([{ project: "p", place: "jobs", key: "marketing", text: JSON.stringify({ job, base: 1 }) }]);
+    expect((await jobsCarried()).map((c) => JSON.parse(c.text).job.lead)).toEqual(["reed"]);
+  });
+
+  it("keeps nothing of a form once the dialog closes", async () => {
+    const el = jobsForm(project);
+    await settle();
+    editWords(el, "Changed and then closed.");
+    (await import("./jobsDialog")).jobsFormClosed();
+    expect(await jobsCarried()).toEqual([]);
+  });
+});

@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
+import { carry } from "../carry";
 
 export interface SketchDraft { scene: string; note: string }
 export interface SketchIO {
@@ -66,7 +67,9 @@ class Sketch {
     this.status.textContent = "Opening your sketch…";
     this.starting = true;
     try {
-      const saved = await this.io.load();
+      const brought = carriedSketches.get(this.id);
+      carriedSketches.delete(this.id);
+      const saved = brought ?? await this.io.load();
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
@@ -83,6 +86,7 @@ class Sketch {
       if (this.discarding) return;
       this.attach.disabled = this.snapshot.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
+      if (brought) this.persist(true);
     } catch {
       if (this.disposed) return;
       this.status.replaceChildren("Couldn't open the saved sketch. ", button("Retry", () => void this.start(), "btn"));
@@ -90,6 +94,9 @@ class Sketch {
       this.starting = false;
     }
   }
+
+  /** The drawing and note as they are now, or null before its canvas opened. */
+  unsent(): SketchDraft | null { return this.editor ? this.draft() : null; }
 
   private draft(): SketchDraft { return { scene: this.editor!.toScene(), note: this.note.value }; }
 
@@ -209,6 +216,30 @@ export function hasDrawing(draft: SketchDraft | null): boolean {
 }
 
 const sketches = new Map<string, Sketch>();
+/** Sketches a reload carried, by project, opened in place of the saved draft: a project closed when
+ *  it was drawn couldn't save its latest strokes. */
+const carriedSketches = new Map<string, SketchDraft>();
+/** Sketches a reload carried while that project's sketch was open: each waits behind it, and is the
+ *  draft its next sketch opens with. */
+const heldSketches = new Map<string, SketchDraft>();
+carry("sketch", () => {
+  const out = [...carriedSketches].map(([id, d]) => ({ project: id, place: "sketch", key: id, text: JSON.stringify(d) }));
+  for (const [id, d] of heldSketches) out.push({ project: id, place: "sketch", key: `${id}#held`, text: JSON.stringify(d) });
+  for (const [id, sketch] of sketches) {
+    const d = sketch.unsent();
+    if (d && draftInProgress(d)) out.push({ project: id, place: "sketch", key: id, text: JSON.stringify(d) });
+  }
+  return out;
+}, (items) => {
+  // A sketch already open keeps its strokes, and so does one carried first; any other waits behind.
+  for (const c of [...items].sort((a, b) => Number(a.key.endsWith("#held")) - Number(b.key.endsWith("#held")))) {
+    if (!c.project) continue;
+    const d = JSON.parse(c.text) as SketchDraft;
+    if (sketches.has(c.project) || carriedSketches.has(c.project)) {
+      if (!heldSketches.has(c.project)) heldSketches.set(c.project, d);
+    } else carriedSketches.set(c.project, d);
+  }
+});
 /** Whether a saved draft holds work to keep: strokes or a note. */
 export function draftInProgress(draft: SketchDraft | null): boolean {
   return hasDrawing(draft) || !!draft?.note?.trim();
@@ -217,6 +248,8 @@ export function draftInProgress(draft: SketchDraft | null): boolean {
 /** Whether `id`'s sketch holds work to keep: strokes, a note, an attach under way, or a canvas
  *  still opening, whose saved draft it hasn't read yet. */
 export function sketchInProgress(id: string): boolean {
+  // One a reload carried, waiting to open, is a sketch started too.
+  if (carriedSketches.has(id) || heldSketches.has(id)) return true;
   const sketch = sketches.get(id);
   return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim());
 }
@@ -228,10 +261,22 @@ export function discardSketch(id: string) {
 }
 export function openInlineSketch(id: string, io: SketchIO) {
   let sketch = sketches.get(id);
-  if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }
+  if (!sketch) {
+    const held = heldSketches.get(id);
+    if (held && !carriedSketches.has(id)) {
+      carriedSketches.set(id, held);
+      heldSketches.delete(id);
+    }
+    sketch = new Sketch(id, io);
+    sketches.set(id, sketch);
+  }
   sketch.open = true;
   io.changed();
 }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
-export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
-export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }
+export function hasSketchDrafts(): boolean { return carriedSketches.size > 0 || heldSketches.size > 0 || [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
+export function dropSketches(keep: Set<string>) {
+  for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); }
+  // A project gone from the list takes what a reload carried for it too.
+  for (const id of [...carriedSketches.keys(), ...heldSketches.keys()]) if (!keep.has(id)) { carriedSketches.delete(id); heldSketches.delete(id); }
+}

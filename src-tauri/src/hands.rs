@@ -232,6 +232,11 @@ pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str
     Ok(())
 }
 
+/// The project checklist item `id` is about, when it is one.
+pub fn project_of(bridge: &KitchenBridge, id: &str) -> Option<String> {
+    load(bridge).ok()?.items.get(id).map(|i| i.project.clone())
+}
+
 /// Mark an item handled, or not, with the active items that ask for the same thing. A save
 /// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
@@ -1165,8 +1170,11 @@ fn sync_tasks_at(
             item.active = false;
         }
     }
+    // A closed project's warning isn't shown, so it isn't used up: it comes once it opens again.
+    let closed = crate::project_access::closed(bridge.store().dir());
     let warnings = warnings
         .into_iter()
+        .filter(|(_, w)| !closed.contains_key(&w.project))
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
     let said: Vec<&str> = [
@@ -1820,6 +1828,26 @@ mod task_intake_tests {
             .map(|i| i.id)
             .collect();
         assert_eq!(active, ["kept"]);
+    }
+
+    #[test]
+    fn a_warning_for_a_closed_project_waits_until_it_opens() {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"Sign-in expires shortly.","urgent":true}),
+        );
+        let dir = rig.bridge.store().dir();
+        crate::project_access::close_for_test(dir, &project.id);
+        let warnings = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert!(warnings.warnings.is_empty(), "not shown while closed");
+        std::fs::remove_file(dir.join(format!("project-server/{}.json", project.id))).unwrap();
+        let warnings =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(warnings.warnings.len(), 1, "shown once it opens");
     }
 
     #[test]

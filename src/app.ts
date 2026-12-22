@@ -1,7 +1,9 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { listShown } from "./carry";
 import { holdForPress } from "./pressHold";
+import type { ClosedProject } from "./closedProjectLogic";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
@@ -92,6 +94,8 @@ export const state = {
   /** The room relay answered its last check; until then, Invite and Join stay hidden. */
   relayUp: false,
   projects: [] as Project[],
+  /** Projects that moved to their project server and are closed to whoever is signed in, by id only. */
+  closedProjects: [] as ClosedProject[],
   /** False until the first project list (or its error) arrives. */
   loaded: false,
   preparingSwarms: false,
@@ -238,12 +242,17 @@ export function showNotice(msg: string) {
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
 let swarmNotice: string | null = null;
 let projectLoad = 0;
-export async function loadProjects() {
+/** Lists the projects again. True when this load put its list on screen: false when a newer one
+ *  replaced it or it failed. */
+export async function loadProjects(): Promise<boolean> {
   const generation = ++projectLoad;
+  let failed = false;
   try {
     let projects = await call<Project[]>("list_projects");
-    if (generation !== projectLoad) return;
+    const closed = await call<ClosedProject[]>("closed_projects").catch(() => state.closedProjects);
+    if (generation !== projectLoad) return false;
     state.projects = projects;
+    state.closedProjects = closed;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
     // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
@@ -285,19 +294,22 @@ export async function loadProjects() {
         if (generation === projectLoad && (failure.reason as UiError).kind !== "stopped") state.notice = (failure.reason as UiError).message;
       }
     }
-    if (generation !== projectLoad) return;
+    if (generation !== projectLoad) return false;
     state.projects = projects;
     state.loadError = null;
     if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
   } catch (e) {
     state.loadError = e as UiError;
+    failed = true;
   }
-  if (generation !== projectLoad) return;
+  if (generation !== projectLoad) return false;
   state.preparingSwarms = false;
   state.loaded = true;
   render();
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
+  if (!failed) listShown();
+  return !failed;
 }
 
 // Latest refresh per project; an older one that finishes late is dropped.

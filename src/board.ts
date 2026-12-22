@@ -119,6 +119,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { carry, type Carried } from "./carry";
 import { withHelpAsk } from "./components/helpAsk";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
@@ -1060,7 +1061,10 @@ class Board {
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
     // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
-    if (this.detail) this.discussionDrafts.delete(this.detail.id);
+    if (this.detail) {
+      this.discussionDrafts.delete(this.detail.id);
+      this.carriedDiscussions.delete(this.detail.id);
+    }
     this.detail = null;
     this.render();
     this.presentation?.close();
@@ -2898,6 +2902,51 @@ class Board {
       h("h3", {}, comments ? `Discussion (${lines.length})` : "Discussion"), empty, lines.length ? list : null, this.discussionBox(id, isEpic(b), b.assignee));
   }
 
+  /** The unsent words this Board holds: each card's post. */
+  unsent(): Carried[] {
+    const project = this.project.id;
+    return [...this.discussionDrafts].map(([id, text]) => ({ project, place: "board", key: `discussion:${id}`, text }));
+  }
+
+  /** The cards whose posts a reload carried. */
+  private carriedDiscussions = new Set<string>();
+
+  /** `words` for card `id` were sent from an earlier Board of this project. */
+  forgetCarried(id: string, words: string) {
+    if (this.discussionDrafts.get(id) !== words) return;
+    this.discussionDrafts.delete(id);
+    this.carriedDiscussions.delete(id);
+    this.render();
+  }
+
+  /** What a reload carried that this Board hasn't let go of: posts still unsent. */
+  untaken(): Carried[] {
+    const project = this.project.id;
+    const out: Carried[] = [];
+    for (const id of this.carriedDiscussions) {
+      const text = this.discussionDrafts.get(id);
+      if (text?.trim()) out.push({ project, place: "board", key: `discussion:${id}`, text });
+    }
+    return out;
+  }
+
+  /** Puts back the unsent words a reload carried for this Board's project. */
+  takeUnsent(items: Carried[]) {
+    for (const c of items) {
+      // A card's comment and its post are one box now.
+      const id = c.key.slice(c.key.indexOf(":") + 1);
+      this.carriedDiscussions.add(id);
+      const before = this.discussionDrafts.get(id);
+      this.discussionDrafts.set(id, before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text);
+    }
+    // A card already open shows it now, so the next keystroke there doesn't replace it; its box
+    // may have focus, and a redraw puts a focused field's own value back.
+    const open = this.detail ? this.discussionDrafts.get(this.detail.id) : undefined;
+    const box = this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
+    if (open !== undefined && box) box.value = open;
+    if (this.detail && items.length) this.render();
+  }
+
   /** Posts to the project chat about the card: a person or an agent answers as in the chat. */
   private discussionBox(id: string, epic: boolean, holder: string | null): HTMLElement | null {
     const discuss = this.links.discuss;
@@ -2931,6 +2980,8 @@ class Board {
       else {
         this.discussionErrors.delete(id);
         if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+        // Sent after the Board closed: what went over to the next one is sent too.
+        forgetSent(this.project.id, `discussion:${id}`, words);
       }
       this.render();
       this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
@@ -3020,6 +3071,15 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** What a reload carried for a project whose Board isn't drawn yet. */
+const carriedBoards = new Map<string, Carried[]>();
+carry("board", () => [...(current?.unsent() ?? []), ...[...carriedBoards.values()].flat()], (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    if (current?.project.id === c.project) current.takeUnsent([c]);
+    else carriedBoards.set(c.project, [...(carriedBoards.get(c.project) ?? []), c]);
+  }
+});
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
@@ -3066,12 +3126,25 @@ export function boardView(
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
+    current.takeUnsent(carriedBoards.get(project.id) ?? []);
+    carriedBoards.delete(project.id);
     current.start();
   } else current.chatChanged();
   return current.el;
 }
 
+/** A post sent from a Board that has since closed: neither the next Board nor a reload brings it back. */
+function forgetSent(project: string, key: string, words: string) {
+  const left = (carriedBoards.get(project) ?? []).filter((c) => !(c.key === key && c.text === words));
+  if (left.length) carriedBoards.set(project, left);
+  else carriedBoards.delete(project);
+  if (current?.project.id === project) current.forgetCarried(key.slice(key.indexOf(":") + 1), words);
+}
+
 export function stopBoard() {
+  // A carried comment waits for its task's box on the next Board of its project.
+  const untaken = current?.untaken() ?? [];
+  if (current && untaken.length) carriedBoards.set(current.project.id, untaken);
   current?.stop();
   current = null;
 }

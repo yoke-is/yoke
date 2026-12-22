@@ -226,6 +226,25 @@ fn a_move_locks_bd_saves_where_it_went_and_logs_who_and_when() {
 }
 
 #[test]
+fn whoever_moved_a_project_can_open_it_after_offline_too() {
+    let Some(rig) = Rig::new() else { return };
+    let ada = crate::project_access::Account {
+        issuer: "https://clerk.example".into(),
+        id: "user_ada".into(),
+    };
+    crate::store::write_json(
+        &rig.dir().join("project-access.json"),
+        &json!({ "account": ada }),
+    )
+    .unwrap();
+    rig.run(&Fake::default()).unwrap();
+    assert_eq!(
+        crate::project_access::may_open(rig.dir(), ID),
+        crate::project_access::Access::Open
+    );
+}
+
+#[test]
 fn a_refused_or_failed_move_leaves_everything_as_it_was() {
     let Some(rig) = Rig::new() else { return };
     let config = rig.config();

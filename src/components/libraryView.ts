@@ -5,6 +5,7 @@ import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
+import { carry } from "../carry";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
@@ -95,7 +96,11 @@ let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
-let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
+type Take = { project: string; blob: Blob; url: string; length: number; at: Date };
+let take: Take | null = null;
+/** Recordings a reload handed back, oldest first, each until its project's Library shows it: one at a
+ *  time, the next once Save or Discard ended the last. Leaving the Library doesn't drop them. */
+const carriedTakes = new Map<string, Take[]>();
 
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
@@ -425,9 +430,41 @@ async function undoRemove(p: Project) {
   }
 }
 
+/** The paste and link fields a reload carried, each until its project's fields are made. */
+const carriedFields = new Map<string, Typed>();
+interface Typed { paste: string; title: string; url: string; adder: Adder | null }
+carry("library-fields", () => {
+  const out = [...carriedFields].map(([project, t]) => ({ project, place: "library-fields", key: project, text: JSON.stringify(t) }));
+  for (const [project, f] of fields) {
+    const typed: Typed = { paste: f.paste.value, title: f.pasteTitle.value, url: f.url.value, adder: shelves.get(project)?.adder ?? null };
+    if ((typed.paste.trim() || typed.title.trim() || typed.url.trim()) && !carriedFields.has(project)) out.push({ project, place: "library-fields", key: project, text: JSON.stringify(typed) });
+  }
+  return out;
+}, (items) => {
+  const after = (now: string, kept: string, sep: string) => (now.trim() && now !== kept ? `${now}${sep}${kept}` : kept || now);
+  for (const c of items) {
+    if (!c.project) continue;
+    const typed = JSON.parse(c.text) as Typed;
+    const f = fields.get(c.project);
+    if (!f) {
+      const had = carriedFields.get(c.project);
+      carriedFields.set(c.project, had ? { paste: after(had.paste, typed.paste, "\n"), title: after(had.title, typed.title, " "), url: typed.url.trim() ? typed.url : had.url, adder: had.adder ?? typed.adder } : typed);
+      continue;
+    }
+    // The Library is already drawn: the carried words go after any typed since.
+    f.paste.value = after(f.paste.value, typed.paste, "\n");
+    f.pasteTitle.value = after(f.pasteTitle.value, typed.title, " ");
+    if (typed.url.trim() && !f.url.value.trim()) f.url.value = typed.url;
+    if (typed.adder === "paste" || typed.adder === "url") shelf(c.project).adder ??= typed.adder;
+  }
+  render();
+});
+
 function inputs(p: Project) {
   let f = fields.get(p.id);
   if (f) return f;
+  const typed = carriedFields.get(p.id);
+  carriedFields.delete(p.id);
   const search = h("input", { type: "search", class: "lib-search", placeholder: "Search the Library", "aria-label": "Search the Library" });
   search.addEventListener("input", () => render());
   const paste = h("textarea", { class: "lib-paste", rows: "6", placeholder: "Paste or type the content", "aria-label": "Content to add" });
@@ -451,6 +488,12 @@ function inputs(p: Project) {
   });
   f = { search, paste, pasteTitle, url, file, memoryFile };
   fields.set(p.id, f);
+  if (typed) {
+    paste.value = typed.paste;
+    pasteTitle.value = typed.title;
+    url.value = typed.url;
+    if (typed.adder === "paste" || typed.adder === "url") shelf(p.id).adder = typed.adder;
+  }
   return f;
 }
 
@@ -559,6 +602,44 @@ async function startRecording(p: Project) {
     s.error = "Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.";
   }
   render();
+}
+
+/** Ends a recording under way and waits until what it recorded is the take waiting for Save. */
+async function finishRecording(): Promise<void> {
+  const r = recording;
+  if (!r || r.recorder.state !== "recording") return;
+  const ended = new Promise<void>((done) => r.recorder.addEventListener("stop", () => done(), { once: true }));
+  r.recorder.stop();
+  await ended;
+}
+
+// A recording goes across a reload: one under way is finished first, and it comes back waiting for
+// Save or Discard, in its own project.
+carry("library-recording", async () => {
+  await finishRecording();
+  const takes = [...(take ? [take] : []), ...[...carriedTakes.values()].flat()];
+  return Promise.all(takes.map(async (t) => ({ project: t.project, place: "library-recording", key: t.project, text: JSON.stringify({ mime: t.blob.type, data: await blobToBase64(t.blob), length: t.length, at: t.at.getTime() }) })));
+}, (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const kept = JSON.parse(c.text) as { mime: string; data: string; length: number; at: number };
+    const waiting = carriedTakes.get(c.project) ?? [];
+    // The same recording, carried twice, is one.
+    if ([...waiting, ...(take?.project === c.project ? [take] : [])].some((t) => t.at.getTime() === kept.at)) continue;
+    const blob = new Blob([fromBase64(kept.data) as Uint8Array<ArrayBuffer>], { type: kept.mime });
+    carriedTakes.set(c.project, [...waiting, { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) }]);
+  }
+  render();
+});
+
+/** The recording a reload handed back for `project`, now its take, when nothing else is. */
+function showCarriedTake(project: string) {
+  const [t, ...rest] = carriedTakes.get(project) ?? [];
+  if (!t || take || recording) return;
+  if (rest.length) carriedTakes.set(project, rest);
+  else carriedTakes.delete(project);
+  take = t;
+  shelf(project).adder = "record";
 }
 
 function stopRecording() {
@@ -1036,6 +1117,7 @@ export function libraryView(p: Project): HTMLElement {
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  showCarriedTake(p.id);
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.

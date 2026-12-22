@@ -375,6 +375,10 @@ impl Move<'_> {
         if let Err(e) = (self.start_chat)(binding.chat_from) {
             crate::applog::write(&format!("chat of {}: {e}", self.project.name));
         }
+        // Before the record says moved, so whoever moved it is never kept out by it, offline too.
+        if let Some(mover) = crate::project_access::account(self.dir) {
+            crate::project_access::heard(self.dir, &binding.relay, &binding.room, &mover, true);
+        }
         binding.moved = Some((self.now)());
         write(self.dir, &self.project.id, &binding).map_err(|e| {
             format!("The project is on its project server, but not everything here knows yet. Press Finish the move. {e}")

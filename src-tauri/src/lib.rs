@@ -47,6 +47,7 @@ pub mod first_contact;
 pub mod fleet;
 pub mod guest;
 pub mod hands;
+mod held_drafts;
 pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
@@ -90,9 +91,11 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+mod project_access;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
+mod project_gate;
 pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
@@ -422,6 +425,7 @@ const HOST_ONLY: &[&str] = &[
     "terminal_close",
     "terminal_open",
     "terminal_resize",
+    "terminal_still_open",
     "terminal_write",
     "undo_project_action",
     // Opening or downloading a Library file acts on the host's Mac.
@@ -614,6 +618,11 @@ const GUEST_SAFE: &[&str] = &[
     "whats_new_seen",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
+    // Unsent text a window keeps across a reload, and the projects closed to it.
+    "closed_projects",
+    "drafts_keep",
+    "drafts_return",
+    "drafts_take",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -643,6 +652,208 @@ fn mode_refusal(mode: guest::Mode, cmd: &str, theirs: impl FnOnce() -> bool) -> 
         message: "Only the host's Mac can do that.".into(),
     })
 }
+
+/// Said for any command that would reach a project closed to whoever is signed in here. It names no
+/// project: the window that asked may not know which one it is.
+const CLOSED: &str =
+    "This project isn't open to you on this Mac. Sign in with an account in it to open it.";
+
+/// Why this window can't run `cmd` now, if a project it would reach is closed to the account signed
+/// in here (`project_access`).
+fn closed_refusal(
+    dir: &std::path::Path,
+    cmd: &str,
+    args: &tauri::ipc::InvokeBody,
+) -> Option<UiError> {
+    let closed = project_access::closed(dir);
+    let ids: Vec<String> = closed.keys().cloned().collect();
+    if !project_gate::refused(cmd, args, &ids) {
+        return None;
+    }
+    // Why the project it names is closed, when it names one; still without naming it.
+    let why = (closed.iter())
+        .find(|(id, _)| project_gate::refused(cmd, args, std::slice::from_ref(*id)))
+        .filter(|_| project_gate::NAMES.contains(&cmd) || project_gate::FINDS.contains(&cmd))
+        .map(|(_, why)| *why);
+    Some(UiError {
+        kind: "closed".into(),
+        message: closed_words(why).into(),
+    })
+}
+
+/// What a refusal says about a closed project: what opens it, when it's known why it is closed.
+fn closed_words(why: Option<project_access::Why>) -> &'static str {
+    use project_access::Why;
+    match why {
+        None | Some(Why::SignedOut) => CLOSED,
+        Some(Why::NotAMember) => "This project isn't open to the account you're signed in with. Sign in with one that's in it, or ask to be invited.",
+        Some(Why::NotConfirmed) => "Yoke is still checking that your account is in this project. It opens once the project's server says so.",
+        Some(Why::RecordUnreadable) => "Yoke can't read its record of where this project is kept, in its data folder, so it stays closed on this Mac.",
+    }
+}
+
+/// Hands over the window's unsent text before it reloads, every piece of it; a closed project's is
+/// kept where the window can't reach it.
+#[tauri::command]
+fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
+    let dir = b.store().dir();
+    held_drafts::with(|h| h.hand_over(dir, &held_drafts::SHOWN, drafts));
+    RELOADS.answered();
+}
+
+/// Drafts the window took but won't show, as when it began reloading meanwhile: kept for the next
+/// window. Not the window's answer to a reload.
+#[tauri::command]
+fn drafts_return(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
+    let dir = b.store().dir();
+    let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
+    held_drafts::with(|h| h.give_back(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
+}
+
+/// The unsent text the window may show now, handed over before a reload.
+#[tauri::command]
+fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
+    let dir = b.store().dir();
+    Taken {
+        drafts: held_drafts::with(|h| h.take_back(dir, &held_drafts::SHOWN)),
+        lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Taken {
+    drafts: Vec<held_drafts::Draft>,
+    /// The last window was reloaded without handing over what it held.
+    lost: bool,
+}
+
+/// The reloads asked of the window: one at a time, and over once the window answers, so a project
+/// that closes after that asks for another.
+struct Reloads {
+    /// How many times the window has answered (`drafts_keep`).
+    answers: std::sync::atomic::AtomicU64,
+    /// The reload under way, by the answer count it began at.
+    asked: std::sync::Mutex<Option<u64>>,
+}
+
+impl Reloads {
+    const fn new() -> Self {
+        Reloads {
+            answers: std::sync::atomic::AtomicU64::new(0),
+            asked: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Starts a reload, unless one is under way: the answer count to wait past.
+    fn begin(&self) -> Option<u64> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.is_some() {
+            return None;
+        }
+        let at = self.answers.load(std::sync::atomic::Ordering::SeqCst);
+        *asked = Some(at);
+        Some(at)
+    }
+
+    /// The window handed over what it held and reloads itself.
+    fn answered(&self) {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        self.answers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *asked = None;
+    }
+
+    /// The reload begun at `at` was asked for or couldn't be: it is over.
+    fn cancel(&self, at: u64) {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if *asked == Some(at) {
+            *asked = None;
+        }
+    }
+
+    /// The wait for the reload begun at `at` is over: whether the window never answered it, so
+    /// the core reloads it.
+    fn unanswered(&self, at: u64) -> bool {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if *asked != Some(at) {
+            return false;
+        }
+        *asked = None;
+        true
+    }
+}
+
+static RELOADS: Reloads = Reloads::new();
+
+/// `now` signed in: the reload to ask of the window when it still holds someone else's words.
+fn switched(
+    reloads: &Reloads,
+    shown: &held_drafts::Shown,
+    now: &project_access::Account,
+) -> Option<u64> {
+    // Begun before asking whose words the window holds: one that hands over meanwhile is seen to
+    // have, and isn't asked twice.
+    let asked = reloads.begin();
+    let someone_else = shown.signed_in(now);
+    let at = asked?;
+    if !someone_else {
+        reloads.cancel(at);
+        return None;
+    }
+    Some(at)
+}
+
+/// Asks `reload` of the window whenever someone signs in while it holds another person's words.
+fn watch_sign_ins(dir: std::path::PathBuf, reload: impl Fn(u64) + Send + Sync + 'static) {
+    project_access::on_signed_in(move || {
+        let now = project_access::account(&dir);
+        if let Some(at) = now.and_then(|now| switched(&RELOADS, &held_drafts::SHOWN, &now)) {
+            reload(at);
+        }
+    });
+}
+
+/// The window `label` loads a page: as the app's own begins, its words are whoever's is signed in.
+fn page_loads(label: &str, event: tauri::webview::PageLoadEvent, dir: &std::path::Path) {
+    if label == "main" && event == tauri::webview::PageLoadEvent::Started {
+        held_drafts::SHOWN.page_began(project_access::account(dir));
+    }
+}
+
+/// Has the window hand over what it holds and reload, the reload begun as `asked`.
+fn reload_window(app: &tauri::AppHandle, asked: u64) {
+    use tauri::{Emitter, Manager};
+    if app.emit(PROJECT_CLOSING, ()).is_err() {
+        RELOADS.cancel(asked);
+        return;
+    }
+    let app = app.clone();
+    // one-shot: reloads a window that didn't answer
+    std::thread::spawn(move || {
+        std::thread::sleep(RELOAD_WAIT);
+        if !RELOADS.unanswered(asked) {
+            return;
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            applog::write("A project closed or someone else signed in, and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
+            UNANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
+            held_drafts::SHOWN.handed_over();
+            let _ = w.eval("location.reload()");
+        }
+    });
+}
+
+/// Told to the window when a project it may be showing closes, or someone else signs in than the
+/// account whose words it holds. It finishes any recording, hands
+/// over its unsent text and reloads itself; an older page reloads itself, and one that doesn't
+/// answer is reloaded after `RELOAD_WAIT`.
+const PROJECT_CLOSING: &str = "project-closing";
+/// Told to the window when any project's access changes, so it lists its projects again and takes
+/// back what it kept for one that opened.
+const PROJECT_ACCESS_CHANGED: &str = "project-access-changed";
+/// The window was reloaded without handing over what it held: the next one says so.
+static UNANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
 const SIGN_IN_AGAIN: [&str; 4] = [
@@ -747,7 +958,34 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
         task_tracker: None,
         storage: None,
     }));
+    // A project closed to whoever is signed in is listed apart, by `closed_projects`, without its name.
+    let closed = project_access::closed(b.store().dir());
+    all.retain(|l| !closed.contains_key(&l.project.id));
     Ok(all)
+}
+
+/// A project closed to whoever is signed in here, as its row shows it: never by name.
+#[derive(serde::Serialize)]
+struct ClosedProject {
+    id: String,
+    why: project_access::Why,
+    /// How many unsent pieces this Mac keeps for it, until Yoke quits.
+    unsent: usize,
+}
+
+#[tauri::command]
+fn closed_projects(b: State<'_, Bridge>) -> Vec<ClosedProject> {
+    // Only the drafts of whoever wrote here last: another account's are neither theirs nor shown.
+    let writer = project_access::writer(b.store().dir());
+    let held = |id: &str| held_drafts::with(|h| h.sealed_in(id, writer.as_ref()));
+    project_access::closed(b.store().dir())
+        .into_iter()
+        .map(|(id, why)| ClosedProject {
+            unsent: held(&id),
+            id,
+            why,
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -839,6 +1077,7 @@ async fn ensure_project_swarms(
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let report = team::prepare_host_swarms(b, &|| !s.is_stopped(), host.as_deref())?;
+        let report = without_closed(b.store().dir(), report);
         // A pass cut short by Stop left the rest unchecked, not failed.
         match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
             Some(stopped) => Err(stopped),
@@ -847,6 +1086,133 @@ async fn ensure_project_swarms(
     })
     .await
 }
+
+/// Said when the window reaches, by a path, a room or an action, a project closed to whoever is
+/// signed in here. It doesn't say which project.
+const CLOSED_PROJECT: &str =
+    "That belongs to a project you can't open while you're signed in as this account.";
+
+/// Whether `path` is in a project closed to whoever is signed in here: in its folder on this Mac,
+/// or in a folder of Yoke's named after it (its Library, its thread).
+fn in_closed_project(b: &KitchenBridge, path: &std::path::Path) -> bool {
+    let closed = project_access::closed(b.store().dir());
+    if closed.is_empty() {
+        return false;
+    }
+    let named = path.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        let stem = c.split('.').next().unwrap_or(&c);
+        closed.keys().any(|id| id.eq_ignore_ascii_case(stem))
+    });
+    named || project_access::in_closed_folder(path, &project_folders(b))
+}
+
+/// The folders on this Mac of the projects, each with whether it is closed to whoever is signed
+/// in here.
+fn project_folders(b: &KitchenBridge) -> Vec<project_access::Folder> {
+    let closed = project_access::closed(b.store().dir());
+    (b.store().load_projects().ok().flatten().unwrap_or_default())
+        .into_iter()
+        .filter(|p| p.kitchen.host == store::LOCAL && !p.folder.trim().is_empty())
+        .map(|p| {
+            (
+                std::path::PathBuf::from(p.folder.trim()),
+                closed.contains_key(&p.id),
+            )
+        })
+        .collect()
+}
+
+/// What the window may see of automatic staffing: nothing of a closed project's agents.
+fn autoscale_shown(dir: &std::path::Path, state: autoscale::State) -> autoscale::State {
+    let closed = project_access::closed(dir);
+    state.without(&|p| closed.contains_key(p))
+}
+
+/// The instruction updates the window may show: none whose target is in a closed project.
+fn open_updates(
+    b: &KitchenBridge,
+    all: Vec<instruction_updates::UpdateView>,
+) -> Vec<instruction_updates::UpdateView> {
+    (all.into_iter())
+        .filter(|u| !in_closed_project(b, &update_path(&u.target, home_dir().as_deref())))
+        .collect()
+}
+
+/// The file an update's target label names: the label shortens the home folder to `~`.
+fn update_path(label: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    match (label.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(label),
+    }
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Refuses a change to update `id` when its target is in a closed project.
+fn update_in_open_project(b: &KitchenBridge, id: &str) -> Result<(), UiError> {
+    let all = instruction_updates::list(b.store()).unwrap_or_default();
+    let home = home_dir();
+    if (all.iter())
+        .any(|u| u.id == id && in_closed_project(b, &update_path(&u.target, home.as_deref())))
+    {
+        return Err(UiError {
+            kind: "refused".into(),
+            message: CLOSED_PROJECT.into(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether the room with relay id `room` is one this Mac saved for a closed project.
+fn room_of_closed_project(dir: &std::path::Path, room: &str) -> bool {
+    project_access::closed(dir)
+        .keys()
+        .any(|p| matches!(room::HostRoom::load(dir, p), Ok(Some(h)) if h.room.room == room))
+}
+
+/// Whether the project action `action` is about a project closed to whoever is signed in here.
+fn action_of_closed_project(b: &KitchenBridge, action: &str) -> bool {
+    b.store().actions().is_ok_and(|all| {
+        all.iter()
+            .any(|a| a.id == action && project_access::is_closed(b.store().dir(), &a.project))
+    })
+}
+
+/// A command's answer as the window gets it: nothing of a project closed to whoever is signed in
+/// here (`project_access::hidden`).
+fn without_closed_in<T: serde::Serialize>(
+    dir: &std::path::Path,
+    answer: R<T>,
+) -> R<serde_json::Value> {
+    answer.map(|a| project_access::hidden(dir, a))
+}
+
+/// `report` without the projects closed to whoever is signed in here. Its message can name a
+/// project, so one about a closed project says only that a project couldn't be got ready.
+fn without_closed(dir: &std::path::Path, mut report: team::SwarmReport) -> team::SwarmReport {
+    let closed = project_access::closed(dir);
+    if closed.is_empty() {
+        return report;
+    }
+    let open = |id: &String| !closed.contains_key(id);
+    report.projects.retain(|p| open(&p.id));
+    report.ready.retain(|p| open(&p.id));
+    let unready = report.failed.len() + report.blocked.len();
+    report.failed.retain(open);
+    report.blocked.retain(open);
+    if report.failed.len() + report.blocked.len() != unready {
+        report.message = Some(SWARM_NOT_READY.into());
+    }
+    report
+}
+
+const SWARM_NOT_READY: &str =
+    "Yoke couldn't get every project's agents ready. It tries again shortly.";
 
 /// What this copy of Yoke is, and the room it joined, if any.
 #[derive(Serialize)]
@@ -993,49 +1359,84 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
 
 /// The global stop's state, for the window's bar.
 #[tauri::command]
-fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
-    s.state()
+fn stop_state(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
+    s.state_naming(&named_swarms(&b))
+}
+
+/// The swarms Stop's rows and Resume's list may name to whoever is signed in here.
+pub(crate) fn named_swarms(b: &KitchenBridge) -> stop::Named {
+    let closed = project_access::closed(b.store().dir());
+    if closed.is_empty() {
+        return stop::Named::All;
+    }
+    // What can't be read names nothing.
+    let all: Vec<Project> = b.store().load_projects().ok().flatten().unwrap_or_default();
+    let actions = b.store().actions().unwrap_or_default();
+    let swarms = |theirs: &dyn Fn(&str) -> bool| -> (Vec<_>, Vec<_>) {
+        let now = all
+            .iter()
+            .filter(|p| theirs(&p.id))
+            .map(|p| p.kitchen.clone());
+        let before =
+            (actions.iter().filter(|a| theirs(&a.project))).filter_map(|a| a.before.clone());
+        (now.collect(), before.collect())
+    };
+    let (now, before) = swarms(&|id| !closed.contains_key(id) && all.iter().any(|p| p.id == id));
+    // One an open project shared before a repair can be a closed one's still.
+    let (closed_now, closed_before) = swarms(&|id| closed.contains_key(id));
+    let theirs = |k: &store::KitchenRef| closed_now.contains(k) || closed_before.contains(k);
+    let used = (now.into_iter()).chain(before.into_iter().filter(|k| !theirs(k)));
+    stop::Named::Only(used.collect())
 }
 
 /// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
-fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
-    s.inner().stop(stop::by_from_window(&by))
+fn stop_all(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
+    s.inner().stop(stop::by_from_window(&by));
+    s.state_naming(&named_swarms(&b))
 }
 
 /// Resume. `reopen`: kitchens the person ticked after Yoke couldn't read its saved stop.
 #[tauri::command]
 fn resume_all(
+    b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     reopen: Option<Vec<store::KitchenRef>>,
 ) -> R<stop::StopState> {
     s.inner()
-        .resume(&reopen.unwrap_or_default())
+        .resume(&s.named(reopen.unwrap_or_default()))
         .map_err(|message| UiError {
             kind: "failed".into(),
             message,
-        })
+        })?;
+    Ok(s.state_naming(&named_swarms(&b)))
 }
 
 /// Reopen again the kitchens the last Resume couldn't reopen.
 #[tauri::command]
-fn stop_retry_reopen(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
+fn stop_retry_reopen(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
     s.inner().retry_reopen().map_err(|message| UiError {
         kind: "failed".into(),
         message,
-    })
+    })?;
+    Ok(s.state_naming(&named_swarms(&b)))
 }
 
 /// The project kitchens not running now, for the person to tick when Yoke couldn't read
 /// which ones its stop suspended.
 #[tauri::command]
-async fn stop_suspended_kitchens(b: State<'_, Bridge>) -> R<Vec<store::KitchenRef>> {
+async fn stop_suspended_kitchens(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<store::KitchenRef>> {
+    let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        stop::suspended_now(b).map_err(|message| UiError {
+        let list = stop::suspended_now(b).map_err(|message| UiError {
             kind: "failed".into(),
             message,
-        })
+        })?;
+        Ok(s.list_naming(list, &named_swarms(b)))
     })
     .await
 }
@@ -1299,7 +1700,12 @@ async fn person_photo(photo: String) -> Option<String> {
 }
 
 #[tauri::command]
-fn app_mode(g: GuestState<'_>) -> AppMode {
+fn app_mode(b: State<'_, Bridge>, g: GuestState<'_>) -> serde_json::Value {
+    let dir = b.store().dir().to_path_buf();
+    project_access::hidden(&dir, app_mode_unshown(g))
+}
+
+fn app_mode_unshown(g: GuestState<'_>) -> AppMode {
     AppMode {
         mode: g.mode(),
         room: g.view(),
@@ -1392,6 +1798,8 @@ async fn take_shared_item_link(
                 .then(|| link.room.clone()),
             guest::Mode::Fresh => None,
         };
+        // A link into a project closed to whoever is signed in here opens nothing.
+        let project = project.filter(|p| !project_access::is_closed(rooms.dir(), p));
         let Some(project) = project else {
             return Ok(None);
         };
@@ -1441,7 +1849,12 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[tauri::command]
-fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
+fn guest_view(b: State<'_, Bridge>, g: GuestState<'_>) -> serde_json::Value {
+    let dir = b.store().dir().to_path_buf();
+    project_access::hidden(&dir, guest_view_unshown(g))
+}
+
+fn guest_view_unshown(g: GuestState<'_>) -> Option<guest::GuestView> {
     g.view()
 }
 
@@ -1678,7 +2091,12 @@ async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project
 }
 
 #[tauri::command]
-fn front_desks(b: State<'_, Bridge>) -> std::collections::BTreeMap<String, String> {
+fn front_desks(b: State<'_, Bridge>) -> serde_json::Value {
+    let dir = b.store().dir().to_path_buf();
+    project_access::hidden(&dir, front_desks_unshown(b))
+}
+
+fn front_desks_unshown(b: State<'_, Bridge>) -> std::collections::BTreeMap<String, String> {
     b.config().front_desks
 }
 
@@ -2156,6 +2574,15 @@ async fn products(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     project: Option<String>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, products_unshown(b, s, project).await)
+}
+
+async fn products_unshown(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: Option<String>,
 ) -> R<Vec<products::Product>> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -2485,6 +2912,14 @@ async fn site_take_down(
 async fn orphan_previews(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, orphan_previews_unshown(b, s).await)
+}
+
+async fn orphan_previews_unshown(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
 ) -> R<Option<Vec<site_deploy::Hosted>>> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -2504,7 +2939,15 @@ async fn orphan_previews(
 /// Every Mac's agents, room, queue and claimed tasks, read once when the person asks
 /// (`fleet::read`). Read-only, over the connections the app already has to each Mac.
 #[tauri::command]
-async fn fleet_read(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<Vec<fleet::Mac>> {
+async fn fleet_read(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, fleet_read_unshown(b, s).await)
+}
+
+async fn fleet_read_unshown(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<fleet::Mac>> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if let Some(err) = stopped_refusal(stop.is_stopped(), "fleet_read") {
@@ -2536,6 +2979,9 @@ async fn orphan_take_down(
         if !site_deploy::valid_id(&id) {
             return Err(invalid("This preview has an invalid ID."));
         }
+        if project_access::is_closed(b.store().dir(), site_deploy::project_of(&id)) {
+            return Err(invalid(CLOSED_PROJECT));
+        }
         let project = site_deploy::project_of(&id);
         let write = b.preview_write(project);
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
@@ -2565,8 +3011,32 @@ async fn orphan_take_down(
 }
 
 #[tauri::command]
-async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
-    blocking(&b, move |b| Ok(b.list_kitchens(&host)?)).await
+async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, list_kitchens_unshown(b, host).await)
+}
+
+async fn list_kitchens_unshown(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
+    blocking(&b, move |b| {
+        // A closed project's swarm goes by its name: it isn't listed, unless an open project
+        // shares it.
+        let closed = project_access::closed(b.store().dir());
+        let here: Vec<store::Project> = (b.store().load_projects()?.unwrap_or_default())
+            .into_iter()
+            .filter(|p| p.kitchen.host == host)
+            .collect();
+        let open_uses = |name: &str| {
+            (here.iter()).any(|p| p.kitchen.name == name && !closed.contains_key(&p.id))
+        };
+        let hidden: Vec<String> = (here.iter())
+            .filter(|p| closed.contains_key(&p.id) && !open_uses(&p.kitchen.name))
+            .map(|p| p.kitchen.name.clone())
+            .collect();
+        let mut kitchens = b.list_kitchens(&host)?;
+        kitchens.retain(|k| !hidden.contains(&k.name));
+        Ok(kitchens)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2910,7 +3380,25 @@ async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machi
 
 /// One card per kitchen, for the Kitchens view.
 #[tauri::command]
-async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
+async fn kitchens_overview(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    let cards = kitchens_overview_unshown(b).await?;
+    let closed = project_access::closed(&dir);
+    without_closed_in(&dir, Ok(open_cards(cards, &|id| closed.contains_key(id))))
+}
+
+/// The swarm cards the window may show: a card that serves only closed projects carries their
+/// folder, Concierge and counts, so it goes, as `list_kitchens` leaves out their swarms.
+fn open_cards(
+    cards: Vec<kitchens::KitchenCard>,
+    closed: &dyn Fn(&str) -> bool,
+) -> Vec<kitchens::KitchenCard> {
+    (cards.into_iter())
+        .filter(|c| c.projects.is_empty() || c.projects.iter().any(|p| !closed(&p.id)))
+        .collect()
+}
+
+async fn kitchens_overview_unshown(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
     blocking(&b, move |b| Ok(kitchens::overview(b)?)).await
 }
 
@@ -2962,6 +3450,12 @@ async fn undo_project_action(
     let (r, stop) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     let (shares, streams) = (Arc::clone(shares.inner()), Arc::clone(streams.inner()));
     blocking(&b, move |b| {
+        if action_of_closed_project(b, &action) {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
         Ok(undo_closing(b, &action, |id| {
             close_removed_project(r, shares, streams, stop, id)
         })?)
@@ -2972,7 +3466,16 @@ async fn undo_project_action(
 /// Close an action's Undo for good; the action stays in the log.
 #[tauri::command]
 async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
-    blocking(&b, move |b| Ok(team::dismiss(b, &action)?)).await
+    blocking(&b, move |b| {
+        if action_of_closed_project(b, &action) {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
+        Ok(team::dismiss(b, &action)?)
+    })
+    .await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -3482,6 +3985,16 @@ async fn presence_state(
     p: PresenceState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, presence_state_unshown(b, p, s, g).await)
+}
+
+async fn presence_state_unshown(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
 ) -> R<presence::Snapshot> {
     presence_host(g.mode())?;
     let p = Arc::clone(p.inner());
@@ -3495,6 +4008,17 @@ async fn presence_state(
 }
 #[tauri::command]
 async fn presence_set(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    mode: presence::Mode,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, presence_set_unshown(b, p, s, g, mode).await)
+}
+
+async fn presence_set_unshown(
     b: State<'_, Bridge>,
     p: PresenceState<'_>,
     s: State<'_, Arc<stop::Stop>>,
@@ -3532,6 +4056,21 @@ async fn presence_configure(
     g: GuestState<'_>,
     chat: Option<String>,
     auto_after_minutes: u32,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(
+        &dir,
+        presence_configure_unshown(b, p, s, g, chat, auto_after_minutes).await,
+    )
+}
+
+async fn presence_configure_unshown(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    chat: Option<String>,
+    auto_after_minutes: u32,
 ) -> R<presence::Snapshot> {
     presence_host(g.mode())?;
     let p = Arc::clone(p.inner());
@@ -3545,6 +4084,16 @@ async fn presence_configure(
 }
 #[tauri::command]
 async fn presence_retry(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, presence_retry_unshown(b, p, s, g).await)
+}
+
+async fn presence_retry_unshown(
     b: State<'_, Bridge>,
     p: PresenceState<'_>,
     s: State<'_, Arc<stop::Stop>>,
@@ -4493,12 +5042,23 @@ async fn autoscale_state(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
     s: State<'_, Arc<stop::Stop>>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    let shown = autoscale_state_unshown(b, r, s).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
+}
+
+async fn autoscale_state_unshown(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
 ) -> R<autoscale::State> {
     let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     blocking(&b, move |b| {
         let state = r.state().map_err(BridgeError::Failed)?;
+        // A closed project's note goes first, so a pause can take its place.
         Ok(autoscale::shown(
-            state,
+            autoscale_shown(b.store().dir(), state),
             autoscale::pause(s.is_stopped(), b.store().dir()),
         ))
     })
@@ -4522,12 +5082,24 @@ async fn autoscale_set(
     r: State<'_, Arc<autoscale::Runner>>,
     s: State<'_, Arc<stop::Stop>>,
     enabled: bool,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    let shown = autoscale_set_unshown(b, r, s, enabled).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
+}
+
+async fn autoscale_set_unshown(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
+    enabled: bool,
 ) -> R<autoscale::State> {
     let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     blocking(&b, move |b| {
         let state = r.set(enabled).map_err(BridgeError::Failed)?;
+        // A closed project's note goes first, so a pause can take its place.
         Ok(autoscale::shown(
-            state,
+            autoscale_shown(b.store().dir(), state),
             autoscale::pause(s.is_stopped(), b.store().dir()),
         ))
     })
@@ -4535,6 +5107,25 @@ async fn autoscale_set(
 }
 #[tauri::command]
 async fn autoscale_undo(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: State<'_, Arc<guest::Guest>>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    // The change Undo would take back is in a closed project: it isn't this account's to undo.
+    let last = r.state().ok().and_then(|st| st.last);
+    if last.is_some_and(|c| project_access::is_closed(&dir, &c.project)) {
+        return Err(UiError {
+            kind: "refused".into(),
+            message: CLOSED_PROJECT.into(),
+        });
+    }
+    let shown = autoscale_undo_unshown(b, r, s, g).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
+}
+
+async fn autoscale_undo_unshown(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
     s: State<'_, Arc<stop::Stop>>,
@@ -4562,7 +5153,12 @@ async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
 }
 
 #[tauri::command]
-async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
+async fn get_settings(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, get_settings_unshown(b).await)
+}
+
+async fn get_settings_unshown(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
         let switch_at = c.switch_at().unwrap_or(0);
@@ -4658,7 +5254,12 @@ async fn set_autonomy_instructions(
 }
 
 #[tauri::command]
-async fn knightwatch_settings(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
+async fn knightwatch_settings(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, knightwatch_settings_unshown(b).await)
+}
+
+async fn knightwatch_settings_unshown(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
     blocking(&b, move |b| Ok(knightwatch::load(b.store().dir())?)).await
 }
 
@@ -5661,7 +6262,12 @@ async fn memory_restore(
 
 /// Local per-kind counts across the projects currently opted in.
 #[tauri::command]
-async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
+async fn memory_noise(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, memory_noise_unshown(b).await)
+}
+
+async fn memory_noise_unshown(b: State<'_, Bridge>) -> R<sparkle::Noise> {
     blocking(&b, |b| {
         // The same folder Memory reads from: whoever is signed in, or the Mac's own.
         let (dir, _) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
@@ -6262,12 +6868,27 @@ async fn voices_set(b: State<'_, Bridge>, change: voices::Change) -> R<voices::V
 }
 
 #[tauri::command]
-async fn agent_aliases(b: State<'_, Bridge>) -> R<agents::Aliases> {
+async fn agent_aliases(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, agent_aliases_unshown(b).await)
+}
+
+async fn agent_aliases_unshown(b: State<'_, Bridge>) -> R<agents::Aliases> {
     blocking(&b, |b| Ok(agents::load_aliases(b.store())?)).await
 }
 
 #[tauri::command]
 async fn set_agent_alias(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    alias: String,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, set_agent_alias_unshown(b, id, cook, alias).await)
+}
+
+async fn set_agent_alias_unshown(
     b: State<'_, Bridge>,
     id: String,
     cook: String,
@@ -6814,7 +7435,12 @@ async fn server_move(
 
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
-async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
+async fn room_owned(b: State<'_, Bridge>, r: RoomsState<'_>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, room_owned_unshown(r).await)
+}
+
+async fn room_owned_unshown(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
     on_rooms(r, |r| r.owned()).await
 }
 
@@ -6830,6 +7456,9 @@ async fn room_delete(
 ) -> R<()> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
+        if room_of_closed_project(r.dir(), &room) {
+            return Err(CLOSED_PROJECT.into());
+        }
         for room in r.delete(&room, &relay)? {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
@@ -6930,6 +7559,15 @@ async fn item_share_get(
 /// text, across every project, for the host to revoke. Reads only this Mac's saved links.
 #[tauri::command]
 async fn item_shares_made_before(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, item_shares_made_before_unshown(r, shares).await)
+}
+
+async fn item_shares_made_before_unshown(
     r: RoomsState<'_>,
     shares: ItemSharesState<'_>,
 ) -> R<Vec<item_shares::MadeBefore>> {
@@ -7764,6 +8402,15 @@ async fn agent_move_paused(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
+) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, agent_move_paused_unshown(b, s, t).await)
+}
+
+async fn agent_move_paused_unshown(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
 ) -> R<Vec<limit_move::Move>> {
     let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
@@ -7797,7 +8444,12 @@ async fn agent_move_paused(
 
 /// The latest move for Move back, the agents the watcher leaves alone, and when it moves running agents.
 #[tauri::command]
-async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+async fn agent_last_move(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, agent_last_move_unshown(b).await)
+}
+
+async fn agent_last_move_unshown(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     blocking(&b, |b| {
         let c = b.config();
         Ok(limit_move::move_state(
@@ -7812,7 +8464,12 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
 
 /// The limit banner's list of which agents a move would take, how, and which stay.
 #[tauri::command]
-async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
+async fn agent_move_plan(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, agent_move_plan_unshown(b).await)
+}
+
+async fn agent_move_plan_unshown(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
     blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
 }
 
@@ -8162,35 +8819,80 @@ async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::St
 
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
 #[tauri::command]
-async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
-    blocking(&b, |b| Ok(instruction_updates::list(b.store())?)).await
+async fn instruction_updates(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, instruction_updates_unshown(b).await)
+}
+
+async fn instruction_updates_unshown(
+    b: State<'_, Bridge>,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    let b2 = Arc::clone(b.inner());
+    let all = { blocking(&b, |b| Ok(instruction_updates::list(b.store())?)).await }?;
+    Ok(open_updates(&b2, all))
 }
 
 #[tauri::command]
-async fn instruction_update_accept(
+async fn instruction_update_accept(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, instruction_update_accept_unshown(b, id).await)
+}
+
+async fn instruction_update_accept_unshown(
     b: State<'_, Bridge>,
     id: String,
 ) -> R<Vec<instruction_updates::UpdateView>> {
-    blocking(&b, move |b| {
-        Ok(instruction_updates::accept(b.store(), &id)?)
-    })
-    .await
+    let b2 = Arc::clone(b.inner());
+    let all = {
+        blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
+            Ok(instruction_updates::accept(b.store(), &id)?)
+        })
+        .await
+    }?;
+    Ok(open_updates(&b2, all))
 }
 
 #[tauri::command]
-async fn instruction_update_skip(
+async fn instruction_update_skip(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, instruction_update_skip_unshown(b, id).await)
+}
+
+async fn instruction_update_skip_unshown(
     b: State<'_, Bridge>,
     id: String,
 ) -> R<Vec<instruction_updates::UpdateView>> {
-    blocking(&b, move |b| Ok(instruction_updates::skip(b.store(), &id)?)).await
+    let b2 = Arc::clone(b.inner());
+    let all = {
+        blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
+            Ok(instruction_updates::skip(b.store(), &id)?)
+        })
+        .await
+    }?;
+    Ok(open_updates(&b2, all))
 }
 
 #[tauri::command]
-async fn instruction_update_undo(
+async fn instruction_update_undo(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, instruction_update_undo_unshown(b, id).await)
+}
+
+async fn instruction_update_undo_unshown(
     b: State<'_, Bridge>,
     id: String,
 ) -> R<Vec<instruction_updates::UpdateView>> {
-    blocking(&b, move |b| Ok(instruction_updates::undo(b.store(), &id)?)).await
+    let b2 = Arc::clone(b.inner());
+    let all = {
+        blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
+            Ok(instruction_updates::undo(b.store(), &id)?)
+        })
+        .await
+    }?;
+    Ok(open_updates(&b2, all))
 }
 
 /// An agent's own instructions, or the default to start from (its ⋯ menu).
@@ -8416,7 +9118,13 @@ async fn pdf_pages(
     from: u32,
     count: u32,
 ) -> R<capture::PdfPages> {
-    blocking(&b, move |_| {
+    blocking(&b, move |b| {
+        if in_closed_project(b, std::path::Path::new(&path)) {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
         Ok(capture::pdf_pages(
             std::path::Path::new(&path),
             from,
@@ -8429,7 +9137,13 @@ async fn pdf_pages(
 /// Show an attachment's file at `path` selected in Finder.
 #[tauri::command]
 async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
-    blocking(&b, move |_| {
+    blocking(&b, move |b| {
+        if in_closed_project(b, std::path::Path::new(&path)) {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
         Ok(desktop::reveal(
             std::path::Path::new(&path),
             desktop::system_open,
@@ -8840,6 +9554,7 @@ pub fn run() {
     let _ = memory_store::drop_legacy(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
+    let access_dir = bridge.store().dir().to_path_buf();
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = tools_at_launch(&guest, &bridge);
     if host {
@@ -8857,6 +9572,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    project_access::start(&access_dir, Arc::clone(&stop));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
@@ -9161,6 +9877,12 @@ pub fn run() {
             let stopped = app.state::<Arc<stop::Stop>>().is_stopped();
             previews.response(request.uri().path().trim_start_matches('/'), stopped)
         })
+        .on_page_load(|webview, load| {
+            use tauri::Manager;
+            if let Some(b) = webview.try_state::<Bridge>() {
+                page_loads(webview.label(), load.event(), b.store().dir());
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -9182,6 +9904,45 @@ pub fn run() {
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
+            let closing = app.handle().clone();
+            let hiding = Arc::clone(&terminals);
+            project_access::on_change(move |batch| {
+                if let Some(b) = closing.try_state::<Bridge>() {
+                    hiding.hide(project_folders(&b));
+                }
+                // Any change, a new reason too: the window lists its projects again. One that closes
+                // something reloads it instead, and the new window lists them; listing them in the
+                // old one too would take back, into a page about to go, what it just handed over.
+                if !batch.iter().any(project_access::Change::closes) {
+                    let _ = closing.emit(PROJECT_ACCESS_CHANGED, ());
+                    return;
+                }
+                // What the window was showing of it, it stops showing before the reload: a reply
+                // being read aloud, a live page preview it hadn't loaded yet.
+                #[cfg(feature = "voice")]
+                if let Some(speech) = closing.try_state::<Arc<speech::Speech>>() {
+                    speech.stop();
+                }
+                if let Some(previews) = closing.try_state::<Arc<page_preview::Previews>>() {
+                    previews.clear();
+                }
+                // One reload at a time, however many projects close before the window answers.
+                let Some(asked) = RELOADS.begin() else {
+                    return;
+                };
+                reload_window(&closing, asked);
+            });
+            if let Some(b) = app.try_state::<Bridge>() {
+                let switching = app.handle().clone();
+                watch_sign_ins(b.store().dir().to_path_buf(), move |at| {
+                    reload_window(&switching, at)
+                });
+            }
+            // The launch's own batch went out before the hook above was there: shells of a
+            // project already closed are hidden from the start.
+            if let Some(b) = app.try_state::<Bridge>() {
+                terminals.hide(project_folders(&b));
+            }
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 keep_opened_links(app.handle(), &urls);
@@ -9692,6 +10453,11 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            terminal::terminal_still_open,
+            drafts_keep,
+            drafts_return,
+            drafts_take,
+            closed_projects,
             chat_attach,
             pdf_pages,
             reveal_file,
@@ -9714,6 +10480,14 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
+            if let Some(e) = closed_refusal(
+                &access_dir,
+                invoke.message.command(),
+                invoke.message.payload(),
+            ) {
+                invoke.resolver.reject(e);
+                return true;
+            }
             if let Some(e) =
                 host_only_refusal(&modes, invoke.message.command(), invoke.message.payload())
             {
@@ -10629,6 +11403,460 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_command_says_how_it_can_reach_a_closed_project() {
+        use crate::project_gate::{ALWAYS, FILTERS, FINDS, NAMES, NOTHING};
+        let lists = [NAMES, FILTERS, FINDS, ALWAYS, NOTHING];
+        let cmds = all_handled();
+        for cmd in &cmds {
+            assert_eq!(
+                lists.iter().filter(|l| l.contains(cmd)).count(),
+                1,
+                "{cmd} must be in exactly one of project_gate's lists"
+            );
+        }
+        for listed in lists.concat() {
+            assert!(
+                cmds.contains(&listed),
+                "{listed} is listed but not a command"
+            );
+        }
+        // One listed as taking its project must take an argument the page fills with its id.
+        for cmd in NAMES {
+            let takes = signature(cmd);
+            assert!(
+                ["id: String", "id: Option<String>", "project: String"]
+                    .iter()
+                    .any(|arg| takes.contains(arg)),
+                "{cmd} takes no project, so project_gate::NAMES can't refuse it"
+            );
+        }
+    }
+
+    #[test]
+    fn every_command_that_filters_or_finds_a_project_shows_where_it_leaves_closed_ones_out() {
+        use crate::project_gate::{FILTERS, FINDS};
+        const LEAVES_OUT: &[&str] = &[
+            "without_closed_in(",
+            "project_access::hidden(",
+            "without_closed(",
+            "project_access::is_closed(",
+            "in_closed_project(",
+            "room_of_closed_project(",
+            "action_of_closed_project(",
+            "project_access::closed(",
+        ];
+        // Each of these hands its project to code that leaves a closed one out there.
+        const ELSEWHERE: &[(&str, &str, &str)] = &[
+            ("add_project", "setup.rs", "project_access::is_closed("),
+            ("setup_open", "setup.rs", "project_access::is_closed("),
+            ("terminal_open", "terminal.rs", "under(&self.hidden"),
+            ("terminal_still_open", "terminal.rs", "under(&self.hidden"),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for cmd in [FILTERS, FINDS].concat() {
+            if let Some((_, file, marker)) = ELSEWHERE.iter().find(|(c, ..)| *c == cmd) {
+                let src = std::fs::read_to_string(dir.join(file)).unwrap();
+                assert!(src.contains(marker), "{file} no longer has {marker}");
+                continue;
+            }
+            let body = body(cmd);
+            assert!(
+                LEAVES_OUT.iter().any(|m| body.contains(m)),
+                "{cmd} is in project_gate::FILTERS or FINDS, but its body leaves no closed project out"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_and_resume_never_name_a_closed_projects_swarm() {
+        use crate::stop::Named;
+        for cmd in [
+            "stop_state",
+            "stop_all",
+            "resume_all",
+            "stop_retry_reopen",
+            "stop_suspended_kitchens",
+        ] {
+            assert!(body(cmd).contains("named_swarms("), "{cmd} names them");
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let at = |name: &str| crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: name.into(),
+        };
+        let atlas = store
+            .add_project("Atlas", "/work/atlas", at("atlas"))
+            .unwrap();
+        let birch = store
+            .add_project("Birch", "/work/birch", at("birch"))
+            .unwrap();
+        assert_eq!(crate::named_swarms(&rig.bridge), Named::All);
+        crate::project_access::close_for_test(store.dir(), &atlas.id);
+        assert_eq!(
+            crate::named_swarms(&rig.bridge),
+            Named::Only(vec![at("birch")])
+        );
+        // Birch shared Atlas's swarm before it got its own: that one is still Atlas's.
+        let moved = |before: &str| crate::store::ProjectAction {
+            id: format!("act-{before}"),
+            at: 1,
+            project: birch.id.clone(),
+            kind: crate::store::ActionKind::OwnTeam,
+            before: Some(at(before)),
+            summary: "Gave Birch its own swarm".into(),
+            after: at("birch"),
+            file: None,
+            undone: false,
+            dismissed: false,
+        };
+        store.log_action(&moved("atlas")).unwrap();
+        store.log_action(&moved("birch-old")).unwrap();
+        assert_eq!(
+            crate::named_swarms(&rig.bridge),
+            Named::Only(vec![at("birch"), at("birch-old")])
+        );
+        std::fs::write(store.dir().join("projects.json"), "not json").unwrap();
+        assert_eq!(crate::named_swarms(&rig.bridge), Named::Only(vec![]));
+        // The phone's report is made of the same state.
+        let phone = include_str!("control.rs");
+        let stop = phone.split("impl Host for AppHost {").nth(1).unwrap();
+        assert!(stop
+            .split("fn projects(")
+            .next()
+            .unwrap()
+            .contains("named_swarms("));
+    }
+
+    #[test]
+    fn a_swarm_card_serving_only_closed_projects_isnt_shown_and_one_an_open_project_shares_is() {
+        let card = |name: &str, ids: &[&str]| crate::kitchens::KitchenCard {
+            host: "local".into(),
+            name: name.into(),
+            folder: Some(format!("/work/{name}")),
+            projects: (ids.iter())
+                .map(|id| crate::kitchens::CardProject {
+                    id: (*id).into(),
+                    name: format!("name of {id}"),
+                })
+                .collect(),
+            concierge: false,
+            reach: crate::kitchens::Reach::Ok,
+            problem: None,
+            sous: Some("idle".into()),
+            sous_blocked: false,
+            cooks_busy: 1,
+            cooks_blocked: 0,
+            cooks_total: 2,
+            unread: 3,
+        };
+        let cards = vec![
+            card("secret", &["closed-1"]),
+            card("shared", &["closed-1", "open-1"]),
+            card("idle", &[]),
+        ];
+        let shown = crate::open_cards(cards, &|id| id.starts_with("closed"));
+        let names: Vec<&str> = shown.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["shared", "idle"]);
+    }
+
+    /// Who is signed in, and whose words the window holds, are the whole app's, so this runs in a
+    /// program of its own: from a sign-in, as `auth` tells it, to the reload asked of the window.
+    #[test]
+    fn a_sign_in_as_someone_else_asks_the_window_to_reload() {
+        const ALONE: &str = "YOKE_TEST_SIGN_IN_ALONE";
+        const NAME: &str = "tests::a_sign_in_as_someone_else_asks_the_window_to_reload";
+        if std::env::var_os(ALONE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            // A renamed test would find nothing to run, too.
+            if let Some(me) = std::thread::current().name().filter(|n| *n != "main") {
+                assert_eq!(me, NAME);
+            }
+            // Checkouts that share a build folder replace each other's programs, even during a run:
+            // another's doesn't have this test. CI shares none.
+            if said.contains("running 0 tests") && std::env::var_os("CI").is_none() {
+                eprintln!("not checked: another build replaced this program");
+                return;
+            }
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        use crate::held_drafts::{Draft, SHOWN};
+        use tauri::webview::PageLoadEvent::{Finished, Started};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let who = |id: &str| crate::project_access::Account {
+            issuer: "https://clerk.example".into(),
+            id: id.into(),
+        };
+        // No project here has moved, so no server and no sign-in is asked.
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(dir));
+        crate::project_access::start(dir, stop);
+        let (tell, asked) = std::sync::mpsc::channel();
+        let tell = std::sync::Mutex::new(tell);
+        crate::watch_sign_ins(dir.to_path_buf(), move |at| {
+            tell.lock().unwrap().send(at).unwrap()
+        });
+        let soon = std::time::Duration::from_secs(5);
+        let quiet = std::time::Duration::from_millis(300);
+        crate::page_loads("main", Started, dir);
+        crate::project_access::signed_in(who("ada"));
+        // Heard on another thread, which reads who is signed in as it gets there.
+        let until = std::time::Instant::now() + soon;
+        while SHOWN.writer(None) != Some(who("ada")) {
+            assert!(
+                std::time::Instant::now() < until,
+                "ada's sign-in wasn't heard"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(asked.recv_timeout(quiet).is_err(), "nobody's words yet");
+        crate::project_access::signed_in(who("bea"));
+        asked
+            .recv_timeout(soon)
+            .expect("ada's words are in the window");
+        assert_eq!(SHOWN.writer(None), Some(who("ada")));
+        // It hands over and its next page begins, which another window's or a page's end isn't.
+        crate::held_drafts::with(|h| h.hand_over(dir, &SHOWN, Vec::<Draft>::new()));
+        crate::RELOADS.answered();
+        crate::page_loads("other", Started, dir);
+        crate::page_loads("main", Finished, dir);
+        assert_eq!(SHOWN.writer(None), Some(who("ada")));
+        crate::page_loads("main", Started, dir);
+        assert_eq!(SHOWN.writer(None), Some(who("bea")));
+        crate::project_access::signed_out();
+        crate::project_access::signed_in(who("bea"));
+        assert!(asked.recv_timeout(quiet).is_err(), "bea again");
+        crate::project_access::signed_out();
+        crate::project_access::signed_in(who("ada"));
+        asked.recv_timeout(soon).expect("after a sign-out too");
+    }
+
+    #[test]
+    fn the_app_watches_page_loads_and_sign_ins() {
+        let app = include_str!("lib.rs").split("mod tests {").next().unwrap();
+        let after = |hook: &str| app.split(hook).nth(1).unwrap_or_default();
+        let near = |hook: &str| after(hook).chars().take(300).collect::<String>();
+        assert!(near(".on_page_load(").contains("page_loads(webview.label(), load.event(),"));
+        let setup = after(".setup(move |app| {");
+        let watch = setup.split("watch_sign_ins(").nth(1).unwrap_or_default();
+        assert!(watch
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .contains("reload_window("));
+    }
+
+    #[test]
+    fn a_sign_in_reloads_only_a_window_that_holds_someone_elses_words() {
+        let who = |id: &str| crate::project_access::Account {
+            issuer: "https://clerk.example".into(),
+            id: id.into(),
+        };
+        let r = crate::Reloads::new();
+        let shown = crate::held_drafts::Shown::default();
+        shown.page_began(None);
+        assert_eq!(crate::switched(&r, &shown, &who("ada")), None);
+        assert_eq!(crate::switched(&r, &shown, &who("ada")), None);
+        let at = crate::switched(&r, &shown, &who("bea")).expect("the window holds ada's words");
+        assert_eq!(
+            crate::switched(&r, &shown, &who("bea")),
+            None,
+            "a reload is under way"
+        );
+        assert!(r.unanswered(at), "and that one still counts");
+        shown.handed_over();
+        assert_eq!(crate::switched(&r, &shown, &who("bea")), None);
+        assert!(r.begin().is_some(), "no reload is left begun");
+    }
+
+    #[test]
+    fn one_reload_at_a_time_until_the_window_answers_then_a_later_close_reloads_again() {
+        let r = crate::Reloads::new();
+        let first = r.begin().expect("the first close reloads");
+        assert_eq!(r.begin(), None, "a second close before the answer");
+        r.answered();
+        let second = r
+            .begin()
+            .expect("a close after the window answered reloads again");
+        assert!(!r.unanswered(first), "the first reload was answered");
+        assert_eq!(r.begin(), None, "the first's timer didn't end the second");
+        assert!(r.unanswered(second), "nobody answered the second");
+        let third = r.begin().unwrap();
+        r.cancel(third);
+        assert!(
+            r.begin().is_some(),
+            "a reload that couldn't be asked is over"
+        );
+    }
+
+    #[test]
+    fn a_path_room_or_action_of_a_closed_project_is_known_as_one() {
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let kitchen = || crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: String::new(),
+        };
+        let mut moved = store
+            .add_project("Atlas", "/work/atlas", kitchen())
+            .unwrap();
+        moved.id = "p-moved".into();
+        let mut here = store
+            .add_project("Birch", "/work/birch", kitchen())
+            .unwrap();
+        here.id = "p-here".into();
+        store.save_projects(&[moved, here]).unwrap();
+        let at = |p: &str| crate::in_closed_project(&rig.bridge, std::path::Path::new(p));
+        let paths = [
+            "/work/atlas/notes.pdf",
+            "/work/birch/notes.pdf",
+            "/data/library/p-moved/files/x.pdf",
+            "/data/threads/p-moved.jsonl",
+        ];
+        assert!(paths.iter().all(|p| !at(p)), "nothing is closed yet");
+        crate::project_access::close_for_test(store.dir(), "p-moved");
+        assert_eq!(paths.map(at), [true, false, true, true]);
+        assert_eq!(
+            crate::project_folders(&rig.bridge),
+            [
+                (std::path::PathBuf::from("/work/atlas"), true),
+                (std::path::PathBuf::from("/work/birch"), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_that_reaches_a_closed_project_is_refused_without_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = |id: &str| tauri::ipc::InvokeBody::Json(serde_json::json!({ "id": id }));
+        assert!(crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved")).is_none());
+        crate::project_access::close_for_test(dir.path(), "p-moved");
+        let refused = crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved"))
+            .expect("refused while closed");
+        assert_eq!(
+            (refused.kind.as_str(), refused.message.as_str()),
+            ("closed", crate::CLOSED)
+        );
+        assert!(!refused.message.contains("p-moved"));
+        std::fs::write(dir.path().join("project-server/p-moved.json"), "not json").unwrap();
+        let unreadable = crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved"))
+            .expect("refused while closed");
+        assert_eq!(
+            unreadable.message,
+            crate::closed_words(Some(crate::project_access::Why::RecordUnreadable))
+        );
+        assert!(crate::closed_refusal(dir.path(), "accountable_list", &body("p-here")).is_none());
+    }
+
+    #[test]
+    fn a_command_said_to_hold_nothing_of_a_project_takes_no_project() {
+        use crate::project_gate::{ALWAYS, NOTHING, NOT_A_PROJECT};
+        let unsaid: Vec<&str> = [NOTHING, ALWAYS]
+            .concat()
+            .into_iter()
+            .filter(|cmd| {
+                let takes = command_source(cmd).0;
+                ["id", "project", "folder", "path", "room", "thread"]
+                    .iter()
+                    .any(|arg| takes.contains(&format!("{arg}: ")))
+            })
+            .filter(|cmd| !NOT_A_PROJECT.iter().any(|(c, _)| c == cmd))
+            .collect();
+        assert!(
+            unsaid.is_empty(),
+            "These take an argument named like a project's: list each in project_gate's NAMES, FINDS, or NOT_A_PROJECT with why it isn't one: {unsaid:?}"
+        );
+        for (cmd, _) in NOT_A_PROJECT {
+            assert!(
+                [NOTHING, ALWAYS].concat().contains(cmd),
+                "{cmd} is in NOT_A_PROJECT but not in NOTHING or ALWAYS"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reloaded_window_never_sends_its_unfinished_commands_again() {
+        // Tauri's page script sends each command by fetch to ipc:, and when that fails it sends it
+        // again another way. A reload fails every fetch under way, so with ipc: allowed each
+        // unfinished command would run twice: a chat message sent twice. The policy blocks ipc:.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        assert!(csp.starts_with("default-src 'self';"), "{csp}");
+        assert!(
+            !csp.contains("connect-src") && !csp.contains("ipc"),
+            "{csp}"
+        );
+    }
+
+    /// The body of the command `cmd`, as its source writes it.
+    fn body(cmd: &str) -> String {
+        command_source(cmd).1
+    }
+
+    /// The arguments and the body of the command `cmd`, as its source writes them. A generic
+    /// command (`fn report_preview<R: Runtime>(`) is found too.
+    fn command_source(cmd: &str) -> (String, String) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&dir, &mut files);
+        files.sort_by_key(|f| !f.ends_with("lib.rs"));
+        for file in files {
+            let src = std::fs::read_to_string(file).unwrap();
+            for part in src.split("#[tauri::command").skip(1) {
+                // The function right after this attribute, not a later one.
+                let Some(at) = part.find("fn ") else {
+                    continue;
+                };
+                let Some(rest) = part[at + 3..].strip_prefix(cmd) else {
+                    continue;
+                };
+                if !rest.starts_with(['(', '<']) {
+                    continue;
+                }
+                let open = rest.find('{').unwrap();
+                let end = rest.find("\n}\n").unwrap_or(rest.len());
+                return (rest[..open].to_string(), rest[open..end].to_string());
+            }
+        }
+        panic!("no source for {cmd}");
+    }
+
+    /// The arguments of the command `cmd`, as its source writes them.
+    fn signature(cmd: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&dir, &mut files);
+        files.sort_by_key(|f| !f.ends_with("lib.rs"));
+        for file in files {
+            let src = std::fs::read_to_string(file).unwrap();
+            for part in src.split("#[tauri::command").skip(1) {
+                let Some((_, rest)) = part.split_once(&format!("fn {cmd}(")) else {
+                    continue;
+                };
+                // The function right after this attribute, not a later one.
+                if part.find("fn ").map(|i| &part[i..])
+                    != Some(&part[part.len() - rest.len() - cmd.len() - 4..])
+                {
+                    continue;
+                }
+                return rest[..rest.find(['{']).unwrap()].to_string();
+            }
+        }
+        panic!("no source for {cmd}");
+    }
+
     /// The command names of the list declared on the line starting `decl`, in groups: a blank or
     /// comment line ends a group. A name is a quoted identifier opening a line, or a tuple's.
     fn command_groups(src: &str, decl: &str) -> Vec<Vec<String>> {
@@ -10695,6 +11923,18 @@ mod tests {
             (
                 "stop::SAFE_WHILE_STOPPED",
                 command_groups(include_str!("stop.rs"), "pub const SAFE_WHILE_STOPPED"),
+            ),
+            (
+                "project_gate::NAMES",
+                command_groups(include_str!("project_gate.rs"), "pub const NAMES"),
+            ),
+            (
+                "project_gate::FILTERS",
+                command_groups(include_str!("project_gate.rs"), "pub const FILTERS"),
+            ),
+            (
+                "project_gate::NOTHING",
+                command_groups(include_str!("project_gate.rs"), "pub const NOTHING"),
             ),
         ];
         for (list, groups) in &lists {
@@ -11120,19 +12360,19 @@ mod tests {
         "lib.rs list_projects == Host",
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
-        "lib.rs app_mode reads",
+        "lib.rs app_mode_unshown reads",
         "lib.rs tools_at_launch == Host",
-        "lib.rs presence_state reads",
-        "lib.rs presence_state reads",
-        "lib.rs presence_set reads",
-        "lib.rs presence_set reads",
+        "lib.rs presence_state_unshown reads",
+        "lib.rs presence_state_unshown reads",
+        "lib.rs presence_set_unshown reads",
+        "lib.rs presence_set_unshown reads",
         "lib.rs presence_destinations reads",
         "lib.rs presence_destinations reads",
-        "lib.rs presence_configure reads",
-        "lib.rs presence_configure reads",
-        "lib.rs presence_retry reads",
-        "lib.rs presence_retry reads",
-        "lib.rs autoscale_undo host_work_paused",
+        "lib.rs presence_configure_unshown reads",
+        "lib.rs presence_configure_unshown reads",
+        "lib.rs presence_retry_unshown reads",
+        "lib.rs presence_retry_unshown reads",
+        "lib.rs autoscale_undo_unshown host_work_paused",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
@@ -11142,7 +12382,7 @@ mod tests {
         "lib.rs run/presence_loop !host_work_paused",
         "lib.rs run/presence_for_agents host_work_paused",
         "lib.rs run/presence_for_agents !host_work_paused",
-        "lib.rs hands_refresh == Host",
+        "lib.rs hands_refresh_unshown == Host",
         "local_web.rs active !host_work_paused",
         "unblocker.rs active == Host",
         "unblocker.rs new == Host",
@@ -11349,11 +12589,21 @@ mod tests {
 }
 
 #[tauri::command]
-async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
+async fn hands_list(b: State<'_, Bridge>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, hands_list_unshown(b).await)
+}
+
+async fn hands_list_unshown(b: State<'_, Bridge>) -> R<hands::Snapshot> {
     blocking(&b, |b| Ok(hands::read(b)?)).await
 }
 #[tauri::command]
-async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
+async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, hands_refresh_unshown(b, g).await)
+}
+
+async fn hands_refresh_unshown(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
     let guest = Arc::clone(g.inner());
     blocking(&b, move |b| {
         Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
@@ -11361,6 +12611,25 @@ async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snap
     .await
 }
 #[tauri::command]
-async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<hands::Snapshot> {
-    blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
+async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<serde_json::Value> {
+    let dir = b.store().dir().to_path_buf();
+    without_closed_in(&dir, hands_set_done_unshown(b, id, done).await)
+}
+
+async fn hands_set_done_unshown(
+    b: State<'_, Bridge>,
+    id: String,
+    done: bool,
+) -> R<hands::Snapshot> {
+    blocking(&b, move |b| {
+        if hands::project_of(b, &id).is_some_and(|p| project_access::is_closed(b.store().dir(), &p))
+        {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
+        Ok(hands::set_done(b, &id, done)?)
+    })
+    .await
 }

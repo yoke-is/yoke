@@ -142,8 +142,10 @@ pub struct Snapshot {
     pub stopped: bool,
     pub can_retry: bool,
 }
-fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
-    let unresolved = s.jobs.iter().rev().find(|j| {
+/// `closed` says which projects are closed to whoever is signed in here: nothing of theirs shows.
+fn snapshot(s: &Saved, stopped: bool, closed: &dyn Fn(&str) -> bool) -> Snapshot {
+    let shown = || s.jobs.iter().filter(|j| !closed(&j.project));
+    let unresolved = shown().rev().find(|j| {
         !j.dismissed
             && j.parts
                 .iter()
@@ -151,11 +153,17 @@ fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
     });
     Snapshot {
         mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
-        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        recipient: s.recipient.clone(), pending: shown().filter(|j| j.pending()).count(),
         problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
-        last_delivery: s.jobs.iter().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
+        last_delivery: shown().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
         stopped,
-        can_retry: s.jobs.iter().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+        can_retry: shown().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+    }
+}
+
+impl Presence {
+    fn closed(&self, project: &str) -> bool {
+        crate::project_access::is_closed(&self.dir, project)
     }
 }
 
@@ -256,7 +264,7 @@ impl Presence {
     }
 
     pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
-        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
+        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped, &|p| self.closed(p))))?;
         // While stopped nothing ticks, so an old failure says nothing about now.
         if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
             snap.problem =
@@ -280,7 +288,7 @@ impl Presence {
             }
             s.mode = mode;
             s.automatic = false;
-            Ok(snapshot(s, stopped))
+            Ok(snapshot(s, stopped, &|p| self.closed(p)))
         })
     }
     pub fn destinations(b: &KitchenBridge) -> Result<Vec<Destination>> {
@@ -336,7 +344,7 @@ impl Presence {
                 s.mode = Mode::Here;
                 s.automatic = false;
             }
-            Ok(snapshot(s, stopped))
+            Ok(snapshot(s, stopped, &|p| self.closed(p)))
         })
     }
     pub fn retry(&self, now: u64, stopped: bool) -> Result<Snapshot> {
@@ -351,7 +359,7 @@ impl Presence {
                     job.error = None;
                 }
             }
-            Ok(snapshot(s, stopped))
+            Ok(snapshot(s, stopped, &|p| self.closed(p)))
         })
     }
     fn observe(&self, b: &KitchenBridge, threads: &Threads, now: u64) -> Result<()> {
@@ -365,7 +373,7 @@ impl Presence {
                     job.dismissed = true;
                 }
             }
-            for p in &projects {
+            for p in projects.iter().filter(|p| !self.closed(&p.id)) {
                 let path = self.dir.join("threads").join(format!("{}.jsonl", p.id));
                 let bytes = match fs::metadata(&path) {
                     Ok(m) => m.len(),
@@ -443,7 +451,11 @@ impl Presence {
                 );
             }
             if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
-                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                if let Some(first) = (s.jobs.iter())
+                    .filter(|j| j.pending() && !self.closed(&j.project))
+                    .map(|j| j.at)
+                    .min()
+                {
                     if now.saturating_sub(first.max(s.human_at))
                         >= u64::from(s.auto_after_minutes) * 60_000
                     {
@@ -491,7 +503,13 @@ impl Presence {
         now: u64,
         allowed: &impl Fn() -> bool,
     ) -> Result<bool> {
-        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        // Nothing of a project closed to whoever is signed in here goes to their phone; it waits
+        // there until the project opens again.
+        let untouched = |j: &Job| {
+            j.pending()
+                && j.parts.iter().all(|p| *p == Attempt::Pending)
+                && !self.closed(&j.project)
+        };
         let chosen = self.edit(now, |s| {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
@@ -566,6 +584,8 @@ impl Presence {
                     || s.mode != Mode::Away
                     || s.recipient.as_ref() != Some(&dest)
                     || s.plow_home != home
+                    // A project closed since its line was written: the text goes again without it.
+                    || (s.jobs.iter()).any(|j| included.contains(&j.id) && self.closed(&j.project))
                 {
                     return Ok(false);
                 }
@@ -632,7 +652,7 @@ impl Presence {
                 s.recipient.clone().and_then(|dest| {
                     s.jobs
                         .iter()
-                        .find(|j| j.pending())
+                        .find(|j| j.pending() && !self.closed(&j.project))
                         .cloned()
                         .map(|job| (dest, job, s.plow_home.clone()))
                 })
@@ -682,7 +702,7 @@ impl Presence {
                             .iter()
                             .find(|j| j.id == job.id && !j.dismissed)
                             .is_some_and(|j| j.parts.get(part) == Some(&Attempt::Pending)))
-                    })?;
+                    })? && !self.closed(&job.project);
                     if !pending {
                         continue;
                     }
@@ -1244,7 +1264,7 @@ mod tests {
             "here"
         );
         // Exactly what Yoke writes reads as Away.
-        let mut snap = snapshot(&Saved::new(0), false);
+        let mut snap = snapshot(&Saved::new(0), false, &|_| false);
         snap.mode = Mode::Away;
         assert_eq!(agent_reads(Some(&for_agents(&snap)), 0), "away");
     }
@@ -1279,7 +1299,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
 
     #[test]
     fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
-        let mut snap = snapshot(&Saved::new(0), false);
+        let mut snap = snapshot(&Saved::new(0), false, &|_| false);
         assert_eq!(for_agents(&snap), r#"{"automatic":false,"mode":"here"}"#);
         let copies = AgentCopies::default();
         let writes = Mutex::new(Vec::new());
@@ -1402,6 +1422,40 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     use super::*;
+
+    #[test]
+    fn the_snapshot_says_nothing_of_a_closed_projects_copies() {
+        let mut s = Saved::new(0);
+        let job = |project: &str, name: &str, part: Attempt| Job {
+            id: format!("j-{project}"),
+            project: project.into(),
+            name: name.into(),
+            index: 0,
+            key: "post:m".into(),
+            at: 1,
+            dismissed: false,
+            parts: vec![part],
+            error: None,
+        };
+        s.jobs = vec![
+            job("p-here", "Here", Attempt::Sent),
+            job("p-moved", "Moved", Attempt::Sent),
+            job("p-failed", "Failed", Attempt::Failed),
+        ];
+        let open = snapshot(&s, false, &|_| false);
+        assert_eq!(
+            open.last_delivery.as_deref(),
+            Some("Sent an update from Moved to iMessage.")
+        );
+        assert!(open.can_retry);
+        let closed = snapshot(&s, false, &|p| p != "p-here");
+        assert_eq!(
+            closed.last_delivery.as_deref(),
+            Some("Sent an update from Here to iMessage.")
+        );
+        assert!(!closed.can_retry, "only a closed project's copy failed");
+        assert_eq!(closed.problem, None);
+    }
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
     use crate::store::KitchenRef;
@@ -1701,6 +1755,24 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             assert_eq!(sent.len(), i + 1, "{sent:?}");
             assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
         }
+    }
+
+    #[test]
+    fn a_closed_projects_copy_waits_unsent_and_uncounted_until_it_opens() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        // Its copy is waiting, Here, when the project closes.
+        post_as_written(&s, "n0", MINUTE, "Should I publish it?");
+        assert_eq!(tick(&s, MINUTE + 1, true).pending, 1);
+        crate::project_access::close_for_test(&dir, &s.project);
+        s.presence.set(Mode::Away, 2 * MINUTE, false).unwrap();
+        let snap = tick(&s, 2 * MINUTE + 1, true);
+        assert!(sends(&s.plow).is_empty(), "nothing of it goes to the phone");
+        assert_eq!(snap.pending, 0, "nor is it counted");
+        std::fs::remove_file(dir.join(format!("project-server/{}.json", s.project))).unwrap();
+        tick(&s, 3 * MINUTE, true);
+        assert_eq!(sends(&s.plow).len(), 1, "it goes once the project opens");
     }
 
     #[test]

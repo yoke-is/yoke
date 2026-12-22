@@ -92,6 +92,12 @@ pub async fn notify<R: Runtime>(
     message: Option<String>,
     task: Option<String>,
 ) {
+    // No banner about a project closed to whoever is signed in here: its thread is its id.
+    if let Some(b) = app.try_state::<std::sync::Arc<crate::bridge::KitchenBridge>>() {
+        if crate::project_access::is_closed(b.store().dir(), &thread) {
+            return;
+        }
+    }
     let identifier = banner_app(&app.config().identifier, tauri::is_dev()).map(str::to_owned);
     // one-shot: shows one notification
     std::thread::spawn(move || {

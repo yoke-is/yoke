@@ -215,6 +215,20 @@ pub struct Auth {
     clock: fn() -> SystemTime,
     /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
     pause: Box<dyn Fn(Duration) + Send>,
+    /// Told who is signed in at each change, `None` once nobody is; a test watches it.
+    publish: Box<dyn Fn(Option<crate::project_access::Account>) + Send>,
+}
+
+/// Tells project access who is signed in. In tests it tells nobody: project access keeps one state
+/// for the whole process, and each test's sign-ins would change it for the others.
+fn publisher() -> Box<dyn Fn(Option<crate::project_access::Account>) + Send> {
+    if cfg!(test) {
+        return Box::new(|_| {});
+    }
+    Box::new(|who| match who {
+        Some(account) => crate::project_access::signed_in(account),
+        None => crate::project_access::signed_out(),
+    })
 }
 
 impl Auth {
@@ -233,6 +247,7 @@ impl Auth {
             relay: (!cfg!(test)).then(crate::relay::base),
             clock: SystemTime::now,
             pause: Box::new(std::thread::sleep),
+            publish: publisher(),
         }
     }
 
@@ -303,11 +318,13 @@ impl Auth {
                 return Ok(a.token.clone());
             }
         }
-        let refresh = self
-            .vault
-            .get()
-            .map_err(AuthError::Failed)?
-            .ok_or(AuthError::SignedOut)?;
+        let Some(refresh) = self.vault.get().map_err(AuthError::Failed)? else {
+            // The Keychain holds no sign-in, as after one removed outside Yoke: signed out.
+            self.access = None;
+            self.person = None;
+            (self.publish)(None);
+            return Err(AuthError::SignedOut);
+        };
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh.as_str()),
@@ -321,6 +338,7 @@ impl Auth {
                 let _ = self.forget();
                 self.access = None;
                 self.person = None;
+                (self.publish)(None);
                 Err(AuthError::SignedOut)
             }
             Err(e) => Err(e),
@@ -367,6 +385,7 @@ impl Auth {
             let org_name = org.as_deref().and_then(|id| {
                 org_name(&token, id).or_else(|| self.org_name_from_relay(&token, id))
             });
+            self.signed_in(&info.sub);
             self.person = Some(Person {
                 user_id: info.sub,
                 name,
@@ -422,6 +441,7 @@ impl Auth {
         if self.forget().is_err() {
             return Err(AuthError::Account(REMOVE_KEPT.into()));
         }
+        (self.publish)(None);
         if let Some(rt) = saved {
             let _ = self.revoke(&rt);
         }
@@ -446,6 +466,7 @@ impl Auth {
         let forgot = self.forget();
         self.access = None;
         self.person = None;
+        (self.publish)(None);
         let mut left = Vec::new();
         if let Err(e) = cleared {
             left.push(e);
@@ -503,6 +524,7 @@ impl Auth {
         }
         self.access = None;
         self.person = None;
+        (self.publish)(None);
         match saved {
             Some(rt) => self.revoke(&rt),
             None => Ok(()),
@@ -550,11 +572,21 @@ impl Auth {
         }
         let life = t.expires_in.unwrap_or(3600);
         let renew_at = (self.clock)() + Duration::from_secs(life - life.min(300).min(life / 2));
+        if let Some(sub) = sub_claim(&t.access_token) {
+            self.signed_in(&sub);
+        }
         self.access = Some(Access {
             token: t.access_token.clone(),
             renew_at,
         });
         Ok(t.access_token)
+    }
+
+    fn signed_in(&self, id: &str) {
+        (self.publish)(Some(crate::project_access::Account {
+            issuer: self.cfg.issuer.clone(),
+            id: id.to_string(),
+        }));
     }
 }
 
@@ -623,6 +655,14 @@ impl Auth {
 const ORG_NAME_CHARS: usize = 100;
 /// How long the chip's org name may hold up reading who is signed in.
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The account `token` was issued to, as project access tells accounts apart.
+pub fn account_of(token: &str) -> Option<crate::project_access::Account> {
+    Some(crate::project_access::Account {
+        issuer: Config::load().ok()?.issuer,
+        id: sub_claim(token)?,
+    })
+}
 
 /// The subject claimed by the access token; the relay still verifies the token.
 pub(crate) fn sub_claim(jwt: &str) -> Option<String> {
@@ -1807,6 +1847,85 @@ pub(crate) mod tests {
         assert_eq!(seen.lock().unwrap().len(), 2, "refreshed after waking");
     }
 
+    type Told = Arc<Mutex<Vec<Option<String>>>>;
+
+    /// What `auth` tells project access, by account id, in order.
+    fn told(auth: &mut Auth) -> Told {
+        let told: Told = Arc::default();
+        let t = Arc::clone(&told);
+        auth.publish = Box::new(move |who| t.lock().unwrap().push(who.map(|a| a.id)));
+        told
+    }
+
+    #[test]
+    fn project_access_hears_who_signed_in_and_that_a_sign_out_ended_it() {
+        let (cfg, _) = clerk_ok();
+        let issuer = cfg.issuer.clone();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let account: Arc<Mutex<Vec<crate::project_access::Account>>> = Arc::default();
+        let a = Arc::clone(&account);
+        auth.publish = Box::new(move |who| a.lock().unwrap().extend(who));
+        auth.person().unwrap().unwrap();
+        assert_eq!(
+            account.lock().unwrap()[0],
+            crate::project_access::Account {
+                issuer,
+                id: "user_1".into()
+            }
+        );
+        let told = told(&mut auth);
+        auth.sign_out().unwrap();
+        assert_eq!(*told.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn a_sign_in_outage_tells_project_access_nothing() {
+        let (cfg, _) = fake_clerk(|_, _| (503, "{}".into()));
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.pause = Box::new(|_| {});
+        let told = told(&mut auth);
+        assert!(auth.access_token().is_err());
+        assert_ne!(auth.access_token(), Err(AuthError::SignedOut));
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "an outage isn't a sign-out"
+        );
+        assert!(
+            vault.get().unwrap().is_some(),
+            "and the saved sign-in stays"
+        );
+    }
+
+    #[test]
+    fn a_session_clerk_ended_tells_project_access_nobody_is_signed_in() {
+        let (cfg, _) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+        let vault = Mem::default();
+        vault.set("rt-old").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let told = told(&mut auth);
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(*told.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn a_sign_in_removed_from_the_keychain_signs_out_the_person_it_kept() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(auth.person().unwrap().is_some());
+        vault.clear().unwrap();
+        auth.clock = || SystemTime::now() + Duration::from_secs(86400);
+        let told = told(&mut auth);
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(*told.lock().unwrap(), [None]);
+        assert_eq!(auth.person(), Ok(None), "nobody is shown signed in");
+    }
+
     #[test]
     fn invalid_grant_signs_out() {
         let (cfg, _) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
@@ -1855,9 +1974,14 @@ pub(crate) mod tests {
         vault.set("rt-1").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let who = auth.person().unwrap().unwrap();
+        let told = told(&mut auth);
         assert_eq!(
             auth.sign_out(),
             Err(AuthError::Account(SIGN_OUT_KEPT.into()))
+        );
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "nothing closes while still signed in"
         );
         // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
         // window keeps showing who it is.

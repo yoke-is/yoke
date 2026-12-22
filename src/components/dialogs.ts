@@ -30,7 +30,7 @@ import { signinPanel } from "./signinPanel";
 import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
-import { jobsForm } from "./jobsDialog";
+import { jobsForm, jobsFormClosed } from "./jobsDialog";
 import { auditForm } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
@@ -90,6 +90,7 @@ export function openInstructions(project: string, cook: string, shown: string, r
 export function openJobs(project: string) {
   noteOpener();
   open = { kind: "jobs", project };
+  if (jobsEl) jobsFormClosed();
   jobsEl = null;
   invite = null;
   render();
@@ -140,6 +141,7 @@ function clearLinear() {
 export function closeDialog() {
   clearLinear();
   if (!open) return;
+  if (jobsEl) jobsFormClosed();
   open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;

@@ -972,6 +972,27 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn only_a_read_of_the_projects_own_contents_shows_a_member() {
+    for (method, path) in [
+        ("GET", "/tasks"),
+        ("GET", "/tasks/t-1"),
+        ("GET", "/events?after=3"),
+        ("GET", "/memories"),
+        ("GET", "/channels"),
+    ] {
+        assert!(super::reads_contents(method, path), "{method} {path}");
+    }
+    for (method, path) in [
+        ("GET", "/members"),
+        ("POST", "/import"),
+        ("POST", "/tasks"),
+        ("GET", "/tasksx"),
+    ] {
+        assert!(!super::reads_contents(method, path), "{method} {path}");
+    }
+}
+
+#[test]
 fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_in_is_not() {
     use crate::site_deploy::tests::{relay, token};
     // The project server at a stand-in relay that answers each request in turn, and records it.
