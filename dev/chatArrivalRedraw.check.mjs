@@ -17,8 +17,10 @@ const events = Array.from({ length: 20 }, (_, i) => [
 /** In the page: record two messages in project `id` and what the polls that bring them redraw. */
 const arrive = async ({ id, tag }) => {
   const { call, render } = await import('/src/app.ts');
-  // The window as it is, so only the arrivals are left to draw.
+  // The window as it is, so only the arrivals are left to draw. The chat puts its part on the page
+  // a moment later, once the reader's scroll position is sure (scrollStill.ts).
   render();
+  await new Promise((r) => setTimeout(r, 400));
   const frame = document.querySelector('#app > .window');
   const put = [];
   let n = 0, going = true;

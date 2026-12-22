@@ -907,6 +907,14 @@ mod tests {
         undo(&rig.bridge, &a.id).unwrap();
         assert_forgotten(&rig.bridge, &p.id);
         assert_kept(&rig.bridge, "yoke", true);
+        // Its preview sites are taken down as Remove's are: the request waits until it's done.
+        let pending = rig.bridge.store().pending_preview_cleanup().unwrap();
+        assert_eq!(
+            pending.get(&p.id).map(String::as_str),
+            Some(crate::relay::base().as_str()),
+            "{pending:?}"
+        );
+        assert!(!pending.contains_key("yoke"), "{pending:?}");
     }
 
     #[test]

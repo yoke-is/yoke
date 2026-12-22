@@ -150,6 +150,19 @@ impl Server for Log {
                         why: code.into(),
                     });
                 }
+                // An id is one writer's: theirs sent again is answered as before, anyone else's refused.
+                let events = self.events.borrow();
+                let held = events.iter().find(|e| e["data"]["id"] == body["id"]);
+                if let Some(held) = held {
+                    if held["by"] == json!(*self.signed_in.borrow()) {
+                        return Ok(json!({ "seq": held["seq"] }));
+                    }
+                    return Err(Refusal {
+                        code: Some("id_used".into()),
+                        why: "id_used".into(),
+                    });
+                }
+                drop(events);
                 let channel = body["channel"].take();
                 let agent = body["agent"].take();
                 let o = body.as_object_mut().unwrap();
@@ -1474,4 +1487,129 @@ fn a_project_whose_server_cant_say_whether_it_moved_waits() {
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(synced(dir.path(), PROJECT));
     assert!(log.posted.borrow().is_empty());
+}
+
+/// A server that loses its answer to the first agent's answer, once it has kept it, and checks what this Mac
+/// has written down by the time it posts.
+struct LosesFirstAnswer<'a> {
+    log: &'a Log,
+    dir: &'a Path,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstAnswer<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let reply = body
+            .as_ref()
+            .is_some_and(|b| b["id"].as_str().unwrap_or("").starts_with('r'));
+        let answer = self.log.ask(method, path, body);
+        if method == "POST" {
+            assert!(!read(self.dir, PROJECT).unwrap().secret.is_empty());
+        }
+        if reply && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_member_who_posts_first_under_a_guessed_id_cant_keep_an_answer_off_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+
+    // Everything but the secret is known to a member: the message's id and how answers are named.
+    let file = format!("{ASKED}.md");
+    let place = read(dir.path(), PROJECT).unwrap();
+    let plain = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{ASKED}|{file}|0").as_bytes(),
+    );
+    let guesses = [
+        format!("r{}", hex(&plain.as_ref()[..16])),
+        reply_id("", ASKED, &file, Some(0)),
+        reply_id(PROJECT, ASKED, &file, Some(0)),
+    ];
+    for id in &guesses {
+        log.say(
+            "user_eve",
+            None,
+            "general",
+            json!({"id": id, "text": "Not Ada"}),
+        );
+    }
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, &file, "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+    assert!(read(dir.path(), PROJECT).unwrap().not_posted.is_empty());
+    let events = log.events.borrow();
+    let answer = events.last().unwrap();
+    assert_eq!(answer["data"]["text"], "Shipped");
+    assert_eq!(answer["by"], "user_host");
+    // What the member wrote is theirs, and shown here as theirs.
+    let shown = texts(&threads);
+    assert_eq!(shown.iter().filter(|t| *t == "Not Ada").count(), 3);
+    assert_eq!(shown.iter().filter(|t| *t == "Shipped").count(), 1);
+    assert_eq!(read(dir.path(), PROJECT).unwrap().secret, place.secret);
+}
+
+#[test]
+fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // There for the very first pass, so the secret has to be kept before that pass posts.
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Check the build", Some("ada")),
+                reply(ASKED, "r1.md", "Green"),
+            ],
+        )
+        .unwrap();
+    let server = LosesFirstAnswer {
+        log: &log,
+        dir: dir.path(),
+        lost: Cell::new(false),
+    };
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let posted = log.posted.borrow();
+    assert_eq!(posted.len(), 3);
+    assert_eq!(posted[1]["id"], posted[2]["id"]);
+    assert_eq!(log.events.borrow().len(), 2);
+    assert_eq!(texts(&threads), ["Check the build", "Green"]);
+
+    // Another project's secret is its own.
+    let other = tempfile::tempdir().unwrap();
+    moved(other.path());
+    sync(
+        other.path(),
+        &Threads::new(other.path()),
+        PROJECT,
+        &log,
+        &always,
+    )
+    .unwrap();
+    assert_ne!(
+        read(other.path(), PROJECT).unwrap().secret,
+        read(dir.path(), PROJECT).unwrap().secret
+    );
 }

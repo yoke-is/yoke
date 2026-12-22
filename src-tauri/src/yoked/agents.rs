@@ -124,9 +124,11 @@ pub struct Agent {
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
-    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
-    /// that changes what it may start from its next ask, on its connection or over its stdin and
-    /// stdout alike, not the [`access`] it is already running with.
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -311,8 +313,9 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good.
-        let procs = listed();
+        // marking it exited here would be saved for good. An empty one is no listing: a real one
+        // holds the node.
+        let procs = listed().filter(|p| !p.is_empty());
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
@@ -357,8 +360,9 @@ impl Agents {
         let any = self.by_id.values().any(|a| {
             a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
         });
+        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)()
+            (self.listed)().filter(|p| !p.is_empty())
         } else {
             Some(Vec::new())
         };
@@ -391,6 +395,22 @@ impl Agents {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
+    }
+
+    /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
+    /// processes can't be listed, it may.
+    pub fn may_still_run(&self, id: &str) -> bool {
+        let Some(a) = self.by_id.get(id) else {
+            return false;
+        };
+        if a.life == Life::Starting {
+            return true;
+        }
+        let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
     }
 
     /// Read this Mac's processes from `listed` from now on.
