@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -1250,7 +1250,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (domains) {
       if (caller.user !== this.meta("owner")) return error("host_only", 403);
       const [, named] = domains;
-      if (method === "GET" && !named) return json({ domains: this.sharingDomains() });
+      if (method === "GET" && !named) return json({ domains: this.sharingDomains(), ...(!domainsSetUp(this.env) && { not_set_up: true }) });
       if (method === "POST" && !named) return this.addDomain(caller.user, read?.body);
       if (method === "DELETE" && named) return this.removeDomain(caller.user, decodeURIComponent(named));
       return error("not_found", 404);
@@ -1471,6 +1471,8 @@ export class Room extends DurableObject<RoomEnv> {
   private async addDomain(user: string, body: unknown): Promise<Response> {
     // Only a project on the server lets in people without a key; a domain gives none.
     if (!this.meta("tasks_on_server")) return error("tasks_not_here", 409);
+    // No one could join through it, and the creator would wait for people who can't come.
+    if (!domainsSetUp(this.env)) return error("domains_not_set_up", 409);
     const { domain: typed, role = DEFAULT_ROLE } = (body ?? {}) as { domain?: unknown; role?: unknown };
     if (typeof typed !== "string") return error("bad_domain", 400);
     const checked = sharingDomain(typed);

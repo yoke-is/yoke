@@ -14,6 +14,10 @@ pub const STOPPED: &str = "Everything is stopped. Resume to share the project wi
 pub const NOT_ON_SERVER: &str =
     "Only a project on the project server can be shared with everyone at a domain.";
 
+/// The server's operator hasn't turned domains on. Share says the same (`domainShareLogic.ts`).
+pub const NOT_SET_UP: &str =
+    "Sharing with a domain isn't set up on this server. Invite people by email instead.";
+
 pub const ADD_UNDO: &str = "remove the domain";
 pub const REMOVE_UNDO: &str = "add it again; people it removed come back only if you admit them";
 
@@ -28,6 +32,15 @@ pub struct Domain {
     /// How many people in the project joined through it.
     #[serde(default)]
     pub joined: u64,
+}
+
+/// The project's domains, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Domains {
+    pub domains: Vec<Domain>,
+    /// The server counts no sign-in for domains, so no one can join through one.
+    #[serde(default)]
+    pub not_set_up: bool,
 }
 
 /// What removing a domain did: how many people it took out with it.
@@ -52,6 +65,7 @@ fn said(r: Refusal, domain: &str) -> String {
         Some("too_many_domains") => {
             "This project is shared with 10 domains already. Remove one to add another.".into()
         }
+        Some("domains_not_set_up") => NOT_SET_UP.into(),
         Some("no_domain") => format!("This project isn't shared with {domain}."),
         Some("tasks_not_here") => NOT_ON_SERVER.into(),
         Some("host_only") => "Only the project's host can share it with a domain.".into(),
@@ -76,16 +90,11 @@ fn segment(domain: &str) -> Option<&str> {
 }
 
 /// The project's domains, oldest first, each with how many people joined through it.
-pub fn list(server: &dyn Server) -> Result<Vec<Domain>, String> {
-    #[derive(Deserialize)]
-    struct Listed {
-        domains: Vec<Domain>,
-    }
+pub fn list(server: &dyn Server) -> Result<Domains, String> {
     let v = server
         .ask("GET", "/domains", None)
         .map_err(|r| said(r, "the domain"))?;
-    serde_json::from_value::<Listed>(v)
-        .map(|l| l.domains)
+    serde_json::from_value(v)
         .map_err(|_| "The project server's list of domains couldn't be read.".into())
 }
 
@@ -138,7 +147,7 @@ pub fn remove(
     // Its role, for the log line, as listed just before; the removal goes ahead without it.
     let role = list(server)
         .ok()
-        .and_then(|l| l.into_iter().find(|d| d.domain == domain))
+        .and_then(|l| l.domains.into_iter().find(|d| d.domain == domain))
         .map(|d| d.role);
     let v = server
         .ask("DELETE", &format!("/domains/{path}"), None)
@@ -168,9 +177,11 @@ mod tests {
                 .borrow_mut()
                 .push((method.into(), path.into(), body.clone()));
             if method == "GET" {
-                return Ok(
-                    json!({"domains": [{"domain": "ibm.com", "role": "viewer", "created": 5, "joined": 4}]}),
-                );
+                let mut listed = json!({"domains": [{"domain": "ibm.com", "role": "viewer", "created": 5, "joined": 4}]});
+                if self.refuse == Some("domains_not_set_up") {
+                    listed["not_set_up"] = json!(true);
+                }
+                return Ok(listed);
             }
             if let Some(code) = self.refuse {
                 return Err(Refusal {
@@ -325,12 +336,34 @@ mod tests {
         let server = FakeServer::default();
         assert_eq!(
             list(&server).unwrap(),
-            vec![Domain {
-                domain: "ibm.com".into(),
-                role: RoomRole::Viewer,
-                created: 5,
-                joined: 4
-            }]
+            Domains {
+                domains: vec![Domain {
+                    domain: "ibm.com".into(),
+                    role: RoomRole::Viewer,
+                    created: 5,
+                    joined: 4
+                }],
+                not_set_up: false
+            }
         );
+    }
+
+    #[test]
+    fn a_server_without_domain_sharing_is_read_from_the_list_and_said_when_adding() {
+        let server = FakeServer {
+            refuse: Some("domains_not_set_up"),
+            ..Default::default()
+        };
+        assert!(list(&server).unwrap().not_set_up);
+        let d = tempfile::tempdir().unwrap();
+        let e = add(d.path(), "P", &server, "ibm.com", RoomRole::Viewer, &|| {
+            true
+        })
+        .unwrap_err();
+        assert_eq!(
+            e,
+            "Sharing with a domain isn't set up on this server. Invite people by email instead."
+        );
+        assert!(log(d.path()).is_empty());
     }
 }
