@@ -360,11 +360,11 @@ All of these are under `/api/rooms/<room>/videos/<id>` on a project room, and ev
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address |
-| PUT `/chunks/<n>` | Host | 204. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
+| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address, 429 `video_day_limit` (below) |
+| PUT `/chunks/<n>` | Host | 204. 429 `video_day_limit`. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
 | GET `/upload` | Host | `{missing: [<n>, …]}`, to go on after a dropped connection; empty once live |
 | GET | Anyone for `anyone`; the host and currently admitted members for `members`, a same-origin browser session included, as for a shared item | `{sealed, bytes}` once live. 401, 403 `not_member`, 404 until then or once it ended |
-| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk |
+| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk. 429 `video_day_limit` |
 | PATCH `{visibility}` | Host | 204 |
 | DELETE | Host | 204. Nothing reads the link from then on, and its id can't be used again |
 
@@ -373,6 +373,11 @@ the size each was made with. A link ends 90 days after it was last opened (noted
 a day after its last chunk. An ended link's chunks are deleted at once; when the bucket won't, the room's
 alarm tries again every minute, and the quota counts them until they are gone. Deleting the room or its
 host's account ends every link in it, and isn't done until their chunks are deleted.
+
+In a UTC day, one person's links over all their rooms may ask the bucket to keep 10,000 times (each link
+made and each chunk sent) and to read 50,000 chunks, whoever opened them: about 48 GiB. Past either, the
+relay answers 429 `video_day_limit` without asking the bucket, until the next day. Reads and writes are
+counted apart, so a link opened over and over doesn't stop its host making another. A delete is never refused.
 
 The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`

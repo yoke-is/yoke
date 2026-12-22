@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin } from "./body";
-import { VIDEO_QUOTA, VIDEOS_MAX } from "./videoLinks";
+import { VIDEO_OPS, VIDEO_QUOTA, VIDEOS_MAX, type VideoOp } from "./videoLinks";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -80,6 +80,7 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS videos (room TEXT NOT NULL, id TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (room, id));
+      CREATE TABLE IF NOT EXISTS video_ops (op TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
   }
@@ -173,13 +174,25 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Counts a video link of this person's against what they may have hosted, in all their rooms.
-   *  False, counting nothing, when it doesn't fit or they deleted their account. */
-  async claimVideo(room: string, id: string, bytes: number): Promise<boolean> {
-    if (await this.accountDeleted()) return false;
+   *  Counts nothing when it doesn't fit (`full`, as for a deleted account) or their day is used up. */
+  async claimVideo(room: string, id: string, bytes: number): Promise<"claimed" | "full" | "day"> {
+    if (await this.accountDeleted()) return "full";
     const { n, held } = this.sql.exec<{ n: number; held: number }>("SELECT count(*) AS n, coalesce(sum(bytes), 0) AS held FROM videos").one();
-    if (n >= VIDEOS_MAX || held + bytes > VIDEO_QUOTA) return false;
+    if (n >= VIDEOS_MAX || held + bytes > VIDEO_QUOTA) return "full";
+    if (!this.countVideoOp("write")) return "day";
     this.sql.exec("INSERT INTO videos (room, id, bytes) VALUES (?, ?, ?)", room, id, bytes);
-    return true;
+    return "claimed";
+  }
+
+  /** Counts one more `op` this person's video links ask of the bucket today (UTC), unless they
+   *  already asked as many as a day allows. Only today's numbers are kept. */
+  countVideoOp(op: VideoOp): boolean {
+    const day = new Date().toISOString().slice(0, 10);
+    return this.sql.exec(
+      `INSERT INTO video_ops (op, day, n) VALUES (?1, ?2, 1)
+       ON CONFLICT (op) DO UPDATE SET n = iif(day = ?2, n + 1, 1), day = ?2 WHERE day <> ?2 OR n < ?3`,
+      op, day, VIDEO_OPS[op],
+    ).rowsWritten > 0;
   }
 
   /** The rooms holding a video of this person's, by their object's id. */

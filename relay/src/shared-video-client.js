@@ -137,6 +137,10 @@ function refused(error) {
   } else if (code === 'not_member') {
     status.textContent = 'This account isn\'t a member of the project. Ask the person who sent the link to add you.';
     offerSignIn('Use another account');
+  } else if (code === 'video_day_limit') {
+    // Of all their links, not this one alone. What has loaded is kept.
+    status.textContent = 'Videos from this person have loaded as often as they can today. Try again tomorrow.';
+    button('Try again', () => void start());
   } else if (error instanceof TypeError || (error instanceof Refused && error.status >= 500)) {
     // The network or the relay, not the link: what has loaded is kept.
     status.textContent = 'Couldn\'t load the video. Check your connection and try again.';

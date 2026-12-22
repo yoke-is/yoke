@@ -8,6 +8,11 @@ export const SEAL_BYTES = 28;
 export const VIDEO_MAX = 250 * 1024 * 1024;
 export const VIDEO_QUOTA = 5 * 1024 * 1024 * 1024;
 export const VIDEOS_MAX = 500;
+/** What one person's links may ask of the bucket in a UTC day, over all their rooms. `write`: a link
+ *  made or a chunk sent. `read`: a chunk asked for, whoever opened the link. Deletes are never
+ *  refused: each link is deleted once, so the writes that made them bound those too. */
+export const VIDEO_OPS = { write: 10_000, read: 50_000 };
+export type VideoOp = keyof typeof VIDEO_OPS;
 /** A link ends this long after it was last opened; an upload, this long after its last chunk. */
 export const VIDEO_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 export const UPLOAD_KEEP_MS = 24 * 60 * 60 * 1000;
@@ -57,7 +62,7 @@ export class VideoLinks {
   }
 
   /** Makes link `id`, ready for its chunks, unless the id was ever used or the person's quota is full. */
-  async create(id: string, visibility: "anyone" | "members", sealed: string, bytes: number): Promise<"created" | "used" | "full" | "ended"> {
+  async create(id: string, visibility: "anyone" | "members", sealed: string, bytes: number): Promise<"created" | "used" | "full" | "day" | "ended"> {
     const made = this.sql.exec(
       "INSERT OR IGNORE INTO video_links (id, state, touched, visibility, sealed, bytes, have) VALUES (?, 'claiming', ?, ?, ?, ?, ?)",
       id, Date.now(), visibility, sealed, bytes, "0".repeat(chunkCount(bytes)),
@@ -68,15 +73,21 @@ export class VideoLinks {
     const claimed = await directory.claimVideo(this.room, id, bytes);
     if (this.get(id)?.state !== "claiming") {
       // Revoked meanwhile, perhaps before the claim landed.
-      if (claimed) await directory.releaseVideo(this.room, id);
+      if (claimed === "claimed") await directory.releaseVideo(this.room, id);
       return "ended";
     }
-    if (!claimed) {
+    if (claimed !== "claimed") {
       this.sql.exec("DELETE FROM video_links WHERE id = ?", id);
-      return "full";
+      return claimed;
     }
     this.sql.exec("UPDATE video_links SET state = 'uploading', touched = ? WHERE id = ?", Date.now(), id);
     return "created";
+  }
+
+  /** Counts one more of `op` against the day of the person whose links these are. False when they
+   *  have no more today: the bucket isn't to be asked. */
+  count(op: VideoOp): Promise<boolean> {
+    return this.directory().countVideoOp(op);
   }
 
   /** Keeps chunk `n`; the last one missing makes the link live. False when the link isn't taking any. */

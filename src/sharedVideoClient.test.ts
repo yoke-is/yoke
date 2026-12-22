@@ -109,6 +109,21 @@ it("asks again for only the chunks it lacks after a failure", async () => {
   expect(made!.size).toBe(2 * MIB + 3);
 }, 15_000);
 
+it("says when the day's loads are used up, and goes on from what it has", async () => {
+  refuse = async (path) => {
+    if (path !== "/chunks/2") return null;
+    await othersLoaded();
+    return Response.json({ error: "video_day_limit" }, { status: 429 });
+  };
+  await open();
+  await vi.waitFor(() => expect(says()).toBe("Videos from this person have loaded as often as they can today. Try again tomorrow."), { timeout: 5000 });
+  asked = [];
+  refuse = () => null;
+  document.querySelector<HTMLButtonElement>("nav button")!.click();
+  await played();
+  expect(chunksAsked()).toEqual([2]);
+}, 15_000);
+
 /** Opens a members' video signed out, then signs in from the other tab, which answers each ask with `fresh`. */
 async function signedIn(first: string, fresh: string) {
   refuse = (_, token) => token ? null : Response.json({ error: "unauthorized" }, { status: 401 });

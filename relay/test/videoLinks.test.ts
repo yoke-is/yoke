@@ -247,6 +247,91 @@ describe("uploading a video", () => {
   });
 });
 
+describe("a day's bucket requests", () => {
+  const EARLIER = "2026-01-01";
+  const directory = (who: Someone) => env.DIRECTORY.get(env.DIRECTORY.idFromName(who.user));
+  const used = (who: Someone, op: string, n: number, day = new Date().toISOString().slice(0, 10)) => runInDurableObject(directory(who), (_, s) =>
+    void s.storage.sql.exec("INSERT OR REPLACE INTO video_ops (op, day, n) VALUES (?, ?, ?)", op, day, n));
+  const counts = (who: Someone) => runInDurableObject(directory(who), (_, s) =>
+    Object.fromEntries(s.storage.sql.exec<{ op: string; n: number }>("SELECT op, n FROM video_ops").toArray().map(({ op, n }) => [op, n])));
+  const said = async (r: Response) => [r.status, r.status === 429 ? await r.json() : await r.arrayBuffer().then(() => null)];
+  const refused = [429, { error: "video_day_limit" }];
+
+  it("counts each link made, chunk sent and chunk read, and nothing refused before the bucket", async () => {
+    const p = await project({ moved: false });
+    const v = links(p);
+    await v.share("members", MIB + 1);
+    expect(await counts(p.host)).toEqual({ write: 3 });
+    // Sent again, made again, or asked for by someone who may not read it.
+    expect((await v.put(0, chunk(MIB + 1, 0))).status).toBe(204);
+    expect((await v.create("anyone", 5)).status).toBe(409);
+    expect(await v.opens(null)).toEqual([401, 401]);
+    expect(await v.opens(p.host)).toEqual([200, 200]);
+    expect(await counts(p.host)).toEqual({ write: 3, read: 1 });
+  });
+
+  it("stops at 50,000 chunks read, over all of a person's links, and asks the bucket for none past it", async () => {
+    const p = await project({ moved: false });
+    const [v, other] = [links(p), links(p)];
+    await v.share("anyone");
+    await other.share("members");
+    await used(p.host, "read", 49_999);
+    expect(await said(await v.send(null, "GET", "/chunks/0"))).toEqual([200, null]);
+    const bucket = await holdBucket(p, "get");
+    expect(await said(await v.send(null, "GET", "/chunks/0"))).toEqual(refused);
+    expect(await said(await other.send(p.host, "GET", "/chunks/0"))).toEqual(refused);
+    expect(bucket.asked).toBe(0);
+    expect(await counts(p.host)).toMatchObject({ read: 50_000 });
+    // Another can still be made.
+    await links(p).share("anyone");
+  });
+
+  it("stops at 10,000 links made and chunks sent, keeps the upload for the next day, and still deletes", async () => {
+    const p = await project({ moved: false });
+    const [v, next, old] = [links(p), links(p), links(p)];
+    await old.share("anyone");
+    expect((await v.create("anyone", MIB + 1)).status).toBe(201);
+    await used(p.host, "write", 9_999);
+    expect((await v.put(0, chunk(MIB + 1, 0))).status).toBe(204);
+    const bucket = await holdBucket(p, "put");
+    expect(await said(await v.put(1, chunk(MIB + 1, 1)))).toEqual(refused);
+    expect(bucket.asked).toBe(0);
+    await runInDurableObject(p.stub, () => bucket.answer());
+    expect(await said(await next.create("anyone", 5))).toEqual(refused);
+    expect(await held(p.host)).toBe(MIB + 6);
+    expect((await old.send(p.host, "DELETE")).status).toBe(204);
+    expect(await stored(p)).toBe(1);
+    // The next day: the refused id wasn't used up, and the upload goes on.
+    await used(p.host, "write", 10_000, EARLIER);
+    expect(await (await v.send(p.host, "GET", "/upload")).json()).toEqual({ missing: [1] });
+    expect((await v.put(1, chunk(MIB + 1, 1))).status).toBe(204);
+    expect(await v.opens(null)).toEqual([200, 200]);
+    await next.share("anyone");
+    expect(await counts(p.host)).toMatchObject({ write: 3 });
+  });
+
+  it("counts each host's own", async () => {
+    const [p, q] = [await project({ moved: false }), await project({ moved: false })];
+    expect(p.host.user).not.toBe(q.host.user);
+    const v = links(q);
+    await v.share("anyone");
+    await used(p.host, "read", 50_000);
+    expect(await v.opens(null)).toEqual([200, 200]);
+  });
+
+  it("doesn't serve a chunk whose link ended while it was being counted", async () => {
+    const p = await project({ moved: false });
+    const v = links(p);
+    await v.share("anyone");
+    await runInDurableObject(p.stub, (room: Room) => {
+      const videos = (room as unknown as { videos: { count: (op: string) => Promise<boolean>; end: (id: string) => void } }).videos;
+      const count = videos.count.bind(videos);
+      videos.count = async (op) => { const ok = await count(op); videos.end(v.id); return ok; };
+    });
+    expect((await said(await v.send(null, "GET", "/chunks/0")))[0]).toBe(404);
+  });
+});
+
 describe("ending a video link", () => {
   it("deletes its chunks and keeps its id from ever being used again", async () => {
     const p = await project({ moved: false });
