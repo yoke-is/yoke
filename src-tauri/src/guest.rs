@@ -8868,7 +8868,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let sous = FakeSous::default();
-        *sous.may_ask.borrow_mut() = Some(("sous".into(), "Fix the login page".into()));
+        *sous.may_ask.borrow_mut() = Some(crate::room::tests::may_ask("sous", false));
         let mut seq = 0;
         let again = || OwnerAsk::AskAgain {
             message: "01MSG".into(),

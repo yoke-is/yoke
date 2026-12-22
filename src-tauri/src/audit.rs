@@ -599,6 +599,7 @@ pub fn from_event(e: &Event) -> Fact {
             id,
             at,
             resent,
+            unconfirmed,
             author,
             ..
         } => {
@@ -610,7 +611,11 @@ pub fn from_event(e: &Event) -> Fact {
             let mut f = Fact::new(
                 *at,
                 "ask-again",
-                format!("{} {how}", author.name),
+                if *unconfirmed {
+                    format!("{} {how}, not confirmed", author.name)
+                } else {
+                    format!("{} {how}", author.name)
+                },
                 Actor::person(author),
             );
             f.link = Some(format!("message:{id}"));
@@ -623,6 +628,24 @@ pub fn from_event(e: &Event) -> Fact {
 mod tests {
     use super::*;
     use crate::store::write_json;
+
+    #[test]
+    fn an_ask_nobody_confirmed_is_entered_as_that() {
+        let entry = |unconfirmed| {
+            from_event(&Event::AskedAgain {
+                id: "m1".into(),
+                at: 1,
+                resent: true,
+                ticket: None,
+                retry: None,
+                unconfirmed,
+                author: Author::guest("g1", "Sam"),
+            })
+            .action
+        };
+        assert_eq!(entry(false), "Sam sent a message again");
+        assert_eq!(entry(true), "Sam sent a message again, not confirmed");
+    }
 
     fn dir() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();

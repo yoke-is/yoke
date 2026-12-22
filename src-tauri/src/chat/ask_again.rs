@@ -35,10 +35,8 @@ pub(super) fn retry_due(retries: u8, asked: u64, now: u64) -> bool {
         .is_some_and(|gap| now.saturating_sub(asked) >= gap * 60_000)
 }
 
-/// The reminder's words, `now` being when it goes. Its ticket answers under the message's own id,
-/// so whatever the agent says lands on that message.
-/// Whose words they are is the preamble's to say. An invited person's message isn't quoted: the
-/// agent has it already, framed as theirs, and here their words could pass for Yoke's.
+/// The reminder of an invited person's message, which quotes none of it: the agent has it already,
+/// framed as theirs, and here their words could pass for someone else's.
 fn member_reminder(id: &str, sent_at: u64, now: u64) -> String {
     let minutes = now.saturating_sub(sent_at) / 60_000;
     format!(
@@ -46,6 +44,8 @@ fn member_reminder(id: &str, sent_at: u64, now: u64) -> String {
     )
 }
 
+/// The reminder's words, `now` being when it goes. Its ticket answers under the message's own id,
+/// so whatever the agent says lands on that message.
 fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let quoted = match words.char_indices().nth(QUOTED) {
@@ -109,22 +109,22 @@ impl Threads {
         .ok_or_else(|| BridgeError::Invalid("that message wasn't asked again".into()))
     }
 
-    /// The agent that has room member `member`'s message `message` (`sous`: the Concierge) and its
-    /// words, if they may ask again for its answer now; otherwise why not, in words for them.
+    /// What room member `member`'s asking again about their message `message` would reach, if they
+    /// may ask again for its answer now; otherwise why not, in words for them.
     pub fn may_ask_again(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
         member: &str,
-    ) -> Result<(String, String)> {
+    ) -> Result<MayAsk> {
         let events = self.load(thread)?;
         member_may(&events, message, member, now_ms())?;
         // It waits beside its agent's turn, which answers it next. A reminder in this person's name
         // would wait there under the same id, in place of their words.
         if crate::waiting::ticket_of(bridge.store().dir(), message).is_some() {
             return Err(BridgeError::Invalid(
-                "That message is next in line with its agent, which answers it in the turn it is on.".into(),
+                "That message is still waiting in line for its agent, so it can't be asked again yet.".into(),
             ));
         }
         let Some(sent) = find_sent(&events, message) else {
@@ -141,7 +141,11 @@ impl Threads {
                 )));
             }
         }
-        Ok((agent, sent.text.to_string()))
+        Ok(MayAsk {
+            moved: agent != sent.cook.unwrap_or("sous"),
+            agent,
+            text: sent.text.to_string(),
+        })
     }
 
     /// `ask_again` for room member `member`, about their own open message. What goes is what this
@@ -357,7 +361,8 @@ impl Threads {
         // It may have gone: kept, so an invited person's next ask waits as if it had.
         let (ticket, unconfirmed) = match sent {
             Ok(sent) => (sent.ticket_id(), false),
-            Err(BridgeError::Unconfirmed(why)) if theirs => {
+            // A connection that drops can drop after the swarm took it.
+            Err(BridgeError::Unconfirmed(why) | BridgeError::Unreachable(why)) if theirs => {
                 eprintln!("yoke: asking again for {message} was unconfirmed: {why}");
                 (None, true)
             }
@@ -396,6 +401,16 @@ fn words_of<'a>(events: &'a [Event], message: &str) -> Option<(&'a str, Option<&
         } if id == message => Some((text.as_str(), context.as_deref())),
         _ => None,
     })
+}
+
+/// What asking again about a message reaches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MayAsk {
+    /// The agent that has it now; `sous`: the Concierge.
+    pub agent: String,
+    /// It isn't the agent the message was first let through to.
+    pub moved: bool,
+    pub text: String,
 }
 
 /// A message as this Mac's thread records it.
@@ -951,6 +966,27 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_that_drops_as_a_members_ask_goes_counts_as_maybe_gone() {
+        let s = Swarm::on("box");
+        from_sam(&s, 11);
+        s.says(&[("sous", idle())], &[]);
+        std::fs::write(s.rig.dir.path().join("ticket-disconnect"), "").unwrap();
+        let e = sam_asks(&s).unwrap();
+        assert!(
+            matches!(
+                &e,
+                Event::AskedAgain {
+                    unconfirmed: true,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert!(sam_asks(&s).is_err());
+        assert_eq!(tickets(&s).len(), 1);
+    }
+
+    #[test]
     fn what_a_member_may_ask_is_settled_before_anything_is_counted() {
         let may = |s: &Swarm| {
             s.threads
@@ -979,10 +1015,12 @@ mod tests {
             &[("t0", "app", "queued")],
         );
         list_agents(&s);
-        assert_eq!(
-            may(&s).unwrap(),
-            ("app".to_string(), "Fix the login page".to_string())
-        );
+        let app = MayAsk {
+            agent: "app".into(),
+            moved: false,
+            text: "Fix the login page".into(),
+        };
+        assert_eq!(may(&s).unwrap(), app);
         // That agent left: said so, rather than failing after it was counted.
         s.says(&[("sous", idle())], &[]);
         list_agents(&s);
@@ -994,7 +1032,7 @@ mod tests {
         let s = Swarm::on(LOCAL);
         from_sam(&s, 11);
         s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
-        assert_eq!(may(&s).unwrap().0, "sous");
+        assert_eq!(may(&s).unwrap().agent, "sous");
         s.add(Event::Cancelled {
             id: "m1".into(),
             at: now_ms(),
@@ -1022,7 +1060,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(may(&s).unwrap_err().to_string().contains("next in line"));
+        assert!(may(&s)
+            .unwrap_err()
+            .to_string()
+            .contains("still waiting in line"));
         assert!(sam_asks(&s).is_err());
         assert!(tickets(&s).is_empty());
     }

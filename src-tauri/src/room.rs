@@ -968,9 +968,9 @@ pub trait Sous {
     ) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
-    /// The agent that has `member`'s own unanswered `message` (`sous`: the Concierge) and its words,
-    /// if they may ask again for its answer now.
-    fn may_ask_again(&self, _message: &str, _member: &str) -> Result<(String, String), String> {
+    /// What `member`'s asking again about their own unanswered `message` would reach, if they may
+    /// ask again for its answer now.
+    fn may_ask_again(&self, _message: &str, _member: &str) -> Result<crate::chat::MayAsk, String> {
         Err("The host's Yoke can't ask an agent again".into())
     }
     /// Ask again for an answer to `member`'s own `message`, as the host's own Ask again does.
@@ -1444,10 +1444,10 @@ pub const CANCEL_ROLE: &str =
 /// Collaborator.
 pub const ASK_AGAIN_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can ask an agent again";
-/// Why asking again is refused while the host approves each request first: like a steer, it would
-/// skip that line.
+/// Why asking again is refused for a message that moved to another agent since it was let through,
+/// while the host approves each request first.
 pub const ASK_AGAIN_HELD: &str =
-    "The host approves each request to their agents first, so Yoke can't ask again for you. Send a new message instead";
+    "That message moved to another agent, and the host approves each request to their agents first. Send it again as a new message";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
     "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
@@ -5369,7 +5369,7 @@ impl HostRoom {
         if sous.on_server() {
             return Err(CHAT_MOVED.into());
         }
-        let (cook, text) = sous.may_ask_again(message, member)?;
+        let crate::chat::MayAsk { agent, moved, text } = sous.may_ask_again(message, member)?;
         let channel = crate::channels::view(&self.store_dir, &self.room.project)
             .map_err(|e| {
                 eprintln!("yoke: asking again waits on the project's channels: {e}");
@@ -5384,7 +5384,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             // Named even for the Concierge: none would mean the front desk, who may not have it.
-            cook: Some(cook),
+            cook: Some(agent),
             channel,
             logged: false,
             hire: None,
@@ -5396,9 +5396,17 @@ impl HostRoom {
         if let Some(why) = self.channel_refusal(member, &asked) {
             return Err(why);
         }
-        let Some(approval) = self.passes(member, asked.cook.as_deref(), sous) else {
-            return Err(ASK_AGAIN_HELD.into());
+        // It is in the thread, so it was let through to its first agent once; asking that agent
+        // about it again is no new request. Another agent's owner hasn't let it through.
+        let before = || {
+            (!moved).then(|| Approval::Rule {
+                by: sous.host_name(),
+                rule: "a request let through before".into(),
+            })
         };
+        let approval = (self.passes(member, asked.cook.as_deref(), sous))
+            .or_else(before)
+            .ok_or(ASK_AGAIN_HELD)?;
         let spent = self.cap(&asked, sous)?;
         let mut f = self.gate_fact(&asked, &approval);
         f.action.push_str(" (asked again)");
@@ -6596,7 +6604,7 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
-    fn may_ask_again(&self, message: &str, member: &str) -> Result<(String, String), String> {
+    fn may_ask_again(&self, message: &str, member: &str) -> Result<crate::chat::MayAsk, String> {
         let p = self.project()?;
         (self.threads)
             .may_ask_again(self.bridge, &p.id, message, member)
@@ -7150,7 +7158,7 @@ pub(crate) mod tests {
         /// What runs each agent; one not here isn't known.
         pub backends: RefCell<BTreeMap<String, String>>,
         /// What a member may ask again about: the agent and the words. None: nothing.
-        pub may_ask: RefCell<Option<(String, String)>>,
+        pub may_ask: RefCell<Option<crate::chat::MayAsk>>,
         /// Each message asked again about, and who asked.
         pub asked_again: RefCell<Vec<(String, String)>>,
         /// How many times what runs an agent was read.
@@ -7218,7 +7226,7 @@ pub(crate) mod tests {
             crate::accountable::set(&dir, "P", bead, name, id, by, choices, expect)
                 .map_err(|e| e.to_string())
         }
-        fn may_ask_again(&self, message: &str, _: &str) -> Result<(String, String), String> {
+        fn may_ask_again(&self, message: &str, _: &str) -> Result<crate::chat::MayAsk, String> {
             (self.may_ask.borrow().clone()).ok_or(format!("{message} can't be asked again"))
         }
         fn ask_again(&self, message: &str, member: &str) -> Result<Event, String> {
@@ -10399,9 +10407,19 @@ pub(crate) mod tests {
         assert_eq!(entries.last(), Some(&withdrawn("c2")));
     }
 
+    pub(crate) fn may_ask(agent: &str, moved: bool) -> crate::chat::MayAsk {
+        crate::chat::MayAsk {
+            agent: agent.into(),
+            moved,
+            text: "Fix the login page".into(),
+        }
+    }
+
     /// Sam's ask again about message `01MSG`, made of a room whose agent `app` runs Claude Code.
     fn asks_again(h: &HostRoom, sous: &FakeSous) -> Result<Event, String> {
-        *sous.may_ask.borrow_mut() = Some(("app".into(), "Fix the login page".into()));
+        if sous.may_ask.borrow().is_none() {
+            *sous.may_ask.borrow_mut() = Some(may_ask("app", false));
+        }
         (sous.backends.borrow_mut()).insert("app".into(), "claude".into());
         h.ask_again("m1", "01MSG", sous)
     }
@@ -10416,10 +10434,17 @@ pub(crate) mod tests {
         // Nothing they may ask about: said, and nothing else is looked at.
         assert!(h.ask_again("m1", "01MSG", &sous).is_err());
 
-        // While the host approves each request, it doesn't skip that line.
+        // While the host approves each request, a message that moved to another agent doesn't skip
+        // that line; one its first agent still has was let through already.
         h.room.auto_approve = false;
+        *sous.may_ask.borrow_mut() = Some(may_ask("app", true));
         assert_eq!(asks_again(&h, &sous), Err(ASK_AGAIN_HELD.to_string()));
         assert_eq!(went(), 0);
+        *sous.may_ask.borrow_mut() = Some(may_ask("app", false));
+        assert!(asks_again(&h, &sous).is_ok());
+        let entry = format!("{:?}", crate::audit::read(d.path(), "P").unwrap());
+        assert!(entry.contains("a request let through before"), "{entry}");
+        sous.asked_again.borrow_mut().clear();
 
         // It counts against the day's limit, and is entered in the audit log as theirs.
         h.room.auto_approve = true;
