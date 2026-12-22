@@ -121,6 +121,11 @@ describe("a message's referenced image", () => {
     expect(button.classList.contains("missing") && button.disabled).toBe(true);
     expect(shown.querySelector("img")!.alt).toBe("shot (couldn't load)");
     expect(shown.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+    // Its header gave its size: the box keeps it.
+    const sized = messageImage(`yoke-image:01T.121.0.${PNG.length}.640.480`, "wide", "01T");
+    near();
+    await tick();
+    expect([...sized.querySelector(".message-image")!.classList]).toEqual(["message-image", "sized", "missing"]);
   });
 
   it("says it can't be shown when the bytes it got aren't a picture, and offers nothing to enlarge", async () => {

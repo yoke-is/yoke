@@ -43,7 +43,8 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const cantShow = () => {
     if (button.classList.contains("missing")) return;
     shown = null;
-    button.classList.remove("loading", "sized");
+    // A fetch that failed keeps the stand-in, at the image's own size when its header gave one.
+    button.classList.remove("loading");
     button.classList.add("missing");
     button.disabled = true;
     img.alt = `${alt || "Image"} (couldn't load)`;
