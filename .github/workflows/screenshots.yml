@@ -46,6 +46,8 @@ jobs:
           LARGE_THREAD_OPEN_MS: 4000
           LARGE_THREAD_ADD_MS: 2000
         run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
+      - name: Chat writes no scroll position while the reader scrolls
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: app-images-${{ github.sha }}
