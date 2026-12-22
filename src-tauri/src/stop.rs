@@ -1376,6 +1376,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
     "jobs_accept",
     "jobs_list",
     "jobs_set",

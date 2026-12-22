@@ -20,6 +20,7 @@ import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
@@ -71,6 +72,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
+    epicDeploy: (epic) => epicDeployFor(p, epic),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.

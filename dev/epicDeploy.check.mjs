@@ -1,0 +1,58 @@
+// Headless check: an epic's panel says where the epic deploys, its drop-down picks another of the
+// project's previews, and Deploy publishes there; another epic still deploys to the project's own.
+//   python3 scripts/check-ui.py -- node dev/epicDeploy.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? 'evidence/epic-deploy';
+await mkdir(out, { recursive: true });
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?site=several&epics=1&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+
+  const openEpic = async (id) => {
+    if (await page.locator('.drawer').count()) {
+      await page.keyboard.press('Escape');
+      await page.locator('.drawer').waitFor({ state: 'detached' });
+    }
+    await page.locator(`.card[data-bead="${id}"]`).first().click();
+    const section = page.locator('.drawer .epic-deploy-section');
+    await section.locator('button.epic-deploy:not([disabled])').waitFor();
+    return section;
+  };
+  const section = await openEpic('yoke-7k2');
+  const select = section.locator('select.epic-deploy-target');
+  assert.deepEqual(await select.locator('option').allInnerTexts(), ["Yoke (the project's usual)", 'Metrics dashboard']);
+  assert.equal(await section.locator('button.epic-deploy').innerText(), 'Deploy to Yoke');
+  await section.scrollIntoViewIfNeeded();
+  await section.screenshot({ path: `${out}/epic-deploy-usual.png` });
+
+  await select.selectOption({ label: 'Metrics dashboard' });
+  const go = section.locator('button.epic-deploy');
+  await page.waitForFunction(() => document.querySelector('.drawer button.epic-deploy:not([disabled])')?.textContent === 'Deploy to Metrics dashboard');
+  await go.click();
+  const status = section.locator('.epic-deploy-status');
+  await page.waitForFunction(() => /^Deployed to Metrics dashboard: /.test(document.querySelector('.drawer .epic-deploy-status')?.textContent ?? ''));
+  const said = await status.innerText();
+  console.log(said);
+  assert.match(said, /^Deployed to Metrics dashboard: https:\/\/ydp-01seedlocal-786b15ecd0f3da6e\./);
+  await section.screenshot({ path: `${out}/epic-deploy-picked.png` });
+
+  // Another epic of the project still deploys to the project's own preview.
+  const other = await openEpic('yoke-r4m');
+  assert.equal(await other.locator('select.epic-deploy-target').inputValue(), '01SEEDLOCAL');
+  assert.equal(await other.locator('button.epic-deploy').innerText(), 'Deploy to Yoke');
+  // Reopened, the first epic kept its pick.
+  const again = await openEpic('yoke-7k2');
+  assert.equal(await again.locator('button.epic-deploy').innerText(), 'Deploy to Metrics dashboard');
+  assert.deepEqual(errors, []);
+  console.log('ok');
+} finally {
+  await browser.close();
+}

@@ -45,10 +45,10 @@
 .deploy-kw-probes { margin: 4px 0 0; padding-left: 18px; }
 .deploy-preview { margin: 20px 0 0; max-width: 720px; }
 .deploy-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-.deploy-site, .deploy-take-down, .deploy-roll-back { background: var(--ink); color: var(--white); padding: 7px 12px; border-radius: 6px; }
-.deploy-site, .deploy-document { background: var(--amber); color: var(--ink); }
+.deploy-site, .deploy-take-down, .deploy-roll-back, .epic-deploy { background: var(--ink); color: var(--white); padding: 7px 12px; border-radius: 6px; }
+.deploy-site, .deploy-document, .epic-deploy { background: var(--amber); color: var(--ink); }
 .deploy-take-down { background: var(--danger); }
-.deploy-site:disabled, .deploy-take-down:disabled, .deploy-roll-back:disabled { opacity: 0.6; }
+.deploy-site:disabled, .deploy-take-down:disabled, .deploy-roll-back:disabled, .epic-deploy:disabled { opacity: 0.6; }
 .deploy-live, .deploy-skipped { overflow-wrap: anywhere; }
 .deploy-preview h4 { margin: 18px 0 6px; font-size: 13px; }
 .deploy-preview .ask-public { margin: 6px 0 12px; }
@@ -56,7 +56,7 @@
 .deploy-add-product { margin-top: 14px; }
 .deploy-product-form { max-width: 720px; }
 .deploy-product-form label { display: grid; gap: 5px; max-width: 320px; }
-.deploy-product-form input { min-width: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 7px 9px; }
+.deploy-product-form input, .epic-deploy-target { min-width: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 7px 9px; }
 .deploy-product-folder { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; overflow-wrap: anywhere; }
 .deploy-history { list-style: none; padding: 0; margin: 0; color: var(--muted); font-size: 12px; }
 .deploy-history li { border-top: 1px solid var(--rule); padding: 6px 0; overflow-wrap: anywhere; }
@@ -99,3 +99,7 @@
 .ship-legend { display: flex; gap: 3px; align-items: center; font-size: 11px; color: var(--muted); margin-top: 8px; }
 .ship-legend .ship-day { margin: 0 1px; }
 .ship-legend .ship-legend-gap { margin-left: 12px; }
+.epic-deploy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.epic-deploy-target { max-width: 100%; }
+.epic-deploy-status { overflow-wrap: anywhere; }
+.epic-deploy-status:empty { display: none; }

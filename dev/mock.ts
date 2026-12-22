@@ -254,6 +254,8 @@ if (params.has("nobatch")) SOON_BATCH.ms = 0;
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
+/** `project/epic` → the named product that epic deploys to. */
+const epicTargets = new Map<string, { preview: string; name: string }>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
@@ -3522,6 +3524,21 @@ mockIPC(async (cmd, args) => {
       }
       previewOnline.set(id, true);
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
+    // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    case "epic_deploy_targets": {
+      const project = String(a.id);
+      const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+    }
+    case "epic_deploy_target_set": {
+      const project = String(a.id);
+      const key = `${project}/${a.epic}`;
+      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
+      const named = namedProducts(project).find((p) => p.id === a.preview);
+      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicTargets.set(key, { preview: named.id, name: named.name });
+      return null;
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };

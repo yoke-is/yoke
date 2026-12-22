@@ -133,6 +133,8 @@ export interface ChatLinks {
   /** The project is on the server: whether this person may change its tasks, and who may hold one. */
   server?: () => { write: boolean; people: string[] } | undefined;
   pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
+  /** An epic's Deploy section, where the person may deploy this project; none otherwise. */
+  epicDeploy?: (epic: string) => HTMLElement | null;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
@@ -2484,6 +2486,7 @@ class Board {
           pill.title = `${child.title}\n${pill.title}`;
           return pill;
         }) : null,
+        isEpic(known) && !this.room && !this.server ? this.links.epicDeploy?.(known.id) ?? null : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
