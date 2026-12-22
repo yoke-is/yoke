@@ -24,8 +24,9 @@ pub struct Contact {
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
-    /// For `trust`: the shown key is already trusted here for this Mac under another name, so
-    /// Trust adds only the name Yoke now reaches it by.
+    /// For `trust`: the shown key is already trusted here under another name. That proves the
+    /// Mac answering is the host trusted under that name, not that it is the Mac picked, so the
+    /// person still decides.
     pub known_key: bool,
     /// That other name, when its entry names it (a hashed entry doesn't).
     pub known_as: Option<String>,
@@ -292,15 +293,21 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
 }
 
 /// Whether the key in `line` (`name kind key`) is trusted in any of `files` under some name:
-/// `Some` with that entry's first plain name, or `Some(None)` for a hashed entry. A `@revoked`
-/// line for the key means it isn't trusted anywhere, as ssh treats it; a `@cert-authority` line
+/// `Some` with the first plain name it is saved under, or `Some(None)` when only hashed entries
+/// hold it. A `@revoked` line for the key means it isn't trusted anywhere, as ssh treats it, so a
+/// file that exists but can't be read answers None: it might hold one. A `@cert-authority` line
 /// trusts keys signed by it, not the key itself.
 fn trusted_as(files: &[PathBuf], line: &str) -> Option<Option<String>> {
     let mut words = line.split_whitespace().skip(1);
     let (kind, key) = (words.next()?, words.next()?);
     let mut found = None;
     for file in files {
-        for entry in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for entry in String::from_utf8_lossy(&bytes).lines() {
             let fields: Vec<&str> = entry.split_whitespace().collect();
             let (marker, rest) = match fields.first() {
                 Some(m) if m.starts_with('@') => (Some(*m), &fields[1..]),
@@ -313,15 +320,15 @@ fn trusted_as(files: &[PathBuf], line: &str) -> Option<Option<String>> {
             match marker {
                 Some("@revoked") => return None,
                 Some(_) => {}
-                None if found.is_none() => {
-                    found = Some(
-                        rest[0]
-                            .split(',')
-                            .find(|n| !n.starts_with('|') && !n.starts_with('!'))
-                            .map(str::to_string),
-                    );
+                None => {
+                    let name = rest[0]
+                        .split(',')
+                        .find(|n| !n.starts_with('|') && !n.starts_with('!'))
+                        .map(str::to_string);
+                    if !matches!(found, Some(Some(_))) {
+                        found = Some(name);
+                    }
                 }
-                None => {}
             }
         }
     }

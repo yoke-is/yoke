@@ -77,7 +77,8 @@ export interface WorkerContact {
   address: string;
   fingerprint: string | null;
   key_type: string | null;
-  /** The shown key is already trusted on this Mac under another name (`known_as`, null when hashed). */
+  /** The shown key is already trusted here under another name (`known_as`, null when hashed):
+   *  the host trusted under that name answers, which may or may not be the Mac picked. */
   known_key: boolean;
   known_as: string | null;
   undo: ("trust" | "authorize")[];
@@ -85,8 +86,10 @@ export interface WorkerContact {
 /** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
   if (c.step === "trust" && c.known_key) return {
-    title: `${mac} is a Mac you already trust`,
-    say: `This Mac already trusts the key ${mac} (${c.address}) offers: it's saved here as ${c.known_as ?? "another name"}. Yoke now reaches it by this name, which ssh checks on its own. Trust it under this name too, once.`,
+    title: `Is this your ${mac}?`,
+    say: c.known_as
+      ? `The key ${mac} (${c.address}) offers is already trusted here as ${c.known_as}. If ${c.known_as} is this same Mac, trust it under this name too, once. If you're not sure, run the command below on ${mac}: it shows the same key.`
+      : `The key ${mac} (${c.address}) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on ${mac}: it shows the same key. Then trust it under this name too, once.`,
   };
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,

@@ -1003,3 +1003,44 @@ fn when_only_another_key_type_is_trusted_that_key_is_shown_and_saved() {
         f.hosts()
     );
 }
+
+#[test]
+fn an_unreadable_known_hosts_file_could_hold_a_revocation_so_the_key_counts_as_unknown() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    // A file ssh reads that this Mac can't: a folder in its place.
+    std::fs::create_dir_all(f.dir.path().join("ssh/known_hosts2")).unwrap();
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.known_key, c.known_as), ("trust", false, None));
+}
+
+#[test]
+fn a_revocation_beside_bytes_that_arent_utf8_still_counts() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let mut revoked = b"# caf\xe9\n".to_vec();
+    revoked.extend(format!("@revoked * ssh-ed25519 {KEY}\n").as_bytes());
+    std::fs::write(f.dir.path().join("ssh/known_hosts2"), revoked).unwrap();
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as), (false, None));
+}
+
+#[test]
+fn a_plain_name_found_after_a_hashed_one_is_the_one_named() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("|1|c2FsdA==|aGFzaA== ssh-ed25519 {KEY}\n100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as.as_deref()),
+        (true, Some("100.64.0.7"))
+    );
+}

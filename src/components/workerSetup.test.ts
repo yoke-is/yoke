@@ -446,11 +446,11 @@ it('offers the key line for a turned-down sign-in, and no fix for a Mac that is 
 
 describe('a Mac Yoke has never reached', () => {
  const fp='SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc';
- it('shows a key already trusted under another name with its fingerprint, no command to check it, and Trust', async () => {
+ it('shows where a key already trusted under another name is saved, with its fingerprint, the command to check it, and Trust', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519',known_key:true,known_as:'100.64.0.7'});
   click(view,'Check this Mac');await flush();
-  expect([view.querySelector('.worker-contact h4')!.textContent, view.querySelector('.worker-fingerprint')!.textContent, view.querySelector('.worker-key-command'), buttons(view).includes('Trust this Mac')]).toEqual(['fake-worker.local is a Mac you already trust', fp, null, true]);
+  expect([view.querySelector('.worker-contact-step h4 + p')!.textContent!.startsWith('The key fake-worker.local (fake-worker.local) offers is already trusted here as 100.64.0.7.'), view.querySelector('.worker-fingerprint')!.textContent, view.querySelector('.worker-key-command code')?.textContent, buttons(view).includes('Trust this Mac')]).toEqual([true, fp, 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', true]);
  });
  it('shows the key it offers, trusts it only at the press, then asks for the password once and goes on to the check', async () => {
   const view=await form();

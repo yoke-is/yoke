@@ -1,6 +1,6 @@
 // Headless check: a worker Mac whose key this Mac already trusts under another of its names
-// (`?worker-new-mac&worker-known-key`). Setup says it is that Mac, names where the key is saved,
-// shows the fingerprint without the command to check it, and trusts it at the press.
+// (`?worker-new-mac&worker-known-key`). Setup says where the key is already saved, still shows the
+// fingerprint and the command to check it on that Mac, and trusts it at the press.
 //   python3 scripts/check-ui.py -- node dev/workerKnownKey.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -34,10 +34,10 @@ try {
   };
   console.log(JSON.stringify(shown));
   assert.deepEqual(shown, {
-    title: 'Pool House iMac is a Mac you already trust',
-    say: "This Mac already trusts the key Pool House iMac (Pool-House-iMac.local) offers: it's saved here as 100.101.7.12. Yoke now reaches it by this name, which ssh checks on its own. Trust it under this name too, once.",
+    title: 'Is this your Pool House iMac?',
+    say: "The key Pool House iMac (Pool-House-iMac.local) offers is already trusted here as 100.101.7.12. If 100.101.7.12 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Pool House iMac: it shows the same key.",
     fingerprint: true,
-    command: 0,
+    command: 1,
   });
   await step.getByRole('button', { name: 'Trust this Mac' }).click();
   await step.locator('h4', { hasText: 'Let this Mac connect to Pool House iMac' }).waitFor();

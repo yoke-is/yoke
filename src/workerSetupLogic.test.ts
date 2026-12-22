@@ -63,12 +63,14 @@ it("names the one-time step a new worker Mac needs, by the name it was picked by
   expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
 });
 
-it("says a Mac whose key is already trusted under another name is that Mac, naming the name when it can", () => {
+it("says where a key already trusted under another name is saved, and leaves the person to judge it's the same Mac", () => {
   expect(contactStep({ ...contact("trust"), known_key: true, known_as: "100.64.0.7" }, "Studio Mac mini")).toEqual({
-    title: "Studio Mac mini is a Mac you already trust",
-    say: "This Mac already trusts the key Studio Mac mini (Mini.local) offers: it's saved here as 100.64.0.7. Yoke now reaches it by this name, which ssh checks on its own. Trust it under this name too, once.",
+    title: "Is this your Studio Mac mini?",
+    say: "The key Studio Mac mini (Mini.local) offers is already trusted here as 100.64.0.7. If 100.64.0.7 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Studio Mac mini: it shows the same key.",
   });
-  expect(contactStep({ ...contact("trust"), known_key: true, known_as: null }, "Studio Mac mini")?.say).toContain("saved here as another name.");
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: null }, "Studio Mac mini")?.say).toBe(
+    "The key Studio Mac mini (Mini.local) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on Studio Mac mini: it shows the same key. Then trust it under this name too, once.",
+  );
 });
 
 it("shows the command that prints the offered key's fingerprint on the worker Mac", () => {
