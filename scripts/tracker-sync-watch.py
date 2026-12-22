@@ -116,16 +116,23 @@ def check(beads, now):
             run(["bd", "dolt", step, "--remote", "origin"], limit, beads.parent)
         except Failed as e:
             return overdue, f"{step}: {e}"
-    return None
+    try:
+        overdue = behind(store, now)
+    except Failed as e:
+        return "couldn't compare it with the shared list", str(e)
+    return (overdue, "bd's pull and push both said they worked") if overdue else None
 
 
 def tracker_repo(beads):
-    """The private GitHub repo the list syncs through, as OWNER/NAME."""
+    """The GitHub repo the list syncs through, as OWNER/NAME. Reports are written to and read from
+    a private one only: what is read goes to an agent."""
     meta = json.loads((beads / "metadata.json").read_text())
     rows = sql(beads / "embeddeddolt" / meta["dolt_database"], "select url from dolt_remotes where name = 'origin'")
     m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", rows[0]["url"] if rows else "")
     if not m:
         raise Failed("the list doesn't sync through GitHub")
+    if run(["gh", "repo", "view", m[1], "--json", "isPrivate", "-q", ".isPrivate"], 30).strip() != "true":
+        raise Failed(f"{m[1]} isn't private")
     return m[1]
 
 
@@ -136,18 +143,20 @@ def open_issues(repo):
 
 
 def tell_fleet(beads, mac, text):
-    repo = tracker_repo(beads)
-    if any(i["title"] == TITLE + mac for i in open_issues(repo)):
-        return
-    if run(["gh", "repo", "view", repo, "--json", "isPrivate", "-q", ".isPrivate"], 30).strip() != "true":
-        raise Failed(f"{repo} isn't private")
-    run(["gh", "issue", "create", "-R", repo, "--title", TITLE + mac, "--body", text], 30)
-
-
-def clear_fleet(beads, mac):
+    """The number of this Mac's open report, opened now if there was none."""
     repo = tracker_repo(beads)
     for issue in open_issues(repo):
         if issue["title"] == TITLE + mac:
+            return issue["number"]
+    url = run(["gh", "issue", "create", "-R", repo, "--title", TITLE + mac, "--body", text], 30)
+    return int(url.strip().rsplit("/", 1)[-1])
+
+
+def clear_fleet(beads, mac, number):
+    """Closes this Mac's report: by number, or by name when an earlier run's state is gone."""
+    repo = tracker_repo(beads)
+    for issue in open_issues(repo):
+        if issue["number"] == number or (number is None and issue["title"] == TITLE + mac):
             run(["gh", "issue", "close", str(issue["number"]), "-R", repo, "--comment", "Syncing again."], 30)
 
 
@@ -163,26 +172,27 @@ def watch(beads, state, mac, fleet_lead, now):
     say = []
     trouble = check(beads, now)
     if trouble is None:
-        state.update(ok=now, failed_runs=0, told=0)
-        if state.get("reported"):
+        state.update(ok=now, failing=None, failed_runs=0, told=0)
+        # "issue" is this Mac's open report, 0 for none; a state without it may have lost one.
+        if state.get("issue") != 0 and not fleet_lead:
             try:
-                clear_fleet(beads, mac)
-                state["reported"] = False
+                clear_fleet(beads, mac, state.get("issue"))
+                state["issue"] = 0
             except (Failed, OSError, ValueError, KeyError):
-                pass  # still marked reported, so the next run tries again
+                pass  # the next run tries again
     else:
         what, why = trouble
         state["failed_runs"] = state.get("failed_runs", 0) + 1
         # The first run after a sleep can fail before the network is back, so one failure says nothing.
-        overdue = not what.startswith("couldn't") or now - state.setdefault("ok", now) > LIMIT
+        state["failing"] = state.get("failing") or now
+        overdue = not what.startswith("couldn't") or now - state["failing"] > LIMIT
         if overdue and state["failed_runs"] > 1:
-            since = datetime.fromtimestamp(state["ok"], timezone.utc).strftime("%Y-%m-%d %H:%MZ") if state.get("ok") else "unknown"
-            text = f"{mac}: the task list isn't syncing ({what}). Last in sync: {since}. Last error: {why}"
+            since = datetime.fromtimestamp(state["ok"], timezone.utc).strftime("%Y-%m-%d %H:%MZ") if state.get("ok") else "none yet"
+            text = f"{mac}: the task list isn't syncing ({what}). Last check with nothing overdue: {since}. Last error: {why}"
             unsent = ""
-            if not fleet_lead and not state.get("reported"):
+            if not fleet_lead and not state.get("issue"):
                 try:
-                    tell_fleet(beads, mac, text)
-                    state["reported"] = True
+                    state["issue"] = tell_fleet(beads, mac, text)
                 except (Failed, OSError, ValueError, KeyError) as e:
                     unsent = f"\nThe lead of all the Macs hasn't been told ({e}). Tell them yourself."
             if now - state.get("told", 0) >= REPEAT:

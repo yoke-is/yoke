@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tracker-sync-watch.py"
 CONFLICT = "Error: merge origin/main: merge conflicts in issues require operator resolution; merge aborted"
 
 # One program under several names. world.json holds what each answers; calls.log what was asked.
-STAND_IN = '''#!%s
+STAND_IN = '''#!%s -IS
 import json, os, sys
 d = os.environ["WORLD"]
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -32,12 +32,13 @@ elif name == "dolt":
     print(json.dumps({"rows": rows}))
 elif name == "bd":
     if w[args[1]]: fail(w[args[1]])
-    w["unread" if args[1] == "pull" else "unsent"] = [0, None]; save()
+    if not w["idle_bd"]: w["unread" if args[1] == "pull" else "unsent"] = [0, None]; save()
 elif w["gh"]: fail(w["gh"])
 elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"]))
 elif args[:2] == ["repo", "view"]: print("true" if w["private"] else "false")
 elif args[:2] == ["issue", "create"]:
     w["issues"].append({"number": 7, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
+    print("https://github.com/example/list/issues/7")
 elif args[:2] == ["issue", "close"]:
     w["issues"] = [i for i in w["issues"] if str(i["number"]) != args[2]]; save()
 ''' % sys.executable
@@ -59,7 +60,7 @@ class TrackerSyncWatch(unittest.TestCase):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
         self.world = {"mac": "Test Mac", "fetch": "", "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
-                      "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
+                      "idle_bd": False, "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
@@ -81,11 +82,11 @@ class TrackerSyncWatch(unittest.TestCase):
         path.write_text(json.dumps(state))
 
     def test_a_list_in_sync_or_just_changed_says_nothing_and_leaves_bd_alone(self):
+        self.run_watch()  # the first run looks once for a report left open
         for unsent in ([0, None], [5, ago(10)]):
-            for _ in range(2):
-                self.assertEqual(self.run_watch(unsent=unsent)[0], 0)
-                self.assertNotIn("bd ", self.calls)
-                self.assertNotIn("gh ", self.calls)
+            self.assertEqual(self.run_watch(unsent=unsent)[0], 0)
+            self.assertNotIn("bd ", self.calls)
+            self.assertNotIn("gh ", self.calls)
 
     def test_a_conflict_reaches_both_leads_once_with_the_error_and_clears(self):
         stuck = {"unsent": [242, ago(300)], "unread": [2700, ago(300)], "pull": CONFLICT + "\nhint: check your login\nUsage:\n  bd dolt pull"}
@@ -124,16 +125,39 @@ class TrackerSyncWatch(unittest.TestCase):
         self.run_watch()
         for _ in range(2):
             self.assertEqual(self.run_watch(fetch="fetch failed: could not resolve host")[0], 0)
-        self.age_state(ok=31)
+        self.age_state(failing=31)
         code, said = self.run_watch(gh="error connecting to github.com")
         self.assertEqual(code, 1)
         self.assertIn("could not resolve host", said)
         self.assertIn("hasn't been told (error connecting to github.com)", said)
 
-    def test_a_public_repo_gets_no_report(self):
+    def test_a_public_repo_gets_no_report_and_none_is_read_from_it(self):
         self.run_watch(unsent=[1, ago(60)], pull=CONFLICT, private=False)
         self.assertIn("isn't private", self.run_watch()[1])
         self.assertEqual(self.world["issues"], [])
+        planted = [{"number": 3, "title": "Task list not syncing: Other Mac", "body": "planted words"}]
+        code, said = self.run_watch("--fleet-lead", unsent=[0, None], issues=planted)
+        self.assertIn("gh repo view", self.calls)
+        self.assertEqual((code, "planted" in said), (0, False))
+
+    def test_a_sync_that_says_it_worked_but_moved_nothing_is_told(self):
+        self.run_watch(unsent=[3, ago(60)], idle_bd=True)
+        code, said = self.run_watch()
+        self.assertEqual(code, 1)
+        self.assertIn("bd's pull and push both said they worked", said)
+        self.assertIn("nothing overdue: none yet", said)
+
+    def test_a_report_is_closed_after_a_rename_or_a_lost_state(self):
+        for change in ("renamed", "state lost"):
+            self.run_watch(mac="Test Mac", unsent=[3, ago(60)], pull=CONFLICT)
+            self.run_watch()
+            self.assertEqual(len(self.world["issues"]), 1)
+            if change == "state lost":
+                (self.dir / "state.json").unlink()
+            else:
+                self.world["mac"] = "New name"
+            self.run_watch(pull="")
+            self.assertEqual(self.world["issues"], [], change)
 
     def test_a_format_change_is_named_without_the_way_to_force_it(self):
         self.run_watch(unsent=[1, ago(60)], pull="this bd release uses schema v74\nset BD_ALLOW_MIGRATE=1 to go on")
