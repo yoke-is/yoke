@@ -137,6 +137,18 @@ it("forgetMac says why it couldn't, and leaves the person and the list as they w
  expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
 });
 
+it("removeProject leaves the person on their page, unless it was about that project", async()=>{
+ const {removeProject}=await import("./app");
+ const gone={...projects[0],id:"gone",name:"Gone"};
+ invoke.mockImplementation(async(cmd:string)=>cmd==="remove_project"?null:cmd==="has_beads"?true:cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:{agents:[]});
+ for (const [mode,after] of [[{kind:"inbox"},{kind:"inbox"}],[{kind:"rename",id:"gone"},{kind:"view"}]]) {
+  state.role="host";state.projects=[projects[0],gone];state.mode=mode as never;
+  await removeProject(gone as never);
+  expect(state.mode).toEqual(after);
+ }
+ state.mode={kind:"view"};
+});
+
 it("draws a project once when it's selected, without waiting for any read of it",async()=>{
  const {select,onRender}=await import("./app");
  const {ensureBeadIds}=await import("./chat");

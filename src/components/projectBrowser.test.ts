@@ -196,6 +196,17 @@ it("asks before forgetting a project, and keeps the window up to date with the l
   expect(names(".project-browser")).not.toContain("Market");
 });
 
+it("stays open when the project on screen is forgotten, and closes when the person moves to another", () => {
+  openWindow();
+  app.state.projects = app.state.projects.slice(1);
+  app.state.selected = "b";
+  draw();
+  expect(names(".project-browser")[0]).toBe("Recipes");
+  app.state.selected = "c";
+  draw();
+  expect($(".project-browser")).toBeNull();
+});
+
 it("closes when the page changes under it, and keeps a row that hasn't changed", () => {
   openWindow();
   const row = $(".project-browser .proj");

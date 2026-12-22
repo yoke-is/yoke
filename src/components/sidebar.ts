@@ -215,7 +215,7 @@ function browseProjects(navigate: Navigate, renaming: string | null = null): voi
     mayRename: (p) => !isGuestIn(p.id),
     rename: (p, end) => renameForm(p, true, end),
     add: () => navigate(() => setMode({ kind: "add" })),
-    where,
+    where: () => ({ project: state.selected, page: state.mode.kind }),
   }, from, renaming);
 }
 

@@ -19,11 +19,12 @@ export interface BrowserParts {
   /** The rename form for `p`; `end` runs once it is saved or left. */
   rename: (p: Project, end: () => void) => HTMLElement;
   add: () => void;
-  /** The page on screen: the window closes when it changes under it. */
-  where: () => string;
+  /** The project and page on screen: the window closes when the person moves to another, but not
+   *  when the project they were in is gone, as after Forget. */
+  where: () => { project: string | null; page: string };
 }
 
-interface Open { dialog: HTMLDialogElement; draw: () => void; close: (focus?: boolean) => void; at: string }
+interface Open { dialog: HTMLDialogElement; draw: () => void; close: (focus?: boolean) => void; at: ReturnType<BrowserParts["where"]> }
 let shown: Open | null = null;
 
 /** Draw the rows again after the app did, or close if the person has gone elsewhere. */
@@ -79,8 +80,12 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
   };
   let drawn = "";
   const draw = () => {
-    if (shown && shown.at !== parts.where()) return close(false);
     const all = parts.projects();
+    if (shown) {
+      const now = parts.where(), was = shown.at;
+      if (now.page !== was.page || (now.project !== was.project && all.some((p) => p.id === was.project))) return close(false);
+      shown.at = now;
+    }
     if (renaming && !all.some((p) => p.id === renaming)) renaming = form = null;
     // Moving a form with the keyboard in it would save it half typed.
     if (form?.isConnected) return;
