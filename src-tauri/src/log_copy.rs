@@ -973,23 +973,33 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .flat_map(|n| [bare(n), latin(n), n.clone()])
         .flat_map(|n| words(&n).into_iter().map(|w| w.2))
         .collect();
-    // Where a device or a host is named, whatever it is called: by ssh's errors, by Yoke's own
-    // about it, and to the end of the line by the voice log, which names the microphone.
-    static TOLD: LazyLock<Regex> = LazyLock::new(|| {
+    // The voice log names the microphone to the end of the line, and errors of ssh's and Yoke's
+    // name the host.
+    let line = |at: usize| &text[text[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+    let microphone = |w: &Range<usize>| line(w.start).contains("yoke voice: listening on ");
+    static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?:connect to host|resolve hostname|can't reach|Timeout, server|Connection to|check failed on) $|yoke voice: listening on .*$",
+            r"(?:connect to host|resolve hostname|can't reach|Timeout, server|Connection to|check failed on) (?:[^\s@]+@)?$",
         )
         .unwrap()
     });
-    let told = |word: &Range<usize>| {
-        let line = text[..word.start].rfind('\n').map_or(0, |i| i + 1);
-        TOLD.is_match(&text[line..word.start])
-            || (text[..word.start].ends_with('@')
-                && text[word.end..].starts_with(": Permission denied"))
+    let told = |w: &Range<usize>| {
+        HOST.is_match(line(w.start))
+            || (text[..w.start].ends_with('@') && text[w.end..].starts_with(": Permission denied"))
     };
+    // A host an error names once is hidden wherever the log has it.
+    let host = |w: &str| w.trim_end_matches('.').to_lowercase();
+    let hosts: HashSet<String> = WORD
+        .find_iter(text)
+        .filter(|w| told(&w.range()))
+        .map(|w| host(w.as_str()))
+        .collect();
     let mut hits = Vec::new();
     for word in WORD.find_iter(text) {
-        if !NAMES.is_match(word.as_str()) && !told(&word.range()) {
+        if !NAMES.is_match(word.as_str())
+            && !microphone(&word.range())
+            && !hosts.contains(&host(word.as_str()))
+        {
             continue;
         }
         if agents.contains(&word.as_str().to_lowercase()) {
@@ -2775,6 +2785,17 @@ mod tests {
                 &known
             ),
             "yoke: Timeout, server [name] not responding; Connection to [name] closed; [user]@[name]: Permission denied; check failed on [name]: no"
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: can't reach pat@danaserver: this Mac knows as DanaServer. Run `ssh danaserver`\nyoke: next on danaserver; danaserver2",
+                &known
+            ),
+            "yoke: can't reach [name]@[name]: this Mac knows as [name]. Run \"[quoted]\"\nyoke: next on [name]; danaserver2"
+        );
+        assert_eq!(
+            cleaned("yoke voice: listening on Jabra Link\nyoke: link ok", &known),
+            "yoke voice: listening on [name] [name]\nyoke: link ok"
         );
         let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
         assert_eq!(cleaned(line, &known), line);
