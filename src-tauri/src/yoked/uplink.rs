@@ -155,8 +155,8 @@ const TAIL: u64 = 64 * 1024;
 
 /// The number of the last event [`keep`] kept of `project`, or 0 when it kept none that can be
 /// read: then the server sends them all again, which loses nothing. Read from the end of the file,
-/// since the node's server lock is held. A line cut short is passed over: its event's number was
-/// never saved, so the server sends it again.
+/// since the node's server lock is held. A line cut short is passed over, so the server sends its
+/// event again.
 fn last_kept(dir: &Path, project: &str) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
     let path = dir.join("projects").join(format!("{project}.jsonl"));
@@ -477,7 +477,7 @@ fn session(
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
 /// again never skips one the node didn't keep.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     if !valid_project(project) {
         return Err(std::io::Error::other("not a room id"));
     }
@@ -486,7 +486,17 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .read(true)
         .open(folder.join(format!("{project}.jsonl")))?;
+    // After a line cut short, on a line of its own.
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    if last != *b"\n" {
+        writeln!(f)?;
+    }
     writeln!(f, "{event}")?;
     f.sync_data()
 }
@@ -709,6 +719,28 @@ mod tests {
         assert_eq!(last_kept(dir.path(), &a), 7);
         std::fs::write(&file, "not an event\n").unwrap();
         assert_eq!(last_kept(dir.path(), &a), 0);
+    }
+
+    #[test]
+    fn an_event_after_a_line_cut_short_is_kept_on_a_line_of_its_own() {
+        let a = "a".repeat(32);
+        let event = |seq: u64| json!({"type": "event", "seq": seq});
+        // Cut in the middle of event 8, which the server sends again, and just before its newline.
+        for (cut, again) in [("{\"type\":\"event\",\"se", 8), (&*event(8).to_string(), 9)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(format!("projects/{a}.jsonl"));
+            keep(dir.path(), &a, &event(7)).unwrap();
+            let kept = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, kept + cut).unwrap();
+            assert_eq!(last_kept(dir.path(), &a) + 1, again);
+            for seq in again..=10 {
+                keep(dir.path(), &a, &event(seq)).unwrap();
+            }
+            let kept: Vec<u64> = (std::fs::read_to_string(&file).unwrap().lines())
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq"].as_u64())
+                .collect();
+            assert_eq!(kept, [7, 8, 9, 10], "after {cut}");
+        }
     }
 
     #[test]
