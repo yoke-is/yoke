@@ -1057,7 +1057,7 @@ mod failure_tests {
 
         let _ = check();
         assert_eq!(ticket_count(), 2, "an unanswered review gets one retry");
-        let (_, mut retry, _) = record(&rig, &project, &source, text);
+        let (_, retry, _) = record(&rig, &project, &source, text);
         assert_ne!(
             retry.id, original.id,
             "the retry has its own review binding"
@@ -1141,6 +1141,61 @@ mod failure_tests {
             let reply = rig.dir.path().join(".yoke/replies");
             assert!(!reply.join(format!("{}.md", answered.id)).exists());
         }
+    }
+
+    #[test]
+    fn a_sweep_never_loses_an_answer_when_the_rest_of_its_look_fails() {
+        for unread in [true, false] {
+            let (rig, project, threads, _) = setup();
+            let source = format!("task/{}/late-3", project.id);
+            let text = "Rotate the deploy key.";
+            assert!(reviewed_text(&rig.bridge, &threads, &project, &source, text).is_err());
+            let (path, mut review, hash) = record(&rig, &project, &source, text);
+            review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+            review.retried = true;
+            // An ID no request can have, so reading its answer fails; or a folder that can't be
+            // made, so moving the answer does.
+            review.earlier = unread.then(|| "../no".into());
+            store::write_json(&path, &review).unwrap();
+            answer(&rig, &review, &hash, None, false);
+            let replies = rig.dir.path().join(".yoke/replies");
+            if !unread {
+                fs::write(replies.join("shown"), "").unwrap();
+            }
+
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+            if unread {
+                assert!(replies.join(format!("{}.md", review.id)).exists());
+                review.earlier = None;
+                store::write_json(&path, &review).unwrap();
+                sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+            }
+            let kept: Review = store::read_json(&path).unwrap().unwrap();
+            assert!(kept.verdict.is_some_and(|v| v.allow), "unread: {unread}");
+        }
+    }
+
+    #[test]
+    fn a_sweep_collects_the_first_answer_when_the_second_request_was_refused() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/late-4", project.id);
+        let text = "Rotate the deploy key.";
+        assert!(reviewed_text(&rig.bridge, &threads, &project, &source, text).is_err());
+        let (path, original, hash) = record(&rig, &project, &source, text);
+        // As `allows` leaves it when the swarm refuses the second request.
+        let refused = Review {
+            id: store::new_id(),
+            at: 0,
+            sent: false,
+            retried: true,
+            earlier: Some(original.id.clone()),
+            ..original.clone()
+        };
+        store::write_json(&path, &refused).unwrap();
+        answer(&rig, &original, &hash, None, false);
+        sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+        let kept: Review = store::read_json(&path).unwrap().unwrap();
+        assert!(kept.verdict.is_some_and(|v| v.allow));
     }
 
     #[test]
@@ -2755,9 +2810,11 @@ pub(crate) fn sweep(
     Ok(swept)
 }
 
-/// Expired with no verdict, and sent to a known project's reviewer.
+/// Expired with no verdict, and sent to a known project's reviewer, if only the first time.
 fn abandoned(review: &Review) -> bool {
-    review.verdict.is_none() && review.at != 0 && !review.project.is_empty()
+    review.verdict.is_none()
+        && (review.at != 0 || review.earlier.is_some())
+        && !review.project.is_empty()
 }
 
 /// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
@@ -2769,18 +2826,26 @@ fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<O
     let Some(project) = projects.into_iter().find(|p| p.id == review.project) else {
         return Ok(None);
     };
-    let mut verdict = None;
+    // Every read comes before any file moves: a file in `shown/` is never read again, so a read
+    // that fails after one moved would lose its verdict.
+    let mut found = Vec::new();
     for id in review.ids() {
-        let replies = bridge.poll_replies(&project, id)?;
-        let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
-        verdict = verdict.or_else(|| {
-            finals.iter().find_map(|r| {
-                parsed(&r.text).filter(|v| v.review_id == *id && v.candidate_hash == hash)
-            })
-        });
+        let mut finals = bridge.poll_replies(&project, id)?;
+        finals.retain(|r| r.is_final);
+        found.push((id, finals));
+    }
+    let verdict = found.iter().find_map(|(id, finals)| {
+        finals.iter().find_map(|r| {
+            parsed(&r.text).filter(|v| v.review_id == **id && v.candidate_hash == hash)
+        })
+    });
+    for (id, finals) in found.iter().filter(|(_, finals)| !finals.is_empty()) {
         let files: Vec<String> = finals.iter().map(|r| r.file.clone()).collect();
-        if !files.is_empty() {
-            bridge.ack_replies(&project, id, &files)?;
+        match bridge.ack_replies(&project, id, &files) {
+            Err(error) if verdict.is_some() => crate::report::record(&format!(
+                "Could not acknowledge a late reply review: {error}"
+            )),
+            moved => moved?,
         }
     }
     Ok(verdict)
