@@ -79,10 +79,14 @@ impl Rule {
     }
 
     fn limits(&self) -> Limits {
+        let act = (self.ask_before_acting_at).unwrap_or(self.level.action_threshold());
         Limits {
             level: self.level,
-            merge: (self.ask_before_merging_at).unwrap_or(self.level.merge_threshold()),
-            act: (self.ask_before_acting_at).unwrap_or(self.level.action_threshold()),
+            // A merge is an action too, so it never goes ahead where other actions ask.
+            merge: (self.ask_before_merging_at)
+                .unwrap_or(self.level.merge_threshold())
+                .min(act),
+            act,
             deploys: (self.automatic_deploys)
                 .unwrap_or(self.level == Autonomy::Yolo && !self.inferred),
         }
@@ -124,6 +128,16 @@ pub struct Policy {
 }
 
 impl Policy {
+    fn check(&self) -> io::Result<()> {
+        let r = &self.risks;
+        crate::risk::check_definitions([&r.low, &r.medium, &r.high, &r.very_high])?;
+        [&self.own, &self.leads, &self.collaborators]
+            .into_iter()
+            .chain(&self.admins)
+            .flat_map(|rule| rule.instructions.values())
+            .try_for_each(|text| crate::risk::check_instructions(text))
+    }
+
     /// The one setting for every project as a policy: the owner's own requests go as they did.
     fn from_setting(d: Definitions, instructions: BTreeMap<Autonomy, String>) -> Self {
         Self {
@@ -206,8 +220,26 @@ struct Logged<'a> {
     after: &'a Policy,
 }
 
-fn key(owner: &Who) -> &str {
-    owner.user_id.as_deref().unwrap_or(THIS_MAC)
+/// The key `owner`'s policy is saved under, or would be. The person who uses this Mac is the same
+/// one signed in and signed out: signed in, a policy saved signed out is theirs until they save
+/// one; signed out, theirs is the only one there is. With several, which is theirs can't be told.
+fn key(saved: &Saved, owner: &Who) -> io::Result<String> {
+    let has = |k: &str| saved.owners.contains_key(k);
+    match &owner.user_id {
+        Some(id) if !has(id) && has(THIS_MAC) => Ok(THIS_MAC.into()),
+        Some(id) => Ok(id.clone()),
+        None if has(THIS_MAC) => Ok(THIS_MAC.into()),
+        None => {
+            let mut keys = saved.owners.keys();
+            match (keys.next(), keys.next()) {
+                (None, _) => Ok(THIS_MAC.into()),
+                (Some(only), None) => Ok(only.clone()),
+                _ => Err(io::Error::other(
+                    "several people have an autonomy policy here; sign in to use yours",
+                )),
+            }
+        }
+    }
 }
 
 /// `project`'s file with `ext`. A project id is letters and digits, so it can't name a file
@@ -240,7 +272,9 @@ fn read(dir: &Path, project: &str) -> io::Result<Saved> {
 
 /// `owner`'s policy in `project`: their saved one, or else the one setting for every project.
 pub fn load(dir: &Path, project: &str, owner: &Who) -> io::Result<Policy> {
-    match read(dir, project)?.owners.remove(key(owner)) {
+    let mut saved = read(dir, project)?;
+    let key = key(&saved, owner)?;
+    match saved.owners.remove(&key) {
         Some(policy) => Ok(policy),
         None => Ok(Policy::from_setting(
             crate::risk::load(dir)?,
@@ -262,10 +296,14 @@ pub fn save(
     if load(dir, project, owner)? != *before {
         return Err(io::Error::other(CHANGED_SINCE));
     }
+    after.check()?;
     let mut saved = read(dir, project)?;
+    let old = key(&saved, owner)?;
+    // Signed in, one saved signed out moves to their account, so signing out can't bring it back.
+    let now = owner.user_id.as_ref().unwrap_or(&old);
     let line = serde_json::to_string(&Logged {
         at: crate::chat::now_ms(),
-        owner: key(owner),
+        owner: now,
         by,
         before,
         after: &after,
@@ -275,7 +313,8 @@ pub fn save(
     let mut log = (std::fs::OpenOptions::new().create(true).append(true))
         .open(path(dir, project, "jsonl")?)?;
     writeln!(log, "{line}")?;
-    saved.owners.insert(key(owner).into(), after);
+    saved.owners.remove(&old);
+    saved.owners.insert(now.clone(), after);
     write_json(&path(dir, project, "json")?, &saved)
 }
 
@@ -661,6 +700,87 @@ mod tests {
         cap(d.path(), "Q", "eng1", Teammate);
         assert_eq!(act("Q").level, Some(Teammate));
         assert_eq!(act("P").level, Some(Intern));
+    }
+
+    #[test]
+    fn signing_in_or_out_keeps_the_policy_saved_on_this_mac() {
+        let d = tempfile::tempdir().unwrap();
+        setting(d.path(), Yolo);
+        let out = Who {
+            name: "Dan".into(),
+            user_id: None,
+        };
+        let put = |who: &Who, level| {
+            let before = load(d.path(), "P", who).unwrap();
+            let after = Policy {
+                own: Rule::at(level),
+                ..before.clone()
+            };
+            save(d.path(), "P", who, &before, after, "Dan").unwrap();
+        };
+        let own = |who: &Who| load(d.path(), "P", who).map(|p| p.own.level);
+        put(&out, Teammate);
+        assert_eq!(own(&dan()).unwrap(), Teammate, "saved signed out");
+        put(&dan(), Intern);
+        assert_eq!(own(&out).unwrap(), Intern, "saved signed in");
+        put(&out, Apprentice);
+        assert_eq!(own(&dan()).unwrap(), Apprentice, "signed out again");
+        // Someone else who signs in here has their own, and then signed out is anyone's.
+        let ana = Who {
+            name: "Ana".into(),
+            user_id: Some("user_ana".into()),
+        };
+        put(&ana, Senior);
+        assert_eq!(own(&dan()).unwrap(), Apprentice);
+        assert!(own(&out).is_err());
+        let r = Request {
+            project: "P",
+            owner: &out,
+            agent: "eng1",
+            asker: Asker::AgentOwner,
+            area: Area::Act,
+            risk: Level::Low,
+        };
+        let got = decide(d.path(), &here(), &r);
+        assert_eq!(got.verdict, Verdict::NeedsApproval);
+    }
+
+    #[test]
+    fn a_merge_never_goes_ahead_where_other_actions_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let mut defs = setting(d.path(), Yolo);
+        for (act, highest) in [(Level::Low, None), (Level::High, Some(Level::Medium))] {
+            defs.ask_before_acting_at = Some(act);
+            crate::risk::save(d.path(), &defs).unwrap();
+            for risk in Level::ALL {
+                for area in [Area::Merge, Area::Deploy, Area::Act] {
+                    let got = ask(d.path(), "P", Asker::AgentOwner, area, risk).verdict;
+                    let goes = highest.is_some_and(|h| risk <= h);
+                    assert_eq!(got == Verdict::Allowed, goes, "{act:?} {area:?} {risk:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_policy_with_blank_risks_or_endless_wording_isnt_saved() {
+        let d = tempfile::tempdir().unwrap();
+        setting(d.path(), Yolo);
+        let before = load(d.path(), "P", &dan()).unwrap();
+        let long = BTreeMap::from([(Senior, "x".repeat(8001))]);
+        let mut blank = before.clone();
+        blank.risks.high = " ".into();
+        let mut own = before.clone();
+        own.own.instructions = long.clone();
+        let mut admins = before.clone();
+        admins.admins = Some(Rule {
+            instructions: long,
+            ..Rule::at(Senior)
+        });
+        for bad in [blank, own, admins] {
+            assert!(save(d.path(), "P", &dan(), &before, bad, "Dan").is_err());
+        }
+        assert!(!d.path().join("autonomy-policy").exists());
     }
 
     #[test]

@@ -136,15 +136,7 @@ impl Definitions {
     }
 
     fn validate(&self) -> io::Result<()> {
-        for value in [&self.low, &self.medium, &self.high, &self.very_high] {
-            if value.trim().is_empty() || value.chars().count() > 8000 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Each risk definition needs between 1 and 8000 characters",
-                ));
-            }
-        }
-        Ok(())
+        check_definitions([&self.low, &self.medium, &self.high, &self.very_high])
     }
 
     pub fn needs_approval(&self, task_risk: Level) -> bool {
@@ -217,6 +209,28 @@ impl Definitions {
         text.push_str("  Always ask before unrecoverable loss or irreversible commitments, regardless of overrides. This setting does not authorize reading secrets, acting as another person, or ignoring an explicit instruction. Only the host can change this policy.\n");
         text
     }
+}
+
+pub(crate) fn check_definitions(values: [&String; 4]) -> io::Result<()> {
+    for value in values {
+        if value.trim().is_empty() || value.chars().count() > 8000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Each risk definition needs between 1 and 8000 characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_instructions(text: &str) -> io::Result<()> {
+    if text.chars().count() > 8000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Keep a level's instructions under 8000 characters.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn load(dir: &Path) -> io::Result<Definitions> {
@@ -305,12 +319,7 @@ pub fn instructions_for_settings(
 
 /// Saves the host's wording for `level`; empty text goes back to the generated default.
 pub fn save_instructions(dir: &Path, level: Autonomy, text: &str) -> io::Result<()> {
-    if text.chars().count() > 8000 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Keep a level's instructions under 8000 characters.",
-        ));
-    }
+    check_instructions(text)?;
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut own = saved_instructions(dir)?;
