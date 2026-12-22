@@ -30,7 +30,7 @@ try {
     const rows = await setup.locator('.worker-tools li').allTextContents();
     console.log('rows:', JSON.stringify(rows));
     if (!tag.startsWith('before')) {
-      assert.deepEqual(rows, ['ReadyCodex · installed for Yoke', 'ReadyRust', 'ReadyNode.js · installed for Yoke', 'ReadySwarm engine · installed for Yoke', 'ReadySession host · installed for Yoke', 'ReadySupervisor · installed for Yoke', 'ReadyTask tracker · installed for Yoke', failed ? "Not installedYoke app · agents don't need it; get it from yoke.is on that Mac if you want it there" : 'ReadyYoke app']);
+      assert.deepEqual(rows, ['ReadyCodex · installed for Yoke', 'ReadyRust', 'ReadyNode.js · installed for Yoke', 'ReadySwarm engine · installed for Yoke', 'ReadySession host · installed for Yoke', 'ReadySupervisor · installed for Yoke', 'ReadyTask tracker · installed for Yoke', failed ? "OptionalYoke app · not installed; get it from yoke.is on that Mac if you want it there" : 'ReadyYoke app']);
       assert.equal(await setup.locator('.worker-private').first().getAttribute('title'), '~/.local/share/yoke-worker');
   }
     await setup.locator('.worker-tools').scrollIntoViewIfNeeded();

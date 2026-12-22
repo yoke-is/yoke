@@ -251,10 +251,10 @@ export function workerSetup(): HTMLElement {
     result.replaceChildren(h("div", {},
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
-      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : c.phase !== "missing" && t.id === YOKE_APP ? "Not installed" : "Needed"), h("span", {}, t.id,
+      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : c.phase !== "missing" && t.id === YOKE_APP ? "Optional" : "Needed"), h("span", {}, t.id,
         // Setup's own copy isn't on the Mac's PATH, so say where it is rather than leave it to be looked for.
         t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null,
-        !t.ready && c.phase !== "missing" && t.id === YOKE_APP ? h("span", { class: "worker-private" }, " · agents don't need it; get it from yoke.is on that Mac if you want it there") : null)))),
+        !t.ready && c.phase !== "missing" && t.id === YOKE_APP ? h("span", { class: "worker-private" }, " · not installed; get it from yoke.is on that Mac if you want it there") : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn danger") : null,

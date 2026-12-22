@@ -208,7 +208,7 @@
 //   worker-codex-waits  Worker setup: the Codex sign-in is never finished, so Yoke keeps checking
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
-// ?worker-app-failed: worker setup installs every tool but the Yoke app, whose row says Not installed
+//   worker-app-failed   Worker setup: every tool installs but the Yoke app
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-one-mac      Worker setup finds one other Mac

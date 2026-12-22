@@ -705,6 +705,6 @@ it("lists a missing Yoke app as needed only while setup would install it, and ne
  app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools,detail:'x'});click(view,'Check this Mac');await flush();
  expect(rows()).toEqual(['ReadyCodex','NeededYoke app']);
  app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools,detail:'x'});click(view,'Set up this Mac');await flush();
- expect(rows()).toEqual(['ReadyCodex',"Not installedYoke app · agents don't need it; get it from yoke.is on that Mac if you want it there"]);
+ expect(rows()).toEqual(['ReadyCodex',"OptionalYoke app · not installed; get it from yoke.is on that Mac if you want it there"]);
  expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
 });

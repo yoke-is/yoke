@@ -391,7 +391,7 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     };
     let mut after = inspect_with(remote, target, mac)?;
     if let Err(e) = app {
-        // Its row then says Not installed.
+        // Its row then says it is optional and not installed.
         eprintln!("yoke: the app wasn't put on a worker Mac: {e}");
     }
     if own_kitchen.is_none() {
@@ -411,7 +411,7 @@ fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
     remote.log_app(
         target,
         &format!(
-            "put Yoke {} in that Mac's Applications folder; to undo, move it to the Trash there",
+            "put Yoke {} in that Mac's Applications folder if it has none",
             app.version
         ),
     )?;
@@ -427,14 +427,21 @@ fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
         Duration::from_secs(900),
     )?;
     if !out.success() {
+        remote.log_app(target, "the Yoke app wasn't installed")?;
         return Err(failed("The Yoke app couldn't be installed on that Mac."));
     }
     match (out.stdout.lines())
         .find_map(|l| l.strip_prefix("app_placed="))
         .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
     {
-        Some(path) => remote.log_app(target, &format!("Yoke {} is at {path}", app.version)),
-        None => Ok(()),
+        Some(path) => remote.log_app(
+            target,
+            &format!(
+                "Yoke {} is at {path}; to undo, move it to the Trash there",
+                app.version
+            ),
+        ),
+        None => remote.log_app(target, "that Mac already had a Yoke app, which was kept"),
     }
 }
 /// The row for the Yoke app itself in setup's list.
@@ -5717,8 +5724,8 @@ chmod 755 "$root/bin/$t""#,
         assert_eq!(
             *f.placed.lock().unwrap(),
             [
-                "put Yoke 9.9.9 in that Mac's Applications folder; to undo, move it to the Trash there",
-                "Yoke 9.9.9 is at /Applications/Yoke.app"
+                "put Yoke 9.9.9 in that Mac's Applications folder if it has none",
+                "Yoke 9.9.9 is at /Applications/Yoke.app; to undo, move it to the Trash there"
             ]
         );
         let scripts = f.scripts.lock().unwrap();
@@ -5742,6 +5749,22 @@ chmod 755 "$root/bin/$t""#,
         assert_eq!(check.phase, "signin");
         assert!(check.detail.starts_with("Tools are ready."));
         assert!(check.tools.iter().any(|t| t.id == APP && !t.ready));
+        assert_eq!(
+            f.placed.lock().unwrap()[1..],
+            ["the Yoke app wasn't installed"]
+        );
+        // Someone put one there during the download: no undo names theirs.
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            out(String::new()),
+            out(facts(true, false)),
+        ]);
+        prepare(&f, &target()).unwrap();
+        assert_eq!(
+            f.placed.lock().unwrap()[1..],
+            ["that Mac already had a Yoke app, which was kept"]
+        );
     }
     #[test]
     fn a_mac_without_the_app_says_so_and_only_setup_offers_it() {
