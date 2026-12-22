@@ -863,7 +863,7 @@ describe("the host's words", () => {
   });
 });
 
-describe("the host's sketch kept on this Mac, after Yoke quits and opens again", () => {
+describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
   /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
@@ -990,6 +990,20 @@ describe("the host's sketch kept on this Mac, after Yoke quits and opens again",
   it("kept before its channel was saved, opened in General and attached in another channel, names no channel", async () => {
     keptSketch = { scene, note: "" };
     await launch();
+    await canvas();
+    panel.choose("p", "c1");
+    draw();
+    await flush();
+    await attach();
+    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+  });
+
+  it("an invited person's, kept before its channel was saved, opened in General and attached in another channel, names no channel", async () => {
+    app.state.role = "guest";
+    app.state.joined = view([general, secret, other]);
+    keptSketch = { scene, note: "" };
+    await launch();
+    panel.choose("p", "general");
     await canvas();
     panel.choose("p", "c1");
     draw();
