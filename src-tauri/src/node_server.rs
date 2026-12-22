@@ -205,8 +205,8 @@ const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 /// sends no output until it is told in its own run, so one that restarted, was updated, or came
 /// up after the app would otherwise wait for the next change in this Mac's rooms.
 pub fn follow_each_node(app_dir: std::path::PathBuf) {
-    // It goes on through a Stop: a node.follow only narrows what the node may send, and a stopped
-    // node's connections are closed anyway.
+    // It goes on through a Stop: a stopped node sends nothing, whatever it follows, and its
+    // connections are closed.
     // process-lifetime: a look at the node's socket every NODE_LOOK, and a node.follow when one is owed.
     std::thread::spawn(move || {
         let home = crate::store::home();
@@ -508,13 +508,15 @@ mod tests {
             l
         };
         let _first = start_node(0);
-        let (told, reach, owed, quit) = (
-            Arc::new(AtomicUsize::new(0)),
+        // Every tell, and those that reached the node.
+        let (tried, told) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (reach, owed, quit) = (
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        let (t, r, o, q, at) = (
+        let (tr, t, r, o, q, at) = (
+            tried.clone(),
             told.clone(),
             reach.clone(),
             owed.clone(),
@@ -525,42 +527,46 @@ mod tests {
         let watch = std::thread::spawn(move || {
             let owed = || o.load(Ordering::SeqCst);
             super::tell_each_node(&at, Duration::from_millis(10), &q, owed, || {
-                t.fetch_add(1, Ordering::SeqCst);
-                r.load(Ordering::SeqCst)
+                tr.fetch_add(1, Ordering::SeqCst);
+                let reached = r.load(Ordering::SeqCst);
+                if reached {
+                    t.fetch_add(1, Ordering::SeqCst);
+                }
+                reached
             })
         });
-        let reaches = |n: usize, what: &str| {
+        let reaches = |count: &AtomicUsize, n: usize, what: &str| {
             let until = Instant::now() + Duration::from_secs(10);
-            while told.load(Ordering::SeqCst) < n {
+            while count.load(Ordering::SeqCst) < n {
                 assert!(Instant::now() < until, "{what}");
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        // Told once, to stay so: some looks without a change ask nothing more.
+        // Told, to stay so: some looks without a change ask nothing more.
         let stays = |what: &str| {
-            let had = told.load(Ordering::SeqCst);
+            let had = tried.load(Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(told.load(Ordering::SeqCst), had, "{what}");
+            assert_eq!(tried.load(Ordering::SeqCst), had, "{what}");
         };
         reaches(
+            &told,
             1,
             "the node the app opened with, in case its first tell was lost",
         );
         stays("the node the app opened with, once told");
         let _second = start_node(1);
-        reaches(2, "a node that started since");
+        reaches(&told, 2, "a node that started since");
         stays("a node that started since, once told");
         reach.store(false, Ordering::SeqCst);
         let _third = start_node(2);
-        reaches(4, "one not reached is asked again");
+        let n = tried.load(Ordering::SeqCst);
+        reaches(&tried, n + 2, "one not reached is asked again");
         reach.store(true, Ordering::SeqCst);
-        let n = told.load(Ordering::SeqCst);
-        reaches(n + 1, "until it is reached");
+        reaches(&told, 3, "until it is reached");
         stays("and once it was, no more");
         // A tell that failed elsewhere is owed to the same node.
         owed.store(true, Ordering::SeqCst);
-        let n = told.load(Ordering::SeqCst);
-        reaches(n + 1, "a node owed a tell");
+        reaches(&told, 4, "a node owed a tell");
         owed.store(false, Ordering::SeqCst);
         quit.store(true, Ordering::SeqCst);
         watch.join().unwrap();

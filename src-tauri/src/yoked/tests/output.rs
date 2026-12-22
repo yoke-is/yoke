@@ -695,3 +695,29 @@ fn a_follow_that_fails_sends_nothing_until_one_is_saved() {
     d.looked();
     d.sent("b", &[(&a, 0, "one,")]);
 }
+
+#[test]
+fn a_follow_the_node_cant_read_sends_nothing() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = d.n.shared.lock().agents.get("b").cloned().unwrap();
+    for (n, params) in [
+        json!({"projects": "not a list"}),
+        json!({"projects": [&a], "project_ids": ["not", "a", "map"]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.follow(&[("01APP", &a)]);
+        assert!(d.n.shared.lock().sends(&paired, &b).is_some());
+        let r = d.c.ask(&format!("f-bad{n}"), "node.follow", params);
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+        assert_eq!(d.n.shared.lock().sends(&paired, &b), None, "{r:?}");
+    }
+}
