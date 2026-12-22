@@ -106,6 +106,35 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("asks Help in its own name, the opening question once and what is typed after", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    chat.threads.set("p", []);
+    vi.useFakeTimers();
+    const open = () => openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] h", () => {}, undefined, "selection", "help");
+    let pop = open();
+    expect(pop.el.getAttribute("aria-label")).toBe("Ask Help about the selection");
+    expect(pop.el.querySelector(".yk-pop-head b")!.textContent).toBe("Ask Help about");
+    vi.advanceTimersByTime(OPENING_GRACE_MS);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await composerSend!("why is it grey?");
+    expect(sent.mock.calls.map((c) => c.slice(1, 3))).toEqual([["@help Tell me about this.", "[Selected] h"], ["@help why is it grey?", "[Selected] h"]]);
+    await pop.close();
+    // Asked before: it shows, under Help's name, and isn't asked again.
+    chat.threads.set("p", [{ type: "sent", id: "h1", at: Date.now(), text: "@help Tell me about this.", to: "p", label: "Dragon", context: "[Selected] h" }]);
+    sent.mockClear();
+    vi.useFakeTimers();
+    pop = open();
+    expect(pop.el.querySelector(".working")!.textContent).toContain("Waiting for Help, ");
+    vi.advanceTimersByTime(OPENING_GRACE_MS + 1);
+    vi.useRealTimers();
+    expect(sent).not.toHaveBeenCalled();
+    await pop.close();
+  });
+
   it("opened again on the same selection, shows what was asked before and doesn't ask it again", async () => {
     const { chat } = await import("../chat");
     const { openPopover, OPENING_GRACE_MS } = await import("./popover");

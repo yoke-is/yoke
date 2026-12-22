@@ -15,7 +15,7 @@ import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
 import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
-import { withoutTicket } from "../help";
+import { HELP, isHelpTurn, toHelp, withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { voicePrefs } from "../voicePrefs";
@@ -36,9 +36,10 @@ export interface Popover {
   close(): Promise<void>;
 }
 
-/** `onClosed` runs once, however it closes. */
-export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
-  const label = chiefLabel(p);
+/** `onClosed` runs once, however it closes. `asks`: the Concierge, or Help (who the Concierge then answers as). */
+export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection", asks: "concierge" | "help" = "concierge"): Popover {
+  const label = asks === "help" ? HELP : chiefLabel(p);
+  const addressed = (text: string) => (asks === "help" ? toHelp(text) : text);
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
   let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
   const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
@@ -111,7 +112,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       showWhere();
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
-    if (await sendMessage(p, text, block, true, undefined, [], to)) {
+    if (await sendMessage(p, addressed(text), block, true, undefined, [], to)) {
       refresh();
       return;
     }
@@ -124,7 +125,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   /** Asked about this selection before, and answered or still being answered: it shows here, so
    *  the opening question isn't sent again. Read when it would go, once the thread has loaded. */
   const askedBefore = () => !opening && !prepareOpening && mine().some((t) =>
-    t.text === OPENING_QUESTION && !t.cancelled && (t.answered || Date.now() - t.at < SLOW_MS));
+    t.text === addressed(OPENING_QUESTION) && !t.cancelled && (t.answered || Date.now() - t.at < SLOW_MS));
   let opening: Promise<void> | null = null;
   const openingTimer = window.setTimeout(() => void openingQuestion(), OPENING_GRACE_MS);
   /** Sends the opening question once; a question typed in the grace waits for it, to keep their order. */
@@ -192,6 +193,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 }
 
 function turnEl(p: Project, t: Turn): HTMLElement {
+  const label = isHelpTurn(t) ? HELP : t.label;
   const parts: HTMLElement[] = [];
   if (!t.posted) {
     const attached = sentAttachments(t.text);
@@ -205,7 +207,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
+        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
@@ -217,7 +219,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
         "div",
         { class: "working" },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
-        h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
+        h("span", {}, `Waiting for ${label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),
     );
   }

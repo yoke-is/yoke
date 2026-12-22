@@ -1233,8 +1233,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
 .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
-.image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
-.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.image-dialog:has(> .viewer-actions, > .viewer-action-groups) > img { max-height: calc(100vh - 168px); }
+.viewer-actions, .viewer-support { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action-groups { display: flex; flex-wrap: wrap; align-self: center; justify-content: center; gap: 8px; }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
 .viewer-action:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
 .viewer-action:focus-visible { outline-offset: -2px; }

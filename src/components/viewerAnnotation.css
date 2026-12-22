@@ -1,4 +1,5 @@
 .image-dialog > .viewer-actions[hidden],
+.image-dialog > .viewer-action-groups[hidden],
 .image-dialog > img[hidden] { display: none; }
 
 .viewer-annotation {

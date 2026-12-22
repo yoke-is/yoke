@@ -51,6 +51,19 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
     return open ? [{ ...o, open }] : [];
   });
 
+/** Files a bug about a selection: its context block, and the picture as the viewer shows it. */
+export type BugReport = (p: Project, selection: { context: string; picture: string }) => void;
+let reportBug: BugReport | null = null;
+
+/** Called by the piece that files a bug in one press, once it works: until then a selection offers no Bug button. */
+export function provideBugReport(action: BugReport | null): void {
+  reportBug = action;
+}
+export const bugReport = () => reportBug;
+
+/** `text` addressed to Help. */
+export const toHelp = (text: string) => (LEADING.test(text) ? text : `@help ${text.trimStart()}`);
+
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 

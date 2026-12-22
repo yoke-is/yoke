@@ -81,6 +81,56 @@ try {
     assert.match(questions[0], /Selected card context/);
     if (output) await page.screenshot({ path: `${output}/ask-after-resize.png` });
   });
+
+  await check("Help and Bug beside the image actions", async (page) => {
+    await page.evaluate(async () => {
+      const card = document.createElement("div");
+      card.id = "selected-card";
+      card.setAttribute("data-yoke-context", JSON.stringify({ kind: "region", text: "Save is greyed out" }));
+      card.style.cssText = "position: fixed; left: 280px; top: 300px; width: 120px; height: 56px; background: #ddd; z-index: 20";
+      document.body.append(card);
+      window.bugs = [];
+      (await import("/src/help.ts")).provideBugReport((p, s) => window.bugs.push({ project: p.name, ...s }));
+    });
+    let viewer = await drag(page, page.locator("#selected-card"));
+    const image = viewer.getByRole("group", { name: "Image actions" });
+    const support = viewer.getByRole("group", { name: "Help and bugs" });
+    assert.deepEqual(await support.getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label"))), ["Help", "Bug"]);
+    for (const width of [1024, 360]) {
+      await page.setViewportSize({ width, height: 700 });
+      const [a, b] = [await image.boundingBox(), await support.boundingBox()];
+      assert.ok(b.x >= a.x + a.width + 4 || b.y >= a.y + a.height + 4, `the two boxes touch at ${width}px`);
+      assert.ok(a.x >= 0 && b.x >= 0 && b.x + b.width <= width && b.y + b.height <= 700, `a box is off screen at ${width}px`);
+      if (output) await page.screenshot({ path: `${output}/help-and-bug-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await viewer.getByRole("button", { name: "Annotate" }).click();
+    await viewer.locator(".viewer-annotation").waitFor();
+    assert.equal(await support.isVisible(), false, "Help and Bug stay while annotating");
+    await page.keyboard.press("Escape");
+    await support.waitFor();
+    // By keyboard alone: Close, the five image actions, then Help.
+    await viewer.getByRole("button", { name: "Close image" }).focus();
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Help");
+    await page.keyboard.press("Enter");
+    const ask = page.getByRole("dialog", { name: "Ask Help about the selection" });
+    await ask.locator(".vc-text").waitFor();
+    await page.clock.runFor(1700);
+    await page.waitForFunction(() => window.__yokeTickets.length > 0);
+    const tickets = await page.evaluate(() => window.__yokeTickets.map(({ body }) => body));
+    assert.equal(tickets.length, 1);
+    assert.match(tickets[0], /@help Tell me about this\./);
+    assert.match(tickets[0], /Save is greyed out/);
+    if (output) await page.screenshot({ path: `${output}/ask-help.png` });
+    await ask.getByRole("button", { name: "Close" }).click();
+    viewer = await drag(page, page.locator("#selected-card"));
+    await viewer.getByRole("button", { name: "Bug" }).dblclick();
+    const bugs = await page.evaluate(() => window.bugs);
+    assert.equal(bugs.length, 1, "Bug files once");
+    assert.match(bugs[0].context, /Save is greyed out/);
+    assert.match(bugs[0].picture, /^data:image\/png;base64,/);
+  });
 } finally {
   await browser.close();
 }

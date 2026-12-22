@@ -4,7 +4,7 @@ import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { status: new Map<string, unknown>(), role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
@@ -113,6 +113,47 @@ it("a box drawn in someone else's project says nothing of this Mac's own: not th
   } finally {
     app.state.mode = { kind: "view" };
     app.state.joined = null;
+  }
+});
+
+it("offers Help while a Concierge can answer and Bug once something files it, each about what was boxed", async () => {
+  const { provideBugReport } = await import("../help");
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "Save is greyed out" });
+  document.body.append(blank);
+  vi.spyOn(blank, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  type Actions = { chat: (p: string) => void; help?: (p: string) => void; bug?: (p: string) => void };
+  const box = async (): Promise<Actions> => {
+    view.mockClear();
+    for (const [type, x, y] of [["pointerdown", 205, 205], ["pointermove", 280, 250], ["pointerup", 280, 250]] as const) {
+      blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    }
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    return view.mock.calls[0][2] as Actions;
+  };
+  const bug = vi.fn();
+  try {
+    const none = await box();
+    expect([none.help, none.bug]).toEqual([undefined, undefined]);
+    app.state.status.set("p", { agents: [{ role: "sous" }] });
+    provideBugReport(bug);
+    const actions = await box();
+    actions.help!(picture);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][2]).toContain("Save is greyed out");
+    expect(ask.mock.calls[0].at(-1)).toBe("help");
+    actions.chat(picture);
+    expect(ask.mock.calls[1].at(-1)).toBe("concierge");
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledExactlyOnceWith(project, { context: expect.stringContaining("Save is greyed out"), picture });
+    // Another project came on screen since: nothing is filed for it.
+    app.state.selected = "other";
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledTimes(1);
+  } finally {
+    provideBugReport(null);
+    app.state.selected = "p";
+    app.state.status.clear();
   }
 });
 
