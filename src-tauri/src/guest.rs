@@ -463,6 +463,14 @@ pub struct GuestView {
     pub hires: Vec<HeldHire>,
 }
 
+/// A member as the window gets them, with the tag their agents carry (`RoomKey::owner_tag`).
+#[derive(Debug, Clone, Serialize)]
+pub struct TaggedMember {
+    #[serde(flatten)]
+    pub member: crate::room::Member,
+    pub owner_tag: String,
+}
+
 /// A joined project's channels as the window draws them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GuestChannels {
@@ -2280,8 +2288,21 @@ impl GuestRoom {
             .unwrap_or_else(|| serde_json::json!([]))
     }
 
+    /// The agents as the host sent them, with this person's own marked `whose: "you"`.
     pub fn agents(&self) -> Option<serde_json::Value> {
-        self.j.agents.clone()
+        let mut v = self.j.agents.clone()?;
+        let mine = self.owner_tag(&self.j.member);
+        for a in v["agents"].as_array_mut().into_iter().flatten() {
+            if a["owner"]["whose"].as_str() == Some(mine.as_str()) {
+                a["owner"]["whose"] = "you".into();
+            }
+        }
+        Some(v)
+    }
+
+    /// The tag the host's app marks `member`'s agents with.
+    pub fn owner_tag(&self, member: &str) -> String {
+        self.key.owner_tag(&self.j.room, member)
     }
 
     /// The project's jobs, as the host sent them with the agents (`jobs::View`); None when it
@@ -3292,6 +3313,22 @@ impl Guest {
             }
             _ => Err(OTHER_ANSWER.into()),
         }
+    }
+
+    /// `list` with the tag each member's agents carry, to tell whose an agent is.
+    pub fn tagged(
+        &self,
+        room: &str,
+        list: Vec<crate::room::Member>,
+    ) -> Result<Vec<TaggedMember>, String> {
+        self.with(room, |r| {
+            (list.into_iter())
+                .map(|member| TaggedMember {
+                    owner_tag: r.owner_tag(&member.id),
+                    member,
+                })
+                .collect()
+        })
     }
 
     /// The room's members as the host knows them, after this Owner's `ask` (list, admit, remove).
@@ -5240,6 +5277,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_guest_tells_their_own_agents_and_an_owner_each_members() {
+        struct Owned;
+        impl crate::room::Sous for Owned {
+            fn send(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: &crate::chat::Author,
+                _: Option<String>,
+            ) -> Result<Event, String> {
+                Err("not asked".into())
+            }
+            fn thread(&self) -> Result<Vec<Event>, String> {
+                Ok(vec![])
+            }
+            fn beads(&self) -> Result<serde_json::Value, String> {
+                Err("not read".into())
+            }
+            fn agents(
+                &self,
+                _: &std::collections::BTreeSet<String>,
+                member: &dyn Fn(&str) -> Option<String>,
+            ) -> Result<serde_json::Value, String> {
+                let agents: Vec<_> = ["m1", "m2", "waiting", "stranger"]
+                    .map(|id| serde_json::json!({"name": id, "owner": {"whose": member(id)}}))
+                    .into();
+                Ok(serde_json::json!({ "agents": agents }))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.j.member = "m1".into();
+        let member = |id: &str, admitted| {
+            serde_json::from_value::<crate::room::Member>(
+                serde_json::json!({"id": id, "name": id, "admitted": admitted}),
+            )
+            .unwrap()
+        };
+        h.room.members = vec![
+            member("m1", true),
+            member("m2", true),
+            member("waiting", false),
+        ];
+        let mut seq = 0;
+        for f in relayed(h.tick(&Owned, true), HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let v = g.agents().expect("the agents came");
+        let whose: Vec<_> = (v["agents"].as_array().unwrap().iter())
+            .map(|a| a["owner"]["whose"].as_str())
+            .collect();
+        let theirs = g.owner_tag("m2");
+        assert_eq!(whose, [Some("you"), Some(theirs.as_str()), None, None]);
+        assert_ne!(theirs, g.owner_tag("m1"));
+    }
+
+    #[test]
     fn registry_is_sealed_to_one_room_and_does_not_fake_a_live_host() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
@@ -5754,6 +5848,7 @@ pub(crate) mod tests {
         fn agents(
             &self,
             _: &std::collections::BTreeSet<String>,
+            _: &dyn Fn(&str) -> Option<String>,
         ) -> Result<serde_json::Value, String> {
             Ok(
                 serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle", "active": null}]}),

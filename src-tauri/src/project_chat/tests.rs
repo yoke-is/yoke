@@ -581,16 +581,27 @@ impl crate::room::Sous for OneMessage {
     fn beads(&self) -> Result<Value, String> {
         Ok(json!([]))
     }
-    fn agents(&self, _: &BTreeSet<String>) -> Result<Value, String> {
+    fn agents(
+        &self,
+        _: &BTreeSet<String>,
+        _: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Value, String> {
         Ok(json!({"agents": []}))
     }
 }
 
 #[test]
 fn a_project_not_moved_still_shares_its_chat_through_the_room() {
-    let room = crate::room::gather(&OneMessage { on_server: false }, false, &|_| vec![]);
+    let room = crate::room::gather(
+        &OneMessage { on_server: false },
+        false,
+        &|_| vec![],
+        &|_| None,
+    );
     assert_eq!(room.events().map(<[Event]>::len), Some(1));
-    let moved = crate::room::gather(&OneMessage { on_server: true }, false, &|_| vec![]);
+    let moved = crate::room::gather(&OneMessage { on_server: true }, false, &|_| vec![], &|_| {
+        None
+    });
     assert_eq!(
         moved.events(),
         None,

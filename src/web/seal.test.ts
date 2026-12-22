@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { decode, encode, open, parseKey, seal, SealError, type Sender, UPDATE_REQUIRED } from "./seal";
+import { decode, encode, open, ownerTag, parseKey, seal, SealError, type Sender, UPDATE_REQUIRED } from "./seal";
 
 // The same file drives src-tauri/src/seal.rs's `shared_vectors` test, so both sides agree byte for byte.
 type Vectors = {
   key: string;
+  owner_tag: { room: string; member: string; tag: string }[];
   seal: { sender: Sender; kind: string; room: string; id: string; plain: string; nonce: string; body: string }[];
   refuse: { name: string; sender: Sender; kind: string; room: string; body: string; error: "open" | "version" | "malformed"; key?: string }[];
 };
@@ -13,6 +14,10 @@ const key = parseKey(v.key)!;
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
 describe("seal vectors shared with Rust", () => {
+  it.each(v.owner_tag)("tags $member's agents in $room as the host's app does", (c) => {
+    expect(ownerTag(key, c.room, c.member)).toBe(c.tag);
+  });
+
   it.each(v.seal)("seals $kind $id from $sender byte for byte", (c) => {
     expect(seal(key, c.sender, c.kind, c.room, c.id, utf8(c.plain), decode(c.nonce)!)).toBe(c.body);
   });

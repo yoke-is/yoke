@@ -11,6 +11,8 @@ export interface DirMember {
   /** Where their photo is, when they have one. */
   photo?: string | null;
   admitted: boolean;
+  /** In a joined project, the tag their agents carry as `whose` (`owner_tag` in src-tauri/src/seal.rs). */
+  owner_tag?: string;
   /** owner, collaborator or viewer; a room saved before roles reads as collaborator. */
   role?: string;
 }
@@ -67,6 +69,10 @@ export interface Person {
   /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed
    *  in. Names that Mac ("this Mac", or the remote's name); null for a person. */
   mac: string | null;
+  /** Known to a guest only as an agent's owner: what the host's app said of them. "member" is one
+   *  the member list at hand doesn't have; "unknown" is a name it couldn't, or an older Yoke didn't,
+   *  say more of. Null for everyone else. */
+  ownerOnly: "member" | "other" | "unknown" | null;
   /** Where they are and what they may do there, one line per project. */
   roles: { project: string; projectName: string; role: string; can: string }[];
   agents: PersonAgent[];
@@ -117,12 +123,14 @@ function status(a: DirAgent): string {
  * the display name and photo for their account, while the owners' records may carry an older name.
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
- * the host still comes first, not as "you", and the viewer is the member `joined.member`.
+ * the host still comes first, not as "you", and the viewer is the member `joined.member`. Whose
+ * each agent is comes from the host's app (`whose`), and from the shown name only where it doesn't
+ * say; a name never joins an agent to a member.
  */
 export function directory(host: string, viewer: Viewer | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
   const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
-    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
+    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, ownerOnly: null, roles: [], agents: [] };
     people.push(p);
     return p;
   };
@@ -145,6 +153,20 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
     }
     return p;
   };
+  // An agent's signed-in owner a guest can't place among the members, by what is known of them.
+  const owners = new Map<string, Person>();
+  const ownerOnly = (name: string, kind: "member" | "other" | "unknown", tag = ""): Person => {
+    const key = `owner:${JSON.stringify([kind, tag || folded(name)])}`;
+    let p = owners.get(key);
+    if (!p) {
+      p = add(name, false, null);
+      p.key = key;
+      p.ownerOnly = kind;
+      owners.set(key, p);
+    }
+    return p;
+  };
+  const tagged = new Map<string, string>();
   // The host: the viewer, unless the viewer joined someone else's project.
   const me = add(host.trim() || (joined ? "The project owner" : "You"), !joined, null, joined?.hostId ?? null);
   if (joined) {
@@ -156,7 +178,9 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
     if (p.remote) continue;
     me.roles.push({ project: p.id, projectName: p.name, role: "host", can: CAN.host });
     for (const m of p.members) {
-      if (m.admitted && m.id && m.name.trim()) account(m.id, m.name).photo ??= m.photo ?? null;
+      if (!m.admitted || !m.id || !m.name.trim()) continue;
+      account(m.id, m.name).photo ??= m.photo ?? null;
+      if (m.owner_tag) tagged.set(m.owner_tag, m.id);
     }
   }
   for (const p of projects) {
@@ -166,14 +190,21 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const id = o?.user_id;
       // As the agents panel groups them (`own` in ownerLogic.ts): by account when the owner has one.
       // An owner without one is this Mac's account, whose agents are the person's at this Mac.
-      // An invited person has only the name to go by: the host's app takes the account id out before
-      // it sends the agents (`shared_agents` in src-tauri/src/room.rs). A Mac account stays its own
-      // entry: a guest can't tell whose it is.
-      const mine = joined
+      // An invited person goes by `whose`: the host's app takes the account id out before it sends
+      // the agents (`shared_agents` in src-tauri/src/room.rs). Where it doesn't say, there is only the
+      // name, and a Mac account stays its own entry: a guest can't tell whose it is.
+      const whose = joined ? o?.whose ?? null : null;
+      const mine = whose ? whose === "host" : joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
         : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac;
       // Each Mac's account is its own: the same name on two Macs is two accounts.
-      const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
+      const member = whose === "you" ? joined!.member : whose ? tagged.get(whose) : id;
+      const to = mine ? me
+        : member ? account(member, owner)
+        : !joined || o?.this_mac ? legacy(owner, p.mac)
+        : whose === "other" ? ownerOnly(owner, "other")
+        : whose ? ownerOnly(owner, "member", whose)
+        : ownerOnly(owner, "unknown");
       const now = status(a);
       to.agents.push({
         key: a.name,

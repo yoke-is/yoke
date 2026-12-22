@@ -174,7 +174,7 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, ownerOnly: null, roles: [], agents: [] });
   });
 
   it("keys each person apart, even two who share a name, as a mention of them is keyed", () => {
@@ -235,6 +235,29 @@ describe("directory for an invited person", () => {
     const people = directory("DROdio", v("sam"), joinedProject(agents), { member: "sam", hostId: null, hostPhoto: null });
     expect(people.filter((p) => p.name === "DROdio")).toHaveLength(1);
     expect(people[0].agents.map((a) => a.key)).toEqual(["AD", "app", "old"]);
+  });
+
+  it("goes by whose the host's app says each agent is, never by a name it shares", () => {
+    // As `shared_agents` in src-tauri/src/room.rs sends them: no account id.
+    const by = (name: string, whose: string | undefined, owner: string, this_mac = false) => ({ name, role: "eng", state: "idle", owner: { name: owner, this_mac, whose } });
+    const project = joinedProject([
+      by("now", "host", "DROdio"), by("older", "host", "Dan"), by("mac", "host", "dro-mac", true),
+      by("mine", "you", "Sammy"), by("kims", "tag-kim", "DROdio"),
+      by("namesake", "other", "DROdio"), by("late", "tag-late", "Kim"), by("untold", undefined, "Kim"),
+    ]);
+    project[0].members = project[0].members.map((m) => ({ ...m, owner_tag: `tag-${m.id}` }));
+    const people = directory("DROdio", v("sam"), project, { member: "sam", hostId: "host-1", hostPhoto: null });
+    const got = people.map((p) => [p.name, p.key.split(":")[0], p.mac, p.ownerOnly, p.agents.map((a) => a.key).join(",")]);
+    expect(got[0]).toEqual(["DROdio", "id", null, null, "now,older,mac"]);
+    expect(got.slice(1)).toHaveLength(5);
+    expect(got.slice(1)).toEqual(expect.arrayContaining([
+      ["DROdio", "owner", null, "other", "namesake"],
+      ["Kim", "id", null, null, "kims"],
+      ["Kim", "owner", null, "member", "late"],
+      ["Kim", "owner", null, "unknown", "untold"],
+      ["Sam", "you", null, null, "mine"],
+    ]));
+    expect(new Set(people.map((p) => p.key)).size).toBe(people.length);
   });
 
   it("lists no one as you when the viewer isn't in the member list yet, and never lists the host as a member", () => {

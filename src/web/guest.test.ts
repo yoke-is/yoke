@@ -2,8 +2,8 @@ import links from '../../test-fixtures/guest-links.json';
 import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
-import { GuestRoom, parseLink, takeFragment } from './guest';
-import { encode, open, parseKey, seal } from './seal';
+import { agentsFor, GuestRoom, parseLink, takeFragment } from './guest';
+import { encode, open, ownerTag, parseKey, seal } from './seal';
 import { askBody } from './keywrap';
 import wrapped from '../../test-fixtures/key-wrap.json';
 const key = new Uint8Array(32), room = 'a'.repeat(32), relay = 'https://yoke.is';
@@ -410,4 +410,12 @@ it('only accepts a registry for this room from its host after admission, indepen
   expect((await store.rooms('A'))[0].registry).toEqual(registry);
   await g.onFrame({ ...hello, admitted: false });
   expect(g.view().registry).toBeUndefined();
+});
+
+it("marks the person's own agents in what the host sent, and leaves everyone else's", () => {
+  const bo = ownerTag(key, room, 'bo');
+  const agents = [{ name: 'a', owner: { name: 'Ana', whose: ownerTag(key, room, 'm') } }, { name: 'b', owner: { name: 'Bo', whose: bo } }, { name: 'c', owner: null }, { name: 'd' }];
+  const record = { room, relay, key: encode(key), name: 'Ana', member: 'm', agents: { chief: 'AD', agents } };
+  expect(agentsFor(record)).toEqual({ chief: 'AD', agents: [{ name: 'a', owner: { name: 'Ana', whose: 'you' } }, ...agents.slice(1)] });
+  expect(agentsFor({ ...record, agents: undefined })).toBeUndefined();
 });

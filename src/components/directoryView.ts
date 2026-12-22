@@ -116,21 +116,28 @@ function personHeading(p: Person, project: string | null): HTMLElement {
   return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
 }
 
+/** Of someone known only as an agent's owner, whether they are in the project. */
+const OWNER_ONLY = {
+  member: "A member of this project.",
+  other: "Not a member of this project; their agents are in it.",
+  unknown: "Signed in to Yoke on the project owner's Mac when these agents were added.",
+};
+
 /** What People says of a person: their roles, then their agents and what each is on. */
 function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : OWNER_ONLY[p.ownerOnly ?? "other"]),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
   ];
 }
 
-/** The way to a person's inbox; a Mac's account has none. */
+/** The way to a person's inbox; a Mac's account, and someone known only as an agent's owner, has none. */
 function inboxLink(p: Person, project: string): HTMLButtonElement | null {
-  if (p.mac) return null;
+  if (p.mac || p.ownerOnly) return null;
   const b = button("Inbox", () => openPersonInbox(project, p.key), "dir-inbox");
   b.title = p.you ? "Open your inbox" : `Open ${p.name}'s inbox`;
   return b;
@@ -181,7 +188,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac || p.ownerOnly ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
     // A Mac's account isn't a person anyone makes Accountable.

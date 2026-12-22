@@ -1,4 +1,4 @@
-import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
+import { encode as encodeBytes, ownerTag, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
@@ -75,6 +75,15 @@ export interface GuestEnv {
   /** Hello turned this connection's pending invite into a membership. */
   joined?: (room: GuestRoom) => void;
 }
+/** The agents as the host sent them, with this person's own marked `whose: "you"` (`agents` in guest.rs). */
+export function agentsFor(record: RoomRecord): unknown {
+  const sent = record.agents as { agents?: { owner?: { whose?: string } | null }[] } | undefined;
+  const key = parseKey(record.key);
+  if (!key || !record.member || !Array.isArray(sent?.agents)) return sent;
+  const mine = ownerTag(key, record.room, record.member);
+  return { ...sent, agents: sent.agents.map((a) => (a.owner?.whose === mine ? { ...a, owner: { ...a.owner, whose: 'you' } } : a)) };
+}
+
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
@@ -348,6 +357,13 @@ export class GuestRoom {
     if (!ws || ws !== this.socket || !this.record.member) throw new Error(LIBRARY_OFFLINE);
     return this.library.ask(parseKey(this.record.key)!, this.record.room, this.record.member, ask,
       body => ws.send(JSON.stringify({ v: 1, type: 'presence', body })));
+  }
+
+  /** The room's members, each with the tag their agents carry. */
+  async taggedMembers(): Promise<(Member & { owner_tag?: string })[]> {
+    const list = await this.listMembers();
+    const key = parseKey(this.record.key);
+    return key ? list.map((m) => (m.id ? { ...m, owner_tag: ownerTag(key, this.record.room, m.id) } : m)) : list;
   }
 
   async listMembers(): Promise<Member[]> {

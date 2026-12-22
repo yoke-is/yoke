@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
-import { encode, open, parseKey, seal } from './seal';
+import { encode, open, parseKey, seal, ownerTag } from './seal';
 
 async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'owner';
@@ -49,7 +49,7 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
       bytes({ id, ack: { status: 'answered', reply } })) });
   });
   try {
-    await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' })).resolves.toEqual(members);
+    await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' })).resolves.toEqual(members.map((m) => ({ ...m, owner_tag: ownerTag(f.key, f.room, m.id) })));
     expect(f.send).toHaveBeenCalledOnce();
     expect(JSON.stringify(await f.store.rooms(f.person))).not.toContain(replyKey!);
     expect((await f.store.rooms(f.person))[0].outbox).toBeUndefined();

@@ -164,12 +164,23 @@ pub fn for_window(
     Ok(v)
 }
 
-/// Someone's account id changes when they sign in through another Clerk instance or make their
+/// Mark each owner in `v` that is an earlier account of `me`.
+fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+    let theirs = earlier_accounts(store, me)?;
+    for a in v["agents"].as_array_mut().into_iter().flatten() {
+        if (a["owner"]["user_id"].as_str()).is_some_and(|id| theirs.contains(id)) {
+            a["owner"]["same_as"] = me.user_id.as_str().into();
+        }
+    }
+    Ok(())
+}
+
+/// The ids of `me`'s earlier accounts. Someone's account id changes when they sign in through another Clerk instance or make their
 /// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
 /// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
 /// verified. A shown name proves nothing. This changes whose name the agents show under, never
 /// an owner's record or what anyone may do.
-fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+pub fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -183,7 +194,7 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         keep(&mut all);
     }
     if email.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
     // An account last here before addresses were kept is known only by its owner records, which
@@ -194,16 +205,12 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
         .filter_map(|o| o.who.user_id.as_ref())
         .filter(|id| !all.accounts.contains_key(*id));
-    let theirs: BTreeSet<&String> = kept.map(|(id, _)| id).chain(older).collect();
-    for a in v["agents"].as_array_mut().into_iter().flatten() {
-        let Some(id) = a["owner"]["user_id"].as_str().map(String::from) else {
-            continue;
-        };
-        if id != me.user_id && theirs.contains(&id) {
-            a["owner"]["same_as"] = me.user_id.as_str().into();
-        }
-    }
-    Ok(())
+    Ok(kept
+        .map(|(id, _)| id)
+        .chain(older)
+        .filter(|id| **id != me.user_id)
+        .cloned()
+        .collect())
 }
 
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A

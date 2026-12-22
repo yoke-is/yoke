@@ -9,6 +9,10 @@ export interface AgentOwner {
   /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
    *  in src-tauri/src/owners.rs says what proves it). */
   same_as?: string | null;
+  /** In a joined project, whose agent the host's app says it is: "host", "you", a member's tag
+   *  (`owner_tag` in src-tauri/src/seal.rs), or "other" for neither. Absent when it couldn't tell,
+   *  or from an older Yoke. */
+  whose?: string | null;
 }
 
 /** The signed-in person. */
@@ -87,10 +91,11 @@ export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
 
-/** Whether the viewer owns agents of `o`: by account (`isViewer`), or on the viewer's own Mac an owner
+/** Whether the viewer owns agents of `o`: a guest by the host's word (`whose`), else by account (`isViewer`), or on the viewer's own Mac an owner
  *  named from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
  *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
 function own(o: AgentOwner, viewer: Viewer | null, guest: boolean): boolean {
+  if (guest && o.whose) return o.whose === "you";
   return o.user_id ? isViewer(o, viewer, guest) : o.this_mac && !guest;
 }
 
@@ -106,12 +111,17 @@ export interface OwnerGroup<A> {
 /** The viewer's own group; `ownerKey` never returns it, since its keys are prefixed. */
 const YOU = "you";
 
+/** The group of the agents a guest's window is told are the host's. */
+export const HOSTS = "whose:host";
+
 /** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
  *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
- *  even when a signed-in owner has the same name, except in the viewer's own view (`own`). */
+ *  even when a signed-in owner has the same name, except in the viewer's own view (`own`) and where
+ *  the host's app says whose the agents are (`whose`). */
 function ownerKey(o: AgentOwner | null | undefined): string {
   const name = o?.name.trim();
   if (!o || !name) return "";
+  if (o.whose && o.whose !== "other") return `whose:${o.whose}`;
   return o.user_id ? `id:${o.user_id}` : `${o.this_mac ? "mac" : "name"}:${name}`;
 }
 
@@ -126,7 +136,7 @@ export function ownerGroups<A extends { role: string; owner?: AgentOwner | null 
     const key = keyOf(a.owner);
     const g = groups.get(key) ?? { key, owner: key ? a.owner! : null, you: key === YOU, agents: [] };
     // A signed-in owner names the person better than a Mac account does.
-    if (g.you && g.owner?.this_mac && a.owner?.user_id) g.owner = a.owner;
+    if (g.owner?.this_mac && a.owner && !a.owner.this_mac) g.owner = a.owner;
     g.agents.push(a);
     groups.set(key, g);
   }

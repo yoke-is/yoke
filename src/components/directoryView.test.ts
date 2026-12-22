@@ -289,6 +289,34 @@ it("shows an invited Owner the agents of the owner's Mac account as that Mac's, 
   }
 });
 
+it("never calls a signed-in owner a Mac's account to an invited Owner, and gives them no inbox", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  const kept = app.state.status.get("q");
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    for (const [whose, said] of [
+      ["other", "Not a member of this project; their agents are in it."],
+      ["tag-late", "A member of this project."],
+      [undefined, "Signed in to Yoke on the project owner's Mac when these agents were added."],
+    ]) {
+      app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Zed", this_mac: false, whose } }] });
+      await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+      const card = directoryView().querySelector('section[aria-label="Zed"]')!;
+      expect(card.querySelector("h2")!.textContent).toBe("ZZed");
+      expect(card.textContent).toContain(said);
+      expect(card.querySelector(".dir-inbox")).toBeNull();
+      expect(card.querySelector(".dir-agent-count")!.textContent).toBe("1 agent");
+    }
+  } finally {
+    app.state.status.set("q", kept);
+    app.state.joined = null;
+    app.state.selected = "p";
+    leaveDirectory();
+  }
+});
+
 it("shows an invited Owner the host's own agents under the host: the room sends an owner's name, never their account", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();

@@ -114,6 +114,21 @@ describe("agents grouped by person", () => {
     expect(ownerGroups(list, me("user_dro", "DROdio"), true)).toHaveLength(3);
   });
 
+  it("groups a guest's view by whose the host's app says each agent is, not by name", () => {
+    const by = (whose: string | undefined, name: string, this_mac = false) => ({ name, this_mac, whose });
+    const list = [
+      a("sous", by("host", "dro-mac", true), "sous"), a("older", by("host", "Dan")), a("mine", by("you", "DROdio")),
+      a("ana", by("tag-ana", "DROdio")), a("x", by("other", "DROdio")), a("old-yoke", by(undefined, "DROdio")),
+    ];
+    const groups = ownerGroups(list, me("user_1", "DROdio"), true);
+    expect(groups.map((g) => [g.key, g.you, g.owner?.name, g.agents.map((x) => x.name)])).toEqual([
+      ["you", true, "DROdio", ["mine"]],
+      ["whose:host", false, "Dan", ["sous", "older"]],
+      ["whose:tag-ana", false, "DROdio", ["ana"]],
+      ["name:DROdio", false, "DROdio", ["x", "old-yoke"]],
+    ]);
+  });
+
   it("keeps two people who share a name apart by their sign-in", () => {
     const other = { name: "DROdio", user_id: "user_other", this_mac: false };
     expect(ownerGroups([a("a", dro), a("b", other)], null)).toHaveLength(2);

@@ -1,5 +1,5 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
-import { GuestRoom, parseLink, type GuestEnv } from './guest';
+import { agentsFor, GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
@@ -325,7 +325,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (args.act !== 'list') throw { kind: 'not_in_browser', message: 'Change who can join from Yoke for Mac.' };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
-        result = await destination.listMembers();
+        result = await destination.taggedMembers();
         break;
       }
       case 'library_list': case 'library_content': {
@@ -342,7 +342,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
+      case 'kitchen_status': result = need(requested && agentsFor(requested), 'agent activity'); break;
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);

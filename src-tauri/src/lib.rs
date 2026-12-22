@@ -1508,7 +1508,7 @@ async fn guest_members(
     id: String,
     act: String,
     member: Option<String>,
-) -> R<Vec<room::Member>> {
+) -> R<Vec<guest::TaggedMember>> {
     let member = member.unwrap_or_default();
     let ask = match act.as_str() {
         "list" => room::OwnerAsk::Members,
@@ -1519,7 +1519,10 @@ async fn guest_members(
         }
     };
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.members(&id, ask))).await
+    blocking(&b, move |_| {
+        from_room(g.members(&id, ask).and_then(|list| g.tagged(&id, list)))
+    })
+    .await
 }
 
 /// A new `backend` agent called `name` in a joined project, started by the host's app on the
