@@ -1817,11 +1817,6 @@ mockIPC(async (cmd, args) => {
       if (params.has("syncfail")) throw { kind: "refused", message: "GitHub sync stopped: GitHub token not configured (set github.token)" };
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
-    case "linear_destinations":
-      return [
-        { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
-        { team_id: "t", team: "Product", key: "PR", project_id: null, project: null },
-      ];
     case "change_task_tracker": {
       const task_tracker = a.selection ? "linear" : "beads";
       const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];

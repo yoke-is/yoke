@@ -1508,23 +1508,6 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
-  'connect-linear': {
-    alt: 'Connecting a project’s Board to Linear, with the project or team to show',
-    steps: [
-      { text: 'Paste a Linear personal API key. It’s kept in this Mac’s Keychain.', at: '.linear-form input[type="password"]' },
-      { text: 'Choose one project, or a whole team.', at: '.linear-form select' },
-      { text: 'Your Beads tasks stay, and you can switch back.', at: '.linear-form .help' },
-    ],
-    run: async ({ page }) => {
-      await view(page, 'board');
-      await page.locator('.board-tracker').getByRole('button', { name: 'Connect Linear' }).click();
-      const form = page.locator('.linear-form');
-      await form.locator('input[type="password"]').fill('demo');
-      await form.getByRole('button', { name: 'Load teams and projects' }).click();
-      await form.locator('select').waitFor();
-      return { selector: '.dialog:has(.linear-form)', pad: 24 };
-    },
-  },
   'local-web': {
     alt: 'The Project registry, with Local web’s Open Yoke and Open Plow',
     steps: [
