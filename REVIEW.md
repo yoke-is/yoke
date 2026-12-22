@@ -232,10 +232,11 @@ A task's Done-when can name parts that are not code, such as an answer posted to
 Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
 An author names those parts, and where each one is, in the review request.
 
-Before merging, rebase on the latest `origin/main` and rerun the affected checks.
-For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
-if the branch passed its earlier checks: main may have added a formatting gate
-since the branch was created. Confirm CI passes on the rebased head before merging.
+A PR lands through the merge queue, which tests it on top of the latest main ("Land through
+the merge queue" in `AGENTS.md`), so it needs no rebase first. When it conflicts with main,
+merge main in and rerun the affected checks on the merged head, `cargo fmt --check` included
+for Rust changes: main may have added a formatting gate since the branch was created.
+Confirm CI passes on that head, and have it reviewed, before it is queued.
 
 A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
