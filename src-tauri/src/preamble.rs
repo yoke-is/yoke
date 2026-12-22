@@ -2978,7 +2978,10 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
-        s.handoffs = vec!["msg-01A: fix the save button".into()];
+        // The most `open_handoffs` lists.
+        s.handoffs = vec![format!("msg-01MADSFRAMVY25X3Q5T8Q94KWB: {}", "x".repeat(100)); 5];
+        s.handoffs
+            .push("And 25 more, listed as you record these.".into());
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(

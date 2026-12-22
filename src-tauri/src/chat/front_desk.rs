@@ -293,7 +293,7 @@ struct LeadTicket {
     id: String,
     /// It asks the lead to act; otherwise it is a notice.
     ask: bool,
-    /// The ticket's words, dropped once the lead records what it did.
+    /// The ticket's words, dropped once it can't be sent again.
     text: String,
     /// The lead must record what it did about the work that remains.
     #[serde(default)]
@@ -312,9 +312,6 @@ struct LeadTicket {
     /// The chat already says the lead couldn't be told.
     #[serde(default)]
     noted: bool,
-    /// What the lead wrote when it recorded what it did.
-    #[serde(default)]
-    recorded: String,
 }
 
 /// Held while a [`LeadTicket`] file is read and rewritten, never while one is sent.
@@ -342,33 +339,31 @@ fn change_ticket(
     Ok(true)
 }
 
-/// Take the lines at the top of the lead's post that record what it did about a handoff, such as
-/// `<!-- yoke:handoff msg-ID queued -->`, and save each. What is left to show, None when that is
-/// nothing. A record that says neither who has the work nor why it can't start isn't one: the
-/// post stays as written and the handoff stays open.
+/// Take the lines among the markers at the top of the lead's post that record what it did about
+/// a handoff, such as `<!-- yoke:handoff msg-ID queued -->`, and save each. What is left to show,
+/// None when that is nothing. A record that says neither who has the work nor why it can't start
+/// isn't one: the post stays as written and the handoff stays open.
 pub(super) fn take_records(
     store: &Path,
     project: &str,
     post: &str,
 ) -> std::io::Result<Option<String>> {
     let mut records = Vec::new();
+    // Other markers, such as the one for a post that needs an answer, stay in the post.
+    let mut shown = String::new();
     let mut rest = post.trim_start();
-    while let Some((said, after)) = (rest.strip_prefix(RECORD)).and_then(|r| r.split_once("-->")) {
-        let mut words = said.split_whitespace();
-        let (Some(id), Some(stage), None) = (words.next(), words.next(), words.next()) else {
-            break;
-        };
-        let stage = match stage {
-            "queued" => Stage::Queued,
-            "blocked" => Stage::Blocked,
-            "nothing" => Stage::Nothing,
-            _ => break,
-        };
-        let id = id.strip_prefix("msg-").unwrap_or(id);
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-            break;
+    while rest.starts_with("<!-- yoke:") {
+        let Some(end) = rest.find("-->") else { break };
+        let (marker, after) = rest.split_at(end + "-->".len());
+        if let Some(said) = marker.strip_prefix(RECORD) {
+            let Some(record) = record_of(said.trim_end_matches("-->")) else {
+                break;
+            };
+            records.push(record);
+        } else {
+            shown.push_str(marker);
+            shown.push('\n');
         }
-        records.push((id, stage));
         rest = after.trim_start();
     }
     let unsaid = rest.is_empty() && records.iter().any(|(_, stage)| *stage != Stage::Nothing);
@@ -379,13 +374,28 @@ pub(super) fn take_records(
         let path = held_dir(store, project).join(format!("{id}.json"));
         change_ticket(&path, |ticket| {
             ticket.stage = stage;
-            ticket.recorded = rest.chars().take(2_000).collect();
             ticket.text.clear();
             ticket.names.clear();
             ticket.work
         })?;
     }
-    Ok((!rest.is_empty()).then(|| rest.into()))
+    shown.push_str(rest);
+    Ok((!shown.trim().is_empty()).then_some(shown))
+}
+
+/// The message and stage a record names, such as `msg-ID queued`.
+fn record_of(said: &str) -> Option<(&str, Stage)> {
+    let mut words = said.split_whitespace();
+    let id = words.next()?;
+    let id = id.strip_prefix("msg-").unwrap_or(id);
+    let stage = match words.next()? {
+        "queued" => Stage::Queued,
+        "blocked" => Stage::Blocked,
+        "nothing" => Stage::Nothing,
+        _ => return None,
+    };
+    let named = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric());
+    (named && words.next().is_none()).then_some((id, stage))
 }
 
 /// The handoffs `project`'s lead was asked to act on and hasn't recorded anything about, oldest
@@ -399,19 +409,18 @@ pub(crate) fn open_handoffs(store: &Path, project: &str) -> Vec<String> {
         .collect();
     // A message's id starts with when it was sent.
     open.sort_by(|a, b| a.id.cmp(&b.id));
-    const SHOWN: usize = 10;
+    const SHOWN: usize = 5;
     let mut lines: Vec<String> = (open.iter().take(SHOWN))
         .map(|ticket| {
-            let remains: String = ticket.remains.chars().take(200).collect();
+            let remains: String = ticket.remains.chars().take(100).collect();
             format!("msg-{}: {remains}", ticket.id)
         })
         .collect();
     if open.len() > SHOWN {
-        let ids: Vec<_> = open[SHOWN..]
-            .iter()
-            .map(|t| format!("msg-{}", t.id))
-            .collect();
-        lines.push(format!("Also {}", ids.join(", ")));
+        lines.push(format!(
+            "And {} more, listed as you record these.",
+            open.len() - SHOWN
+        ));
     }
     lines
 }
@@ -745,10 +754,15 @@ impl Threads {
             } else {
                 ticket.text.clone()
             };
-            change_ticket(path, |t| {
+            // The lead can record the work while the Board is read; then there is nothing to ask.
+            let unsent = change_ticket(path, |t| {
+                let waiting = t.stage == Stage::Waiting;
                 t.stage = Stage::Sending;
-                true
+                waiting
             })?;
+            if !unsent {
+                return Ok(());
+            }
             b.send_yoke_ask(project, CHIEF_OF_STAFF, &text)
         };
         // Only `Unconfirmed` may have queued it; any other failure came first.
@@ -764,6 +778,10 @@ impl Threads {
             }
             t.not_before = if refused { now_ms() + LEAD_RETRY_MS } else { 0 };
             t.noted |= sent.is_err();
+            if !refused {
+                t.text.clear();
+                t.names.clear();
+            }
             true
         })?;
         if let Err(error) = sent {
@@ -831,7 +849,6 @@ impl Threads {
             names: String::new(),
             not_before: 0,
             noted: false,
-            recorded: String::new(),
         };
         if settled && !named {
             return LeadTicket {
@@ -2077,6 +2094,9 @@ mod tests {
         }
         assert_eq!(tickets_to(&r, "sous").len(), 1);
         assert_eq!(stage(&r, &p, &id), "asked");
+        // The person's words aren't kept here once they can't be sent again.
+        let kept = fs::read_to_string(saved(&r, &p, &id)).unwrap();
+        assert!(!kept.contains("anything else you've found"), "{kept}");
         let dir = r.bridge.store().dir();
         let open = [format!("msg-{id}: fix the save button")];
         assert_eq!(open_handoffs(dir, &p.id), open);
@@ -2222,6 +2242,47 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_recorded_while_its_ticket_was_being_made_is_not_sent_or_reopened() {
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let path = saved(&r, &p, "01A");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"id":"01A","ask":true,"text":"x","work":true,"stage":"waiting"}"#,
+        )
+        .unwrap();
+        let read = read_json::<LeadTicket>(&path).unwrap().unwrap();
+        take_records(
+            r.bridge.store().dir(),
+            &p.id,
+            "<!-- yoke:handoff msg-01A queued -->\nfern",
+        )
+        .unwrap();
+        t.send_lead_ticket(&r.bridge, &p, &path, &read).unwrap();
+        assert!(tickets_to(&r, "sous").is_empty());
+        assert_eq!(stage(&r, &p, "01A"), "queued");
+    }
+
+    #[test]
+    fn a_long_list_of_open_handoffs_is_cut_to_the_oldest_five_and_a_count() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(held_dir(dir.path(), "p")).unwrap();
+        for n in 10..40 {
+            let json = format!(
+                r#"{{"id":"{n}","ask":true,"text":"","work":true,"stage":"asked","remains":"{}"}}"#,
+                "x".repeat(900)
+            );
+            fs::write(held_dir(dir.path(), "p").join(format!("{n}.json")), json).unwrap();
+        }
+        let lines = open_handoffs(dir.path(), "p");
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[0], format!("msg-10: {}", "x".repeat(100)));
+        assert_eq!(lines[5], "And 25 more, listed as you record these.");
+    }
+
+    #[test]
     fn a_ticket_yoke_quit_while_sending_is_not_sent_again_and_the_chat_says_so() {
         let r = researcher_rig(
             r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
@@ -2264,6 +2325,11 @@ mod tests {
                 "blocked",
             ),
             ("<!-- yoke:handoff msg-01A nothing -->\n", None, "nothing"),
+            (
+                "<!-- yoke:needs-answer -->\n<!-- yoke:handoff msg-01A blocked -->\nWhich one?",
+                Some("<!-- yoke:needs-answer -->\nWhich one?"),
+                "blocked",
+            ),
             (
                 "<!-- yoke:handoff msg-01B queued -->\n<!-- yoke:handoff msg-01A queued -->\nfern",
                 Some("fern"),
