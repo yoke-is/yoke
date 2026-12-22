@@ -553,6 +553,9 @@ struct Asking {
     answer: Option<Result<Answer, String>>,
     /// The host keeps it for their Approve, as only an Owner's new agent is kept.
     held: bool,
+    /// Not sent again: the host holds it, and its person isn't known to have picked the agent
+    /// (`GuestRoom::open`). Kept only so the host's answer can be opened.
+    quiet: bool,
     /// The new agent's name, for an Owner's ask to add one.
     hire: Option<String>,
 }
@@ -899,28 +902,25 @@ impl GuestRoom {
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
-        // listed, to be withdrawn, and only the host's list then says it was approved. A
-        // Withdraw was always pressed, so it goes on.
-        g.j.offers.retain_mut(|o| {
-            if o.chosen || o.ask.as_ref().is_none_or(|a| a.withdraw) {
-                return true;
-            }
-            o.ask = None;
-            o.state == OfferState::Waiting
-        });
+        // listed, to be withdrawn, and its ask only waits for the host's answer. A Withdraw was
+        // always pressed, so it goes on.
+        let unpicked = |o: &Offer| !o.chosen && o.ask.as_ref().is_some_and(|a| !a.withdraw);
+        g.j.offers
+            .retain(|o| !unpicked(o) || o.state == OfferState::Waiting);
         // An agent of theirs the host has, by its last list, though no answer reached here.
         let listed = g.listed_as_theirs(g.j.agents.as_ref().unwrap_or(&serde_json::Value::Null));
         g.show_listed(listed);
         // The asks about offered agents the host hadn't answered, so its answer can be opened.
         g.asks = (g.j.offers.iter())
-            .filter_map(|o| o.ask.as_ref())
-            .filter_map(|a| {
+            .filter_map(|o| Some((o.ask.as_ref()?, unpicked(o))))
+            .filter_map(|(a, quiet)| {
                 Some(Asking {
                     id: a.id.clone(),
                     frame: a.frame.clone(),
                     reply: RoomKey::decode(&a.reply)?,
                     answer: None,
-                    held: false,
+                    held: quiet,
+                    quiet,
                     hire: None,
                 })
             })
@@ -1132,6 +1132,7 @@ impl GuestRoom {
             reply,
             answer: None,
             held: false,
+            quiet: false,
             hire,
         });
         Ok(id)
@@ -1376,8 +1377,6 @@ impl GuestRoom {
             let now = match (&o.state, has) {
                 (OfferState::Approved, false) => OfferState::Removed,
                 (OfferState::Removed, true) => OfferState::Approved,
-                // No ask is left whose answer would say so (`GuestRoom::open`).
-                (OfferState::Waiting, true) if o.ask.is_none() => OfferState::Approved,
                 _ => continue,
             };
             o.state = now;
@@ -1396,22 +1395,34 @@ impl GuestRoom {
             .collect()
     }
 
-    /// Show the `listed` agents this Mac has no record of, so their person can withdraw them.
-    /// Whether there were any.
+    /// Show each of the `listed` agents this Mac has no record of, so their person can withdraw
+    /// it, and as approved one that waited for the host without being sent again. Whether
+    /// anything changed.
     fn show_listed(&mut self, listed: Vec<(String, String)>) -> bool {
-        let before = self.j.offers.len();
+        let mut changed = false;
         for (name, runtime) in listed {
-            if self.offer_at(&name).is_err() {
-                self.j.offers.push(Offer {
+            match self.offer_at(&name) {
+                Err(_) => self.j.offers.push(Offer {
                     name,
                     runtime,
                     state: OfferState::Approved,
                     chosen: false,
                     ask: None,
-                });
+                }),
+                Ok(at) => {
+                    let o = &mut self.j.offers[at];
+                    if o.chosen || o.state != OfferState::Waiting {
+                        continue;
+                    }
+                    o.state = OfferState::Approved;
+                    if let Some(a) = o.ask.take() {
+                        self.forget_ask(&a.id);
+                    }
+                }
             }
+            changed = true;
         }
-        self.j.offers.len() > before
+        changed
     }
 
     /// One line in `agent-offers.jsonl`, beside the joined room's file: what was done with which
@@ -2482,7 +2493,7 @@ impl GuestRoom {
         out.extend(
             self.asks
                 .iter()
-                .filter(|a| a.answer.is_none() && !sent.contains(&a.id))
+                .filter(|a| a.answer.is_none() && !a.quiet && !sent.contains(&a.id))
                 .map(|a| (Some(a.id.clone()), a.frame.clone())),
         );
         // One Library part per pass, after everything else. The last part of a request says
@@ -9342,6 +9353,31 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Approved);
+        // So does the list saved here, when Yoke stopped before the row changed.
+        let was_waiting = std::fs::read_to_string(&file).unwrap();
+        let mut j: serde_json::Value = serde_json::from_str(&was_waiting).unwrap();
+        j["offers"][0]["state"] = serde_json::json!({"state": "waiting"});
+        std::fs::write(&file, j.to_string()).unwrap();
+        let mut g = restart();
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Approved);
+        // The host's Deny of one it held reaches its person, who can then offer it again.
+        g.withdraw_offer("acme-merger").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        removed_before(&mut h, &["acme-merger"]);
+        g.offer_again("acme-merger").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        old_format();
+        let mut g = restart();
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+        let id = h.room.held[0].id.clone();
+        let (out, done) = h.discard("m1", &id, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Declined);
+        g.offer_again("acme-merger").unwrap();
+        assert_eq!(g.outgoing(&HashSet::new()).len(), 1);
     }
 
     #[test]
