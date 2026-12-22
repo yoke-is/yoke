@@ -1604,7 +1604,9 @@ export const SCENES = {
       { text: 'Press the pill to read the message that settled it.', at: '.working.note.settled .msg-pill' },
     ],
     run: async ({ page }) => {
-      await page.locator('.working.note.settled').waitFor();
+      // A settled question folds away with the news around it: open its line.
+      await page.locator('.working.note.settled').waitFor({ state: 'attached' });
+      await page.locator('.chat-fold:has(.working.note.settled) > summary').click();
       await settled(page, '.working.note.settled');
       return { selector: '.working.note.settled', pad: 220 };
     },

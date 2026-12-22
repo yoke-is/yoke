@@ -1,4 +1,5 @@
-import { isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
+import { readingMarker } from "./readingLogic";
+import { isQuiet, isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
 
 /** One piece of a turn's replies as the main chat draws them: a reply shown as it is, or a run of
  *  routine progress updates folded under one disclosure (`at`: the replies' indexes, in order). */
@@ -58,6 +59,40 @@ export function foldReplies(replies: readonly ReplyPart[]): FoldPiece[] {
     else {
       flush();
       out.push({ kind: "reply", at });
+    }
+  });
+  flush();
+  return out;
+}
+
+/** Whether a message an agent posted unasked folds away once a newer one is in: one its agent marked
+ *  quiet, a question it has since marked settled (`settled`), or plain news. One that still asks,
+ *  is urgent, @-mentions someone, was objected to, or opens with a word that can mean trouble
+ *  stays: only the opening line is read for those, since long news holds most of them somewhere. */
+export function postFolds(r: ReplyPart, settled: boolean): boolean {
+  const text = stripMarkers(r.text);
+  if (isUrgent(r.text) || readingMarker(r.text) !== undefined || text.includes("_Reviewer objected:")) return false;
+  if (needsAnswer(r.text)) return settled;
+  if (isQuiet(r.text)) return true;
+  const opening = text.split("\n").find((line) => line.trim()) ?? "";
+  return !QUESTION.test(text) && !/(^|[\s(])@\S/.test(text) && !ATTENTION.test(opening);
+}
+
+/** Cuts a thread's rows into those drawn as they are and runs of posts that fold. The newest post
+ *  before anything else is said stays in view, whatever it is. `post` answers whether a row's post
+ *  folds, and undefined for a row that isn't a post. */
+export function foldPosts<T>(rows: readonly T[], post: (row: T) => boolean | undefined): (T | T[])[] {
+  const out: (T | T[])[] = [];
+  let run: T[] = [];
+  const flush = () => {
+    if (run.length) out.push(run);
+    run = [];
+  };
+  rows.forEach((row, i) => {
+    if (post(row) && i + 1 < rows.length && post(rows[i + 1]) !== undefined) run.push(row);
+    else {
+      flush();
+      out.push(row);
     }
   });
   flush();

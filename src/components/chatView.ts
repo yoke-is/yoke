@@ -54,7 +54,7 @@ import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
-import { foldLabel, foldReplies } from "../chatFoldLogic";
+import { foldLabel, foldPosts, foldReplies, postFolds } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -117,8 +117,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
- *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  wait to draw older turns above a reader who left the end (see `fillAbove`). `postFolds`: the
+ *  folded runs of posts on the page, by their first post. `slowAt`: when the last slow redraw ended. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; postFolds?: Map<string, HTMLElement>; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -360,7 +361,8 @@ export function chatView(p: Project): HTMLElement {
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    const thread = withPostsFolded(s, messages);
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...thread, startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -512,6 +514,13 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       }
     }
   }
+  const settledPosts = settledAsks(chat.threads.get(p.id) ?? []);
+  for (const t of groups.flat()) {
+    const r = t.posted ? t.replies[0] : undefined;
+    if (!r) continue;
+    const post = { key: `${p.id}|${r.key}`, name: r.from || conciergeName(p), agent: agentFor(p, t, r.from), folds: postFolds(r, settledPosts.has(r.key)) };
+    for (const node of now.get(t.id)!.nodes) posts.set(node, post);
+  }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
@@ -519,6 +528,48 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+}
+
+/** The post each of its nodes is of, as last drawn. */
+const posts = new WeakMap<Node, { key: string; name: string; agent: AgentState | undefined; folds: boolean }>();
+
+/** `nodes` with each run of messages agents posted unasked folded under one line, but the newest.
+ *  It moves messages that are on the page, so only the step that puts a redraw there calls it. One
+ *  the reader has on screen isn't folded: it would go while they read it. */
+function withPostsFolded(s: Scroller, nodes: Node[]): Node[] {
+  const view = s.el.getBoundingClientRect();
+  const onScreen = (node: Node) => {
+    if (!(node instanceof HTMLElement) || !s.el.contains(node) || node.closest(".chat-fold:not([open])")) return false;
+    const r = node.getBoundingClientRect();
+    return r.bottom > view.top && r.top < view.bottom;
+  };
+  // A post is one row, whatever is drawn with it (the note that its question was settled).
+  const rows: Node[][] = [];
+  for (const node of nodes) {
+    const post = posts.get(node);
+    if (post && rows.length && posts.get(rows[rows.length - 1][0]) === post) rows[rows.length - 1].push(node);
+    else rows.push([node]);
+  }
+  const folds = new Map<string, HTMLElement>();
+  const out = foldPosts(rows, (row) => {
+    const post = posts.get(row[0]);
+    return post && post.folds && !row.some((node) => onScreen(node) && !node.parentElement?.closest(".chat-fold"));
+  }).flatMap((piece) => {
+    if (!Array.isArray(piece[0])) return piece as Node[];
+    const run = piece as Node[][];
+    const of = run.map((row) => posts.get(row[0])!);
+    const held = run.flat();
+    const was = s.postFolds?.get(of[0].key);
+    const body = was?.querySelector(":scope > .chat-fold-body");
+    // The same posts keep their line, so a redraw replaces nothing.
+    const same = body && body.childNodes.length === held.length && held.every((node, i) => body.childNodes[i] === node);
+    const fold = same ? was! : updatesFold(of.map((x) => x.key), of.map((x) => x.name), of.map((x) => x.agent), held);
+    fold.classList.add("of-posts");
+    folds.set(of[0].key, fold);
+    return [fold];
+  });
+  s.postFolds = folds;
+  return out;
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */

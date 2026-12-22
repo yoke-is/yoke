@@ -281,6 +281,8 @@ jobs:
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       - run: bash scripts/screenshots/install-chromium.sh webkit
+      - name: Agents' posts fold in a busy chat, and not under the reader
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFoldPosts.check.mjs
       - name: Standard scenes capture
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.

@@ -663,6 +663,8 @@ input, select { font: inherit; color: inherit; }
 .chat-fold-line .kind { display: inline-grid; width: 14px; height: 14px; }
 .chat-fold-line .kind > svg { width: 14px; height: 14px; }
 .chat-fold-body { padding-top: 8px; }
+/* Posts answer nobody, so their line starts where they do. */
+.thread .chat-fold.of-posts { margin-left: 0; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
 .agent-chat > summary:hover { background: rgba(21, 20, 15, 0.03); }

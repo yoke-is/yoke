@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldLabel, foldReplies, routine, superseded } from "./chatFoldLogic";
+import { foldLabel, foldPosts, foldReplies, postFolds, routine, superseded } from "./chatFoldLogic";
 import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
@@ -152,5 +152,48 @@ describe("foldLabel", () => {
   it("counts the updates and names each sender once", () => {
     expect(foldLabel(["AD", "AD"])).toBe("2 agent updates · AD");
     expect(foldLabel(["AD", "Atlas", "AD"])).toBe("3 agent updates · AD, Atlas");
+  });
+});
+
+describe("postFolds", () => {
+  const folds = (text: string, settled = false) => postFolds(final(text), settled);
+
+  it("folds plain news, whatever words its later lines hold", () => {
+    expect(folds("Version 0.1.32 is out.")).toBe(true);
+    expect(folds("Version 0.1.32 is out.\n\nIt fixes the error that made sign-in fail.")).toBe(true);
+  });
+
+  it("folds what its agent marked quiet, unless a reviewer objected", () => {
+    expect(folds("<!-- yoke:quiet -->\nThree checks failed and passed again.")).toBe(true);
+    expect(folds("<!-- yoke:quiet -->\n_Reviewer objected: the price is wrong_")).toBe(false);
+  });
+
+  it("folds a question only once it is settled", () => {
+    const ask = "<!-- yoke:needs-answer -->\nMonthly or yearly pricing?";
+    expect(folds(ask)).toBe(false);
+    expect(folds(ask, true)).toBe(true);
+  });
+
+  it("keeps what is urgent, asks, @-mentions someone or opens with trouble", () => {
+    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key."]) expect(folds(text), text).toBe(false);
+  });
+});
+
+describe("foldPosts", () => {
+  /** Lowercase: a post that folds; uppercase: one that stays; a dot: anything else. */
+  const cut = (rows: string) => foldPosts([...rows], (r) => (r === "." ? undefined : r === r.toLowerCase())).map((x) => (Array.isArray(x) ? `(${x.join("")})` : x)).join("");
+
+  it("folds the posts before the newest of each run", () => {
+    expect(cut("abc.d.ef")).toBe("(ab)c.d.(e)f");
+  });
+
+  it("keeps one that stays in its place, between the folds around it", () => {
+    expect(cut("abCde")).toBe("(ab)C(d)e");
+    expect(cut("abC")).toBe("(ab)C");
+  });
+
+  it("leaves a thread with no posts alone", () => {
+    expect(cut("..")).toBe("..");
+    expect(cut("")).toBe("");
   });
 });
