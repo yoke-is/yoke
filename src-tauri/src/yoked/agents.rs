@@ -164,6 +164,21 @@ impl Agent {
     }
 }
 
+/// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
+/// saved as running, a listing that fails, or is empty, which a real one can't be (it would hold
+/// the reader), can't tell it ended, so it counts as running.
+pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
+    let procs = if agents.iter().any(|a| a.life == Life::Running) {
+        match listed().filter(|p| !p.is_empty()) {
+            Some(procs) => procs,
+            None => return false,
+        }
+    } else {
+        Vec::new()
+    };
+    !agents.iter().any(|a| a.may_run(&procs))
+}
+
 /// How a Stop of one agent ended, as the spec names the four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -384,6 +399,14 @@ impl Agents {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
+    }
+
+    /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
+    /// reads the agents as saved: [`Agents::list`] would already show one `exited` by an empty
+    /// listing.
+    pub fn idle(&self) -> bool {
+        let saved: Vec<Agent> = self.saved().cloned().collect();
+        none_may_run(&saved, self.listed)
     }
 
     /// Read this Mac's processes from `listed` from now on.

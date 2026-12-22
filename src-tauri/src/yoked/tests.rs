@@ -1673,6 +1673,30 @@ fn a_node_with_an_agent_running_or_being_started_isnt_replaced() {
 }
 
 #[test]
+fn a_node_isnt_replaced_under_a_running_agent_when_its_processes_cant_be_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    for listing in [unlisted as fn() -> _, listed_empty] {
+        n.shared.lock().agents.set_listing(listing);
+        let r = c.ask("u1", "node.replace", json!({}));
+        assert_eq!(body(&r)["replacing"], false, "{r:?}");
+    }
+    // Once a listing shows it ended, the node can be replaced.
+    super::tree::end(pid, None, Duration::ZERO);
+    let until = Instant::now() + Duration::from_secs(5);
+    while super::tree::running(pid) {
+        assert!(Instant::now() < until, "the agent never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let r = c.ask("u2", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
+}
+
+#[test]
 fn a_stop_for_agents_only_leaves_the_kitchens_running() {
     let home = tempfile::tempdir().unwrap();
     let k = Arc::new(StandInKitchen::default());

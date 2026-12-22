@@ -6,7 +6,7 @@
 //! the node holds its agents' connections, so a restart would end them. Until then the older one
 //! keeps working, and takes new agents.
 
-use crate::yoked::agents::Agent;
+use crate::yoked::agents::{self, Agent};
 use crate::yoked::contract::{self, Message};
 use crate::yoked::server::VERSION;
 use serde_json::{json, Map, Value};
@@ -227,13 +227,19 @@ fn idle(dir: &Path) -> bool {
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
         .and_then(|mut b| serde_json::from_value::<Vec<Agent>>(b.remove("agents")?).ok())
-        .is_some_and(|agents| {
-            let procs = crate::yoked::tree::snapshot();
-            !agents.iter().any(|a| a.may_run(&procs))
-        });
+        .is_some_and(|agents| agents::none_may_run(&agents, listed));
     // The node has the last word, as a start from another Mac may have just come; it refuses
     // them from here on. One too old to know `node.replace` goes by its list.
     idle && replaceable(dir)
+}
+
+/// This Mac's processes, as [`idle`] reads them.
+fn listed() -> Option<Vec<crate::yoked::tree::Proc>> {
+    #[cfg(test)]
+    if let Some(listed) = tests::LISTING.get() {
+        return listed();
+    }
+    crate::yoked::tree::listed()
 }
 
 /// The node's launchd agent file.
@@ -1220,6 +1226,37 @@ mod tests {
     }
 
     const REPLACED: &str = "bootout\nbootstrap\n";
+
+    /// A reading of this Mac's processes, None when they can't be listed.
+    type Listing = fn() -> Option<Vec<crate::yoked::tree::Proc>>;
+
+    thread_local! {
+        /// What `idle` reads this Mac's processes from on this test's thread, when set.
+        pub(super) static LISTING: std::cell::Cell<Option<Listing>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
+        let running = json!([agent("running", Some(99_999))]);
+        let unlisted: fn() -> _ = || None;
+        let listed_empty: fn() -> _ = || Some(Vec::new());
+        for listing in [unlisted, listed_empty] {
+            LISTING.set(Some(listing));
+            let mac = Mac::running("0.1.2", running.clone());
+            assert!(!mac.update());
+            assert_eq!(mac.did(), (String::new(), false));
+            assert_eq!(mac.asked(), "", "the node was asked to be replaced");
+        }
+        // A listing that holds nothing of it: the agent ended, so the node is replaced.
+        LISTING.set(Some(|| {
+            Some(vec![crate::yoked::tree::Proc::new(1, 0, 1, 0)])
+        }));
+        let mac = Mac::running("0.1.2", running);
+        assert!(mac.update());
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+        LISTING.set(None);
+    }
 
     #[test]
     fn an_older_node_no_agent_runs_on_is_replaced_at_launch_or_by_a_start() {

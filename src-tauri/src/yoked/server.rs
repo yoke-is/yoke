@@ -498,10 +498,7 @@ impl Server {
             }
             // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
-                let idle = !self.done.any_running() && {
-                    let procs = super::tree::snapshot();
-                    !self.agents.list().iter().any(|a| a.may_run(&procs))
-                };
+                let idle = !self.done.any_running() && self.agents.idle();
                 self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
