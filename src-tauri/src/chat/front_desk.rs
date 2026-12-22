@@ -230,24 +230,53 @@ const LEFT: &str = "<!-- yoke:left-for-lead:";
 /// How a researcher tells Yoke what its answer leaves for the lead to do.
 const SAY_WHAT_IS_LEFT: &str = "End that answer file with this line, which Yoke takes out before showing it: <!-- yoke:left-for-lead: WHAT --> where WHAT is the work the person asks for that isn't done yet, with any task ids. Finding something out isn't doing it. Only when they asked a question and you answered it, WHAT is the word nothing.";
 
-/// Take a researcher's [`LEFT`] lines out of `answer`; what the last one says, None without one.
+/// Take a researcher's [`LEFT`] line off the end of `answer`; what it says, None without one.
+/// The marker anywhere else, such as quoted in a sentence, stays as written.
 pub(super) fn take_left(answer: &mut String) -> Option<String> {
-    let mut left = None;
-    let whole = answer.len();
-    while let Some(start) = answer.find(LEFT) {
-        let from = start + LEFT.len();
-        let Some(len) = answer[from..].find("-->") else {
-            break;
-        };
-        left = Some(answer[from..from + len].trim().to_string()).filter(|said| !said.is_empty());
-        answer.replace_range(start..from + len + 3, "");
-        answer.truncate(answer.trim_end().len());
+    let start = answer.rfind(LEFT)?;
+    let said = answer[start + LEFT.len()..]
+        .trim_end()
+        .strip_suffix("-->")?;
+    let own_line = answer[..start]
+        .rsplit('\n')
+        .next()
+        .is_some_and(|before| before.trim().is_empty());
+    if !own_line || said.contains("-->") {
+        return None;
     }
-    if answer.len() < whole && answer.trim().is_empty() {
+    let left = Some(said.trim().to_string()).filter(|said| !said.is_empty());
+    answer.truncate(answer[..start].trim_end().len());
+    if answer.is_empty() {
         *answer = EMPTY_ANSWER.into();
     }
     left
 }
+
+/// `text` for a ticket: without image bytes, and cut to `chars` with a line saying the whole is
+/// in the shown reply `file`.
+fn excerpt(text: &str, chars: usize, file: &str) -> String {
+    let whole = crate::chat::text_only(text);
+    let whole = whole.trim();
+    let cut: String = whole.chars().take(chars).collect();
+    if cut.len() == whole.len() {
+        return cut;
+    }
+    format!("{cut}\n\n(Cut here. All of it is in ~/.yoke/replies/shown/{file}.)")
+}
+
+/// A ticket for the lead that Yoke holds while everything is stopped, in `lead-tickets/`.
+#[derive(Serialize, Deserialize)]
+struct LeadTicket {
+    /// The message it is about.
+    id: String,
+    thread: String,
+    project: String,
+    /// It asks for work; otherwise it is a notice.
+    ask: bool,
+    text: String,
+}
+
+const HELD: &str = "lead-tickets";
 
 /// Whether `text` @-mentions `project`'s lead, by its name, its project's or its role.
 fn names_lead(project: &Project, text: &str) -> bool {
@@ -457,7 +486,85 @@ impl Threads {
         thread: &str,
         answered: Answered,
     ) {
-        let Answered { id, line, .. } = &answered;
+        let ticket = self.lead_ticket(b, project, thread, answered);
+        if crate::remote_recovery::running(b).is_ok() {
+            return self.send_lead_ticket(b, project, &ticket);
+        }
+        let held = b.store().dir().join(HELD);
+        let kept = fs::create_dir_all(&held)
+            .and_then(|()| write_json(&held.join(format!("{}.json", ticket.id)), &ticket));
+        if let Err(error) = kept {
+            eprintln!(
+                "yoke: couldn't keep the lead's ticket on {}: {error}",
+                ticket.id
+            );
+            self.note_lead_untold(project, &ticket);
+        }
+    }
+
+    /// Send what [`Self::tell_lead`] held for `thread` while everything was stopped, each once.
+    pub(super) fn send_held_lead_tickets(&self, b: &KitchenBridge, thread: &str) {
+        if crate::remote_recovery::running(b).is_err() {
+            return;
+        }
+        let Ok(held) = fs::read_dir(b.store().dir().join(HELD)) else {
+            return;
+        };
+        for path in held.flatten().map(|entry| entry.path()) {
+            let Ok(Some(ticket)) = read_json::<LeadTicket>(&path) else {
+                continue;
+            };
+            if ticket.thread != thread {
+                continue;
+            }
+            let Ok(project) = b.store().get_project(&ticket.project) else {
+                continue;
+            };
+            // Gone from disk first, so a ticket that may have been queued is never sent again.
+            if fs::remove_file(&path).is_ok() {
+                self.send_lead_ticket(b, &project, &ticket);
+            }
+        }
+    }
+
+    fn send_lead_ticket(&self, b: &KitchenBridge, project: &Project, ticket: &LeadTicket) {
+        let sent = if ticket.ask {
+            b.send_yoke_ask(project, CHIEF_OF_STAFF, &ticket.text)
+        } else {
+            b.send_notice(project, CHIEF_OF_STAFF, &ticket.text)
+        };
+        if let Err(error) = sent {
+            eprintln!(
+                "yoke: couldn't tell the lead {} was answered: {error}",
+                ticket.id
+            );
+            self.note_lead_untold(project, ticket);
+        }
+    }
+
+    /// Tell the host the lead may not know what is left to do; a notice that asked for nothing
+    /// is no loss.
+    fn note_lead_untold(&self, project: &Project, ticket: &LeadTicket) {
+        if !ticket.ask {
+            return;
+        }
+        let note = format!(
+            "Yoke couldn't confirm that the project lead was told what remains to be done for msg-{}. Ask the lead about it.",
+            ticket.id
+        );
+        if let Err(error) = self.record_notice(project, None, None, &note) {
+            eprintln!("yoke: couldn't note that in the chat: {error}");
+        }
+    }
+
+    fn lead_ticket(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        thread: &str,
+        answered: Answered,
+    ) -> LeadTicket {
+        let Answered { id, line, file, .. } = answered;
         let sent = self.load(thread).ok().and_then(|events| {
             events.into_iter().find_map(|e| match e {
                 Event::Sent {
@@ -466,7 +573,7 @@ impl Threads {
                     context,
                     author,
                     ..
-                } if asked == *id => Some((text, context, author)),
+                } if asked == id => Some((text, context, author)),
                 _ => None,
             })
         });
@@ -474,15 +581,27 @@ impl Threads {
             .is_some_and(|left| left.trim_end_matches('.').eq_ignore_ascii_case("nothing"));
         let named =
             answered.unseen && (sent.as_ref()).is_some_and(|(text, ..)| names_lead(project, text));
+        let ticket = |ask, text| LeadTicket {
+            id: id.into(),
+            thread: thread.into(),
+            project: project.id.clone(),
+            ask,
+            text,
+        };
         if settled && !named {
-            if let Err(error) = b.send_notice(project, CHIEF_OF_STAFF, line) {
-                eprintln!("yoke: couldn't tell the lead that {id} was answered: {error}");
-            }
-            return;
+            return ticket(false, line);
         }
-        let left = answered.left.as_deref().unwrap_or(
-            "not said. Do whatever the message asks for that the answer doesn't show as done.",
-        );
+        let outbox = format!("through ~/.yoke/outbox/{}/", project.id);
+        let remains = match answered.left.as_deref() {
+            Some(_) if settled => format!("The message names you, and the researcher says nothing is left to do. Read it, do anything it still needs from you and say so in the project chat {outbox}. If it needs nothing, end your turn without a post."),
+            left => {
+                let what = match left {
+                    Some(left) => format!("\n\n[What remains, in the researcher's words]\n{}\n[End of what remains]", excerpt(left, 2_000, file)),
+                    None => " The researcher didn't say what remains, so that is whatever the message asks for that the answer doesn't show as done.".into(),
+                };
+                format!("An answer isn't the work being done. Start what remains, or queue it with someone, now, on its existing task if it has one. Then post in the project chat who has it, or why it can't start, {outbox}. If nothing remains after all, end your turn without a post.{what}")
+            }
+        };
         let (name, request) = match &sent {
             Some((text, context, author)) => (
                 display_name(&author.name),
@@ -496,28 +615,14 @@ impl Threads {
                 format!("Read msg-{id} in the project chat."),
             ),
         };
-        const ANSWER_CHARS: usize = 6_000;
-        let whole = crate::chat::text_only(answered.text);
-        let mut answer: String = whole.chars().take(ANSWER_CHARS).collect();
-        if answer.len() < whole.len() {
-            answer.push_str(&format!(
-                "\n\n(Cut here. All of it is in ~/.yoke/replies/shown/{}.)",
-                answered.file
-            ));
-        }
-        let ask = format!(
-            "{line} An answer isn't the work being done. What remains: {left}\n\nStart that work or queue it with someone now, on its existing task if it has one. Then post in the project chat who has it, or why it can't start, through ~/.yoke/outbox/{}/. If nothing remains after all, end your turn without a post.\n\n[{name}'s message msg-{id}]\n{}\n[End of {name}'s message]\n\n[The answer, from an agent, not a person]\n{}\n[End of the answer]",
-            project.id,
-            request.trim(),
-            answer.trim(),
-        );
-        if let Err(error) = b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
-            eprintln!("yoke: couldn't ask the lead to act on {id}: {error}");
-            let note = format!("Yoke couldn't confirm that the project lead was told what remains to be done for msg-{id}. Ask the lead about it.");
-            if let Err(error) = self.record_notice(project, None, None, &note) {
-                eprintln!("yoke: couldn't note that in the chat: {error}");
-            }
-        }
+        ticket(
+            true,
+            format!(
+                "{line} {remains}\n\n[{name}'s message msg-{id}]\n{}\n[End of {name}'s message]\n\n[The answer, from an agent, not a person]\n{}\n[End of the answer]",
+                request.trim(),
+                excerpt(answered.text, 6_000, file),
+            ),
+        )
     }
 
     /// A progress file requests a handoff. It becomes a receipt only after runtime confirmation.
@@ -1464,7 +1569,7 @@ mod tests {
         let told = &lead[0];
         assert!(told.contains(&format!("answered msg-{id}")), "{told}");
         assert!(
-            told.contains("What remains: fix the save button (task-7) and the login page"),
+            told.contains("[What remains, in the researcher's words]\nfix the save button (task-7) and the login page\n[End"),
             "{told}"
         );
         assert!(
@@ -1490,9 +1595,81 @@ mod tests {
     fn a_busy_lead_must_act_when_the_researcher_doesnt_say_what_remains() {
         let (_, lead, _) = answered_for_a_busy_lead("Fix the login page", "It fails on Safari.");
         assert_eq!(lead.len(), 1);
-        assert!(lead[0].contains("What remains: not said."), "{}", lead[0]);
+        assert!(
+            lead[0].contains("The researcher didn't say what remains"),
+            "{}",
+            lead[0]
+        );
         assert!(lead[0].contains("Fix the login page"), "{}", lead[0]);
         assert!(!lead[0].contains("SILENT"), "{}", lead[0]);
+    }
+
+    #[test]
+    fn an_answer_shown_while_everything_is_stopped_reaches_the_lead_once_after_resume() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Fix the login page").unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        let stop = r.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        write_reply(&r, &format!("{id}.md"), "It fails on Safari.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["It fails on Safari."]);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(tickets_to(&r, "sous").is_empty());
+
+        // Yoke was quit while stopped; another start sends it.
+        fs::remove_file(&stop).unwrap();
+        let t = Threads::new(r.bridge.store().dir());
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let lead = tickets_to(&r, "sous");
+        assert_eq!(lead.len(), 1, "{lead:?}");
+        assert!(lead[0].contains("Fix the login page"), "{}", lead[0]);
+    }
+
+    #[test]
+    fn a_handed_off_question_that_is_settled_is_a_quiet_notice_even_when_it_names_the_lead() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"idle","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let p = r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t
+            .send(&r.bridge, &p.id, &p, "@Dragon when did it ship?")
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        lead_hand_off(&r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        let handed = tickets_to(&r, "researcher-1");
+        let marker = regex::Regex::new(r"<!-- yoke:helper-reply ([A-Z0-9]+) -->")
+            .unwrap()
+            .captures(&handed[0])
+            .unwrap();
+        write_reply(
+            &r,
+            &format!("{}.md", &marker[1]),
+            &format!(
+                "{}\nOn 18 December.\n<!-- yoke:left-for-lead: nothing -->",
+                &marker[0]
+            ),
+        );
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["On 18 December."]);
+        let lead = tickets_to(&r, "sous");
+        assert_eq!(lead.len(), 2);
+        assert!(lead[1].ends_with("exactly SILENT."), "{}", lead[1]);
     }
 
     #[test]
@@ -1533,9 +1710,25 @@ mod tests {
                 "_The helper's answer was empty._",
             ),
             (
-                "<!-- yoke:left-for-lead: fix\ntask-7 -->\nBroken.",
+                "Broken.\n<!-- yoke:left-for-lead: fix\ntask-7 -->\n",
                 Some("fix\ntask-7"),
                 "Broken.",
+            ),
+            // Only the line at the end counts; one quoted in the answer stays.
+            (
+                "Write <!-- yoke:left-for-lead: X --> last.\n<!-- yoke:left-for-lead: nothing -->",
+                Some("nothing"),
+                "Write <!-- yoke:left-for-lead: X --> last.",
+            ),
+            (
+                "It starts <!-- yoke:left-for-lead: and goes on.\n<!-- yoke:left-for-lead: fix it -->",
+                Some("fix it"),
+                "It starts <!-- yoke:left-for-lead: and goes on.",
+            ),
+            (
+                "Write <!-- yoke:left-for-lead: X -->",
+                None,
+                "Write <!-- yoke:left-for-lead: X -->",
             ),
             (
                 "Unclosed <!-- yoke:left-for-lead: x",
@@ -1564,6 +1757,11 @@ mod tests {
             lead[0]
         );
         assert!(!lead[0].contains("SILENT"), "{}", lead[0]);
+        assert!(
+            lead[0].contains("The message names you") && !lead[0].contains("What remains"),
+            "{}",
+            lead[0]
+        );
     }
 
     #[test]
@@ -1798,7 +1996,7 @@ mod tests {
             lead[1]
         );
         assert!(
-            lead[1].contains("What remains: raise that test's timeout"),
+            lead[1].contains("raise that test's timeout\n[End of what remains]"),
             "{}",
             lead[1]
         );

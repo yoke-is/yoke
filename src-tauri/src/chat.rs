@@ -2000,6 +2000,7 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
+        self.send_held_lead_tickets(bridge, thread);
         if self.desk_sweep_due(thread) {
             if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
                 eprintln!("yoke: moving reply files left behind in {thread}: {e}");
