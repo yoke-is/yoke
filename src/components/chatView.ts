@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -806,9 +806,25 @@ function step(s: Scroller) {
   if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
+  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
   keepingFocus(() => { target = next.show(); });
   s.restore = { ...place, target, refocus: next.refocus };
-  putBack(s);
+  if (target !== null) dropRoom(s);
+  putBack(s, target === null ? room : 0);
+}
+
+/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
+ *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
+ *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+function makeRoom({ el, col }: Scroller): number {
+  if (!col) return 0;
+  const before = el.scrollHeight;
+  col.style.paddingBottom = `${before}px`;
+  return el.scrollHeight - before;
+}
+
+function dropRoom({ col }: Scroller) {
+  if (col) col.style.paddingBottom = "";
 }
 
 /** Whether the work begun at `began` was long enough to miss the reader scrolling, noted for what
@@ -820,7 +836,7 @@ function tookLong(s: Scroller, began: number): boolean {
   return long;
 }
 
-function putBack(s: Scroller) {
+function putBack(s: Scroller, room = 0) {
   const { restore, reading } = s;
   const fromBottom = s.fromBottom;
   s.restore = null;
@@ -846,7 +862,7 @@ function putBack(s: Scroller) {
     for (const img of s.el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
       if (typeof img.decode === "function") img.decode().then(() => grew(s), () => grew(s));
     }
-  } else if (s.win.atBottom) pin(s);
+  } else if (s.win.atBottom) pin(s, room);
   else {
     // A thread kept on the page is still where the reader has it: what moved since the anchor was
     // read is theirs, and only growth above it is put right. One taken off the page lost its
@@ -1013,9 +1029,14 @@ function scroller(id: string): Scroller {
   return s;
 }
 
-function pin(s: Scroller) {
-  s.el.scrollTop = s.el.scrollHeight;
-  s.pinned = s.el.scrollTop;
+/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
+ *  see `holdAnchor`. */
+function pin(s: Scroller, room = 0) {
+  const { el } = s;
+  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
+  if (room) dropRoom(s);
+  s.pinned = el.scrollTop;
 }
 
 /** Forget thread views of projects that are gone. */
@@ -1273,8 +1294,10 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] 
   const who = grouped ? `${name}: ` : "";
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
-  const how = t.askedAgain.resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
-  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(t.askedAgain.at)}`)];
+  const { at, resent, retry } = t.askedAgain;
+  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}Retry ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
@@ -1626,8 +1649,8 @@ function facts(p: Project): HTMLElement {
         label,
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
-        postgres ? null : " · ",
-        postgres ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"),
+        linear ? " · " : null,
+        linear ? button("Manage Linear", () => openLinear(p.id), "link") : null,
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),

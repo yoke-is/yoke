@@ -207,6 +207,6 @@ export function boardView(p: Project): HTMLElement {
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
-      p.task_tracker === "postgres" ? null : focusKeyed(button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`), syncButton(p));
+      linear ? focusKeyed(button("Manage Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`) : null, syncButton(p));
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
 }
