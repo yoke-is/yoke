@@ -147,7 +147,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     else prompts.open.delete(p.id);
   } catch (e) {
     const err = e as { kind?: string; message?: string };
-    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e)));
+    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e), shownName(p, ask.agent)));
   } finally {
     prompts.sending.delete(ask.id);
     render();

@@ -129,6 +129,20 @@ describe("an agent waiting at a prompt", () => {
     ]);
   });
 
+  it("names the agent when the press itself finds the question changed or gone", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async () => {
+      throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
+    });
+    promptCards(p as never)[0].querySelector("button")!.click();
+    await settle();
+    expect(promptCards(p as never).map((e) => e.textContent).at(-1)).toBe(
+      "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
+    );
+  });
+
   it("clears the card once two reads in a row find the agent no longer held", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     prompts.open.set("p", [ask]);

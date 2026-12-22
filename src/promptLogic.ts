@@ -58,11 +58,15 @@ export function waitingWhy(names: string[]): string {
   return `${list} ${names.length === 1 ? "is" : "are"} waiting on you`;
 }
 
-/** What a failed answer says, by the error's kind; it never claims a press that may not have happened. */
-export function answerFailed(kind: string | undefined, detail: string): string {
-  if (kind === "timeout") return "The answer may have gone through. Check the agent before answering again.";
-  if (kind === "unreachable") return `Couldn't reach the agent's Mac, so nothing was pressed (${detail}). Try again when it's back.`;
-  if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) return "Nothing was pressed: the question left the screen just before the answer.";
+/**
+ * What a failed answer to `name`'s question says, by the error's kind; it never claims a press that
+ * may not have happened.
+ */
+export function answerFailed(kind: string | undefined, detail: string, name: string): string {
+  if (kind === "timeout") return `The answer may have gone through. Check ${name} before answering again.`;
+  if (kind === "unreachable") return `Couldn't reach ${name}'s Mac, so nothing was pressed (${detail}). Try again when it's back.`;
+  // The press checks the prompt's line is still showing: it changed or left after the read.
+  if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) return pressedTooLate(name);
   if (kind === "invalid") return detail;
-  return `Couldn't answer (${detail}).`;
+  return `Couldn't answer ${name} (${detail}).`;
 }
