@@ -55,6 +55,27 @@ afterEach(() => {
 const buttonIn = (root: Element, label: string) =>
   [...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
 
+it("closes a paused stream's dialog on Resume, so it never keeps saying Paused", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "paused", ends_at: null, viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const { resumed } = await import("./stopSignal");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new."));
+  expect(dialog.open).toBe(true);
+  resumed();
+  expect(dialog.open).toBe(false);
+  expect(dialog.isConnected).toBe(false);
+});
+
+it("leaves a live stream's dialog open on Resume", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "live", ends_at: null, viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const { resumed } = await import("./stopSignal");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  resumed();
+  expect(dialog.open).toBe(true);
+});
+
 it("creates a stream from the dialog, and the project's status then says Live with Stop", async () => {
   const { liveStreamStatus, openLiveStream } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
@@ -191,25 +212,4 @@ it("still says a stream is paused, and when it ends, while who can watch is unco
   const { openLiveStream } = await import("./liveStream");
   const dialog = (await openLiveStream("p", "Launch plan"))!;
   expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM.");
-});
-
-it("closes a paused stream's dialog on Resume, so it never keeps saying Paused", async () => {
-  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "paused", ends_at: null, viewers: 0 }];
-  const { openLiveStream } = await import("./liveStream");
-  const { resumed } = await import("./stopSignal");
-  const dialog = (await openLiveStream("p", "Launch plan"))!;
-  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new."));
-  expect(dialog.open).toBe(true);
-  resumed();
-  expect(dialog.open).toBe(false);
-  expect(dialog.isConnected).toBe(false);
-});
-
-it("leaves a live stream's dialog open on Resume", async () => {
-  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "live", ends_at: null, viewers: 0 }];
-  const { openLiveStream } = await import("./liveStream");
-  const { resumed } = await import("./stopSignal");
-  const dialog = (await openLiveStream("p", "Launch plan"))!;
-  resumed();
-  expect(dialog.open).toBe(true);
 });

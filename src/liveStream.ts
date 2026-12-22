@@ -1,8 +1,8 @@
 import { call, showNotice } from "./app";
+import { onResume } from "./stopSignal";
 import { button, h } from "./dom";
 import { openSecretShare } from "./components/secretShare";
 import { liveStatus, openingStream, streamLink, type StreamView } from "./liveStreamLogic";
-import { onResume } from "./stopSignal";
 import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */

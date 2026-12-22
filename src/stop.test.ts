@@ -7,7 +7,7 @@ vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn()
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { loadStop, stop, stopAll, stopBar } = await import("./stop");
-const { onResume, onStop } = await import("./stopSignal");
+const { onStop } = await import("./stopSignal");
 const running = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
 
 describe("the stop bar's errors", () => {
@@ -51,6 +51,7 @@ describe("the stop bar's errors", () => {
   });
 
   it("tells the window's pieces once when everything resumes, not on each refresh", async () => {
+    const { onResume } = await import("./stopSignal");
     const told = vi.fn();
     const off = onResume(told);
     stop.state = { ...running, stopped: true, at: 1 };

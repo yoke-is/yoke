@@ -5,8 +5,9 @@ import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef } from "./logic";
 import { plainSentence, plainWords } from "./logic";
+import { resumed } from "./stopSignal";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
-import { stopped, observeStop, resumed } from "./stopSignal";
+import { stopped, observeStop } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
