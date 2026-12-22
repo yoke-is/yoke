@@ -11,7 +11,6 @@ import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
-import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
@@ -84,7 +83,6 @@ export function toolbar(): HTMLElement {
     can.invite ? h("span", { class: "bar-acts" },
       action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
     ) : null,
-    browserGuest ? null : withStop(),
   );
   return bar;
 }
@@ -157,12 +155,12 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
+/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
 function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability, browserGuest ? null : withStop());
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
-/** On the People page, Invite people at the top right, beside Here/Away and Stop. */
+/** On the People page, Invite people at the top right, beside Here/Away. */
 function peopleInvite(): HTMLElement | null {
   const p = selectedProject();
   const offer = state.mode.kind === "people" && p ? inviteOffer(p) : null;
@@ -212,11 +210,6 @@ export function buildBar(p: Project): HTMLElement {
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
   if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;
-}
-
-function withStop(): HTMLElement | null {
-  const b = stopButton();
-  return b && withShortcut(b, "emergency-stop");
 }
 
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
