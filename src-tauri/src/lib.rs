@@ -9882,6 +9882,9 @@ mod tests {
         fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
             Ok(())
         }
+        fn end(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn follow(
             &self,
             _: &str,
@@ -9902,6 +9905,9 @@ mod tests {
         fn add(&self, _: &str, turns: &[crate::sparkle::Turn]) -> Result<(), String> {
             let mut sent = self.0.lock().unwrap();
             sent.extend(turns.iter().map(|t| t.text.clone()));
+            Ok(())
+        }
+        fn end(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
         fn follow(
@@ -10117,6 +10123,9 @@ mod tests {
                 Ok("cnv_1".into())
             }
             fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+                Ok(())
+            }
+            fn end(&self, _: &str) -> Result<(), String> {
                 Ok(())
             }
             fn follow(

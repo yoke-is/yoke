@@ -329,12 +329,17 @@ struct Open {
 }
 
 impl Open {
-    /// Whether another conversation takes the next lines: Sparkle has ended this one for its
-    /// silence, or it can't find a kind Yoke now asks for and has had time to find the rest.
+    /// Sparkle has ended it for its silence.
+    fn idle(&self, now: u64) -> bool {
+        now.saturating_sub(self.added_at) > IDLE_MS
+    }
+
+    /// Whether another conversation takes the next lines: this one is idle, or it can't find a
+    /// kind Yoke now asks for and has had time to find the rest.
     fn over(&self, now: u64) -> bool {
-        let quiet = now.saturating_sub(self.added_at);
+        let settled = now.saturating_sub(self.added_at) > SETTLED_MS;
         let asked = |k: &&str| self.kinds.iter().any(|a| a == k);
-        quiet > IDLE_MS || (quiet > SETTLED_MS && !moment_types().iter().all(asked))
+        self.idle(now) || (settled && !moment_types().iter().all(asked))
     }
 }
 
@@ -651,6 +656,8 @@ pub trait Api {
     fn open(&self, title: &str) -> Result<String, String>;
     /// Add `turns` to conversation `id`.
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String>;
+    /// End conversation `id`: Sparkle sends the last of what it finds, then says it ended.
+    fn end(&self, id: &str) -> Result<(), String>;
     /// Conversation `id`'s moments after event `after`, following its stream for up to `wait`.
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String>;
 }
@@ -658,7 +665,6 @@ pub trait Api {
 /// The funded classifier can start a dedicated Library read and flush it before following it.
 pub trait LibraryApi: Api {
     fn open_library(&self) -> Result<String, String>;
-    fn end_library(&self, id: &str) -> Result<(), String>;
     fn allows_library(&self, seconds: u64) -> bool;
 }
 
@@ -841,7 +847,7 @@ pub fn classify_library_held(
     }
     if matches!(job.stage, LibraryStage::Ending) {
         check()?;
-        api.end_library(&job.conversation)?;
+        api.end(&job.conversation)?;
         job.stage = LibraryStage::Following { last: None };
         checkpoint(&mut cache, &job)?;
     }
@@ -1089,14 +1095,26 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if let Some(old) = cache.open.take_if(|o| o.over(now)) {
-        changed = true;
+    if let Some(old) = cache.open.clone().filter(|o| o.over(now)) {
+        // Ended, a conversation still live sends the last of what it found, and soon.
+        let idle = old.idle(now);
+        let ending = !idle && api.end(&old.id).is_ok();
+        let long = if ending { wait } else { CATCH_UP };
+        let got = api.follow(&old.id, old.last_event.as_deref(), long);
         // What Sparkle found since the last read is collected before the conversation goes. If
-        // that fails, it goes anyway: those moments are not read again.
-        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
-            changed |= !got.moments.is_empty();
-            cache.found(got.moments, &origins);
+        // that fails, an idle one goes anyway, its moments not read again; a live one waits for
+        // the next read.
+        match got {
+            Ok(got) => {
+                cache.found(got.moments, &origins);
+                cache.open = None;
+            }
+            Err(e) if idle || e == GONE => cache.open = None,
+            // It may have ended, so new lines wait too.
+            Err(e) if !new.is_empty() => return Err(e),
+            Err(_) => {}
         }
+        changed |= cache.open.is_none();
     }
     if new.is_empty() && cache.open.is_none() {
         if changed {
@@ -1417,10 +1435,6 @@ impl Http {
         Ok(self.live.open_library()?.id)
     }
 
-    pub(crate) fn end_library(&self, id: &str) -> Result<(), String> {
-        self.live.end(id)
-    }
-
     pub fn new(key: String) -> Http {
         Http::at(BASE, key)
     }
@@ -1536,6 +1550,10 @@ impl Api for Http {
         self.live.add(id, &screened(turns))
     }
 
+    fn end(&self, id: &str) -> Result<(), String> {
+        self.live.end(id)
+    }
+
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
         let mut moments = Vec::new();
         let mut reset = false;
@@ -1598,6 +1616,12 @@ mod tests {
             Ok(())
         }
 
+        fn end(&self, id: &str) -> Result<(), String> {
+            assert!(id.starts_with("cnv_library_"));
+            self.ended.set(self.ended.get() + 1);
+            Ok(())
+        }
+
         fn follow(&self, id: &str, last: Option<&str>, _: Duration) -> Result<Followed, String> {
             assert!(id.starts_with("cnv_library_"));
             self.followed.borrow_mut().push(last.map(str::to_owned));
@@ -1609,12 +1633,6 @@ mod tests {
         fn open_library(&self) -> Result<String, String> {
             self.opened.set(self.opened.get() + 1);
             Ok(format!("cnv_library_{}", self.opened.get()))
-        }
-
-        fn end_library(&self, id: &str) -> Result<(), String> {
-            assert!(id.starts_with("cnv_library_"));
-            self.ended.set(self.ended.get() + 1);
-            Ok(())
         }
 
         fn allows_library(&self, seconds: u64) -> bool {
@@ -2559,6 +2577,9 @@ mod tests {
             fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
                 self.0.add(id, turns)
             }
+            fn end(&self, id: &str) -> Result<(), String> {
+                self.0.end(id)
+            }
             fn follow(
                 &self,
                 id: &str,
@@ -2644,6 +2665,8 @@ mod tests {
         /// Adding lines fails.
         refuses: std::cell::Cell<bool>,
         /// Following the stream fails with this.
+        /// The conversations told to end.
+        told_to_end: RefCell<Vec<String>>,
         follow_fails: std::cell::Cell<Option<&'static str>>,
         turn: &'static str,
         /// What the moment says.
@@ -2728,10 +2751,12 @@ mod tests {
         // From before Yoke kept the kinds, and just sent a line: Sparkle is still reading it.
         set(None, 5_000);
         assert_eq!(say("m3"), "cnv_1");
-        // Two minutes on, what it found is collected and the next line opens another.
+        assert!(api.told_to_end.borrow().is_empty());
+        // Two minutes on, it is ended, what it found is collected and the next line opens another.
         set(None, two_minutes);
         let before = api.followed.borrow().len();
         assert_eq!(say("m4"), "cnv_2");
+        assert_eq!(*api.told_to_end.borrow(), ["cnv_1"]);
         assert_eq!(api.followed.borrow()[before].0, "cnv_1");
         // One opened before the catalog turned a kind on gives way too.
         set(Some(serde_json::json!(["decision", "memory"])), two_minutes);
@@ -2739,6 +2764,39 @@ mod tests {
         // No line was sent twice.
         let each = ["sent-m1", "sent-m2", "sent-m3", "sent-m4", "sent-m5"];
         assert_eq!(api.sent_ids().concat(), each);
+    }
+
+    #[test]
+    fn a_conversation_giving_way_is_kept_until_what_it_found_is_collected() {
+        let line = |id: &str| sent(id, 5, "Ship it", Author::default(), None);
+        // With a new line to send, and without one.
+        for events in [vec![line("m1"), line("m2")], vec![line("m1")]] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            go(&api, dir.path(), &[line("m1")]).unwrap();
+            let mut cache = kept(dir.path());
+            cache["open"]["added_at"] = (crate::chat::now_ms() - 2 * 60 * 1000).into();
+            cache["open"].as_object_mut().unwrap().remove("kinds");
+            let old = cache.clone();
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            // Sparkle can't be reached: nothing it found is given up.
+            api.quiet.set(false);
+            api.follow_fails.set(Some("Couldn't reach Sparkle."));
+            let _ = go(&api, dir.path(), &events);
+            assert_eq!(kept(dir.path())["open"]["id"], "cnv_1");
+            // Reached again: its find is in, and it is done with.
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            api.follow_fails.set(None);
+            let got = go(&api, dir.path(), &events).unwrap();
+            assert_eq!(got.moments.len(), 1);
+            assert_ne!(kept(dir.path())["open"]["id"], "cnv_1");
+            // One Sparkle no longer has holds nothing to wait for.
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            api.follow_fails.set(Some(GONE));
+            let _ = go(&api, dir.path(), &events);
+            assert_ne!(kept(dir.path())["open"]["id"], "cnv_1");
+        }
     }
 
     #[test]
@@ -2806,6 +2864,7 @@ mod tests {
             ends: std::cell::Cell::new(false),
             refuses: std::cell::Cell::new(false),
             follow_fails: std::cell::Cell::new(None),
+            told_to_end: RefCell::new(Vec::new()),
             turn: "sent-m1",
             says: "Ship it at 5%",
             quiet: std::cell::Cell::new(false),
@@ -2829,8 +2888,15 @@ mod tests {
             if self.refuses.get() {
                 return Err("Sparkle answered 409.".into());
             }
+            if self.told_to_end.borrow().iter().any(|e| e == id) {
+                return Err(CONVERSATION_ENDED.into());
+            }
             assert!(turns.iter().all(|t| !t.text.is_empty()));
             self.added.borrow_mut().push((id.into(), turns.to_vec()));
+            Ok(())
+        }
+        fn end(&self, id: &str) -> Result<(), String> {
+            self.told_to_end.borrow_mut().push(id.into());
             Ok(())
         }
         fn follow(

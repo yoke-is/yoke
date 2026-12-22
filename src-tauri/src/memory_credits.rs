@@ -237,6 +237,10 @@ impl Api for Funded<'_> {
         self.check()?;
         self.http.add(id, turns)
     }
+    fn end(&self, id: &str) -> Result<(), String> {
+        self.check()?;
+        self.http.end(id)
+    }
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
         self.check()?;
         self.http.follow(id, after, wait)
@@ -251,11 +255,6 @@ impl LibraryApi for Funded<'_> {
         }
         self.check()?;
         self.http.open_library()
-    }
-
-    fn end_library(&self, id: &str) -> Result<(), String> {
-        self.check()?;
-        self.http.end_library(id)
     }
 
     fn allows_library(&self, seconds: u64) -> bool {
