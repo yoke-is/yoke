@@ -70,7 +70,7 @@ pub trait Server {
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
-/// status but named none), or none when it couldn't be asked.
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,

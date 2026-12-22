@@ -532,6 +532,15 @@ impl Server {
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
                     }
+                    // Its request is forgotten after IDS_KEPT_DAYS, but the agent can outlive it:
+                    // starting again under its id would take over its record, and Stop couldn't
+                    // find it any more.
+                    if self.agents.may_still_run(id) {
+                        return reply(Message::error(
+                            id,
+                            "An agent with this id may still be running. Start it under another id.",
+                        ));
+                    }
                 }
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
                     return reply(Message::error(id, "agent.stop names the agent"));
