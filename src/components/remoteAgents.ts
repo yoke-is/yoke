@@ -15,6 +15,8 @@ import { hasAgentTalk } from "./inboxView";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
+import { macRestartSays, restartOf } from "../kitchenRestartLogic";
+import { restartNote } from "./kitchenRestart";
 import { remoteProblemNote } from "./remoteProblem";
 import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
@@ -75,6 +77,12 @@ function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) =>
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
   if (!st || st === "loading") return keep ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  const restart = restartOf(st);
+  if (restart) {
+    // Folded, only a failed one stays: it waits for the person.
+    if (keep && restart.state === "starting") return null;
+    return wrap(restartNote(r, restart, macRestartSays(restart, r.kitchen.host)));
+  }
   if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
@@ -101,9 +109,11 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const st = state.status.get(r.id);
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
+  const restart = restartOf(st);
+  const failed = restart?.state === "failed";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
-  const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
-  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
+  const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : failed ? CircleAlert : Monitor));
+  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${failed ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
   const host = state.role !== "guest";
   const lead = conciergeName(r);
   const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };
@@ -136,11 +146,11 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const log = hasAgentTalk(r.id) ? agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`) : null;
   return h(
     "li",
-    { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : failed ? "problem mark-amber" : checking ? "checking mark-gray" : "idle mark-gray"}` },
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, mark, open),
     more || log ? h("span", { class: "acts" }, log, more?.button) : null,
     more?.menu,
-    problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous ? h("span", { class: "now" }, "No Concierge in swarm") : null,
+    problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous && !restart ? h("span", { class: "now" }, "No Concierge in swarm") : null,
     asking ? forget : null,
   );
 }
