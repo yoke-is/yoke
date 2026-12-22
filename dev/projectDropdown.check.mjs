@@ -1,93 +1,186 @@
-// Headless check of the sidebar's project dropdown: closed it shows the current project; open it lists
-// every project, switches to one, closes on Escape and a click elsewhere, and adds a project.
+// Headless check of the project menu and its Browse all window with six projects: the menu lists
+// three and any that needs the person, never scrolls at that size, and works from the keyboard;
+// the window finds, renames and opens any of them. Also folded, on a short window, and with twenty
+// projects that all need the person.
 //   python3 scripts/check-ui.py -- node dev/projectDropdown.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
-try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
-  const errors = [];
+mkdirSync(out, { recursive: true });
+const made = (names) => names.map(([name, subtitle], i) => ({ id: `01MENU${i}`, name, subtitle, folder: `/Users/me/code/p${i}`, kitchen: { host: 'local', name: `p${i}` } }));
+const six = made([['Yoke', 'Building Yoke'], ['Recipes', 'A cookbook the family can edit'], ['Neighborhood Market and Garden', 'Local listings, opening in January'], ['Field notes'], ['Photo booth', 'Before and after pictures'], ['Site', 'yoke.is']]);
+const at = Date.now() - 3_600_000;
+const thread = (id, n) => [{ type: 'sent', id: 'ask', at, text: 'What is left?', to: id, label: 'AD' }, ...Array.from({ length: n }, (_, i) => ({ type: 'posted', id: `post${i}`, at: at + i + 1, file: `${i}.md`, text: `Update ${i}` }))];
+const news = [0, 3, 12, 4, 25, 0];
+
+const browser = await chromium.launch({ headless: true });
+const errors = [];
+async function open(projects, viewport, counts = []) {
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2 });
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
+  await page.addInitScript(({ projects, threads, read }) => {
+    if (localStorage.getItem('yoke.inbox.read')) return;
+    localStorage.setItem('yoke-mock-projects', JSON.stringify(projects));
+    for (const [id, events] of threads) localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
+    localStorage.setItem('yoke.inbox.read', JSON.stringify({ host: read }));
+  }, { projects, threads: projects.map((p, i) => [p.id, thread(p.id, counts[i] ?? 0)]), read: Object.fromEntries(projects.flatMap(({ id }) => [[id, { k: 'sent|ask', n: 0 }]])) });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&calm`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const side = page.locator('nav.side');
-  const trigger = side.locator('button.project-switch');
-  const menu = side.locator('.project-menu');
-  await trigger.waitFor();
-  assert.equal(await menu.count(), 0, 'closed at first');
-  assert.equal(await side.locator('ul.projects').count(), 0, 'no project list while closed');
-  const current = () => trigger.locator('.name-text').innerText();
-  const first = await current();
-  // Closed, only the active project shows. Another that needs you (the mock's Site has a blocked
-  // agent) is in the button's tooltip, and in the Inbox with why.
-  await page.waitForFunction(() => /needs you: /.test(document.querySelector('nav.side .project-switch')?.title ?? ''));
-  assert.doesNotMatch(await side.innerText(), /needs you/);
-  await page.screenshot({ path: `${out}/1-closed.png`, clip: { x: 0, y: 0, width: 320, height: 420 } });
+  // The mock's own tasks make every project need the person: these projects have none.
+  await page.evaluate(async () => {
+    const internals = window.__TAURI_INTERNALS__, invoke = internals.invoke;
+    internals.invoke = (cmd, args, options) => (cmd === 'beads_list' ? Promise.resolve({ version: 'none', beads: [] }) : invoke(cmd, args, options));
+    const [{ state, render }, { loadBeadIds }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+    await Promise.all(state.projects.map((p) => loadBeadIds(p.id)));
+    render();
+  });
+  const side = page.locator('nav.side'), menu = side.locator('.project-menu'), trigger = side.locator('.project-switch'), win = page.locator('dialog.project-browser');
+  return { page, side, menu, trigger, win, focused: () => page.evaluate(() => document.activeElement?.querySelector('.name-text, .label')?.textContent ?? document.activeElement?.getAttribute('aria-label')) };
+}
+const listed = (root) => root.locator('.proj .name-text').allInnerTexts();
+// Every row on one or two lines, nothing outside the menu, and the menu on screen.
+const fits = (menu) => menu.evaluate((el) => {
+  const m = el.getBoundingClientRect(), list = el.querySelector('.projects');
+  return {
+    onScreen: m.bottom <= innerHeight,
+    scrolls: list.scrollHeight > list.clientHeight + 1,
+    tall: [...el.querySelectorAll('.proj, .menu-act')].filter((r) => r.getBoundingClientRect().height > 54).map((r) => r.textContent),
+    outside: [...el.querySelectorAll('.unread-badge, .mention-badge, .tick')].filter((b) => b.getBoundingClientRect().right > m.right).length,
+    actions: [...el.querySelectorAll('.menu-act')].every((b) => b.getBoundingClientRect().bottom <= m.bottom),
+  };
+});
+const good = { onScreen: true, scrolls: false, tall: [], outside: 0, actions: true };
 
-  // Open: Add project beside the heading, then every project, the current one ticked.
+async function six1280() {
+  const { page, side, menu, trigger, win, focused } = await open(six, { width: 1280, height: 860 }, news);
   await trigger.click();
-  await menu.waitFor();
-  assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
-  const names = await menu.locator('button.proj .name-text').allInnerTexts();
-  assert.ok(names.length >= 2, `every project is listed: ${names}`);
-  assert.equal(await menu.locator('button.proj[aria-current="true"] .name-text').innerText(), first);
-  const add = menu.locator('.menu-head').getByRole('button', { name: 'Add project' });
-  // It stays in sight when the projects scroll under it.
-  await menu.evaluate((el) => { el.style.maxHeight = '120px'; el.scrollTop = el.scrollHeight; });
-  assert(await menu.evaluate((el) => el.scrollTop > 0), 'the list scrolls');
-  const [top, plus] = [await menu.boundingBox(), await add.boundingBox()];
-  assert(plus.y >= top.y && plus.y + plus.height <= top.y + 40, 'Add project stays at the top while the list scrolls');
-  await page.screenshot({ path: `${out}/2-scrolled.png`, clip: { x: 0, y: 0, width: 320, height: 300 } });
-  await menu.evaluate((el) => { el.style.maxHeight = ''; el.scrollTop = 0; });
-  await page.screenshot({ path: `${out}/2-open.png`, clip: { x: 0, y: 0, width: 320, height: 520 } });
+  await menu.locator('.browse .unread-badge').waitFor();
+  assert.deepEqual(await listed(menu), ['Yoke', 'Recipes', 'Neighborhood Market and Garden']);
+  assert.deepEqual(await fits(menu), good);
+  // Browse all counts exactly the ones not listed.
+  assert.equal(await menu.locator('.browse .unread-badge').innerText(), '29');
+  await page.screenshot({ path: `${out}/1-menu.png`, clip: { x: 0, y: 0, width: 460, height: 460 } });
 
-  // Picking another project switches to it and closes the menu.
-  const other = names.find((n) => n !== first);
-  await menu.locator('button.proj', { hasText: other }).first().click();
-  await menu.waitFor({ state: 'detached' });
-  assert.equal(await current(), other, 'switched');
-  assert.equal(await page.evaluate(() => document.title.length > 0), true);
+  // From the keyboard: up from the first row is the last, and Return opens what has the focus.
+  assert.equal(await focused(), 'Yoke');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focused(), 'New project');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focused(), 'Browse all');
+  await page.keyboard.press('Enter');
+  await win.waitFor();
+  assert.equal(await menu.count(), 0, 'the menu closes under the window');
+  assert.deepEqual(await listed(win), six.map((p) => p.name));
+  await win.locator('li').nth(3).hover();
+  await page.screenshot({ path: `${out}/2-browse.png` });
+  await page.keyboard.type('pictures');
+  assert.deepEqual(await listed(win), ['Photo booth']);
+  await page.keyboard.press('Escape');
+  await win.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.className), 'project-switch', 'Escape gives the focus back');
 
-  // Escape and a click elsewhere close it.
+  // Opened from the window, it is first in the menu the next time, and the last one second.
+  await page.keyboard.press('Enter');
+  await menu.locator('.browse').click();
+  await page.keyboard.type('photo');
+  await page.keyboard.press('Enter');
+  await win.waitFor({ state: 'detached' });
+  assert.equal(await trigger.locator('.name-text').innerText(), 'Photo booth');
   await trigger.click();
-  await menu.waitFor();
+  assert.deepEqual(await listed(menu), ['Photo booth', 'Yoke', 'Recipes']);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
+
+  // Rename in the window.
   await trigger.click();
-  await menu.waitFor();
-  await page.locator('main').first().click({ position: { x: 400, y: 300 } });
-  await menu.waitFor({ state: 'detached' });
-  // A press outside that ends without a click closes it too: a right-click, a Ctrl-click (a context
-  // menu on the Mac) and a middle click.
-  for (const [how, opts] of [['right-click', { button: 'right' }], ['Ctrl-click', { modifiers: ['Control'] }], ['middle click', { button: 'middle' }]]) {
+  await menu.locator('.browse').click();
+  await win.locator('li', { hasText: 'Field notes' }).hover();
+  await win.getByRole('button', { name: 'Rename Field notes' }).click();
+  await win.getByLabel('Project name').fill('Field journal');
+  await win.getByLabel('Project subtitle').fill('Walks and birds');
+  await page.screenshot({ path: `${out}/3-rename.png` });
+  await page.keyboard.press('Escape');
+  assert.equal(await win.locator('form.rename').count(), 0, 'Escape leaves the form');
+  assert.equal(await win.count(), 1, 'and not the window');
+  await page.keyboard.press('F2');
+  await win.getByLabel('Project name').fill('Field journal');
+  await win.getByLabel('Project subtitle').fill('Walks and birds');
+  await page.keyboard.press('Enter');
+  await win.locator('.proj', { hasText: 'Field journal' }).waitFor();
+  assert.equal(await win.locator('.proj', { hasText: 'Field journal' }).locator('.sub').innerText(), 'Walks and birds');
+  await win.getByRole('button', { name: 'Close' }).click();
+
+  // A press elsewhere closes the menu, whichever button it was.
+  for (const opts of [{}, { button: 'right' }, { modifiers: ['Control'] }, { button: 'middle' }]) {
     await trigger.click();
     await menu.waitFor();
     await page.locator('main').first().click({ position: { x: 400, y: 300 }, ...opts });
-    await menu.waitFor({ state: 'detached', timeout: 2000 }).catch(() => assert.fail(`a ${how} outside left the menu open`));
+    await menu.waitFor({ state: 'detached', timeout: 2000 }).catch(() => assert.fail(`a press outside left the menu open: ${JSON.stringify(opts)}`));
   }
-
-  // A click on another sidebar row while the menu is open does what it says, and closes the menu.
+  // A click on another sidebar row does what it says and closes the menu.
   await trigger.click();
-  await menu.waitFor();
-  // The open menu covers the project's own pages under it, so the row clicked is the Inbox above it.
-  const inboxRow = side.locator('button.add', { hasText: 'Inbox' });
-  await inboxRow.click();
+  await side.locator('button.add', { hasText: 'Inbox' }).click();
   await side.locator('button.add[aria-current="page"]', { hasText: 'Inbox' }).waitFor();
   assert.equal(await menu.count(), 0, 'closed by the click on the Inbox');
-  await page.locator("section[aria-label='Projects that need you'] .inbox-item").first().waitFor();
-  await page.screenshot({ path: `${out}/4-inbox.png` });
-
-  // Add project opens the add form.
   await trigger.click();
-  await add.click();
+  await menu.getByRole('button', { name: 'New project' }).click();
   await page.locator('.add-form').waitFor();
-  assert.equal(await menu.count(), 0, 'closed after Add project');
-  await page.screenshot({ path: `${out}/3-new-project.png` });
+  assert.equal(await menu.count(), 0, 'closed after New project');
+  await page.close();
+}
 
+async function folded() {
+  const { page, side, win } = await open(six, { width: 1280, height: 860 }, news);
+  await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
+  await side.locator('.browse .rail-dot').waitFor();
+  assert.equal(await side.locator('.proj').count(), 3);
+  await page.screenshot({ path: `${out}/4-folded.png`, clip: { x: 0, y: 0, width: 300, height: 400 } });
+  await side.locator('.browse').click();
+  await win.waitFor();
+  await page.keyboard.press('Escape');
+  await win.waitFor({ state: 'detached' });
+  assert.ok(await page.evaluate(() => document.activeElement?.matches('.browse')), 'Escape gives the focus back to Browse all');
+  await page.close();
+}
+
+async function small() {
+  const { page, menu, trigger, win } = await open(six, { width: 760, height: 520 }, news);
+  await trigger.click();
+  await menu.locator('.browse .unread-badge').waitFor();
+  assert.deepEqual(await fits(menu), good);
+  await page.screenshot({ path: `${out}/5-small-menu.png` });
+  await menu.locator('.browse').click();
+  await win.waitFor();
+  const box = await win.boundingBox();
+  assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 760 && box.y + box.height <= 520, `the window fits: ${JSON.stringify(box)}`);
+  await page.screenshot({ path: `${out}/6-small-browse.png` });
+  await page.close();
+}
+
+async function allNeedYou() {
+  const { page, menu, trigger } = await open(made(Array.from({ length: 20 }, (_, i) => [`Project ${i + 1}`, 'Waiting'])), { width: 1280, height: 860 });
+  await page.evaluate(async () => {
+    const { state, render } = await import('/src/app.ts');
+    for (const p of state.projects) state.status.set(p.id, { kind: 'unreachable', message: 'This Mac is not answering' });
+    render();
+  });
+  await trigger.click();
+  await menu.waitFor();
+  const red = await menu.locator('.proj .mono.red').count();
+  const shape = await fits(menu);
+  console.log('twenty', JSON.stringify({ red, listed: (await listed(menu)).length, ...shape }));
+  await page.screenshot({ path: `${out}/7-twenty.png`, clip: { x: 0, y: 0, width: 460, height: 760 } });
+  assert.ok(shape.onScreen && shape.actions, 'Browse all and New project stay in sight');
+  await page.close();
+}
+
+try {
+  const runs = await Promise.allSettled([six1280(), folded(), small(), allNeedYou()]);
+  for (const r of runs) if (r.status === 'rejected') console.log(String(r.reason?.stack ?? r.reason).slice(0, 900));
+  assert.ok(runs.every((r) => r.status === 'fulfilled'), 'a part failed');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ first, switchedTo: other, names }));
   console.log('projectDropdown: ok');
 } finally {
   await browser.close();

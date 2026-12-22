@@ -97,7 +97,7 @@ it("marks a folded project that has something new or mentions you, with the coun
   panes.setSideCollapsed(true);
   const rows = [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
   expect(rows.map((r) => r.querySelector(".rail-dot")?.className)).toEqual(["rail-dot", "rail-dot mentioned"]);
-  expect(rows.map((r) => r.title)).toEqual(["Yoke. 3 new", "Site. 2 mentioning you"]);
+  expect(rows.map((r) => r.title)).toEqual(["Yoke. 3 new. Hosted on this Mac", "Site. 2 mentioning you. Hosted on this Mac"]);
 });
 
 it("keeps Search at the top beside the logo, open or folded, and not at the bottom", () => {

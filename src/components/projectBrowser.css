@@ -1,0 +1,20 @@
+.project-browser { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
+.project-browser::backdrop { background: #15140f45; }
+.project-browser .card { position: relative; box-sizing: border-box; display: flex; flex-direction: column; max-height: calc(100vh - 80px); padding: 20px 16px 16px; }
+.project-browser h2 { margin: 0 28px 10px 6px; font: 600 17px/1.3 var(--display); }
+.project-browser .find { position: relative; flex: none; margin: 0 6px 10px; }
+.project-browser .find > .icon { position: absolute; top: 50%; left: 9px; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
+.project-browser .find input { box-sizing: border-box; width: 100%; padding: 7px 9px 7px 29px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; }
+/* Room for the rows' focus rings, which the scrolling list would cut off. */
+.project-browser .projects { min-height: 0; overflow-y: auto; padding: 3px; }
+.project-browser .projects li { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-control); }
+.project-browser .projects li > :is(.proj, form) { flex: 1; min-width: 0; }
+.project-browser .projects li > .trash { position: static; flex: none; width: 28px; height: 28px; }
+.project-browser .projects li:focus-within > .trash { opacity: 1; }
+.project-browser .projects li:has(> .trash.leave) > .proj { padding-right: 10px; }
+.project-browser .projects li:hover { background: var(--side-hover); }
+.project-browser .projects li:has(> .proj[aria-current="true"]) { background: var(--side-sel); }
+.project-browser .proj:is(:hover, [aria-current="true"]) { background: none; }
+.project-browser .none { padding: 6px; color: var(--ink-2); }
+.project-browser .none p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.project-browser .none .btn { display: inline-flex; align-items: center; gap: 6px; }

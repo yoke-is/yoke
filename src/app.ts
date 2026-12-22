@@ -355,7 +355,7 @@ export async function renameProject(id: string, name: string, subtitle: string, 
   } catch (e) {
     state.notice = (e as UiError).message;
   }
-  state.mode = { kind: "view" };
+  if (state.mode.kind === "rename") state.mode = { kind: "view" };
   loadProjects();
 }
 

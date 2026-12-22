@@ -40,7 +40,7 @@ const { setProjectMenu, sidebar } = await import("./sidebar");
 it("shows each project's unread count beside its name, capped at 99+", () => {
   inbox.counts = { "p:chat": 3, "q:chat": 120 };
   const badges = [...sidebar().querySelectorAll("ul.projects .unread-badge")].map((b) => b.textContent);
-  expect(badges).toEqual(["3", "99+"]);
+  expect(badges).toEqual(["99+", "3"]);
 });
 
 it("lists no Agent conversations: they open from the agents panel", () => {
@@ -48,7 +48,7 @@ it("lists no Agent conversations: they open from the agents panel", () => {
   inbox.counts = { "p:agents": 2 };
   const el = sidebar();
   expect([el.querySelector("[aria-label='Agent conversations']"), el.querySelector(".agent-talk")]).toEqual([null, null]);
-  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-head", "projects"]);
+  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["projects", "menu-act browse", "menu-act add-proj"]);
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
@@ -97,10 +97,10 @@ it("turns a project's row blue while messages there @-mention you unopened, with
   const { mentionCounts } = await import("./inboxView");
   vi.mocked(mentionCounts).mockClear();
   const rows = [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
-  expect(rows.map((r) => r.classList.contains("mentioned"))).toEqual([false, true]);
-  const badge = rows[1].querySelector(".mention-badge")!;
+  expect(rows.map((r) => r.classList.contains("mentioned"))).toEqual([true, false]);
+  const badge = rows[0].querySelector(".mention-badge")!;
   expect([badge.textContent, badge.getAttribute("aria-label")]).toEqual(["@2", "2 messages mention you, not opened yet"]);
-  expect(rows[1].querySelector(".unread-badge")!.textContent).toBe("3");
+  expect(rows[0].querySelector(".unread-badge")!.textContent).toBe("3");
   // One read serves every row.
   expect(mentionCounts).toHaveBeenCalledTimes(1);
   inbox.mentions = { p: 1 };
@@ -117,7 +117,7 @@ it("keeps the projects in a dropdown that, closed, still shows what's new or men
   expect([trigger.querySelector(".name-text")!.textContent, trigger.getAttribute("aria-expanded")]).toEqual(["Site", "false"]);
   // Site is open: only Yoke's count and mention are hidden in the menu, so they show here.
   expect([trigger.querySelector(".switch-marks .unread-badge")!.textContent, trigger.querySelector(".switch-marks .mention-badge")!.textContent]).toEqual(["4", "@"]);
-  expect(trigger.title).toBe("Site: switch project or make a new one. 1 message mentions you in other projects. 4 new in other projects' chats");
+  expect(trigger.title).toBe("Site: switch project or make a new one. Hosted on this Mac. 1 message mentions you in other projects. 4 new in other projects' chats");
   inbox.counts = {};
   inbox.mentions = {};
   expect(sidebar().querySelector(".switch-marks")!.childElementCount).toBe(0);
@@ -145,7 +145,7 @@ it("shows only the active project while the dropdown is closed: another that nee
   setProjectMenu(false);
   const el = sidebar();
   expect(el.textContent).not.toContain("Yoke");
-  expect(el.querySelector<HTMLElement>("button.project-switch")!.title).toBe("Site: switch project or make a new one. Yoke needs you: 2 blocked tasks");
+  expect(el.querySelector<HTMLElement>("button.project-switch")!.title).toBe("Site: switch project or make a new one. Hosted on this Mac. Yoke needs you: 2 blocked tasks");
 });
 
 it("marks the closed button red, with why, in a window with no Inbox to list what another project needs", () => {

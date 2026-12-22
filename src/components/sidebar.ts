@@ -7,12 +7,12 @@ import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { openRegistry } from "./projectRegistry";
-import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
-import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
+import { Bell, Check, ChevronDown, FolderGit2, Inbox, LayoutGrid, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { hiddenAttention, hiddenText, menuProjectIds, unlistedAttention, type MenuProject } from "../projectMenuLogic";
+import { noteOpenProject, recentProjects } from "../recentProjects";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
@@ -23,6 +23,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { closeProjectBrowser, openProjectBrowser, refreshProjectBrowser } from "./projectBrowser";
 import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
@@ -32,11 +33,14 @@ let menuOpen = false;
 let menuListening = false;
 /** The project and page the menu opened on: moving to another (a pick, a shortcut) closes it. */
 let openedOn = "";
+/** The projects the open menu lists, taken when it opened so no row moves under the pointer. */
+let listed: string[] | null = null;
 const where = () => `${state.selected}|${state.mode.kind}`;
 
 export function setProjectMenu(open: boolean): void {
   if (menuOpen === open) return;
   menuOpen = open;
+  listed = null;
   openedOn = where();
   render();
 }
@@ -47,9 +51,7 @@ function listenForMenuClose(): void {
   const inMenu = (t: EventTarget | null) => t instanceof Node && !!document.querySelector(".project-switcher")?.contains(t);
   // A dialog the menu opened (Forget) answers over it and gives focus back to its row.
   const kept = (t: EventTarget | null) => inMenu(t) || (t instanceof Element && !!t.closest("dialog"));
-  const shut = () => {
-    if (state.mode.kind !== "rename") setProjectMenu(false);
-  };
+  const shut = () => setProjectMenu(false);
   const press = closeOnPressOutside((t) => !menuOpen || kept(t), shut);
   // Tabbing out of the menu closes it too; a press is left to the rule above.
   document.addEventListener("focusout", (ev) => {
@@ -57,7 +59,7 @@ function listenForMenuClose(): void {
   });
   // Escape closes it from inside the menu, not when it answers a dialog or a field elsewhere.
   document.addEventListener("keydown", (ev) => {
-    if (!menuOpen || ev.defaultPrevented || ev.key !== "Escape" || state.mode.kind === "rename") return;
+    if (!menuOpen || ev.defaultPrevented || ev.key !== "Escape") return;
     if (!inMenu(ev.target) && ev.target !== document.body) return;
     setProjectMenu(false);
     document.querySelector<HTMLElement>("nav.side .project-switch")?.focus();
@@ -68,56 +70,27 @@ function listenForMenuClose(): void {
  *  A `drawer` (a narrow guest window's) never folds. */
 export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void, drawer = false): HTMLElement {
   const rail = !drawer && sideCollapsed();
-  if (rail || (menuOpen && state.mode.kind !== "rename" && where() !== openedOn)) menuOpen = false;
+  if (rail || (menuOpen && where() !== openedOn)) menuOpen = false;
+  noteOpenProject(state.selected);
   ensureLights();
-  const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
-  const rows: MenuProject[] = [];
   // Other Macs' agents are listed under each of the person's Macs in the agents panel instead.
-  for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
-    rows.push({ id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentions.get(p.id) ?? 0 });
-    const current = p.id === state.selected;
-    const li = withContext(h("li", {}), projectContext(p, current));
-    if (!rail && state.mode.kind === "rename" && state.mode.id === p.id) {
-      li.append(cachedForm(`rename:${p.id}`, () => renameForm(p)));
-    } else {
-      const light = lightOf(p);
-      // The initial's square carries the status colour.
-      const mono = h("span", { class: `mono ${light?.color ?? ""}` }, initial(p.name));
-      if (light) {
-        mono.setAttribute("title", light.why);
-        mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
-      }
-      const unread = unreadCount(p.id, "chat");
-      const mentioned = mentions.get(p.id) ?? 0;
-      // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
-      const dot = unread || mentioned ? h("span", { class: mentioned ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
-      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => openProject(p.id)), mentioned ? "proj mentioned" : "proj");
-      if (i < 9) withShortcut(row, `project-${i + 1}`);
-      if (current) row.setAttribute("aria-current", "true");
-      li.append(row);
-      // A guest's project is the host's: renaming and forgetting it are the host's (D9).
-      // A name cut short is in the row's tooltip.
-      const counts = rail ? [unread ? `${unread} new` : "", mentioned ? `${mentioned} mentioning you` : ""].filter(Boolean).join(", ") : "";
-      row.setAttribute("title", [p.name, counts].filter(Boolean).join(". "));
-      if (!rail && !isGuestIn(p.id)) {
-        row.setAttribute("title", `${p.name}. Double-click (or F2) to rename`);
-        row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
-        row.addEventListener("keydown", (ev) => {
-          if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
-        });
-        const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
-      } else if (!rail) {
-        // Leaving is the guest's own, from any of the project's views.
-        const leave = guestLeaveButton(p);
-        if (leave) li.append(leave);
-      }
-    }
-    list.append(li);
+  const projects = ownListed();
+  const rows: MenuProject[] = projects.map((p) => ({ id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentions.get(p.id) ?? 0 }));
+  const current = state.projects.find((x) => x.id === state.selected && !isRemoteAgent(x))?.id ?? null;
+  const shown = (menuOpen && listed) || menuProjectIds(rows, current, recentProjects());
+  if (menuOpen) listed = shown;
+  // Folded to icons they keep the full list's order, so switching never moves an icon.
+  const order = rail ? rows.filter((r) => shown.includes(r.id)).map((r) => r.id) : shown;
+  const list = h("ul", { class: "projects" });
+  for (const id of order) {
+    const at = projects.findIndex((p) => p.id === id);
+    if (at >= 0) list.append(withContext(h("li", {}, projectRow(projects[at], at, rows[at], rail ? "rail" : "menu", navigate)), projectContext(projects[at], id === state.selected)));
   }
+  const browse = projects.length ? browseButton(navigate, unlistedAttention(rows, shown), rail) : null;
+  refreshProjectBrowser();
   const sections = [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
-  const switcher = rail ? null : projectSwitcher(navigate, list, rows);
+  const switcher = rail ? null : projectSwitcher(navigate, list, rows, browse);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
@@ -125,17 +98,17 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
-    // Folded to icons, every project stays listed by its initial; open, they sit in a dropdown.
+    // Folded to icons, the menu's projects stay listed by their initials; open, they sit in a dropdown.
     rail
       ? h(
           "div",
           { class: "side-head" },
           h("h2", {}, "Projects"),
-          addProjectButton(() => navigate(() => setMode({ kind: "add" }))),
+          newProjectButton(true, () => navigate(() => setMode({ kind: "add" }))),
         )
       : null,
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    switcher ?? h("div", { class: "side-lists" }, list),
+    switcher ?? h("div", { class: "side-lists" }, list, browse),
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
@@ -157,6 +130,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
   setProjectMenu(false);
+  closeProjectBrowser();
   if (browserGuest) void openBrowserRoom(id);
   else {
     // People follows the picked project, as Library and Memory do.
@@ -166,19 +140,107 @@ function openProject(id: string): void {
   }
 }
 
-/** A plus that adds a project. A guest's goes to setting up this Mac to host, which leaves the joined
- *  project as it is. */
-function addProjectButton(add: () => void): HTMLElement {
-  return withContext(withShortcut(iconButton(Plus, "Add project", add, "add-proj"), "new-project"), controlContext("Add a project to Yoke"));
+/** The person's projects in the order they are listed everywhere, which ⌘1 to ⌘9 count along. */
+const ownListed = () => state.projects.filter((p) => !isRemoteAgent(p));
+
+/** One project's row: its initial in its status colour, its name and what's new there, and its own
+ *  subtitle when it has one. Where it is hosted is in the tooltip. */
+function projectRow(p: Project, at: number, now: MenuProject, place: "menu" | "rail" | "window", navigate: Navigate): HTMLButtonElement {
+  const mono = h("span", { class: `mono ${now.light?.color ?? ""}` }, initial(p.name));
+  if (now.light) {
+    mono.setAttribute("title", now.light.why);
+    mono.setAttribute("aria-label", `Status ${now.light.color}: ${now.light.why}`);
+  }
+  const { unread, mentions } = now;
+  // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
+  const dot = place === "rail" ? railDot(unread, mentions) : null;
+  const sub = p.subtitle?.trim();
+  const tick = place === "menu" && p.id === state.selected ? h("span", { class: "tick" }, icon(Check, 14)) : null;
+  const row = button([
+    mono, dot,
+    h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentions)),
+    tick,
+    sub ? h("span", { class: "sub" }, sub) : null,
+  ], () => navigate(() => openProject(p.id)), mentions ? "proj mentioned" : "proj");
+  if (at < 9) withShortcut(row, `project-${at + 1}`);
+  if (p.id === state.selected) row.setAttribute("aria-current", "true");
+  const counts = place === "rail" ? newText(unread, mentions) : "";
+  // A name cut short is in the row's tooltip. A guest's project is the host's to rename.
+  const renames = place !== "rail" && !isGuestIn(p.id);
+  row.setAttribute("title", [p.name, counts, whereHosted(p), renames ? "F2 to rename" : ""].filter(Boolean).join(". "));
+  if (renames && place === "menu") row.addEventListener("keydown", (ev) => {
+    if (ev.key === "F2") browseProjects(navigate, p.id);
+  });
+  return row;
 }
 
-/** The current project as a button that opens every project in a menu, headed by Add project. What
+const newText = (unread: number, mentions: number) => [unread ? `${unread} new` : "", mentions ? `${mentions} mentioning you` : ""].filter(Boolean).join(", ");
+
+const railDot = (unread: number, mentions: number) =>
+  unread || mentions ? h("span", { class: mentions ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
+
+/** Opens every project in a window, with what's new in the ones not listed here. It turns red when
+ *  one of them starts to need the person while the menu is open. */
+function browseButton(navigate: Navigate, rest: ReturnType<typeof hiddenAttention>, rail: boolean): HTMLElement {
+  const b = button(
+    [icon(LayoutGrid), h("span", { class: "label" }, "Browse all"), rail ? railDot(rest.unread, rest.mentions) : null, unreadBadge(rest.unread, "new in projects not listed here"), mentionBadge(rest.mentions)],
+    () => browseProjects(navigate),
+    rest.needYou.length ? "menu-act browse needs-you" : "menu-act browse",
+  );
+  const needs = rest.needYou.map((p) => `${p.name} needs you: ${p.why}`).join(". ");
+  const says = ["Browse all projects", newText(rest.unread, rest.mentions), needs].filter(Boolean).join(". ");
+  b.setAttribute("aria-label", says);
+  b.setAttribute("aria-haspopup", "dialog");
+  b.title = says;
+  return withContext(focusKeyed(b, "browse-projects"), controlContext("Search every project, and rename or remove one"));
+}
+
+function browseProjects(navigate: Navigate, renaming: string | null = null): void {
+  // The menu closes under the window, so the focus goes back to the button that opened it.
+  setProjectMenu(false);
+  const from = document.querySelector<HTMLElement>("nav.side.collapsed .browse, nav.side .project-switch");
+  openProjectBrowser({
+    projects: ownListed,
+    row: (p) => projectRow(p, ownListed().findIndex((x) => x.id === p.id), { id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentionCounts().get(p.id) ?? 0 }, "window", navigate),
+    remove: removeButton,
+    mayRename: (p) => !isGuestIn(p.id),
+    rename: (p, end) => renameForm(p, true, end),
+    add: () => navigate(() => setMode({ kind: "add" })),
+    where,
+  }, from, renaming);
+}
+
+/** Forgets the host's own project, or leaves one the person joined. */
+function removeButton(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id)) return guestLeaveButton(p);
+  const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
+  return trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p));
+}
+
+/** Adds a project. A guest's goes to setting up this Mac to host, which leaves the joined project
+ *  as it is. */
+function newProjectButton(rail: boolean, add: () => void): HTMLElement {
+  const b = rail ? iconButton(Plus, "New project", add, "add-proj") : button([icon(Plus), h("span", { class: "label" }, "New project")], add, "menu-act add-proj");
+  return withContext(withShortcut(b, "new-project"), controlContext("Add a project to Yoke"));
+}
+
+/** Up, Down, Home and End move through the menu's rows, round the ends. */
+function menuArrows(e: KeyboardEvent): void {
+  const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(".proj, .menu-act")];
+  const at = items.indexOf(document.activeElement as HTMLElement);
+  const n = items.length;
+  const to = e.key === "ArrowDown" ? (at + 1) % n : e.key === "ArrowUp" ? (at <= 0 ? n : at) - 1 : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+  if (to < 0) return;
+  e.preventDefault();
+  items[to]?.focus();
+}
+
+/** The current project as a button that opens the recent ones in a menu, with Browse all and New project. What
  *  needs the person in the others is in the Inbox and the button's tooltip; a window with no Inbox
  *  (`inboxRow`) marks the button red instead. */
-function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
+function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[], browse: HTMLElement | null): HTMLElement {
   listenForMenuClose();
-  // A rename happens in its row, so the menu stays open through it.
-  const open = menuOpen || state.mode.kind === "rename";
+  const open = menuOpen;
   const p = state.projects.find((x) => x.id === state.selected && !isRemoteAgent(x));
   const light = p ? lightOf(p) : null;
   const hidden = hiddenAttention(rows, p?.id ?? null);
@@ -194,7 +256,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     [
       h("span", { class: `mono ${light?.color ?? ""}` }, p ? initial(p.name) : "?"),
       h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : "No projects yet"))),
-      p ? h("span", { class: "sub" }, subtitle(p)) : null,
+      p?.subtitle?.trim() ? h("span", { class: "sub" }, p.subtitle.trim()) : null,
       marks,
       icon(ChevronDown),
     ],
@@ -206,18 +268,21 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     },
     "project-switch",
   );
+  focusKeyed(trigger, "project-switch");
   trigger.setAttribute("aria-haspopup", "true");
   trigger.setAttribute("aria-expanded", String(open));
-  trigger.setAttribute("title", [p ? `${p.name}: switch project or make a new one` : "Switch project or make a new one", hiddenWhy].filter(Boolean).join(". "));
+  trigger.setAttribute("title", [p ? `${p.name}: switch project or make a new one` : "Switch project or make a new one", p ? whereHosted(p) : "", hiddenWhy].filter(Boolean).join(". "));
   if (light) trigger.querySelector(".mono")!.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
   const menu = open
     ? h("div", { class: "project-menu", role: "group", "aria-label": "Projects" },
-        h("div", { class: "menu-head" }, h("span", { class: "menu-label" }, "Projects"), addProjectButton(() => navigate(() => {
+        list,
+        browse,
+        newProjectButton(false, () => navigate(() => {
           setProjectMenu(false);
           setMode({ kind: "add" });
-        }))),
-        list)
+        })))
     : null;
+  menu?.addEventListener("keydown", menuArrows);
   return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
@@ -232,7 +297,7 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
   return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
-    // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
+    // An agent on another Mac being renamed: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
@@ -336,22 +401,21 @@ function initial(name: string): string {
   return (name.trim()[0] ?? "?").toUpperCase();
 }
 
-function subtitle(p: Project): string {
-  const own = p.subtitle?.trim();
+/** Where a project's swarm runs, or whose Mac a joined one is on. */
+function whereHosted(p: Project): string {
   const at = onServer(p.id)?.at;
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = state.joined?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return host ? `Shared by ${host}` : kitchenLabel(p);
   }
-  const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
-  return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
+  return !at && !p.kitchen.name ? `${hostedOn(p, at)}, finding swarm` : hostedOn(p, at);
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,
  *  Escape leaves both as they were. With `withSubtitle` false (a row that shows no subtitle),
- *  only the name is offered and the subtitle is kept. */
-export function renameForm(p: Project, withSubtitle = true): HTMLElement {
+ *  only the name is offered and the subtitle is kept. `ended` runs once it is saved or left. */
+export function renameForm(p: Project, withSubtitle = true, ended?: () => void): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
   const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
   const recoverFolder = !p.folder || state.swarmFailures?.has(p.id);
@@ -366,10 +430,11 @@ export function renameForm(p: Project, withSubtitle = true): HTMLElement {
     if (save && name) {
       if (withSubtitle && recoverFolder) renameProject(p.id, name, sub.value.trim(), folder.value.trim());
       else renameProject(p.id, name, sub.value.trim());
-    } else {
+    } else if (!ended) {
       setMode({ kind: "view" });
       loadProjects();
     }
+    ended?.();
   };
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -377,6 +442,8 @@ export function renameForm(p: Project, withSubtitle = true): HTMLElement {
   });
   form.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
+      // Handled here: a dialog around the form would close on it too.
+      ev.preventDefault();
       ev.stopPropagation();
       finish(false);
     }

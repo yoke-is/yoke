@@ -1,9 +1,10 @@
 // Headless check: a guest the host removed sees Leave in the notice on Chat and Board and in the
-// project switcher's menu, and no message box.
+// Browse all window, and no message box.
 //   python3 scripts/check-ui.py -- node dev/guestLeave.check.mjs OUT_DIR
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectBrowser } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
@@ -21,10 +22,8 @@ try {
   assert.equal(await banner.getByRole('button', { name: 'Leave project' }).count(), 1);
   assert.equal(await page.locator('.composer-wrap .vc-send').count(), 0);
   await page.locator('.composer-wrap .note', { hasText: "You can't send messages in this project any more." }).waitFor();
-  const side = page.getByRole('navigation', { name: 'Projects' });
-  // The projects list is in the switcher's menu.
-  await side.locator('.project-switch').click();
-  const leave = side.getByRole('button', { name: /^Leave / });
+  const projects = await openProjectBrowser(page);
+  const leave = projects.getByRole('button', { name: /^Leave / });
   await leave.waitFor();
   assert.equal(await leave.count(), 1);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-switcher.png` });

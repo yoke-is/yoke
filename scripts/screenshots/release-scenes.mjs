@@ -1395,10 +1395,11 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open, with Add project at the top and every project',
+    alt: 'The sidebar’s project menu, open: the current project, the two opened last, Browse all and New project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
-      { text: 'Add a project here.', at: 'nav.side .project-menu .add-proj' },
+      { text: 'Find, rename or remove any project here.', at: 'nav.side .project-menu .browse' },
+      { text: 'Make a new one here.', at: 'nav.side .project-menu .add-proj' },
       { text: 'Search is up here now, or press ⌘K.', at: 'nav.side button[aria-label="Search"]' },
     ],
     run: async ({ page }) => {

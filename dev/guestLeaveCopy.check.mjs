@@ -1,8 +1,9 @@
-// Headless check: an admitted guest's sidebar Leave asks first, and says how they could come back.
+// Headless check: an admitted guest's Leave in Browse all asks first, and says how they could come back.
 //   python3 scripts/check-ui.py -- node dev/guestLeaveCopy.check.mjs OUT_DIR
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectBrowser } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
@@ -15,13 +16,11 @@ try {
   for (const [k, v] of [['mode', 'guest'], ['project', 'Launch'], ['signedin', '1'], ['relay', 'up'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const side = page.getByRole('navigation', { name: 'Projects' });
-  // The projects list is in the switcher's menu.
-  await side.locator('.project-switch').click();
-  const leave = side.getByRole('button', { name: /^Leave / });
+  const projects = await openProjectBrowser(page);
+  const leave = projects.getByRole('button', { name: /^Leave / });
   await leave.hover();
   await leave.click();
-  const dialog = page.locator('dialog[open]');
+  const dialog = page.locator('dialog.confirm-dialog');
   await dialog.waitFor();
   const text = await dialog.textContent();
   console.log(`dialog: ${text}`);

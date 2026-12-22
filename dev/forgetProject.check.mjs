@@ -1,9 +1,9 @@
-// Headless check of Forget project in the mock: the sidebar's trash asks in a centered modal,
+// Headless check of Forget project in the mock: the trash in Browse all asks in a centered modal,
 // the row stays as it was, and Escape and Cancel close it with focus back on the trash.
 //   python3 scripts/check-ui.py -- node dev/forgetProject.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { openProjectMenu } from './projectMenu.mjs';
+import { openProjectBrowser } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -13,9 +13,8 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const openProjects = () => openProjectMenu(page);
-  await openProjects();
-  const trash = page.locator('nav.side .projects li > .trash').first();
+  const projects = await openProjectBrowser(page);
+  const trash = projects.locator('.projects li > .trash:not(.edit)').first();
   await trash.waitFor({ state: 'attached' });
   const name = (await trash.getAttribute('aria-label')).replace(/^Remove /, '');
   const row = trash.locator('xpath=..');
@@ -27,7 +26,7 @@ try {
   await dialog.waitFor();
   assert.equal(await dialog.locator('h2').textContent(), `Forget ${name}?`);
   assert.match(await dialog.textContent(), /Its folder stays and its Library is deleted\./);
-  assert.equal(await row.innerHTML(), before, 'the sidebar row stays as it was');
+  assert.equal(await row.innerHTML(), before, 'the row stays as it was');
   const box = await dialog.boundingBox();
   assert.ok(Math.abs(box.x + box.width / 2 - 640) < 4 && Math.abs(box.y + box.height / 2 - 400) < 40, `centered: ${JSON.stringify(box)}`);
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Cancel');
@@ -42,8 +41,7 @@ try {
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), `Remove ${name}`);
-  await openProjects();
-  assert.equal(await page.locator('nav.side .projects li').filter({ hasText: name }).count() > 0, true, 'Cancel keeps the project');
+  assert.equal(await projects.locator('.projects li').filter({ hasText: name }).count() > 0, true, 'Cancel keeps the project');
   assert.deepEqual(errors, []);
   console.log(`ok: Forget ${name} asks in a centered dialog`);
 } finally {

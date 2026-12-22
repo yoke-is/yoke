@@ -113,6 +113,16 @@ const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
 const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+/** What the Browse all window offers on a project's row, by each button's label. */
+function rowActions(name: string): (string | null)[] {
+  projectsOpen(".projects");
+  root().querySelector<HTMLButtonElement>(".project-menu .browse")!.click();
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.project-browser")!;
+  const li = [...dialog.querySelectorAll("li")].find((x) => x.querySelector(".name-text")!.textContent === name)!;
+  const labels = [...li.querySelectorAll("button:not(.proj)")].map((b) => b.getAttribute("aria-label"));
+  dialog.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+  return labels;
+}
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
@@ -231,11 +241,13 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   });
 
   it("lists the shared project next to its own", () => {
-    expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
-    expect(texts(".projects .sub")).toEqual(["Hosted on this Mac", "Shared by Lena Ortiz"]);
+    // The one just joined is open, so it comes first.
+    expect(texts(".projects .name")).toEqual(["Rocket", "Harbor"]);
+    expect(row("Harbor").querySelector<HTMLElement>(".proj")!.title).toContain("Hosted on this Mac");
+    expect(row("Rocket").querySelector<HTMLElement>(".proj")!.title).toContain("Shared by Lena Ortiz");
     // Its own can still be forgotten; someone else's isn't this Mac's to forget.
-    expect(row("Harbor").querySelector('[aria-label="Remove Harbor"]')).not.toBeNull();
-    expect(row("Rocket").querySelector('[aria-label="Remove Rocket"]')).toBeNull();
+    expect(rowActions("Harbor")).toEqual(["Rename Harbor", "Remove Harbor"]);
+    expect(rowActions("Rocket")).toEqual(["Leave Rocket"]);
   });
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
@@ -390,7 +402,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
       press("main", "Leave project…");
       press("main", "Leave project");
       row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
-      await waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
+      await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor", "Buoy"]));
       expect(texts(".app-bar h1")).toEqual(["Harbor"]);
       expect(cleanup).toHaveBeenCalledWith(ROOM);
     } finally {
@@ -470,8 +482,8 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     app.setView("board");
     await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
-    expect(has(".projects", "Leave Rocket")).toBe(true);
-    expect(has(".projects", "Leave Harbor")).toBe(false);
+    expect(rowActions("Rocket")).toEqual(["Leave Rocket"]);
+    expect(rowActions("Harbor")).not.toContain("Leave Harbor");
   });
 
   it("leaves in one press of the notice's Leave and can then join another project", async () => {

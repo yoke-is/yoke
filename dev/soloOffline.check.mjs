@@ -147,7 +147,7 @@ try {
     });
     await flow('add project', async () => {
       await openProjectMenu(page);
-      await side.getByRole('button', { name: 'Add project' }).click();
+      await side.getByRole('button', { name: 'New project' }).click();
       await page.locator('main input[name=name]').fill('Offline Garden');
       await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
       await see(page.locator('.app-bar h1', { hasText: 'Offline Garden' }), 'the new project');

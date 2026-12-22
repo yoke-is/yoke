@@ -29,15 +29,18 @@ beforeEach(() => {
   setProjectMenu(true);
 });
 
-const subtitles = () => [...sidebar().querySelectorAll("ul.projects .proj .sub")].map((s) => s.textContent);
+const rows = () => [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
+/** Each row's tooltip after its name, less the rename hint. */
+const tips = () => rows().map((r) => r.title.split(". ").slice(1).filter((x) => x !== "F2 to rename").join(". "));
 
-it("says where each of the host's projects is hosted, in place of its environment label", () => {
+it("keeps where a project is hosted to its tooltip, and shows a second line only for its own subtitle", () => {
   app.state.projects = [
     { id: "a", name: "Yoke", folder: "/a", kitchen: { host: "local", name: "yoke" }, storage: { environment: "local" } },
     { id: "b", name: "Site", folder: "/b", kitchen: { host: "imac", name: "site" }, subtitle: "Marketing site" },
     { id: "c", name: "New", folder: "/c", kitchen: { host: "local", name: "" } },
   ];
-  expect(subtitles()).toEqual(["Hosted on this Mac", "Hosted on imac · Marketing site", "Hosted on this Mac · finding swarm"]);
+  expect(tips()).toEqual(["Hosted on this Mac", "Hosted on imac", "Hosted on this Mac, finding swarm"]);
+  expect(rows().map((r) => r.querySelector(".sub")?.textContent)).toEqual([undefined, "Marketing site", undefined]);
 });
 
 it("names the server for a joined project on the server, and the host for one on their Mac", () => {
@@ -46,11 +49,11 @@ it("names the server for a joined project on the server, and the host for one on
     { id: "m", name: "Their app", folder: "", kitchen: { host: "local", name: "" } },
   ];
   app.state.joined = { room: "s", server: { requests: {}, mine: false, people: [], at: "yoke.is" }, host: { name: "Mark" } };
-  expect(subtitles()[0]).toBe("Hosted on yoke.is");
+  expect(tips()[0]).toBe("Hosted on yoke.is");
   app.state.joined = { room: "m", host: { name: "Mark" } };
-  expect(subtitles()[1]).toBe("Shared by Mark");
+  expect(tips()[1]).toBe("Shared by Mark");
   // A host who never named themselves: where their swarm runs.
   app.state.projects = [{ id: "m", name: "Their app", folder: "", kitchen: { host: "local", name: "theirs" } }];
   app.state.joined = { room: "m", host: null };
-  expect(subtitles()).toEqual(["theirs on this Mac"]);
+  expect(tips()).toEqual(["theirs on this Mac"]);
 });
