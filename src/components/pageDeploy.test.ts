@@ -8,6 +8,7 @@ const chat = vi.hoisted(() => ({ chat: { threads: new Map() }, replaceThread: vi
 vi.mock("../app", () => app);
 vi.mock("../chat", () => chat);
 import { deployPage, pageDeployAccess } from "./pageDeploy";
+import { changesTo } from "./sitePreview";
 const page = { kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing", revision: "r1" };
 const project = app.state.projects[0] as never;
 const url = "https://built.example.test/";
@@ -35,7 +36,10 @@ it("shows built-file scope, membership and price before publishing, then updates
   expect(document.body.textContent).toContain("5 credits");
   expect(document.body.textContent).toContain("only signed-in project members");
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state"]);
+  const changes = changesTo("p");
   button("Deploy and share").click(); await done;
+  // Other copies of the preview (the Deploy tab's, an epic panel's) read it again.
+  expect(changesTo("p")).toBe(changes + 1);
   expect(app.call).toHaveBeenCalledWith("page_preview_share", { id: "p", url, source: { id: "landing", url: page.src, title: page.alt, revision: "r1" } });
   expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
 });

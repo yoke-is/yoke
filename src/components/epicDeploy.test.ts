@@ -8,6 +8,7 @@ vi.mock("../role", () => role);
 const noteDeployed = vi.hoisted(() => vi.fn());
 vi.mock("./sitePreview", async (real) => ({ ...await real<typeof import("./sitePreview")>(), noteDeployed }));
 import { epicDeployFor, epicDeploySection, resetEpicDeploy, targetOf } from "./epicDeploy";
+import { setAccess } from "./sitePreview";
 
 const shop = { preview: "p1", name: "Shop" };
 const admin = { preview: "p1.0123456789abcdef", name: "Yoke analytics" };
@@ -32,6 +33,7 @@ beforeEach(() => {
       return null;
     }
     if (cmd === "site_deploy_state") return site;
+    if (cmd === "site_access_set") { site = { ...site, access: a.access }; return null; }
     if (cmd === "site_deploy") return { ok: true, url: `https://ydp-${a.id}.example.test`, project: a.id, action: "deploy", at: 1 };
     throw new Error(`unexpected ${cmd}`);
   });
@@ -224,4 +226,24 @@ it("keeps the keyboard's place and the status line's element across redraws", as
   select(section).dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(deployButton(section).textContent).toBe("Deploy to Yoke analytics"));
   expect(document.activeElement).toBe(select(section));
+});
+
+it("reads the preview again when it is reopened after its access changed elsewhere", async () => {
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: "permissioned", pack };
+  await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+  // Within READ_AGAIN_MS: the Deploy tab or Shipped makes it Public.
+  await setAccess("p1", "public");
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(reopened.textContent).toContain("Public: anyone with the address can open it."));
+});
+
+it("reads a live preview whose access couldn't be read again when reopened, and says how", async () => {
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack };
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  expect(section.textContent).toContain("Preview access couldn't be read. Open the epic again to check it.");
+  expect(section.textContent).not.toContain("Refresh");
+  site = { ...site, access: "permissioned" };
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(reopened.textContent).toContain("Permissioned: only signed-in project members"));
 });

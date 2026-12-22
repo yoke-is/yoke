@@ -191,19 +191,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let all = targets(&project(), &[listed("p1.admin", "Admin")]);
         choose(d.path(), "p1", "yoke-e1", Some("p1.admin"), &all).unwrap();
+        let other = Target {
+            preview: "p2.shop".into(),
+            name: "Other".into(),
+        };
         choose(
             d.path(),
             "p2",
             "yoke-e1",
-            Some("p2"),
-            &[Target {
-                preview: "p2".into(),
-                name: "Other".into(),
-            }],
+            Some("p2.shop"),
+            std::slice::from_ref(&other),
         )
         .unwrap();
         forget_project(d.path(), "p1").unwrap();
         assert!(chosen(d.path(), "p1").unwrap().is_empty());
+        // Another project's picks stay.
+        assert_eq!(chosen(d.path(), "p2").unwrap()["yoke-e1"], other);
         // Forgetting twice, or a project that never picked, is fine.
         forget_project(d.path(), "p1").unwrap();
         forget_project(d.path(), "p3").unwrap();

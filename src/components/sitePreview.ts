@@ -30,9 +30,18 @@ const projectOf = (id: string) => id.split(".", 1)[0];
  * or the request's own time limit has passed. */
 const changes = new Map<string, Promise<unknown>>();
 
+/** How many times this window changed each preview, and each project's set of previews: a copy
+ *  read before a change (the epic panel's) is read again. Keyed by preview id, and `project:ID`. */
+const changed = new Map<string, number>();
+export const changesTo = (key: string) => changed.get(key) ?? 0;
+function noteChanged(id: string) {
+  for (const key of [id, `project:${projectOf(id)}`]) changed.set(key, changesTo(key) + 1);
+}
+
 /** Change who can open preview `id`. */
 export function setAccess(id: string, access: "public" | "permissioned"): Promise<void> {
   const project = projectOf(id);
+  noteChanged(id);
   const change = call<void>("site_access_set", { id, access });
   changes.set(project, Promise.allSettled([changes.get(project), change]).then(() => {}));
   return change;
@@ -86,7 +95,7 @@ async function act(id: string, s: Preview, busy: Action) {
   s.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>(COMMAND[busy], { id });
+    const entry = await call<DeployEntry>(COMMAND[busy], { id }).finally(() => noteChanged(id));
     if (!entry.ok) s.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       if (s.value) s.value = { ...s.value, live: entry.action === "take_down" ? null : entry.url ?? null };
@@ -118,6 +127,7 @@ export function reloadPreview(p: Project) {
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when
  * the change couldn't be confirmed (null), that it has to be read again. */
 export function noteAccess(id: string, access: "public" | "permissioned" | null) {
+  noteChanged(id);
   const value = previews.get(id)?.value;
   if (value) value.access = access;
 }
@@ -150,7 +160,7 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
   draft.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } });
+    const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } }).finally(() => noteChanged(p.id));
     if (!entry.ok) draft.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       drafts.delete(p.id);
@@ -211,7 +221,7 @@ async function takeDownUnlisted(state: Preview, id: string) {
   removals.set(id, removal);
   render();
   try {
-    const entry = await call<DeployEntry>("site_take_down", { id, unlisted: true });
+    const entry = await call<DeployEntry>("site_take_down", { id, unlisted: true }).finally(() => noteChanged(id));
     if (!entry.ok) removal.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       removals.delete(id);
@@ -269,22 +279,24 @@ export function checksNotice(c: HeadChecks): string | null {
 
 /** What a deploy to this preview publishes, and who can open it: the Preview section's first
  *  line, and the line beside an epic's Deploy button. */
-export function siteLine(v: SiteState): string {
+export function siteLine(v: SiteState, readAgain = "Refresh to check it."): string {
   if (v.site === null) return v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.";
   const live = v.live;
   if (v.pack?.state === "paused") return "Preview paused.";
   if (live && v.pack?.state === "down") return "This preview is down. Deploy again to bring it back as Permissioned.";
-  if (live) return v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it.";
+  if (live) return v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : `Preview access couldn't be read. ${readAgain}`;
   if (v.without_worker) return `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.`;
   if (v.worker) return `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.`;
   return `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`;
 }
 
-/** The epic panel deployed preview `id`: read it again where this tab has it, so the tab shows
- *  the new upload, its address and its history when it is next drawn. */
+/** Preview `id` was deployed from outside this tab (an epic's panel, a page card): read it again
+ *  where this tab has it, so the tab shows the new upload, its address and its history. A read on
+ *  its way may have started before the deploy; `load` supersedes it. */
 export function noteDeployed(id: string) {
+  noteChanged(id);
   const state = previews.get(id);
-  if (state && !state.busy && !state.accessBusy && !state.loading) void load(id, state);
+  if (state && !state.busy && !state.accessBusy) void load(id, state);
 }
 
 /** Kept apart from loading so each state renders without a backend. */

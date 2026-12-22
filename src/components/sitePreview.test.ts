@@ -459,3 +459,25 @@ it("shows a deploy made from an epic's panel once the tab is drawn again", async
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
   expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy again");
 });
+
+it("shows an outside deploy even when the tab's read was already on its way", async () => {
+  const p = { id: "epic-deployed-mid-read", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic-mid.example.test";
+  const before = { local: true, site: "dist", live: null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
+  let first!: (v: unknown) => void;
+  let reads = 0;
+  vi.mocked(call).mockImplementation(async () => {
+    reads += 1;
+    if (reads === 1) return before;
+    if (reads === 2) return new Promise((resolve) => { first = resolve; });
+    return { ...before, live: url, pack: { state: "live", price_credits: 5, paid_until: null } };
+  });
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  // Refresh starts a read that answers only after the deploy below.
+  reloadPreview(p);
+  await vi.waitFor(() => expect(reads).toBe(2));
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(reads).toBe(3));
+  first(before);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
+});
