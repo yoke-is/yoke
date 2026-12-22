@@ -86,10 +86,8 @@ pub(crate) fn refresh(
             return Ok(());
         }
     }
-    Err(KEPT_CHANGING.into())
+    Err("the project's channels kept changing while they were read".into())
 }
-
-const KEPT_CHANGING: &str = "the project's channels kept changing while they were read";
 
 /// Read `project`'s channels from its server, and make those here the same.
 fn read(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {

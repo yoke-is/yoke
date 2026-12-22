@@ -893,7 +893,10 @@ fn a_message_sent_while_its_channel_is_removed_puts_the_channel_back() {
     moved(d);
     let threads = Threads::new(d);
     let log = Log::new();
-    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    // Not the project's creator, whom alone the list would tell that a private channel is gone.
+    *log.signed_in.borrow_mut() = "user_web".into();
+    let only = some(&["user_web"]);
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, only, "Hana").unwrap();
     /// The host sends a message once the server has removed its channel.
     struct Sends<'a>(&'a Log, &'a Path, &'a str);
     impl Server for Sends<'_> {
