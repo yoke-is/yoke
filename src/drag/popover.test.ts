@@ -17,7 +17,8 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
+    noteRoomConversation: noted,
+    controller: { release: async () => {}, holdSend: () => {} },
   }),
 }));
 

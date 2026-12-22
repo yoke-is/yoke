@@ -29,8 +29,8 @@ export function hearsVoice(el: HTMLElement, standsBy: boolean): boolean {
   return holder?.isConnected ? holder === el && !el.closest("[hidden]") : !standsBy;
 }
 
-/** Whether `el` is the one used last, even while it is hidden. */
-export const holdsVoice = (el: HTMLElement) => holder === el && el.isConnected;
+/** Whether `el` is the one used last and still in view. */
+export const holdsVoice = (el: HTMLElement) => holder === el && el.isConnected && !el.closest("[hidden]");
 
 export function onVoiceHolder(fn: () => void): () => void {
   listeners.add(fn);

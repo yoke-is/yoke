@@ -164,7 +164,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     // While this composer has the mic, the project's marked answers are counted here.
     restoreRoomHandler = chat.onRoomConversation;
     chat.onRoomConversation = (id) => {
-      if (id === p.id) vc?.controller.noteRoomConversation();
+      if (id === p.id) vc?.noteRoomConversation();
     };
     slot.replaceChildren(vc.el);
     vc.focus();
