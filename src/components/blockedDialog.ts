@@ -3,6 +3,7 @@
 import { focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
+import { rereadPrPills } from "./prPill";
 
 /** What it shows, and that markup as first drawn: a pull request's state loads into it later, so
  *  what is on the page can't tell whether a redraw says anything new. */
@@ -43,7 +44,8 @@ export function blockedDialog(o: { title: string; detail: BlockedDetail; from: H
   const controls = (of: HTMLElement) => [...of.querySelectorAll<HTMLElement>("button, a, [tabindex]")];
   return {
     show(next) {
-      if (detail.drawn === next.drawn) return;
+      // The pull requests it keeps may have merged or closed since.
+      if (detail.drawn === next.drawn) return rereadPrPills(detail.el);
       const at = controls(detail.el).indexOf(document.activeElement as HTMLElement);
       detail.el.replaceWith(next.el);
       detail = next;
