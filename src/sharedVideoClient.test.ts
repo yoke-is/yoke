@@ -67,6 +67,12 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+/** Hands the page a session, as the tab its sign-in link opens does. */
+const signIn = (token: string) => {
+  const tab = new BroadcastChannel("yoke-item-share:" + document.querySelector("nav a")!.getAttribute("href")!.split("/").at(-1));
+  tab.postMessage({ token });
+  tab.close();
+};
 const played = () => vi.waitFor(() => expect(video().hidden).toBe(false), { timeout: 4000 });
 
 it("opens every chunk in its place, and shows the title as text", async () => {
@@ -109,19 +115,34 @@ it("asks again for only the chunks it lacks after a failure", async () => {
   expect(made!.size).toBe(2 * MIB + 3);
 }, 15_000);
 
-it("says when the day's loads are used up, and goes on from what it has", async () => {
+it("says when the day's loads are used up, whoever isn't a member", async () => {
   refuse = async (path) => {
     if (path !== "/chunks/2") return null;
     await othersLoaded();
     return Response.json({ error: "video_day_limit" }, { status: 429 });
   };
   await open();
+  await vi.waitFor(() => expect(says()).toBe("Videos from this person have loaded as often as they can today. Try again tomorrow, or log in if you're a project member."), { timeout: 5000 });
+  // Someone signed in who isn't a member has no share of their own.
+  signIn(session(60, "user_bob"));
   await vi.waitFor(() => expect(says()).toBe("Videos from this person have loaded as often as they can today. Try again tomorrow."), { timeout: 5000 });
+  expect(document.querySelector("nav a")).toBeNull();
+  expect(document.querySelector("nav button")!.textContent).toBe("Try again");
+}, 15_000);
+
+it("goes on from what it has once a member signs in past the day's loads", async () => {
+  const member = session(60);
+  refuse = async (path, token) => {
+    if (path !== "/chunks/2" || token === member) return null;
+    await othersLoaded();
+    return Response.json({ error: "video_day_limit" }, { status: 429 });
+  };
+  await open();
+  await vi.waitFor(() => expect(says()).toContain("log in if you're a project member"), { timeout: 5000 });
   asked = [];
-  refuse = () => null;
-  document.querySelector<HTMLButtonElement>("nav button")!.click();
+  signIn(member);
   await played();
-  expect(chunksAsked()).toEqual([2]);
+  expect(asked.filter((a) => a.path)).toEqual([{ path: "/chunks/2", token: member }]);
 }, 15_000);
 
 /** Opens a members' video signed out, then signs in from the other tab, which answers each ask with `fresh`. */
@@ -160,11 +181,6 @@ it("offers a fresh sign-in when the session ends part way, keeping what it has l
     return Response.json({ error: "unauthorized" }, { status: 401 });
   };
   await open();
-  const signIn = (token: string) => {
-    const tab = new BroadcastChannel("yoke-item-share:" + document.querySelector("nav a")!.getAttribute("href")!.split("/").at(-1));
-    tab.postMessage({ token });
-    tab.close();
-  };
   await vi.waitFor(() => expect(says()).toContain("Only project members can watch this video."));
   signIn(first);
   await vi.waitFor(() => expect(says()).toContain("Your sign-in here expired."), { timeout: 5000 });

@@ -176,7 +176,7 @@ try {
   const spent = await (await browserAs(browser)).newPage();
   await spent.route("**/chunks/*", (route) => route.fulfill({ status: 429, json: { error: "video_day_limit" } }));
   await spent.goto(open.url.href);
-  await said(spent, "Videos from this person have loaded as often as they can today. Try again tomorrow.");
+  await said(spent, "Videos from this person have loaded as often as they can today. Try again tomorrow, or log in if you're a project member.");
   await spent.screenshot({ path: join(directory, "video-day-limit.png") });
 
   // Signed out, then signed in as a member; then as someone who isn't one.
