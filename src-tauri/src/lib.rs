@@ -15,6 +15,7 @@ pub mod asks;
 pub mod attention;
 pub mod audit;
 pub mod auth;
+pub mod autonomy_policy;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;
@@ -1760,6 +1761,9 @@ async fn remove_project(
         }
         if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
+        }
+        if let Err(e) = autonomy_policy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't clear the removed project's autonomy policy: {e}");
         }
         if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
