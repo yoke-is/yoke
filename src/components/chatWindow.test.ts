@@ -586,7 +586,7 @@ describe("while the reader scrolls", () => {
     expect(marks()).toBe("10 messages");
     now += 300;
     expect(await landed()).toBe(true);
-    expect(marks()).toBe("7 prompts");
+    expect(marks()).toBe("12 messages");
   });
 
   it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
