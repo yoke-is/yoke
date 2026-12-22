@@ -19,9 +19,10 @@ export interface BrowserParts {
   /** The rename form for `p`; `end` runs once it is saved or left. */
   rename: (p: Project, end: () => void) => HTMLElement;
   add: () => void;
-  /** The project and page on screen: the window closes when the person moves to another, but not
-   *  when the project they were in no longer `exists`, as after Forget. */
+  /** Whether a project is still in Yoke, listed here or not: an agent on another Mac isn't. */
   exists: (id: string | null) => boolean;
+  /** The project and page on screen: the window closes when the person moves to another, but not
+   *  when the project they were in is gone, as after Forget. */
   where: () => { project: string | null; page: string };
 }
 
