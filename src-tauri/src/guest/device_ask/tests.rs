@@ -105,7 +105,9 @@ impl Pair {
         let code = self.g.device_view().unwrap().code.unwrap();
         let id = self.h.device_asks()[0].id.clone();
         self.h.type_device_code(&id, &code, 1).unwrap();
-        for f in self.h.admit_device(&id, &self.relay, 2).unwrap() {
+        let (done, frames) = self.h.admit_device(&id, &self.relay, 2);
+        done.unwrap();
+        for f in frames {
             self.reach_guest(f);
         }
     }
@@ -186,6 +188,68 @@ fn a_mac_left_out_by_a_key_change_is_let_back_in_by_the_code_and_reads_on() {
     assert_eq!(back.key.epoch(), 1);
     assert_eq!(back.key.encode(), p.h.sealing_with().encode());
     assert_eq!(step(&back), None);
+}
+
+/// Where the next connection asks the relay to start from.
+fn since(g: &mut GuestRoom) -> u64 {
+    let auth: serde_json::Value = serde_json::from_str(&g.auth("t")).unwrap();
+    auth["since"].as_u64().unwrap()
+}
+
+#[test]
+fn what_came_after_the_key_change_is_read_again_though_other_frames_came_since() {
+    let mut p = pair();
+    let missed = p.beads("b1");
+    let from = p.seq;
+    p.reach_guest(missed);
+    // A message to this person alone under the new key, and one in a private channel.
+    let dm = crate::dm::Sealed::Channels {
+        from: HOST_ID.into(),
+        to: SAM.into(),
+        keys: Default::default(),
+        shared: None,
+    };
+    let dm = crate::dm::seal(&p.h.sealing_with(), Sender::Host, ROOM, &dm);
+    p.reach_guest(dm);
+    let channel = Frame {
+        v: 1,
+        kind: crate::room::CHANNEL.into(),
+        body: Some(RoomKey::random().seal(Sender::Host, crate::room::CHANNEL, ROOM, "e9", b"{}")),
+        ..Frame::default()
+    };
+    p.reach_guest(channel);
+    assert_eq!(p.g.j.last_seq, p.seq, "that one is kept, sealed");
+    // Kept over a quit.
+    p.g = reopened(&p.g.dir);
+    p.g.hello(true, Some(HOST_ID), None);
+    let again = p.beads("b2");
+    p.reach_guest(again);
+    p.g.ask_for_device("Mac").unwrap();
+    p.exchange();
+    p.admit();
+    p.g.host_sees_code().unwrap();
+    // Read on the old connection before it ends.
+    let late = p.beads("b3");
+    p.reach_guest(late);
+    assert_eq!(p.g.j.last_seq, p.seq);
+    assert_eq!(since(&mut p.g), from);
+    assert_eq!(since(&mut p.g), from, "and once read again, it goes on");
+}
+
+#[test]
+fn a_direct_message_under_a_newer_key_is_read_again_when_it_came_first() {
+    let mut p = pair();
+    let receipt = crate::dm::Sealed::Receipt {
+        of: "dm-1".into(),
+        from: HOST_ID.into(),
+        to: SAM.into(),
+    };
+    let from = p.seq;
+    let dm = crate::dm::seal(&p.h.sealing_with(), Sender::Host, ROOM, &receipt);
+    p.reach_guest(dm);
+    let f = p.beads("b1");
+    p.reach_guest(f);
+    assert_eq!(since(&mut p.g), from);
 }
 
 #[test]

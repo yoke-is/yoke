@@ -26,6 +26,8 @@ const busy = new Set<string>();
 const errors = new Map<string, string>();
 /** What is typed so far in each ask's code field, which every redraw builds again. */
 const typing = new Map<string, string>();
+/** The code last sent for each ask, so a space typed after it doesn't count as another try. */
+const sent = new Map<string, string>();
 
 /** Runs one of an ask's calls: its row's controls wait, and a failure shows in the row. */
 async function during(id: string, f: () => Promise<void>, redraw: () => void) {
@@ -53,7 +55,7 @@ export function deviceAskRows(
   calls: { check(id: string, code: string): Promise<void>; admit(id: string): Promise<void> },
   redraw: () => void,
 ): HTMLElement[] {
-  for (const kept of [errors, typing]) for (const id of kept.keys()) if (id !== GUEST && !rows.some((r) => r.id === id)) kept.delete(id);
+  for (const kept of [errors, typing, sent]) for (const id of kept.keys()) if (id !== GUEST && !rows.some((r) => r.id === id)) kept.delete(id);
   return rows.map((r) => {
     const name = nameOf(r.member);
     const waits = busy.has(r.id);
@@ -78,7 +80,10 @@ export function deviceAskRows(
     code.addEventListener("input", () => {
       typing.set(r.id, code.value);
       const typed = digits(code.value);
-      if (/^\d{6}$/.test(typed)) void during(r.id, () => calls.check(r.id, typed), redraw);
+      if (!/^\d{6}$/.test(typed)) return void sent.delete(r.id);
+      if (busy.has(r.id) || sent.get(r.id) === typed) return;
+      sent.set(r.id, typed);
+      void during(r.id, () => calls.check(r.id, typed), redraw);
     });
     const admit = button("Admit", () => void during(r.id, () => calls.admit(r.id), redraw), "btn primary device-ask-admit") as HTMLButtonElement;
     admit.disabled = waits || !r.matched;

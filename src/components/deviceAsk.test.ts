@@ -56,6 +56,12 @@ it("says a wrong code doesn't match, never that it does, and keeps Admit off", a
   await vi.waitFor(() => expect(h.box.querySelector('[role="alert"]')?.textContent).toBe("The codes don't match. Someone may be in the way."));
   expect(h.box.textContent).not.toContain("Code matches");
   expect(h.admit().disabled).toBe(true);
+  // A space after it is the same try; typed over again, it is another.
+  h.type("111111 ");
+  expect(h.calls.check).toHaveBeenCalledTimes(1);
+  h.type("11111");
+  h.type("111111");
+  expect(h.calls.check).toHaveBeenCalledTimes(2);
 });
 
 it("keeps what is typed, and the focus, when the list is drawn again", async () => {

@@ -352,6 +352,10 @@ pub struct Joined {
     project: String,
     #[serde(default)]
     last_seq: u64,
+    /// The first frame this Mac couldn't read for want of a newer key. Later ones it can read
+    /// move `last_seq` on, so the next connection goes back to this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unread_from: Option<u64>,
     #[serde(default)]
     admitted: bool,
     /// The host removed this guest, or the guest left the host's organization.
@@ -753,6 +757,7 @@ impl GuestRoom {
             name,
             project: i.name,
             last_seq: 0,
+            unread_from: None,
             admitted: false,
             removed: false,
             revoked: false,
@@ -886,8 +891,9 @@ impl GuestRoom {
     }
 
     /// The first frame on a new socket: the guest's Clerk access token and the last `seq` handled.
-    pub fn auth(&self, token: &str) -> String {
-        serde_json::json!({"type": "auth", "token": token, "since": self.j.last_seq}).to_string()
+    pub fn auth(&mut self, token: &str) -> String {
+        let since = self.since();
+        serde_json::json!({"type": "auth", "token": token, "since": since}).to_string()
     }
 
     /// Put a message in the outbox; the socket sends it when it can.
@@ -1347,6 +1353,7 @@ impl GuestRoom {
                     let after = |at: Option<u64>| seq.is_some_and(|s| at.is_none_or(|a| s > a));
                     if self.newer.is_some_and(|(_, at)| after(at)) {
                         self.newer = None;
+                        self.j.unread_from = None;
                         if self.problem.as_deref() == Some(crate::device::epochs::WAITING) {
                             self.problem = None;
                         }
@@ -1574,7 +1581,7 @@ impl GuestRoom {
         }
         // A private channel's epochs are its own, not the room key's.
         if f.kind == crate::room::CHANNEL {
-            if !self.open_channel(&body) {
+            if !self.open_channel(&body) && !self.j.sealed.contains(&body) {
                 self.j.sealed.push(body);
                 let mut bytes: usize = self.j.sealed.iter().map(String::len).sum();
                 while self.j.sealed.len() > SEALED_KEPT || bytes > SEALED_BYTES {
@@ -1595,6 +1602,7 @@ impl GuestRoom {
                 if self.newer.is_none_or(|(e, _)| epoch >= e) {
                     self.newer = Some((epoch, f.seq));
                 }
+                self.left_unread(f.seq);
                 self.problem = Some(crate::device::epochs::WAITING.into());
                 return;
             }
@@ -1808,6 +1816,7 @@ impl GuestRoom {
         self.j.relay = m.relay.clone();
         self.j.member = member;
         self.j.last_seq = 0;
+        self.j.unread_from = None;
         self.j.moving = None;
         // Its host key and chain are the old room's.
         self.j.device = None;

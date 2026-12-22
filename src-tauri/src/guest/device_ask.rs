@@ -267,10 +267,16 @@ impl GuestRoom {
     /// Whether a frame can't be read with this device's keys. One under a newer epoch waits, and
     /// the relay's keys are read; one under an epoch this device never got is passed for good.
     pub(super) fn unread(&mut self, f: &Frame) -> bool {
-        let Some(seat) = &mut self.j.device else {
-            return false;
-        };
         let body = f.body.as_deref().unwrap_or_default();
+        let Some(seat) = &mut self.j.device else {
+            let newer = crate::seal::epoch_of(body).is_ok_and(|e| e > self.key.epoch());
+            // Any other frame is held where it is taken in.
+            if f.kind != crate::dm::KIND || !newer {
+                return false;
+            }
+            self.left_unread(f.seq);
+            return true;
+        };
         if f.kind == crate::room::EPOCH {
             if let Ok(a) = serde_json::from_str::<Announcement>(body) {
                 self.device.want_keys |= seat.keys.announced(&a);
@@ -285,7 +291,10 @@ impl GuestRoom {
             return false;
         };
         match seat.keys.reading(epoch, f.seq) {
-            Err(Unread::Newer(_)) => self.device.want_keys = true,
+            Err(Unread::Newer(_)) => {
+                self.device.want_keys = true;
+                self.left_unread(f.seq);
+            }
             Err(_) => {
                 if let Some(seq) = f.seq.filter(|&s| s > self.j.last_seq) {
                     self.j.last_seq = seq;
@@ -295,6 +304,26 @@ impl GuestRoom {
             Ok(_) => return false,
         }
         true
+    }
+
+    /// The frame at `seq` waits for a newer key.
+    pub(super) fn left_unread(&mut self, seq: Option<u64>) {
+        let Some(seq) = seq.filter(|&s| s > self.j.last_seq) else {
+            return;
+        };
+        if self.j.unread_from.is_none_or(|first| seq < first) {
+            self.j.unread_from = Some(seq);
+            self.persist();
+        }
+    }
+
+    /// Where a new connection starts: before the first frame left unread, which is noted again
+    /// if it still can't be read.
+    pub(super) fn since(&mut self) -> u64 {
+        if let Some(first) = self.j.unread_from.take() {
+            self.j.last_seq = self.j.last_seq.min(first.saturating_sub(1));
+        }
+        self.j.last_seq
     }
 
     /// Read this device's keys from the relay on each new connection.

@@ -61,7 +61,8 @@ impl World {
     }
 
     fn admit(&mut self, id: &str) -> Result<Vec<Frame>, String> {
-        self.h.admit_device(id, &self.relay, 5_000)
+        let (done, frames) = self.h.admit_device(id, &self.relay, 5_000);
+        done.map(|()| frames)
     }
 }
 
@@ -183,6 +184,14 @@ fn three_wrong_codes_close_a_members_asks_for_an_hour_and_a_restart_keeps_that()
         assert_eq!(e, MISMATCH);
     }
     assert_eq!(w.h.type_device_code(&id, &code, now).unwrap_err(), LOCKED);
+    // A wrong code while closed isn't counted, so it can't keep them closed longer.
+    let later = now + 30 * 60 * 1000;
+    for _ in 0..3 {
+        let e = w.h.type_device_code(&id, &wrong(&code), later).unwrap_err();
+        assert_eq!(e, LOCKED);
+    }
+    let hour = now + crate::device::code::WINDOW_MS;
+    assert_eq!(w.h.type_device_code(&id, &code, hour), Ok(()));
     // Under a new device key as well, and after Yoke starts again.
     w.h = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
     w.h.use_device_keys(keys(&w.dev, &w.kc), 2);
@@ -256,6 +265,31 @@ fn a_keychain_that_cannot_be_written_holds_the_key_until_admit_is_pressed_again(
     w.kc.stuck(false);
     let frames = w.admit(&id).unwrap();
     assert!(seat(&mut asking, &me, &frames).is_some());
+    assert!(w.h.device_asks().is_empty());
+}
+
+#[test]
+fn one_admit_sends_every_key_it_lets_through_and_its_own() {
+    let mut w = world();
+    let (ann, bo) = (DeviceKey::random(), DeviceKey::random());
+    let mut asks = [w.ask(ANN, &ann, "Mac"), w.ask(BO, &bo, "Bo’s Mac")];
+    let ids: Vec<String> = (w.h.device_asks().iter()).map(|r| r.id.clone()).collect();
+    for (id, a) in ids.iter().zip(&asks) {
+        let code = a.code().unwrap().to_string();
+        w.h.type_device_code(id, &code, 1).unwrap();
+    }
+    w.kc.stuck(true);
+    assert_eq!(w.admit(&ids[1]).unwrap_err(), KEYCHAIN_NOT_SAVED);
+    // Ann's was let through by something else since: only Bo's still waits on the Keychain.
+    if let Step::Shown { added, .. } = &mut w.h.device_asks.waiting[0].step {
+        *added = true;
+    }
+    w.kc.stuck(false);
+    let frames = w.admit(&ids[0]).unwrap();
+    let to: Vec<_> = frames.iter().map(|f| f.to.as_deref().unwrap()).collect();
+    assert_eq!(to, [BO, ANN]);
+    assert!(seat(&mut asks[0], &ann, &frames).is_some());
+    assert!(seat(&mut asks[1], &bo, &frames).is_some());
     assert!(w.h.device_asks().is_empty());
 }
 

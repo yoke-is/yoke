@@ -234,16 +234,17 @@ impl HostRoom {
         let Step::Shown { shown, matched, .. } = &mut self.device_asks.waiting[i].step else {
             return Err(GONE.into());
         };
+        // Refused while the member's asks are closed, whatever was typed: no code counts then.
+        shown
+            .clone()
+            .confirmed(&self.room.device_mismatches, now)
+            .map_err(why)?;
         if typed == shown.code() {
-            shown
-                .clone()
-                .confirmed(&self.room.device_mismatches, now)
-                .map_err(why)?;
             *matched = true;
             return Ok(());
         }
-        let shown = shown.clone();
         shown
+            .clone()
             .mismatched(&mut self.room.device_mismatches, now)
             .map_err(why)?;
         self.persist();
@@ -258,8 +259,41 @@ impl HostRoom {
         id: &str,
         members: &dyn Members,
         now: u64,
-    ) -> Result<Vec<Frame>, String> {
+    ) -> (Result<(), String>, Vec<Frame>) {
+        let mut frames = Vec::new();
+        let done = self.admit_into(id, members, now, &mut frames);
+        (done, frames)
+    }
+
+    /// `admit_device`, with the frames to send in `frames` whether or not it went through: one
+    /// press can let in another device the Keychain held up.
+    fn admit_into(
+        &mut self,
+        id: &str,
+        members: &dyn Members,
+        now: u64,
+        frames: &mut Vec<Frame>,
+    ) -> Result<(), String> {
         let keys = self.device_host()?;
+        // Once more when the first round only let in the devices held up before this one.
+        for _ in 0..2 {
+            let released = self.add_device(&keys, id, now)?;
+            self.hand_over(&keys, &released, members, frames)?;
+            if !self.device_asks.waiting.iter().any(|w| w.commit == id) {
+                return Ok(());
+            }
+        }
+        Err(KEYCHAIN_NOT_SAVED.into())
+    }
+
+    /// Countersigns ask `id`'s device into its member's chain, or tries again what the Keychain
+    /// held up: every countersignature that may now be used.
+    fn add_device(
+        &mut self,
+        keys: &HostKeys,
+        id: &str,
+        now: u64,
+    ) -> Result<Vec<Countersign>, String> {
         let i = self.listed(id)?;
         let w = &self.device_asks.waiting[i];
         let Step::Shown {
@@ -309,11 +343,7 @@ impl HostRoom {
         if let Step::Shown { added, .. } = &mut self.device_asks.waiting[i].step {
             *added = true;
         }
-        let frames = self.hand_over(&keys, &released, members)?;
-        if self.device_asks.waiting.iter().any(|w| w.commit == id) {
-            return Err(KEYCHAIN_NOT_SAVED.into());
-        }
-        Ok(frames)
+        Ok(released)
     }
 
     /// The key for each waiting device `released` adds to a chain, which ends its ask. Each row
@@ -323,13 +353,14 @@ impl HostRoom {
         keys: &HostKeys,
         released: &[Countersign],
         members: &dyn Members,
-    ) -> Result<Vec<Frame>, String> {
+        frames: &mut Vec<Frame>,
+    ) -> Result<(), String> {
         let (Some(chains), Some(announcement)) = (&self.room.chains, &self.room.announcement)
         else {
             return Err(CHANGING.into());
         };
-        let mut frames = Vec::new();
         let mut done = Vec::new();
+        let mut failed = None;
         for added in released {
             let Counted::Add { device, .. } = &added.body.counted else {
                 continue;
@@ -346,9 +377,15 @@ impl HostRoom {
                 continue;
             };
             let current = [self.key.clone()];
-            let rows = chains
-                .rows_for_new(&keys.key, &keys.numbers, member, &device.id(), &current)
-                .map_err(|h| h.message().to_string())?;
+            let rows =
+                match chains.rows_for_new(&keys.key, &keys.numbers, member, &device.id(), &current)
+                {
+                    Ok(rows) => rows,
+                    Err(h) => {
+                        failed = Some(h.message().to_string());
+                        continue;
+                    }
+                };
             let Some(row) = rows.rows.into_iter().next() else {
                 eprintln!("yoke: couldn't wrap the room key to a device of {member:?}");
                 continue;
@@ -383,7 +420,7 @@ impl HostRoom {
         self.device_asks
             .waiting
             .retain(|w| !done.contains(&w.commit));
-        Ok(frames)
+        failed.map_or(Ok(()), Err)
     }
 
     /// Lists waiting devices, as the app will once it checks who may ask.

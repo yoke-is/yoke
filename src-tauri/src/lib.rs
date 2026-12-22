@@ -7757,12 +7757,7 @@ async fn room_device_admit(
     ask: String,
 ) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
-        r.with(&id, |h, _, api| {
-            match h.admit_device(&ask, api, chat::now_ms()) {
-                Ok(frames) => (Ok(()), frames),
-                Err(e) => (Err(e), Vec::new()),
-            }
-        })?;
+        r.with(&id, |h, _, api| h.admit_device(&ask, api, chat::now_ms()))?;
         Ok(r.view(&id))
     })
     .await
