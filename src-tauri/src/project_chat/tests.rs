@@ -1876,3 +1876,94 @@ fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
         read(dir.path(), PROJECT).unwrap().secret
     );
 }
+
+/// A server that keeps the first request it is sent and loses its answer.
+struct LosesFirstRequest<'a> {
+    log: &'a Log,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstRequest<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let request = method == "POST" && body.as_ref().is_some_and(|b| b.get("to").is_some());
+        let answer = self.log.ask(method, path, body);
+        if request && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_request_whose_post_went_unanswered_is_posted_again_under_its_id_and_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let server = LosesFirstRequest {
+        log: &log,
+        lost: Cell::new(false),
+    };
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let sent: Vec<Value> = log
+        .posted
+        .borrow()
+        .iter()
+        .filter(|b| b["id"] == ASKED)
+        .cloned()
+        .collect();
+    assert_eq!(sent.len(), 2, "sent again under the same id");
+    let kept = log
+        .events
+        .borrow()
+        .iter()
+        .filter(|e| e["data"]["id"] == ASKED)
+        .count();
+    assert_eq!(kept, 1, "the server kept it once");
+    assert_eq!(changes(&log), to("taken"));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(changes(&log), to("done"));
+}
+
+#[test]
+fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    log.say(
+        "user_eve",
+        None,
+        "general",
+        json!({"id": ASKED, "text": "Not the host"}),
+    );
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(read(dir.path(), PROJECT)
+        .unwrap()
+        .not_posted
+        .iter()
+        .any(|(id, _)| id == ASKED));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(
+        changes(&log).is_empty(),
+        "eve's message is never marked taken or done"
+    );
+    assert!(!posted_texts(&log).contains(&json!("Shipped")));
+}
