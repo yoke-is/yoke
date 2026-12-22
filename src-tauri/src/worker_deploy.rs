@@ -102,6 +102,9 @@ pub struct Settings {
     pub assets: Option<Assets>,
     /// `vars` as the config wrote it: only plain text is hosted (`check`).
     pub vars: Option<serde_json::Value>,
+    /// Whether wrangler uploads `main` as written, unbundled, keeping its file name.
+    #[serde(default)]
+    pub no_bundle: bool,
     /// The binding keys the config fills in, from `BINDING_KEYS`.
     #[serde(skip)]
     pub bindings: Vec<String>,
@@ -358,8 +361,12 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     check_on(settings, today())
 }
 
-/// The module wrangler writes for `main`: its file name, with the extension `.js`.
-fn main_module(main: &str) -> Option<String> {
+/// The module wrangler writes for `main`: its file name, with the extension `.js` when wrangler
+/// bundles it, or as it is (`index.mjs`) when the config sets `no_bundle`.
+fn main_module(main: &str, no_bundle: bool) -> Option<String> {
+    if no_bundle {
+        return Some(Path::new(main).file_name()?.to_str()?.to_string());
+    }
     let name = Path::new(main).file_stem()?.to_str()?;
     Some(format!("{name}.js"))
 }
@@ -459,7 +466,7 @@ pub fn precheck(settings: &Settings) -> Result<String, String> {
     let main = settings
         .main
         .as_deref()
-        .and_then(main_module)
+        .and_then(|m| main_module(m, settings.no_bundle))
         .ok_or("The wrangler config names no main module for the Worker.")?;
     check(settings)?;
     if let Some(d) = settings
@@ -506,9 +513,79 @@ fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// Runs the project's own wrangler, in the person's login shell so it finds the node that shell's
-/// profile sets up (not one set only in an interactive file such as `.zshrc`), to bundle the
-/// Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
+/// The wrangler installed for the project in `folder`: its own, or, in a repository that installs
+/// its packages at its root (a monorepo), one in a folder above it up to that repository's root.
+/// Outside a repository only `folder`'s own counts.
+fn find_wrangler(folder: &Path) -> Option<PathBuf> {
+    let own = |dir: &Path| Some(dir.join("node_modules/.bin/wrangler")).filter(|w| w.exists());
+    let Some(root) = folder.ancestors().find(|d| d.join(".git").exists()) else {
+        return own(folder);
+    };
+    folder
+        .ancestors()
+        .take_while(|d| d.starts_with(root))
+        .find_map(own)
+}
+
+/// Why a build that exited with `code` failed, from what it printed: wrangler's last `[ERROR]`
+/// line (the first only says how many errors there were) or its refusal of the node it was run
+/// with, without colour codes.
+fn build_failure(code: Option<i32>, output: &str) -> String {
+    if code == Some(127) {
+        return "The Worker's build couldn't find node in your shell. Install Node.js, then deploy."
+            .into();
+    }
+    let plain: String = strip_ansi(output);
+    let line = plain
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| l.contains("[ERROR]") || l.starts_with("Wrangler requires"))
+        .map(|l| {
+            l.split_once("[ERROR]")
+                .map_or(l, |(_, why)| why)
+                .trim()
+                .to_string()
+        });
+    match line {
+        Some(why) if !why.is_empty() => {
+            let why: String = why.chars().take(300).collect();
+            format!("The Worker didn't build. Wrangler said: {why}")
+        }
+        _ => "The Worker didn't build. Run the project's wrangler build in it to see why.".into(),
+    }
+}
+
+/// `text` without terminal escape sequences or other control characters.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                // A CSI sequence ends at its first letter-like byte.
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\n' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The most of a build's output read back for its reason.
+const OUTPUT_TAIL: u64 = 64 * 1024;
+
+/// Runs the project's own wrangler, in the person's shell as an interactive login shell, so it
+/// finds the node their Terminal does (one set up in `.zshrc`, as nvm is, as well as in a
+/// profile), to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
 /// The build runs in a process group of its own, so Stop or the timeout ends whatever it started
 /// too (a config's build command, esbuild).
 fn build(
@@ -517,18 +594,30 @@ fn build(
     out: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    build_in(&shell, folder, config, out, stopped)
+}
+
+fn build_in(
+    shell: &str,
+    folder: &Path,
+    config: &Path,
+    out: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::process::CommandExt;
     use wait_timeout::ChildExt;
-    let wrangler = folder.join("node_modules/.bin/wrangler");
-    if !wrangler.exists() {
+    let Some(wrangler) = find_wrangler(folder) else {
         return Err(
             "This Worker project's packages aren't installed: install them (with wrangler), then deploy."
                 .into(),
         );
-    }
+    };
     // Paths go in single quotes, which sh, zsh, bash and fish all read the same way, so the
     // command never depends on the person's shell. The config is one of `CONFIGS`, in `folder`.
     let out = out.to_string_lossy();
+    let wrangler = wrangler.to_string_lossy();
     let config = config
         .file_name()
         .map(|n| n.to_string_lossy())
@@ -536,22 +625,40 @@ fn build(
     if out.contains(['\'', '\\']) || !CONFIGS.contains(&config.as_ref()) {
         return Err("Couldn't make a folder for the Worker's build.".into());
     }
+    if wrangler.contains(['\'', '\\']) {
+        return Err(
+            "Yoke can't run a wrangler whose folder has a quote or backslash in its name.".into(),
+        );
+    }
     let command = format!(
-        "env CI=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true ./node_modules/.bin/wrangler deploy --dry-run --outdir '{out}' --config '{config}'"
+        "env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}'"
     );
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // What the build prints goes to a file no one else can open, read back for its reason when
+    // it fails: a pipe left unread would stall a build that prints a lot.
+    let mut log = tempfile::tempfile().map_err(|_| "The Worker's build couldn't start.")?;
+    let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => return Err("The Worker's build couldn't start.".into()),
+    };
     let mut child = std::process::Command::new(shell)
-        .arg("-lc")
+        .arg("-ilc")
         .arg(command)
         .current_dir(folder)
         .env_clear()
         .envs(crate::exec::child_env(&crate::exec::path_for(&[])))
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .process_group(0)
         .spawn()
         .map_err(|_| "The Worker's build couldn't start.")?;
+    let mut output = || {
+        let end = log.seek(SeekFrom::End(0)).unwrap_or(0);
+        let _ = log.seek(SeekFrom::Start(end.saturating_sub(OUTPUT_TAIL)));
+        let mut bytes = Vec::new();
+        let _ = log.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
     let group = child.id() as i32;
     let end = |child: &mut std::process::Child| {
         // SAFETY: signals only the build's own group, made for it above.
@@ -567,7 +674,7 @@ fn build(
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err("The Worker didn't build. Run the project's wrangler build in it to see why.".into())
+                    Err(build_failure(status.code(), &output()))
                 };
             }
             Ok(None) if stopped() => {
@@ -751,6 +858,7 @@ mod tests {
                 ..Assets::default()
             }),
             vars: Some(serde_json::json!({ "URL": "https://a.example/*not a comment*/" })),
+            no_bundle: false,
             bindings: vec![],
         };
         assert_eq!(
@@ -839,8 +947,153 @@ mod tests {
             read_built(out.path()).unwrap_err(),
             "The Worker's build made data.dat, a kind of module Yoke can't host yet."
         );
-        assert_eq!(main_module("src/worker.ts").as_deref(), Some("worker.js"));
-        assert_eq!(main_module("index.mjs").as_deref(), Some("index.js"));
+        assert_eq!(
+            main_module("src/worker.ts", false).as_deref(),
+            Some("worker.js")
+        );
+        assert_eq!(main_module("index.mjs", false).as_deref(), Some("index.js"));
+    }
+
+    /// An executable `name` in `dir` running `script` with `/bin/sh`.
+    fn script(dir: &Path, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A stand-in wrangler that writes `index.js` into the `--outdir` it is given.
+    const BUILDS: &str = "while [ $# -gt 0 ]; do [ \"$1\" = --outdir ] && out=$2; shift; done\necho built > \"$out/index.js\"\n";
+
+    #[test]
+    fn builds_with_the_wrangler_a_monorepo_installs_at_its_root() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        script(repo.path(), "node_modules/.bin/wrangler", BUILDS);
+        let site = repo.path().join("packages/site");
+        write(&site, "wrangler.toml", "main = \"src/index.ts\"");
+        let out = tempfile::tempdir().unwrap();
+        build_in(
+            "/bin/sh",
+            &site,
+            &site.join("wrangler.toml"),
+            out.path(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("index.js")).unwrap(),
+            "built\n"
+        );
+
+        // Outside a repository, a wrangler in a folder above isn't the project's.
+        let loose = tempfile::tempdir().unwrap();
+        script(loose.path(), "node_modules/.bin/wrangler", BUILDS);
+        let site = loose.path().join("site");
+        write(&site, "wrangler.toml", "main = \"src/index.ts\"");
+        assert_eq!(
+            build_in("/bin/sh", &site, &site.join("wrangler.toml"), out.path(), &|| false)
+                .unwrap_err(),
+            "This Worker project's packages aren't installed: install them (with wrangler), then deploy."
+        );
+    }
+
+    #[test]
+    fn runs_the_build_in_an_interactive_login_shell() {
+        let project = tempfile::tempdir().unwrap();
+        script(project.path(), "node_modules/.bin/wrangler", BUILDS);
+        write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
+        let flags = project.path().join("flags");
+        let shell = script(
+            project.path(),
+            "shell",
+            &format!("echo \"$1\" > '{}'\nexec /bin/sh \"$@\"\n", flags.display()),
+        );
+        let out = tempfile::tempdir().unwrap();
+        build_in(
+            shell.to_str().unwrap(),
+            project.path(),
+            &project.path().join("wrangler.toml"),
+            out.path(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(flags).unwrap(), "-ilc\n");
+    }
+
+    #[test]
+    fn says_why_a_build_failed() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "wrangler.toml", "main = \"src/index.mjs\"");
+        // What wrangler 4 prints for an import it can't find, colour codes included.
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            "printf '\\n\\033[31m✘ \\033[41;31m[\\033[41;97mERROR\\033[41;31m]\\033[0m \\033[1mBuild failed with 1 error:\\033[0m\\n\\n' >&2\nprintf '  \\033[31m✘ \\033[41;31m[\\033[41;97mERROR\\033[41;31m]\\033[0m \\033[1mCould not resolve \"nope\"\\033[0m\\n\\n      src/index.mjs:1:14:\\n' >&2\nexit 1\n",
+        );
+        let out = tempfile::tempdir().unwrap();
+        let built = |p: &Path| {
+            build_in("/bin/sh", p, &p.join("wrangler.toml"), out.path(), &|| {
+                false
+            })
+            .unwrap_err()
+        };
+        assert_eq!(
+            built(project.path()),
+            "The Worker didn't build. Wrangler said: Could not resolve \"nope\""
+        );
+
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            "echo 'Wrangler requires at least Node.js v22.19.0. You are using v16.15.0. Please update your version of Node.js.' >&2\necho >&2\necho 'Consider using a Node.js version manager such as https://volta.sh/ or https://github.com/nvm-sh/nvm.' >&2\nexit 1\n",
+        );
+        assert_eq!(
+            built(project.path()),
+            "The Worker didn't build. Wrangler said: Wrangler requires at least Node.js v22.19.0. You are using v16.15.0. Please update your version of Node.js."
+        );
+
+        // `env` answers 127 when the wrangler script's node isn't on the shell's PATH.
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            "echo 'env: node: No such file or directory' >&2\nexit 127\n",
+        );
+        assert_eq!(
+            built(project.path()),
+            "The Worker's build couldn't find node in your shell. Install Node.js, then deploy."
+        );
+
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            "echo something else >&2\nexit 1\n",
+        );
+        assert_eq!(
+            built(project.path()),
+            "The Worker didn't build. Run the project's wrangler build in it to see why."
+        );
+    }
+
+    #[test]
+    fn expects_an_unbundled_main_by_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "wrangler.toml",
+            "main = \"src/index.mjs\"\ncompatibility_date = \"2025-01-01\"\nno_bundle = true",
+        );
+        let settings = read_settings(&dir.path().join("wrangler.toml")).unwrap();
+        assert_eq!(precheck(&settings).as_deref(), Ok("index.mjs"));
+        write(
+            dir.path(),
+            "wrangler.jsonc",
+            "{ \"main\": \"src/index.mjs\", \"compatibility_date\": \"2025-01-01\", // as wrangler writes it\n \"no_bundle\": false }",
+        );
+        let settings = read_settings(&dir.path().join("wrangler.jsonc")).unwrap();
+        assert_eq!(precheck(&settings).as_deref(), Ok("index.js"));
     }
 
     #[test]
@@ -897,6 +1150,7 @@ mod tests {
                 ..Assets::default()
             }),
             vars: None,
+            no_bundle: false,
             bindings: vec![],
         };
         let part = worker_part(
