@@ -541,8 +541,9 @@ function withPostsFolded(s: Scroller, nodes: Node[]): Node[] {
   // By key, since a post whose note or reactions changed is drawn anew and isn't on the page yet.
   const reading = new Set([...s.el.querySelectorAll<HTMLElement>("[data-anchor]")].filter((m) => {
     if (m.closest(".chat-fold")) return false;
-    const r = m.getBoundingClientRect();
-    return r.bottom > view.top && r.top < view.bottom;
+    // The note that it was settled, below it, is part of it.
+    const note = m.nextElementSibling?.classList.contains("settled") ? m.nextElementSibling : m;
+    return note.getBoundingClientRect().bottom > view.top && m.getBoundingClientRect().top < view.bottom;
   }).map((m) => m.dataset.anchor));
   // A post is one row, whatever is drawn with it (the note that its question was settled).
   const rows: Node[][] = [];

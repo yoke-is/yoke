@@ -97,3 +97,23 @@ it("doesn't fold a question on screen as it is settled, though its note draws it
   expect(document.querySelector('[data-msg="q#0"]')!.closest("details")).toBeNull();
   document.body.replaceChildren();
 });
+
+it("doesn't fold a settled question while only its note is on screen", async () => {
+  const ask = post("q", 20, "<!-- yoke:needs-answer -->\nMonthly or yearly pricing?");
+  const settledBy = post("n0", 25, "Going with yearly.\n\n<!-- yoke:resolved msg-q -->");
+  const { chat, draw } = await setup([ask]);
+  document.body.replaceChildren(draw());
+  const rect = (el: Element, top: number, bottom: number) => { el.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }); };
+  rect(document.querySelector(".thread")!, 0, 500);
+  rect(document.querySelector('[data-msg="q#0"]')!, 100, 200);
+  chat.threads.set("p", [ask, settledBy] as never);
+  draw();
+  await vi.waitFor(() => expect(document.querySelector(".settled")).not.toBeNull());
+  rect(document.querySelector('[data-msg="q#0"]')!, -100, -5);
+  rect(document.querySelector(".settled")!, 5, 25);
+  chat.threads.set("p", [ask, settledBy, ...NEWS] as never);
+  draw();
+  await vi.waitFor(() => expect(document.querySelector('[data-msg="n3#0"]')).not.toBeNull());
+  expect(document.querySelector(".settled")!.closest("details")).toBeNull();
+  document.body.replaceChildren();
+});

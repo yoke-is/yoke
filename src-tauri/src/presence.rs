@@ -810,7 +810,7 @@ fn needs_one_reading(text: &str) -> bool {
     })
 }
 /// Whether a message asks a question outside code and quotes, for an ask its agent didn't mark, as
-/// `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+/// `asksUnmarked` in src/thread.ts decides (test-fixtures/unasked-posts.json).
 fn asks_unmarked(text: &str) -> bool {
     static RE: OnceLock<[Regex; 2]> = OnceLock::new();
     let [quotation, question] = RE.get_or_init(|| {
