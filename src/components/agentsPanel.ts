@@ -196,8 +196,8 @@ export function agentsTotal(p: Project): MarkCounts | null {
 }
 
 /** The app bar's button that opens the agents panel again, while it is folded away. It carries the
- *  panel's total, so an agent that needs the person still shows red, and says when the agents of
- *  this project or another of the person's Macs can't be read. */
+ *  panel's total, so an agent that needs the person still shows red, and says why the agents of
+ *  this project or another of the person's Macs aren't listed. */
 export function agentsPanelOpener(p: Project): HTMLElement {
   const macs = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))];
   // A row is red for its ticket's task only once the brief and the bead ids are read, which the
@@ -212,20 +212,26 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }
   }
   const total = agentsTotal(p);
-  const states = macs.map((r) => state.status.get(r.id)).filter((st) => !!st && typeof st === "object" && "kind" in st);
-  // Only this project's panel says its agents are starting again; another Mac's row says it couldn't
-  // read them, so the button says the same as the panel it opens.
-  const own = restartOf(state.status.get(p.id));
-  const restarting = own?.state === "starting" ? 1 : 0;
-  const failed = own?.state === "failed" ? 1 : 0;
-  const unread = states.length - restarting - failed;
-  const macsOf = (n: number) => (n === 1 ? "a Mac's agents" : `${n} Macs' agents`);
+  // Each Mac's agents that aren't listed, by why: starting again needs nothing from the person;
+  // a failed restart, or agents that can't be read, do.
+  const why = (r: Project): "starting" | "failed" | "unread" | null => {
+    const st = state.status.get(r.id);
+    if (!st || typeof st !== "object" || !("kind" in st)) return null;
+    return restartOf(st)?.state ?? "unread";
+  };
+  const own = why(p);
+  const others = macs.slice(1).map(why);
+  const ofOthers = (w: string) => others.filter((x) => x === w).length;
+  const says = { starting: "starting again", failed: "couldn't start again", unread: "can't be read" } as const;
   const said = [
     total && countsLabel(total),
-    unread ? `${macsOf(unread)} can't be read` : null,
-    failed ? `${macsOf(failed)} couldn't start again` : null,
-    restarting ? `${macsOf(restarting)} starting again` : null,
+    own ? `this project's agents ${says[own]}` : null,
+    ...(["unread", "failed", "starting"] as const).map((w) => {
+      const n = ofOthers(w);
+      return n ? `${n === 1 ? "another Mac's agents" : `${n} other Macs' agents`} ${says[w]}` : null;
+    }),
   ].filter(Boolean).join("; ");
+  const needs = [own, ...others].some((w) => w === "unread" || w === "failed");
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -238,8 +244,7 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     counts.setAttribute("aria-hidden", "true");
     b.append(counts);
   }
-  // Agents starting again need nothing from the person; the others do.
-  if (unread || failed) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
+  if (needs) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
   return b;
 }
 

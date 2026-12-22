@@ -1194,22 +1194,22 @@ describe("remote agents", () => {
     // A Mac whose agents can't be read is named, with a mark, while its agents go uncounted.
     app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
     const unread = agentsPanelOpener(p as never);
-    expect([unread.getAttribute("aria-label"), !!unread.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents can't be read", true]);
-    // Another Mac starting again reads as its row in the panel does: its agents can't be read.
+    expect([unread.getAttribute("aria-label"), !!unread.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents can't be read", true]);
+    // Why each Mac's agents aren't listed, as it is: starting again needs nothing from the person,
+    // so it has no mark; a failed restart does.
+    const label = () => { const b = agentsPanelOpener(p as never); return [b.getAttribute("aria-label"), !!b.querySelector(".agents-unread-mark")]; };
     app.state.status.set("ph", { kind: "restarting", message: "" } as never);
-    expect(agentsPanelOpener(p as never).getAttribute("aria-label")).toBe("Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents can't be read");
-    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
-    // This project's own agents starting again need nothing from the person: said so, with no mark,
-    // as its panel says. A failed restart needs them.
+    expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents starting again", false]);
+    app.state.status.set("ph", { kind: "restart_failed", message: "kitchen: exit 1" } as never);
+    expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents couldn't start again", true]);
     const roster = app.state.status.get("p");
-    app.state.status.set("p", { kind: "restarting", message: "" } as never);
-    const starting = agentsPanelOpener(p as never);
-    expect([starting.getAttribute("aria-label"), !!starting.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: a Mac's agents can't be read; a Mac's agents starting again", true]);
     app.state.status.set("ph", { kitchen_id: "k2", agents: [] } as never);
-    expect([agentsPanelOpener(p as never).getAttribute("aria-label"), !!agentsPanelOpener(p as never).querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: a Mac's agents starting again", false]);
+    app.state.status.set("p", { kind: "restarting", message: "" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents starting again", false]);
     app.state.status.set("p", { kind: "restart_failed", message: "kitchen: exit 1" } as never);
-    const failed = agentsPanelOpener(p as never);
-    expect([failed.getAttribute("aria-label"), !!failed.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: a Mac's agents couldn't start again", true]);
+    expect(label()).toEqual(["Open the agents panel: this project's agents couldn't start again", true]);
+    app.state.status.set("p", { kind: "unreachable", message: "ssh: timed out" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents can't be read", true]);
     app.state.status.set("p", roster);
     app.render.mockClear();
     unread.click();
