@@ -57,6 +57,7 @@ mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
+pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
 pub mod kitchen_revive;
@@ -3023,8 +3024,10 @@ async fn undo_project_action(
 ) -> R<store::ProjectAction> {
     let (r, stop) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     let (shares, streams) = (Arc::clone(shares.inner()), Arc::clone(streams.inner()));
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         Ok(undo_closing(b, &action, |id| {
+            preview_cleanup::start(bridge, Arc::clone(&stop));
             close_removed_project(r, shares, streams, stop, id)
         })?)
     })
@@ -6803,14 +6806,15 @@ async fn room_delete(
     s: State<'_, Arc<stop::Stop>>,
     room: String,
     relay: String,
-) -> R<()> {
+) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        for room in r.delete(&room, &relay)? {
+        let ended = r.delete(&room, &relay)?;
+        for room in ended.rooms {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
         }
-        Ok(())
+        Ok(ended.still_shared)
     })
     .await
 }
@@ -7182,8 +7186,8 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
-/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. Each room's server
+/// is asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
@@ -7196,13 +7200,9 @@ async fn stream_state(
     let stop = Arc::clone(s.inner());
     on_rooms(r, move |_| {
         let now = std::time::Instant::now();
-        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
-            let read = stream_api(&streams, &project, &stream)
-                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
-            if let Err(e) = read {
-                eprintln!("yoke: reading live stream viewers: {e}");
-            }
-        }
+        streams.read_due(&id, now, &|| stop.is_stopped(), |stream| {
+            stream_api(&streams, &id, stream)
+        });
         streams.list(&id)
     })
     .await
@@ -8876,6 +8876,7 @@ pub fn run() {
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.
@@ -9135,6 +9136,12 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+        // The idle check and backlog drain scripts go to each agent Mac once a launch, a failed
+        // write again after `AGENT_RETRY`.
+        let scripts = std::sync::Mutex::new(std::collections::BTreeMap::<
+            String,
+            (bool, std::time::Instant),
+        >::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
             if host_work_paused(&s, &g) {
                 return;
@@ -9154,6 +9161,20 @@ pub fn run() {
                 go,
                 |h, j| b.publish_presence(h, j),
             );
+            let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
+            for h in &hosts {
+                let done = scripts
+                    .get(*h)
+                    .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
+                if done || !go() {
+                    continue;
+                }
+                let wrote = b.publish_keep_busy(h);
+                if let Err(e) = &wrote {
+                    applog::write(&format!("Idle check scripts on {h}: {e}"));
+                }
+                scripts.insert(h.to_string(), (wrote.is_ok(), std::time::Instant::now()));
+            }
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
