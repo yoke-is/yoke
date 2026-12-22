@@ -2703,8 +2703,10 @@ mockIPC(async (cmd, args) => {
         const now = Date.now();
         link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
+        return link;
       }
-      return link;
+      // Already there: like the real one, handed out without its count.
+      return { ...link, joined: null };
     }
     case "room_link_lasts": {
       const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);

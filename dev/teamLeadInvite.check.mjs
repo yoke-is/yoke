@@ -1,5 +1,5 @@
-// Headless check that Share offers Team lead: its own secret-link card, between Owner and
-// Collaborator, and a choice in Email invite's role picker that reaches the app as `lead`.
+// Headless check that Share offers Team lead: a choice in the secret link's role picker, between
+// Owner and Collaborator, and in Email invite's, that reaches the app as `lead`.
 //   python3 scripts/check-ui.py -- node dev/teamLeadInvite.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -23,49 +23,13 @@ try {
   });
   await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-  const cards = dialog.locator('.share-role');
-  await cards.nth(3).waitFor();
-  assert.deepEqual(await dialog.locator('.share-role-name').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
-  const lead = cards.filter({ hasText: 'Team lead' });
-  assert.equal(await lead.locator('.share-role-can').innerText(), 'Can add, like a Collaborator for now');
-  // Two by two, nothing wider than the dialog, at the window's default and its narrowest.
-  for (const width of [1280, 760]) {
-    await page.setViewportSize({ width, height: 900 });
-    const fit = await dialog.evaluate((d) => ({
-      over: d.scrollWidth - d.clientWidth,
-      rows: [...d.querySelectorAll('.share-role')].map((e) => Math.round(e.getBoundingClientRect().top)),
-      cards: [...d.querySelectorAll('.share-role')].map((e) => e.scrollWidth - e.clientWidth),
-    }));
-    assert.equal(fit.over, 0, `the dialog fits at ${width}: ${JSON.stringify(fit)}`);
-    assert.deepEqual(fit.cards, [0, 0, 0, 0], `no card overflows at ${width}`);
-    assert.equal(fit.rows[0], fit.rows[1], `Owner and Team lead share a row at ${width}`);
-    assert.equal(fit.rows[2], fit.rows[3], `Collaborator and Viewer share a row at ${width}`);
-    assert.ok(fit.rows[2] > fit.rows[0], `two rows at ${width}`);
-  }
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await dialog.locator('.share-roles').screenshot({ path: `${out}/1-cards.png` });
-
-  await lead.getByRole('button', { name: 'Create secret link' }).click();
-  await lead.locator('.share-url').waitFor();
-  assert.match(await lead.locator('.share-url').inputValue(), /mock-link-lead-/);
-  await dialog.locator('.share-roles').screenshot({ path: `${out}/2-lead-link.png` });
-  // Open, the card keeps its link, copy and Revoke inside it, at the narrowest window too.
-  for (const width of [1280, 760]) {
-    await page.setViewportSize({ width, height: 900 });
-    const open = await lead.evaluate((c) => {
-      const box = c.getBoundingClientRect();
-      const inside = [...c.querySelectorAll('.share-url, .share-copy, button')].every((e) => {
-        const r = e.getBoundingClientRect();
-        return r.left >= box.left - 0.5 && r.right <= box.right + 0.5;
-      });
-      return { inside, over: c.scrollWidth - c.clientWidth, url: c.querySelector('.share-url').getBoundingClientRect().width };
-    });
-    assert.ok(open.inside && open.over === 0, `the open card holds its controls at ${width}: ${JSON.stringify(open)}`);
-    assert.ok(open.url >= 200, `the link box stays readable at ${width}: ${JSON.stringify(open)}`);
-    await dialog.locator('.share-roles').screenshot({ path: `${out}/2-lead-link-${width}.png` });
-  }
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await lead.getByRole('button', { name: 'Close Team lead link details' }).click();
+  const role = dialog.locator('select.share-link-role');
+  await role.waitFor();
+  assert.deepEqual(await role.locator('option').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
+  await role.selectOption('lead');
+  assert.equal(await dialog.locator('.share-role-can').innerText(), 'Can add, like a Collaborator for now');
+  await dialog.getByRole('button', { name: 'Create secret link' }).click();
+  await dialog.locator('.share-invite', { hasText: 'Team lead secret link' }).waitFor();
 
   const pick = dialog.locator('select.room-role');
   assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
@@ -73,10 +37,10 @@ try {
   await dialog.locator('input.room-email').fill('lee@example.com');
   await dialog.getByRole('button', { name: 'Email invite' }).click();
   await dialog.locator('.share-sent', { hasText: 'Emailed to lee@example.com' }).waitFor();
-  await dialog.screenshot({ path: `${out}/3-dialog.png` });
+  await dialog.screenshot({ path: `${out}/1-dialog.png` });
   assert.deepEqual(await page.evaluate(() => window.__asked), [['room_link', 'lead'], ['room_invite_email', 'lead']]);
   assert.deepEqual(errors, []);
-  console.log('ok: Team lead offered in Share (card, link, Email invite)');
+  console.log('ok: Team lead offered in Share (secret link, Email invite)');
 } finally {
   await browser.close();
 }

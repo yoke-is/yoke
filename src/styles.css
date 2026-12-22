@@ -578,7 +578,7 @@ input, select { font: inherit; color: inherit; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .facts dd.room { display: grid; gap: 4px; }
 .room-email { width: 220px; padding: 3px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
-.room-role, .domain-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
+.room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
 .room-note { color: var(--faint); }
@@ -1395,51 +1395,38 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .room.share > div { margin: 0; }
 .share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
 .share-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
-.share-card h3 + .share-roles { margin-top: 10px; }
-.share-roles { position: relative; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.share-role { position: relative; display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; background: var(--white); }
-/* Two by two, most access first; an open card spans its row over its neighbour. */
-.share-role[data-at="0"] { grid-area: 1 / 1; }
-.share-role[data-at="1"] { grid-area: 1 / 2; }
-.share-role[data-at="2"] { grid-area: 2 / 1; }
-.share-role[data-at="3"] { grid-area: 2 / 2; }
-.share-role.has-link { border-style: solid; }
-/* The dialog clips the dimming shadow. Controls outside the card still take clicks. */
-.share-role.open { grid-column: 1 / -1; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 0 0 100vmax rgba(21, 20, 15, 0.2); }
-.share-role.open[data-at="0"], .share-role.open[data-at="2"] { margin-right: 25%; }
-.share-role.open[data-at="1"], .share-role.open[data-at="3"] { margin-left: 25%; }
-.share-roles.has-open .share-role:not(.open) { align-self: start; }
-.share-role button { white-space: nowrap; }
-.share-role-name { display: inline-flex; align-items: center; justify-self: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
-.share-role-name:hover { background: var(--paper); }
-.share-role-name[aria-expanded="true"] .icon { transform: rotate(180deg); }
-/* The whole closed card opens it; its own controls stay on top. */
-.share-role:not(.open) .share-role-name::after { content: ""; position: absolute; inset: 0; }
-.share-role .btn { position: relative; z-index: 1; justify-self: center; }
-.share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
-.share-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
-.share-url { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
+.share-link-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.share-create { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
+.share-role-can { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.share-url { box-sizing: border-box; width: 100%; margin-top: 6px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
 .share-copy { display: inline-flex; padding: 5px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--muted); cursor: pointer; }
 .share-copy:hover { color: var(--ink); }
 .share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
-.share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
-.share-expiry { color: var(--muted); font-size: 12px; }
 .share-lasts-row { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
-.share-lasts { font-size: 12px; }
-.share-invite-lasts { margin-top: 4px; }
+.share-lasts { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font-size: 12px; }
+.share-link-form .share-lasts-row { margin: 0; }
+.share-link-form .share-lasts { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-invite-acts .share-lasts { box-sizing: border-box; height: 28px; }
+.share-invite-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+.share-invite-made { color: var(--muted); font-size: 12px; }
+.share-invite-acts { display: flex; align-items: center; gap: 6px; }
+.share-revoke { display: inline-flex; padding: 5px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--danger); cursor: pointer; }
+.share-revoke:hover { background: var(--paper); }
+/* What an action did stays in view however long the history is. */
+.dialog .room.share > .share-note { position: sticky; bottom: -16px; margin-bottom: -16px; padding: 8px 0 16px; border-top: 1px solid var(--line); background: var(--white); color: var(--ink-2); }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
 .share-withdraw { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .share-withdraw:hover { color: var(--ink); }
-.share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-email .room-role, .share-email .room-email, .share-link-role { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .domain-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .domain-form .domain-input { flex: 1; min-width: 140px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .domain-form .domain-role, .domain-form .domain-input { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .domain-help { color: var(--muted); font-size: 12px; margin: 6px 0 4px; }
 .share-send { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
-.share-send[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.share-send[aria-disabled="true"], .share-create[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .btn.primary.share-send.sent, .btn.primary.share-send.sent:hover { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

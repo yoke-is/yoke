@@ -67,6 +67,32 @@ export function joinedText(joined: number | null): string {
   return joined === 0 ? "No one yet" : `${joined} joined`;
 }
 
+/** What a history row says about who joined beside the `named` people it lists. Nothing when they
+ *  are everyone, no one included. `link` is its live link, whose count can know of people the
+ *  list doesn't name; `failed` says the list couldn't be read. */
+export function joinedNote(link: Pick<LinkView, "joined"> | undefined, named: number, failed: boolean): string {
+  if (!link) return "";
+  if (failed || link.joined === null) return "Couldn't check who joined.";
+  const more = link.joined - named;
+  return more > 0 ? `${more} ${named ? "more " : ""}joined` : "";
+}
+
+/** What Create says when `label`'s role already had a live link: a role has one, so that one was
+ *  copied and any other length picked for it wasn't used. */
+export const alreadyMade = (label: string, l: Pick<LinkView, "expires">, now = Date.now()) =>
+  `${label} already had a secret link, so that one was copied. It ${l.expires ? `expires ${stopsAt(l.expires, now)}` : "never expires"}. You can change that in Invite history.`;
+
+/** The invite history as Share draws it at `now`, newest first: the invites last read, with a
+ *  secret link that ran out since shown as expired, and each live link missing from them (just
+ *  made, or the invites couldn't be read). */
+export function inviteRows(history: readonly InviteView[], links: readonly LinkView[], now = Date.now()): InviteView[] {
+  const missing = links.filter((l) => !history.some((v) => v.id === l.id));
+  return [
+    ...missing.map((l): InviteView => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: l.expires ?? null, status: "active", revoked: null, by: null, revoked_by: null, people: [] })),
+    ...history.map((v) => (v.reusable && v.status === "active" && v.expires && v.expires <= now ? { ...v, status: "expired" as const } : v)),
+  ].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+}
+
 /** How many secret links and single-use invites Revoke all links closed. */
 export interface RevokedAll {
   links: number;

@@ -394,18 +394,18 @@ export const SCENES = {
     },
   },
   'share-project': {
-    alt: 'Share this Project: a secret link for each role, and the people in the project',
+    alt: 'Share this Project: a secret link for the role you pick, and the links made so far',
     query: 'relay=up',
     steps: [
-      { text: 'Create a secret link for the role you want. It’s copied for you.', at: ".share-role:not(.has-link) button:text-is('Create secret link')" },
-      { text: 'Anyone who opens the link joins with that role.', at: '.share-role.has-link .share-url' },
-      { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
+      { text: 'Pick a role and create a secret link. It’s copied for you.', at: '.share-create' },
+      { text: 'Anyone who opens the link joins with that role.', at: '.share-invite.active .share-invite-title' },
+      { text: 'Press the trash button to stop a link working.', at: '.share-invite.active .share-revoke' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
-      await page.locator('.share-role.has-link').waitFor();
-      return { selector: '.share-roles', pad: 60 };
+      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-invite.active').waitFor();
+      return { selector: '.share', pad: 20 };
     },
   },
   'go-back': {
@@ -701,20 +701,20 @@ export const SCENES = {
     },
   },
   'share-copy': {
-    alt: 'Share this Project: a role’s secret link, with its copy button',
+    alt: 'Share this Project: a secret link in Invite history, with its copy button',
     query: 'relay=up',
     steps: [
-      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-role.has-link .share-copied, .share-role.has-link .share-copy' },
-      { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
+      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-invite.active .share-copied, .share-invite.active .share-copy' },
+      { text: 'Each link shows who joined with it. The trash button stops it working.', at: '.share-invite.active .share-revoke' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
-      await page.locator('.share-role.has-link').waitFor();
+      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-invite.active').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
-      await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
+      await page.locator('.share-invite.active').locator('.share-copied, .share-copy').first().waitFor();
       await page.mouse.move(0, 0);
-      return { selector: '.share-roles', pad: 60 };
+      return { selector: '.share', pad: 20 };
     },
   },
   'library-guests': {

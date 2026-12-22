@@ -13,12 +13,12 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
-import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
+import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
@@ -103,7 +103,7 @@ function setRoom(id: string, view: RoomView | null) {
   if (view) return;
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
-  openCards.delete(id);
+  uncopied.delete(id);
 }
 const notes = new Map<string, string>();
 type RoomAction = () => Promise<RoomView | null | void>;
@@ -248,16 +248,17 @@ const loadingInvites = new Set<string>();
 /** Projects whose invites may have changed since they were last read: Share reads them again
  *  when it next draws, or, with a read out, once that read answers. */
 const staleInvites = new Set<string>();
-/** Why the last read of a project's invites failed. The cards keep the links last read; the
- *  history, which may be out of date, shows nothing until a read succeeds. */
+/** Why the last read of a project's invites failed. Until one succeeds the history shows only the
+ *  live links last read, so they can still be copied and revoked, and says it couldn't check who
+ *  joined. */
 const inviteErrors = new Map<string, string>();
-/** Projects whose Invite history is unfolded. */
-const historyOpen = new Set<string>();
+/** Projects whose Invite history the host folded: it starts open. */
+const historyClosed = new Set<string>();
 /** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
 const linkEdits = new Map<string, number>();
 const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
 
-/** The secret links and the invite history, from one read so the cards and history agree. */
+/** The secret links and the invite history, from one read so the two agree. */
 async function loadInvites(p: Project) {
   if (loadingInvites.has(p.id)) return void staleInvites.add(p.id);
   staleInvites.delete(p.id);
@@ -288,37 +289,59 @@ function tryAgain(p: Project): HTMLElement {
 }
 
 /** Every invite the project has made: who made it, its role, whether it is open, used, expired
- *  or revoked, and who joined through it. Folded until the host opens it. */
-function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | null {
-  const all = history.get(p.id);
-  if (!all?.length) return null;
+ *  or revoked, and who joined through it. A secret link's row copies it, changes how long it
+ *  lasts and revokes it. */
+function inviteHistory(p: Project, members: readonly Member[], bead?: string, canvas?: string): HTMLElement | null {
+  const live = liveLinks(links.get(p.id)) ?? [];
+  const all = inviteRows(history.get(p.id) ?? [], live);
+  if (!all.length) return null;
   const nameOf = (id: string) => members.find((m) => m.id === id)?.name;
+  const foldKey = `share-history-${p.id}`;
   const row = (v: InviteView) => {
     // Named, and admitted or not, as the room is now: someone since removed isn't listed.
     const people = members.filter((m) => v.people.includes(m.id));
     const made = inviteMade(v, nameOf);
+    const link = live.find((l) => l.id === v.id);
+    const joined = joinedNote(link, people.length, inviteErrors.has(p.id));
     return h(
       "li",
       { class: `share-invite ${v.status}` },
       h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v, nameOf))),
-      made ? h("div", { class: "share-joined" }, made) : null,
-      lastsChangeable(v) ? changeLastsPicker(p, v) : null,
+      h(
+        "div",
+        { class: "share-invite-row" },
+        h("span", { class: "share-invite-made" }, made),
+        lastsChangeable(v) ? h("span", { class: "share-invite-acts" }, link ? copyControl(p, link, foldKey, bead, canvas) : null, changeLastsPicker(p, v, foldKey), revokeControl(p, v, foldKey)) : null,
+      ),
+      link && uncopied.get(p.id) === link.id ? h("input", { class: "share-url", readonly: "", value: linkOn(link.url, bead, canvas), "aria-label": inviteTitle(v) }) : null,
       people.length
         ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
         : null,
+      joined ? h("div", { class: "share-joined" }, joined) : null,
     );
   };
   const open = all.some((v) => v.status === "active");
   const fold = h(
     "details",
     { class: "share-card share-history" },
-    h("summary", {}, icon(History), `Invite history (${all.length})`),
+    focusKeyed(h("summary", {}, icon(History), `Invite history (${all.length})`), foldKey),
     open ? withContext(button("Revoke all links", () => revokeAll(p), "link share-revoke-all"), controlContext("Revoke every open link to this project", p)) : null,
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
-  fold.open = historyOpen.has(p.id);
-  fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
+  fold.open = !historyClosed.has(p.id);
+  fold.addEventListener("toggle", () => (fold.open ? historyClosed.delete(p.id) : historyClosed.add(p.id)));
   return fold;
+}
+
+/** Copy a live link from its row; "Copied" for a moment after. */
+function copyControl(p: Project, l: LinkView, foldKey: string, bead?: string, canvas?: string): HTMLElement {
+  if (copied.get(p.id) === l.id) return h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied");
+  return focusKeyed(iconButton(Link, `Copy ${roleLabel(l.role)} secret link`, () => copyLink(p, l, bead, canvas), "share-copy"), `share-copy-${l.id}`, foldKey);
+}
+
+function revokeControl(p: Project, v: InviteView, foldKey: string): HTMLElement {
+  const b = iconButton(Trash2, `Revoke ${v.status === "expired" ? "expired " : ""}${inviteTitle(v)}`, () => revokeLink(p, v), "share-revoke");
+  return withContext(focusKeyed(b, `share-revoke-${v.id}`, foldKey), controlContext(`Revoke this ${inviteTitle(v)}`, p));
 }
 
 /** How long each project's new secret links last, as the host last chose; Never until they do. */
@@ -329,22 +352,22 @@ const lastsOptions = (placeholder?: string) => [
   ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label)),
 ];
 
-/** How long a link made from the role cards lasts. A live link keeps its own length. */
+/** How long the next link made lasts. A live link keeps its own length. */
 function lastsPicker(p: Project): HTMLElement {
-  const pick = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...lastsOptions()) as HTMLSelectElement;
+  const pick = focusKeyed(h("select", { class: "share-lasts", "aria-label": "Secret link expiry" }, ...lastsOptions()) as HTMLSelectElement, `share-lasts-${p.id}`);
   pick.value = lastsValue(newLasts.get(p.id) ?? null);
   pick.addEventListener("change", () => newLasts.set(p.id, lastsFrom(pick.value)));
-  return h("label", { class: "share-lasts-row" }, "New links last ", pick);
+  return h("label", { class: "share-lasts-row" }, "Expiry ", pick);
 }
 
 /** In the history: make a secret link last a new length from now, renewing one that ran out. */
-function changeLastsPicker(p: Project, v: InviteView): HTMLElement {
+function changeLastsPicker(p: Project, v: InviteView, foldKey: string): HTMLElement {
   const verb = v.status === "expired" ? "Renew for" : "Change to";
   const pick = h("select", { class: "share-lasts", "aria-label": `${verb}: ${inviteTitle(v)}` }, ...lastsOptions(`${verb}…`)) as HTMLSelectElement;
   pick.addEventListener("change", () => {
     if (pick.value) changeLasts(p, v, lastsFrom(pick.value));
   });
-  return h("div", { class: "share-invite-lasts" }, pick);
+  return focusKeyed(pick, `share-lasts-${v.id}`, foldKey);
 }
 
 function changeLasts(p: Project, v: InviteView, ms: number | null) {
@@ -359,15 +382,18 @@ function changeLasts(p: Project, v: InviteView, ms: number | null) {
   );
 }
 
-/** How long a role's copy icon shows its check. */
+/** How long Copied shows after a copy. */
 export const COPIED_MS = 2000;
-/** The role whose link was just copied, per project, until COPIED_MS passes. */
-const copied = new Map<string, RoomRole>();
+/** The id of the link just copied, per project, until COPIED_MS passes. */
+const copied = new Map<string, string>();
 const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const COPY_FAILED = "Couldn't copy. Select the link and copy it.";
-function showCopied(p: Project, role: RoomRole) {
+/** The id of the link the clipboard refused, per project: its row shows the link to select. */
+const uncopied = new Map<string, string>();
+const COPY_FAILED = "Couldn't copy. Select the link in Invite history and copy it.";
+function showCopied(p: Project, link: string) {
   if (notes.get(p.id) === COPY_FAILED) notes.delete(p.id);
-  copied.set(p.id, role);
+  uncopied.delete(p.id);
+  copied.set(p.id, link);
   clearTimeout(copiedTimers.get(p.id));
   copiedTimers.set(
     p.id,
@@ -379,16 +405,10 @@ function showCopied(p: Project, role: RoomRole) {
   );
   render();
 }
-function copyFailed(p: Project) {
+function copyFailed(p: Project, link: string) {
+  uncopied.set(p.id, link);
+  historyClosed.delete(p.id);
   notes.set(p.id, COPY_FAILED);
-  render();
-}
-
-/** The role card open over the others, per project. */
-const openCards = new Map<string, RoomRole>();
-function toggleCard(p: Project, role: RoomRole) {
-  if (openCards.get(p.id) === role) openCards.delete(p.id);
-  else openCards.set(p.id, role);
   render();
 }
 
@@ -439,25 +459,42 @@ function clipboardSlot() {
   };
 }
 
-/** Make (or show again) the role's secret link, open its card, and copy it. */
-function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) {
+/** The role each project's next secret link gives, as the host last chose. */
+const linkRoles = new Map<string, RoomRole>();
+/** Projects with a secret link being made. */
+const makingLink = new Set<string>();
+
+/** Make the role's secret link, or get the live one it has, and copy it. Its row in the history,
+ *  opened if it was folded, shows it. */
+function createLink(p: Project, bead?: string, canvas?: string) {
+  if (makingLink.has(p.id)) return;
+  // As picked now: a change while the link is being made, or before Retry, is for the next one.
+  const role = linkRoles.get(p.id) ?? "collaborator";
+  const lasts = newLasts.get(p.id) ?? null;
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
+      makingLink.add(p.id);
+      render();
       let l: LinkView;
       try {
-        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name, lasts: newLasts.get(p.id) ?? null });
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name, lasts });
       } catch (e) {
         slot.fail(e);
         throw e;
+      } finally {
+        makingLink.delete(p.id);
       }
+      const had = links.get(p.id)?.find((x) => x.id === l.id);
       edited(p.id);
-      links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
+      links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), had ? { ...l, joined: had.joined } : l]);
       void loadInvites(p);
-      openCards.set(p.id, role);
+      historyClosed.delete(p.id);
       render();
-      if (await slot.give(linkOn(l.url, bead, canvas))) showCopied(p, role);
-      else copyFailed(p);
+      if (!(await slot.give(linkOn(l.url, bead, canvas)))) return copyFailed(p, l.id);
+      // The host's app counts who joined a link it just made (none), but not one already there.
+      if (had || l.joined === null) notes.set(p.id, alreadyMade(roleLabel(role), l));
+      showCopied(p, l.id);
     }),
   );
 }
@@ -465,17 +502,19 @@ function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) 
 /** Straight from the click, not after an await or a microtask: WebKit may refuse it then. */
 function copyLink(p: Project, l: LinkView, bead?: string, canvas?: string) {
   writeNow(linkOn(l.url, bead, canvas)).then(
-    () => showCopied(p, l.role),
-    () => copyFailed(p),
+    () => showCopied(p, l.id),
+    () => copyFailed(p, l.id),
   );
 }
 
-function revokeLink(p: Project, l: LinkView) {
+function revokeLink(p: Project, l: Pick<InviteView, "id" | "role">) {
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
       await call("room_link_revoke", { id: p.id, link: l.id });
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
+      // Shown as revoked until the next read says when.
+      history.set(p.id, (history.get(p.id) ?? []).map((v) => (v.id === l.id ? { ...v, status: "revoked", revoked_by: "host" } : v)));
       void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
     }),
@@ -497,41 +536,28 @@ function revokeAll(p: Project) {
   );
 }
 
-/** Closed cards offer to create a link or open the link that's already there. */
-function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
-  const l = linkFor(liveLinks(links.get(p.id)), card.role);
-  const label = `${card.label} secret link`;
-  const open = openCards.get(p.id) === card.role;
-  // Until the first read answers, a card can't tell whether its role has a link.
-  const unread = !links.has(p.id);
-  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create a ${card.label} secret link`, p));
-  const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
-  const toggle = () => toggleCard(p, card.role);
-  const roleKey = `share-role-${p.id}-${card.role}`;
-  const name = focusKeyed(button([card.label, icon(ChevronDown, 14)], toggle, "share-role-name"), roleKey);
-  name.setAttribute("aria-expanded", String(open));
-  const body = !l
-    ? [unread ? h("div", { class: "share-joined" }, "…") : create()]
-    : open
-      ? [
-          h(
-            "div",
-            { class: "share-link" },
-            h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead, canvas), "aria-label": label }),
-            copied.get(p.id) === card.role
-              ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
-              : iconButton(Link, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
-          ),
-          h("div", { class: "share-link-acts" }, joined, h("span", { class: "share-expiry" }, linkExpiry(l)), button("Revoke", () => revokeLink(p, l), "link")),
-        ]
-      : [focusKeyed(button([icon(Link, 14), "Share secret link"], toggle, "btn share-existing link-action"), `${roleKey}-share`, roleKey), joined];
+/** What each role can do, as the line under its picker says. */
+const roleCan = (role: RoomRole) => ROLE_CARDS.find((c) => c.role === role)?.can ?? "";
+
+/** Pick a role and how long the link lasts, and Create secret link. */
+function linkForm(p: Project, bead?: string, canvas?: string): HTMLElement {
+  const role = linkRoles.get(p.id) ?? "collaborator";
+  const pick = h("select", { class: "share-link-role", "aria-label": "Secret link role" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
+  pick.value = role;
+  const can = h("div", { class: "share-role-can" }, roleCan(role));
+  pick.addEventListener("change", () => {
+    linkRoles.set(p.id, pick.value as RoomRole);
+    can.textContent = roleCan(pick.value as RoomRole);
+  });
+  const making = makingLink.has(p.id);
+  // Creating… stays focusable, so a keyboard user who pressed it is still on it after the redraw.
+  const create = button(making ? "Creating…" : [icon(Link, 14), "Create secret link"], () => createLink(p, bead, canvas), "btn primary share-create");
+  create.setAttribute("aria-disabled", String(making));
   return h(
     "div",
-    { class: `share-role${l ? " has-link" : ""}${open ? " open" : ""}`, "data-at": String(at) },
-    name,
-    open ? focusKeyed(iconButton(X, `Close ${card.label} link details`, toggle, "dialog-x"), `${roleKey}-close`, roleKey) : null,
-    h("div", { class: "share-role-can" }, card.can),
-    ...body,
+    {},
+    h("div", { class: "share-link-form" }, focusKeyed(pick, `share-link-role-${p.id}`), lastsPicker(p), withContext(focusKeyed(create, `share-create-${p.id}`), controlContext("Create a secret link for the picked role", p))),
+    can,
   );
 }
 
@@ -864,7 +890,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   const domain = domainShare(p);
   // Someone who joined again since is listed as a member, not as gone.
   const leftDomain = (r.left_domain ?? []).filter((x) => !r.members.some((m) => m.id === x.id));
-  const root = h(
+  return h(
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
@@ -873,8 +899,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     section(
       Link,
       "Share a secret link",
-      lastsPicker(p),
-      h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
+      linkForm(p, bead, canvas),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
@@ -918,7 +943,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
           ),
         )
       : null,
-    inviteHistory(p, r.members),
+    inviteHistory(p, r.members, bead, canvas),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
@@ -937,18 +962,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
-    note ? h("div", noteAttrs, note, " ", retryControl) : null,
+    note ? h("div", { ...noteAttrs, class: "room-note share-note" }, note, " ", retryControl) : null,
   );
-  // A click anywhere but the role cards closes the open one.
-  root.addEventListener("click", (e) => {
-    if (!openCards.has(p.id) || (e.target instanceof Element && e.target.closest(".share-role"))) return;
-    openCards.delete(p.id);
-    // A click inside any form here waits for the next task to redraw, so a submit it starts (Email
-    // invite, or Enter in its address box, which clicks it) lands first: replacing the form drops it.
-    if (e.target instanceof Element && e.target.closest("form")) setTimeout(render);
-    else render();
-  });
-  return root;
 }
 
 /** After Dismiss: who was dismissed, with Undo. */
