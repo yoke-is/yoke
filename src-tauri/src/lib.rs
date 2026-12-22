@@ -127,6 +127,7 @@ mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
+pub mod sketch_history;
 pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
@@ -490,6 +491,10 @@ const GUEST_SAFE: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "sketch_draft",
+    // Kept and attached sketches: this Mac's own copies, in its app folder, as a draft is.
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_scene",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
     "blog_disconnect",
@@ -1731,6 +1736,9 @@ async fn remove_project(
                 };
                 format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
             });
+        if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
+        }
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = channels::forget(b.store().dir(), &id) {
@@ -8678,6 +8686,67 @@ async fn sketch_draft(
     .await
 }
 
+/// Project `id`'s kept and attached sketches, newest first, each with its thumbnail.
+#[tauri::command]
+async fn sketch_history(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<sketch_history::Listed>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch_history::list(b.store().dir(), &project)?)
+    })
+    .await
+}
+
+/// Keep a sketch in project `id`'s history, with `thumb`, a small PNG of it, in base64.
+#[tauri::command]
+async fn sketch_history_keep(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    keep: sketch_history::Keep,
+    thumb: String,
+) -> R<sketch_history::Entry> {
+    use base64::Engine;
+    let thumb = base64::engine::general_purpose::STANDARD
+        .decode(thumb.as_bytes())
+        .map_err(|_| UiError {
+            kind: "invalid".into(),
+            message: "That sketch thumbnail couldn't be read.".into(),
+        })?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch_history::put(
+            b.store().dir(),
+            &project,
+            keep,
+            &thumb,
+            chat::now_ms(),
+        )?)
+    })
+    .await
+}
+
+/// The editable scene of entry `entry` in project `id`'s sketch history.
+#[tauri::command]
+async fn sketch_history_scene(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    entry: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch_history::scene(b.store().dir(), &project, &entry)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -9679,6 +9748,9 @@ pub fn run() {
             blog_undo,
             drawing_save,
             sketch_draft,
+            sketch_history,
+            sketch_history_keep,
+            sketch_history_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);
@@ -11260,6 +11332,26 @@ mod tests {
     }
 
     #[test]
+    fn an_invited_person_keeps_and_lists_their_own_sketches_as_they_draft_them() {
+        use serde_json::json;
+        let d = tempfile::tempdir().unwrap();
+        let (hosts_too, _) = crate::guest::tests::host_that_joined(d.path());
+        let only_joined = crate::guest::Guest::new(d.path().join("fresh"));
+        let room = crate::guest::tests::ROOM;
+        for g in [&hosts_too, &only_joined] {
+            for cmd in [
+                "sketch_draft",
+                "sketch_history",
+                "sketch_history_keep",
+                "sketch_history_scene",
+            ] {
+                let args = tauri::ipc::InvokeBody::Json(json!({ "id": room, "entry": "e" }));
+                assert!(super::host_only_refusal(g, cmd, &args).is_none(), "{cmd}");
+            }
+        }
+    }
+
+    #[test]
     fn a_guest_with_no_projects_of_its_own_keeps_and_reopens_a_sketch_of_the_joined_project() {
         let d = tempfile::tempdir().unwrap();
         let (g, dir) = crate::guest::tests::guest_that_joined(d.path());
@@ -11270,6 +11362,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();
         crate::sketch::draft(store.dir(), &id, Some(kept.clone()), false).unwrap();

@@ -30,6 +30,8 @@ Draw on a canvas opens the existing editor inline in the conversation. Its norma
 
 **Keep draft** hides the editor without discarding it. Draft scene and note are kept per project as plain JSON under the app’s `sketches` folder and read again after restart. An attachment freezes one revision; edits made while its picture is exported remain a separate draft. Failed attachment or draft cleanup remains visible and retryable. The normal message log, cancellation and Stop rules apply to sending.
 
+Every draft you keep and every sketch you attach also goes into the project's sketch history, a row of named thumbnails under the editor. Click one to open it in the editor and keep editing; what was drawn there before is kept as a draft first. Keeping a reopened draft again updates it; an attached sketch stays as it was attached, and editing it makes a new draft. The history is kept per project under the app's `sketches/history` folder (a small picture, the editable scene and an `index.json` of names). Nothing clears it automatically; forgetting the project deletes it.
+
 Attached pictures and editable scenes remain together under the app’s `sketches` folder. Their generated file identity distinguishes revisions. Text-only snippets, agent tickets and Memory exports carry a page reference or image notice instead of encoded picture bytes.
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
