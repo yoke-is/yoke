@@ -67,3 +67,15 @@ it("keeps the availability note beside the greyed Start now of a task nobody hol
   expect(el.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
   expect(tell).not.toHaveBeenCalled();
 });
+
+it("still says why the task can't start while ARCI is folded, and says nothing once someone has it", async () => {
+  const { el } = await setup();
+  el.querySelector<HTMLElement>(".arci-toggle")!.click();
+  expect(el.querySelector(".arci-row")).toBeNull();
+  expect(el.querySelector(".start-availability")?.textContent).toBe("Pick who is Responsible to start it. All agents are busy right now. The Concierge can queue the start request.");
+  stopBoard();
+  document.body.replaceChildren();
+  const held = await setup({ assignee: "cook" });
+  held.el.querySelector<HTMLElement>(".arci-toggle")!.click();
+  expect(held.el.querySelector(".start-availability")).toBeNull();
+});

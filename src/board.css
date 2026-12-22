@@ -206,9 +206,10 @@
 .board-view .drawer .arci-toggle::after { content: "›"; font-weight: 400; }
 .board-view .drawer .arci-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
 .board-view .drawer :is(.arci-toggle, .blocked-button):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.blocked-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
+.blocked-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); max-height: none; overflow: hidden; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
 .blocked-dialog::backdrop { background: #15140f45; }
-.blocked-dialog-card { position: relative; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+/* The card scrolls, not the dialog: a press on the dialog itself closes it, scrollbar and all. */
+.blocked-dialog-card { position: relative; box-sizing: border-box; max-height: calc(100vh - 34px); overflow: auto; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .blocked-dialog h2 { font-size: 18px; margin: 0 28px 10px 0; }
 .blocked-dialog .unblock > * { margin: 0 0 10px; }
 .blocked-dialog .unblock > :last-child { margin-bottom: 0; }
@@ -389,6 +390,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .task-assignee { margin: 0 0 4px; }
 /* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
 .drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-rows.folded { display: flex; align-items: baseline; }
+.drawer .arci-rows.folded > p { margin: 0; font-size: 12.5px; }
 .drawer .arci-rows > h3 { grid-column: 1 / -1; margin: 0; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
 /* Start now waits, greyed, for someone Responsible. */
 .drawer .start-task:disabled { opacity: 1; background: var(--rule); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }

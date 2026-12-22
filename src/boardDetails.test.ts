@@ -60,9 +60,12 @@ describe("a blocked card's dialog", () => {
   it("follows the card while open: a new title shows, the same words stay put, and it closes once nothing blocks the card", async () => {
     const { el, other, shown } = await waiting();
     const dialog = openBlocked(el);
-    const list = dialog.querySelector(".blockers");
-    window.dispatchEvent(new Event("focus"));
-    await new Promise((r) => setTimeout(r, 20));
+    const list = dialog.querySelector(".blockers")!;
+    // As a pull request's state does, loading into the words after they are drawn.
+    list.setAttribute("data-loaded", "");
+    const row = shown().querySelector(".task-state");
+    shown().querySelector<HTMLElement>(".arci-toggle")!.click();
+    expect(shown().querySelector(".task-state")).not.toBe(row);
     expect(dialog.querySelector(".blockers")).toBe(list);
     dialog.querySelector<HTMLElement>(".blockers button, .blockers [tabindex]")!.focus();
     other.title = "Renamed meanwhile";
@@ -74,6 +77,8 @@ describe("a blocked card's dialog", () => {
     await vi.waitFor(() => expect(document.querySelector("dialog.blocked-dialog")).toBeNull());
     expect(shown().querySelector(".blocked-button")).toBeNull();
     expect(shown().querySelector(".task-status-word")!.textContent).toBe("Backlog");
+    // Its button is gone, so focus stays in the card.
+    expect(document.activeElement).toBe(shown().querySelector("button.close"));
   });
 
   it("says the label that holds a card waiting on nothing else", async () => {
@@ -103,6 +108,12 @@ describe("the row under a card's title", () => {
     expect(row().querySelector(".task-status-word")!.textContent).toBe("In progress");
     expect(row().querySelector(".task-from")!.firstChild!.textContent).toBe("From");
     expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toContain("The epic");
+    const pill = () => row().querySelector<HTMLElement>(".task-from .pill-open")!;
+    const drawn = pill();
+    drawn.focus();
+    drawer(el)!.querySelector<HTMLElement>(".arci-toggle")!.click();
+    expect(pill()).not.toBe(drawn);
+    expect(document.activeElement).toBe(pill());
     row().querySelector<HTMLElement>(".task-from .pill-id")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", expect.objectContaining({ bead: "yoke-5si" })));
     await vi.waitFor(() => expect(drawer(el)!.dataset.card).toBe("yoke-5si"));

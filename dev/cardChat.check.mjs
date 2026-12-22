@@ -131,6 +131,15 @@ async function states(browser, engine, size) {
     await page.keyboard.press(i % 3 ? 'Tab' : 'Shift+Tab');
     assert.ok(await dialog.evaluate((d) => d.contains(document.activeElement)), `${name}: Tab stays in the dialog`);
   }
+  // A note longer than the window scrolls inside the card; the dialog, whose own press closes it, has no scrollbar.
+  const long = await dialog.evaluate((d) => {
+    const how = d.querySelector('.how'); const filler = document.createElement('p'); filler.style.height = '2000px'; how.after(filler);
+    const card = d.firstElementChild; const r = d.getBoundingClientRect();
+    const got = { fits: r.top >= 0 && r.bottom <= innerHeight, card: card.scrollHeight > card.clientHeight, dialog: d.scrollHeight > d.clientHeight };
+    filler.remove();
+    return got;
+  });
+  assert.deepEqual(long, { fits: true, card: true, dialog: false }, name);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   assert.deepEqual(await page.evaluate(() => [document.activeElement.className, document.querySelector('.drawer').dataset.card]), ['blocked-button', CARDS.blocked], `${name}: Escape gives focus back and leaves the card open`);

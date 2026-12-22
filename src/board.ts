@@ -4,7 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain } from "./dom";
+import { focusAgain, focusKeyed } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP } from "./arciLogic";
 import { cardComposer, type CardComposer } from "./cardComposer";
@@ -14,7 +14,7 @@ import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./c
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
-import { blockedDialog, type BlockedDialog } from "./components/blockedDialog";
+import { blockedDialog, type BlockedDetail, type BlockedDialog } from "./components/blockedDialog";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
@@ -199,6 +199,8 @@ export interface DetailPresentation {
   close(): void;
   showLabel(label: string): void;
 }
+
+const NOBODY_RESPONSIBLE = "Pick who is Responsible to start it.";
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
@@ -732,7 +734,8 @@ class Board {
       this.arciClosed = !this.arciClosed;
       this.render();
     });
-    if (this.arciClosed) return h("div", { class: "task-assignee arci-rows" }, h("h3", {}, toggle));
+    // Folded, it still says why nobody can start the task.
+    if (this.arciClosed) return h("div", { class: "task-assignee arci-rows folded" }, h("h3", {}, toggle), this.startAvailability(b, true));
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
     return h("div", { class: "task-assignee arci-rows" },
@@ -1443,6 +1446,8 @@ class Board {
     const keyed = !keep && active instanceof HTMLElement && active.dataset.focusKey && this.el.contains(active) ? active : null;
     this.stopPillOverflow();
     this.blockedDetail = null;
+    // Before the next card is drawn, so focus isn't given to that card's button.
+    if (this.blockedOpen && this.blockedOpen.id !== this.detail?.id) this.blockedOpen.dialog.close();
     this.mount(this.body());
     this.redrawBlocked();
     this.drawFilters();
@@ -1503,7 +1508,7 @@ class Board {
   private descOpen = false;
 
   /** What the open card's Blocked button shows, as last drawn: null when it has no such button. */
-  private blockedDetail: HTMLElement | null = null;
+  private blockedDetail: BlockedDetail | null = null;
   private blockedOpen: { id: string; dialog: BlockedDialog } | null = null;
 
   /** The open card's Blocked button: a dialog says what blocks it and what comes next. */
@@ -1517,12 +1522,13 @@ class Board {
     return open;
   }
 
-  /** Keep an open dialog in step with the card: close it once another card is open or nothing blocks this one. */
+  /** Keep an open dialog in step with its card, and close it once nothing blocks the card. */
   private redrawBlocked() {
     if (!this.blockedOpen) return;
-    const { id, dialog } = this.blockedOpen;
-    if (this.blockedDetail && this.detail?.id === id) dialog.show(this.blockedDetail);
-    else dialog.close();
+    if (this.blockedDetail) return this.blockedOpen.dialog.show(this.blockedDetail);
+    this.blockedOpen.dialog.close();
+    // The button that opened it is gone too.
+    if (!this.el.contains(document.activeElement)) this.focusDrawer = true;
   }
 
   /** The row under the title: its status, or the Blocked button that says it and why, and the epic
@@ -1532,6 +1538,7 @@ class Board {
     // An epic the list doesn't hold still opens, by its id.
     const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
     if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
+    if (epic) focusKeyed(epic.querySelector<HTMLElement>(".pill-open")!, "card-epic");
     // On a project server nothing else changes a task's status without a mouse.
     const state = this.server?.write && !isEpic(b)
       ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), statusPicker(status, (to) => void this.move(b, to)))
@@ -2486,9 +2493,10 @@ class Board {
     this.reread();
   }
 
-  private startAvailability(b: Bead): HTMLElement | null {
+  private startAvailability(b: Bead, folded = false): HTMLElement | null {
     if (this.room || b.assignee || b.issue_type === "epic" || b.status === "closed" || this.onCards.get(b.id)?.length) return null;
-    const why = this.startReason();
+    // Start now says the first itself while the rows show.
+    const why = [folded && !this.server ? NOBODY_RESPONSIBLE : null, this.startReason()].filter(Boolean).join(" ");
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
 
@@ -2518,7 +2526,7 @@ class Board {
   /** Start now moves a task to In progress. A task can't go In progress until someone is
    *  Responsible for it, so until then the button is greyed and says why. */
   private startRow(b: Bead): Node {
-    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
+    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why || this.starting.has(b.id);
     if (why) start.title = why;
@@ -2583,7 +2591,7 @@ class Board {
       const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       // What only the person can clear stays on the card; any other block is a button away.
-      this.blockedDetail = waitsForPerson ? null : unblock;
+      this.blockedDetail = waitsForPerson || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
       state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
