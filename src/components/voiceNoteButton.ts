@@ -82,14 +82,14 @@ export type VoiceNoteControl = HTMLElement & {
   said: HTMLElement;
 };
 
-/** The control for the box `target` names. `lasting` keeps it drawn across absences from the page,
- *  for a control its caller builds once and shows again later. */
 /** Whose box a recording made elsewhere belongs to, as this box's control says it. */
 function whereText(key: string, t: VoiceTarget | null | undefined): string {
   if (!key.startsWith("chat:")) return "for another card";
   return t && key === `chat:${t.project.id}` ? "for the chat" : "for another chat";
 }
 
+/** The control for the box `target` names. `lasting` keeps it drawn across absences from the page,
+ *  for a control its caller builds once and shows again later. */
 export function voiceNoteButton(target: () => VoiceTarget | null, lasting = false): VoiceNoteControl {
   if (!watching) {
     watching = true;
