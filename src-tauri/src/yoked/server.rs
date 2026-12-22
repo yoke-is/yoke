@@ -535,17 +535,7 @@ impl Server {
                     // Its request is forgotten after IDS_KEPT_DAYS, but the agent can outlive it:
                     // starting again under its id would take over its record, and Stop couldn't
                     // find it any more.
-                    let live = self.agents.get(id).filter(|a| {
-                        matches!(
-                            a.life,
-                            super::agents::Life::Starting | super::agents::Life::Running
-                        )
-                    });
-                    // When this Mac's processes can't be listed, it may.
-                    let may_run = |a: &super::agents::Agent| {
-                        super::tree::listed().is_none_or(|p| a.may_run(&p))
-                    };
-                    if live.is_some_and(may_run) {
+                    if self.agents.may_still_run(id) {
                         return reply(Message::error(
                             id,
                             "An agent with this id may still be running. Start it under another id.",
