@@ -1934,16 +1934,18 @@ async fn site_deploy_state(
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
+        // Read once, so the Worker line below matches whether the relay was asked.
+        let stopped = stop.is_stopped();
         // one-shot: both reads end, and the scope joins them before the deploy goes on.
         let (pack, unlisted) = std::thread::scope(|scope| {
-            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+            let unlisted = (local && id == p.id && !stopped).then(|| {
                 scope.spawn(|| {
                     site_deploy::unlisted_while_quiet(store, &id, &write, || {
                         site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
                     })
                 })
             });
-            let pack = (local && !stop.is_stopped())
+            let pack = (local && !stopped)
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten();
             (
@@ -1961,11 +1963,7 @@ async fn site_deploy_state(
             without_worker,
         } = folder
             .map(|f| {
-                site_deploy::shown(
-                    site_deploy::plan(&id, &f, &|| hosts),
-                    &f,
-                    std::path::Path::new(&p.folder),
-                )
+                site_deploy::tab_shown(&id, &f, std::path::Path::new(&p.folder), hosts, stopped)
             })
             .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
