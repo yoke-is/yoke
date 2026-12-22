@@ -19,7 +19,7 @@ it("keeps a blank line between the 'What leaves the Mac' bullets, so edits to ne
 it("keeps every line short enough for edits to different sentences to merge cleanly", () => {
   // Git merges by line, so two edits to one long line conflict. Put the next sentence on its own
   // line, indented like the text above it, so it stays in the same bullet or paragraph.
-  const long = text.split("\n").filter((l) => l.length > 3000).map((l) => `${l.length} characters: ${l.slice(0, 60)}`);
+  const long = text.split("\n").filter((l) => l.length > 2000).map((l) => `${l.length} characters: ${l.slice(0, 60)}`);
   expect(long).toEqual([]);
 });
 
