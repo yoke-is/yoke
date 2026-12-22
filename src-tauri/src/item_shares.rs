@@ -225,6 +225,10 @@ struct Saved {
     /// A full copy for members the relay didn't confirm; the refresh loop sends it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     full_pending: bool,
+    /// That full copy as it was sealed, until the relay has it: a message's words aren't kept
+    /// here to seal it from again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    full: Option<String>,
 }
 
 impl Saved {
@@ -250,6 +254,35 @@ impl Saved {
             && &self.target == target
             && self.room == room.room
             && self.relay == room.relay.trim_end_matches('/')
+    }
+
+    /// A live message link whose full copy for members the relay hasn't confirmed. A task's or an
+    /// epic's is sealed again by the refresh loop.
+    fn owes_full(&self) -> bool {
+        self.target.kind == Kind::Message
+            && matches!(self.publication, Publication::Live)
+            && self.pending_visibility.is_none()
+            && self.full.is_some()
+    }
+
+    /// Seals `snapshot` as members see it, to go beside the hidden copy `hidden`, with this
+    /// link's half.
+    fn seal_full(
+        &self,
+        target: &Target,
+        snapshot: &Snapshot,
+        who: &[Mention],
+        hidden: &str,
+    ) -> Result<String, String> {
+        let half = B64
+            .decode(self.half.as_deref().unwrap_or_default())
+            .map_err(|_| LOCAL_READ.to_string())?;
+        // Keys and invite links stay out even here: the link's key travels widely, and the
+        // relay holds the half.
+        let floor = redaction(Visibility::Anyone, false, &self.host, who, &self.names);
+        let (plain, _) = snapshot_bytes(target, snapshot, who, &floor)?;
+        let key = B64.decode(&self.key).map_err(|_| LOCAL_READ.to_string())?;
+        seal_with(&full_key(&key, &half)?, &plain, &full_aad(&self.id, hidden))
     }
 
     /// When this link's address was given out, while the relay doesn't have the item.
@@ -469,17 +502,20 @@ impl Shares {
     }
 
     /// The items whose address was given out but whose create hasn't landed, once whoever made the
-    /// link has had time to send it.
+    /// link has had time to send it, and the messages whose full copy for members hasn't.
     pub fn unsent(&self) -> Result<Vec<(String, Target)>, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let now = crate::chat::now_ms();
         Ok((self.load()?.into_iter())
-            .filter(|share| share.given().is_some_and(|at| now >= at + SEND_AGAIN_MS))
+            .filter(|share| {
+                share.given().is_some_and(|at| now >= at + SEND_AGAIN_MS) || share.owes_full()
+            })
             .map(|share| (share.project, share.target))
             .collect())
     }
 
-    /// Sends the item of an address given out earlier, exactly as it was sealed then.
+    /// Sends the item of an address given out earlier, and its full copy, exactly as they were
+    /// sealed then.
     pub fn send_again(
         &self,
         project: &str,
@@ -491,17 +527,18 @@ impl Shares {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         check_room(project, room, api)?;
         let mut shares = self.load()?;
-        let Some(at) = (shares.iter())
-            .position(|share| share.given().is_some() && share.matches(project, target, room))
-        else {
+        let Some(at) = shares.iter().position(|share| {
+            (share.given().is_some() || share.owes_full()) && share.matches(project, target, room)
+        }) else {
             return Ok(());
         };
-        self.post(&mut shares, at, api, may_send)?;
-        let share = &mut shares[at];
-        share.full_pending = share.visibility == Visibility::Anyone && share.hide;
-        self.save(&shares)?;
-        self.log(&shares[at], "item_create", "revoke the link");
-        Ok(())
+        if shares[at].given().is_some() {
+            self.post(&mut shares, at, api, may_send)?;
+            self.save(&shares)?;
+            self.log(&shares[at], "item_create", "revoke the link");
+        }
+        post_full(&mut shares[at], api, may_send);
+        self.save(&shares)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -536,16 +573,20 @@ impl Shares {
             return shares[at].view().ok_or_else(|| NO_LINK.into());
         }
         let hidden = self.post(&mut shares, at, api, may_send)?;
-        self.send_full(
-            &mut shares,
-            at,
-            target,
-            snapshot,
-            &snapshot.who,
-            &hidden,
-            api,
-            may_send,
-        );
+        if shares[at].full.is_some() {
+            post_full(&mut shares[at], api, may_send);
+        } else {
+            self.send_full(
+                &mut shares,
+                at,
+                target,
+                snapshot,
+                &snapshot.who,
+                &hidden,
+                api,
+                may_send,
+            );
+        }
         self.save(&shares)?;
         let share = &shares[at];
         self.log(share, "item_create", "revoke the link");
@@ -689,7 +730,18 @@ impl Shares {
             redacted: true,
             half: None,
             full_pending: false,
+            full: None,
         });
+        if visibility == Visibility::Anyone && hide {
+            let share = &mut shares[at];
+            share.half = Some(B64.encode(random::<32>()?));
+            let Publication::Pending { sealed, .. } = &share.publication else {
+                unreachable!("just made")
+            };
+            share.full = share
+                .seal_full(target, snapshot, &snapshot.who, sealed)
+                .ok();
+        }
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
         Ok(at)
@@ -805,6 +857,8 @@ impl Shares {
         shares[at].visibility = visibility;
         shares[at].hide = hide;
         shares[at].pending_visibility = None;
+        // Sealed for the audience before this change.
+        shares[at].full = None;
         if let Some((snapshot, hidden)) = sent {
             let who = shares[at].who.clone();
             self.send_full(
@@ -1299,23 +1353,26 @@ impl Shares {
             }
         }
         let share = &mut shares[at];
-        let sent = (|| {
-            let half = B64
-                .decode(share.half.as_deref().unwrap_or_default())
-                .map_err(|_| LOCAL_READ.to_string())?;
-            // Keys and invite links stay out even here: the link's key travels widely, and the
-            // relay holds the half.
-            let floor = redaction(Visibility::Anyone, false, &share.host, who, &share.names);
-            let (plain, _) = snapshot_bytes(target, snapshot, who, &floor)?;
-            let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
-            let sealed = seal_with(
-                &full_key(&key, &half)?,
-                &plain,
-                &full_aad(&share.id, hidden),
-            )?;
-            api.put_item_share_full(&share.id, &sealed, &B64.encode(&half), may_send)
-        })();
-        share.full_pending = sent.is_err();
+        share.full = share.seal_full(target, snapshot, who, hidden).ok();
+        if share.full.is_some() {
+            post_full(share, api, may_send);
+        }
+        // Only a message's is kept to go again as it is.
+        if target.kind != Kind::Message {
+            share.full = None;
+        }
+    }
+}
+
+/// Sends the full copy `share` holds, and lets go of it once the relay has it.
+fn post_full(share: &mut Saved, api: &Api, may_send: &dyn Fn() -> bool) {
+    let (Some(full), Some(half)) = (&share.full, &share.half) else {
+        return;
+    };
+    let sent = api.put_item_share_full(&share.id, full, half, may_send);
+    share.full_pending = sent.is_err();
+    if sent.is_ok() {
+        share.full = None;
     }
 }
 
@@ -1346,6 +1403,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         redacted: false,
         half: None,
         full_pending: false,
+        full: None,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -1876,6 +1934,58 @@ mod tests {
         assert!(!live.sending && live.url == given.url);
         assert!(store.unsent().unwrap().is_empty());
         assert_eq!(log(dir.path()).lines().count(), 1);
+    }
+
+    #[test]
+    fn a_message_links_full_copy_for_members_is_sent_again_until_it_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve_every(
+            4,
+            |at, _| match at {
+                0 => reply("201 Created", ""),
+                3 => reply("204 No Content", ""),
+                _ => reply("503 Service Unavailable", "{}"),
+            },
+            true,
+        );
+        let store = Shares::new(dir.path().into());
+        let (target, selected) = item(Kind::Message, CONTENT);
+        store
+            .address(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let again = || store.send_again(PROJECT, &target, &room, &api, &|| true);
+        again().unwrap();
+        let hidden = body(&incoming(&requests));
+        let first = incoming(&requests);
+        assert!(
+            first.starts_with("PUT ") && first.contains("/full"),
+            "{first}"
+        );
+        for _ in 0..2 {
+            assert!(store.unsent().unwrap() == [(PROJECT.to_string(), target.clone())]);
+            again().unwrap();
+            assert_eq!(body(&incoming(&requests)), body(&first), "the same bytes");
+        }
+        assert!(store.unsent().unwrap().is_empty(), "nothing more to send");
+
+        assert!(!store.load().unwrap()[0].full_pending);
+        let link = store.get(PROJECT, &target, &room).unwrap().unwrap();
+        let id = store.load().unwrap()[0].id.clone();
+        let hidden = hidden["sealed"].as_str().unwrap();
+        let opened = open_full(&link, &id, &body(&first), hidden).unwrap();
+        assert_eq!(
+            opened["text"], CONTENT,
+            "beside the hidden copy it was sealed with"
+        );
     }
 
     #[test]
@@ -3160,6 +3270,7 @@ mod tests {
             hide: false,
             pending: None,
             made_before: false,
+            sending: false,
         };
         let page = decrypt(&link, put["sealed"].as_str().unwrap());
         assert!(!strings(&page).contains("ghp_"), "{page}");

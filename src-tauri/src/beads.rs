@@ -166,6 +166,10 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
 /// near current while the project is open. None until one is read, and for a project whose tasks
 /// aren't in a bd store.
 pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<Vec<Bead>> {
+    // A project moved to another task store leaves its last bd list behind.
+    if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
+        return None;
+    }
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
     lists.get(&project.id).map(|c| c.beads.clone())
 }

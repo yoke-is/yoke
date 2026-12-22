@@ -610,6 +610,16 @@ it("starts again at project members when only the older default was saved", () =
   expect(visibility(open(item, service())).value).toBe("members");
 });
 
+it("keeps project members for the next link when only Hide changes on a link for anyone", async () => {
+  const actions = service();
+  const dialog = open({ ...item, link: { url, visibility: "anyone", hide: true } }, actions);
+  dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).not.toBe(""));
+  expect(actions.setVisibility).toHaveBeenCalledOnce();
+  button(dialog, "Close").click();
+  expect(visibility(open(item, service())).value).toBe("members");
+});
+
 /** A service that gives the address first, and sends the item when `settle` says. */
 function addressFirst() {
   let settle!: (link: Link) => void;

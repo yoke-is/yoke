@@ -391,10 +391,12 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     const current = link;
     if (nextVisibility === visibility && nextHide === hide && !streamUnsure()) return;
     const version = ++visibilityVersion;
+    // Ticking Hide alone picks no audience: an older link's "anyone" may never have been a choice.
+    const picked = nextVisibility !== visibility;
     if (!current) {
       visibility = nextVisibility;
       hide = nextHide;
-      rememberVisibility(nextVisibility, version);
+      if (picked) rememberVisibility(nextVisibility, version);
       if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
@@ -411,7 +413,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
-      rememberVisibility(visibility, version);
+      if (picked) rememberVisibility(visibility, version);
       if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {
