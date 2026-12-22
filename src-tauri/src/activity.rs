@@ -65,7 +65,12 @@ impl Seen {
         self.first = Some(self.first.map_or(e.at, |f| f.min(e.at)));
         // The host has no member id; anyone else in the project does.
         let hosts = e.actor.kind == "person" && e.actor.id.is_none();
-        if !hosts || !COUNTED.contains(&e.kind.as_str()) {
+        // The Concierge's handoffs were entered as a person's before they were as an agent's.
+        let handoff = e.link.as_deref().is_some_and(|l| {
+            l.strip_prefix("bot:")
+                .is_some_and(|id| id.starts_with(crate::audit::HANDOFF))
+        });
+        if !hosts || handoff || !COUNTED.contains(&e.kind.as_str()) {
             return;
         }
         let words = e.input.or(e.output);
@@ -221,6 +226,35 @@ mod tests {
         // The host writing in the agents' own thread is the host.
         audit::record(d.path(), "p", &[audit::from_event(&chat(true))]).unwrap();
         assert_eq!(score(d.path(), "p", NOW), 2.0);
+    }
+
+    #[test]
+    fn the_hosts_message_to_a_plow_agent_counts_but_not_the_concierges_handoff() {
+        let d = tempfile::tempdir().unwrap();
+        // As `chat.rs` records each: neither says it is an agent's.
+        let bot = |id: &str, from: &str| Event::Bot {
+            id: id.into(),
+            at: NOW,
+            alias: "ap".into(),
+            role: "me".into(),
+            from: from.into(),
+            text: format!("@ap from {from}"),
+            author: Author {
+                name: from.into(),
+                ..Author::default()
+            },
+        };
+        let handoff = audit::from_event(&bot("plow-outbox-a.md", "Concierge"));
+        assert_eq!(handoff.actor.kind, "agent");
+        let mut before = handoff.clone();
+        before.actor = Actor::person(&Author {
+            name: "Concierge".into(),
+            ..Author::default()
+        });
+        audit::record(d.path(), "p", &[handoff, before]).unwrap();
+        assert_eq!(score(d.path(), "p", NOW), 0.0);
+        audit::record(d.path(), "p", &[audit::from_event(&bot("b1", "Pat"))]).unwrap();
+        assert_eq!(score(d.path(), "p", NOW), 1.0);
     }
 
     #[test]

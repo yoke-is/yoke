@@ -486,6 +486,10 @@ fn next_build<'a>(state: &State, h: &'a Host) -> Option<&'a Pool> {
 fn pass_over(state: &mut State, h: &Host, chosen: &str) {
     for p in &h.pools {
         let id = &p.project.id;
+        // Work that couldn't be read this time may still be waiting.
+        if !p.work_known {
+            continue;
+        }
         if id != chosen && p.unmet_builds() > 0 {
             *state.passed_over.entry(id.clone()).or_default() += 1;
         } else {
@@ -3399,7 +3403,12 @@ mod tests {
         h.pools[1].ready = 0;
         assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
         h.pools[1].ready = 100;
-        assert_eq!(places(&mut s, &mut h, 3), ["busy", "busy", "busy"]);
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "busy"]);
+        // A failed read of its work doesn't lose its place in the turns.
+        (h.pools[1].ready, h.pools[1].work_known) = (0, false);
+        assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
+        (h.pools[1].ready, h.pools[1].work_known) = (100, true);
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "calm"]);
     }
     #[test]
     fn activity_never_adds_past_the_macs_room_or_stops_a_working_agent() {

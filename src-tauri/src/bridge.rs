@@ -6754,11 +6754,23 @@ esac
     }
 
     #[test]
-    fn nobody_is_told_where_there_was_never_a_split() {
+    fn only_a_concierge_that_was_told_a_share_hears_it_is_gone() {
         let rig = Rig::new();
-        named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
+        let split = |json: String| {
+            fs::write(rig.bridge.store().dir().join("allocation.json"), json).unwrap();
+            rig.bridge.retire_shares();
+            notices(&rig).len()
+        };
         rig.bridge.retire_shares();
-        assert!(notices(&rig).is_empty());
+        assert!(notices(&rig).is_empty(), "no split was ever saved");
+        let one = format!(r#"{{"shares":{{"{}":100}},"agents":10}}"#, a.id);
+        assert_eq!(split(one), 0, "one project was never split");
+        let untold = format!(r#"{{"shares":{{"{}":50,"{}":50}}}}"#, a.id, b.id);
+        assert_eq!(split(untold), 0, "without a total no share was told");
+        let paused = format!(r#"{{"shares":{{"{}":0,"{}":100}}}}"#, a.id, b.id);
+        assert_eq!(split(paused), 1, "a pause was told without a total");
     }
 
     #[test]

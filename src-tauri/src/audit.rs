@@ -37,6 +37,9 @@ use std::sync::Mutex;
 /// Appends from different threads of the app must not interleave or chain off the same line.
 static WRITE: Mutex<()> = Mutex::new(());
 
+/// What the id of a message the Concierge itself hands to a Plow agent starts with.
+pub(crate) const HANDOFF: &str = "plow-outbox-";
+
 /// The kind of an entry for a task the host changed on the Board.
 pub(crate) const TASK: &str = "task";
 
@@ -528,7 +531,12 @@ pub fn from_event(e: &Event) -> Fact {
         } => {
             let (actor, action) = if role == "me" {
                 (
-                    Actor::person(author),
+                    // The Concierge's own handoffs carry no role that says it is an agent.
+                    if id.starts_with(HANDOFF) {
+                        Actor::agent(&author.name)
+                    } else {
+                        Actor::person(author)
+                    },
                     format!("{} wrote to @{alias}", author.name),
                 )
             } else {

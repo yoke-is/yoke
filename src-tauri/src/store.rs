@@ -46,11 +46,26 @@ pub struct Project {
 }
 
 /// The split of agents across projects that earlier versions kept, as much of it as is still
-/// read: which projects were in it.
+/// read.
 #[derive(Default, Deserialize)]
 struct OldSplit {
     #[serde(default)]
-    shares: BTreeMap<String, serde_json::Value>,
+    shares: BTreeMap<String, u32>,
+    #[serde(default)]
+    agents: Option<u32>,
+}
+
+impl OldSplit {
+    /// The projects whose Concierge was told of a share: none with a single project, and a
+    /// share above 0% only once the person had typed a total.
+    fn told(self) -> impl Iterator<Item = String> {
+        let several = self.shares.len() > 1;
+        let total = self.agents.is_some();
+        self.shares
+            .into_iter()
+            .filter(move |(_, share)| several && (*share == 0 || total))
+            .map(|(id, _)| id)
+    }
 }
 
 impl Project {
@@ -436,13 +451,13 @@ impl Store {
         fs::rename(tmp, path)
     }
 
-    /// The projects earlier versions gave a share of agents. Their two files are only read: an
+    /// The projects whose Concierge earlier versions told a share of agents. Their two files are only read: an
     /// older Yoke opened again still finds them.
     pub(crate) fn projects_once_shared(&self) -> BTreeSet<String> {
         ["allocation.json", "allocation-announced.json"]
             .iter()
             .filter_map(|f| read_json::<OldSplit>(&self.path(f)).ok().flatten())
-            .flat_map(|split| split.shares.into_keys())
+            .flat_map(OldSplit::told)
             .collect()
     }
 
