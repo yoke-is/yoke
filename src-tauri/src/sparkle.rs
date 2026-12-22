@@ -1095,22 +1095,31 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if let Some(old) = cache.open.clone().filter(|o| o.over(now)) {
+    if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.
         let idle = old.idle(now);
         let ending = !idle && api.end(&old.id).is_ok();
         let long = if ending { wait } else { CATCH_UP };
         let got = api.follow(&old.id, old.last_event.as_deref(), long);
         // What Sparkle found since the last read is collected before the conversation goes. If
-        // that fails, an idle one goes anyway, its moments not read again; a live one waits for
-        // the next read.
+        // that fails, an idle one goes anyway, its moments not read again; a live one stays
+        // until Sparkle says it ended, and new lines wait: it may take no more.
         match got {
             Ok(got) => {
                 cache.found(got.moments, &origins);
+                if !idle && !got.ended {
+                    old.last_event = got.last.or(old.last_event);
+                    cache.open = Some(old);
+                    keep(&cache)?;
+                    return Ok(Read {
+                        feedback: cache.noise.dismissed(),
+                        moments: cache.moments,
+                        reading: true,
+                    });
+                }
                 cache.open = None;
             }
             Err(e) if idle || e == GONE => cache.open = None,
-            // It may have ended, so new lines wait too.
             Err(e) if !new.is_empty() => return Err(e),
             Err(_) => {}
         }
@@ -2665,9 +2674,11 @@ mod tests {
         /// Adding lines fails.
         refuses: std::cell::Cell<bool>,
         /// Following the stream fails with this.
-        /// The conversations told to end.
-        told_to_end: RefCell<Vec<String>>,
         follow_fails: std::cell::Cell<Option<&'static str>>,
+        /// The conversations told to end; their streams then say they ended.
+        told_to_end: RefCell<Vec<String>>,
+        /// Being told to end fails, or the stream drops before it says so.
+        never_ends: std::cell::Cell<Option<&'static str>>,
         turn: &'static str,
         /// What the moment says.
         says: &'static str,
@@ -2777,6 +2788,7 @@ mod tests {
             go(&api, dir.path(), &[line("m1")]).unwrap();
             let mut cache = kept(dir.path());
             cache["open"]["added_at"] = (crate::chat::now_ms() - 2 * 60 * 1000).into();
+            cache["open"]["last_event"] = "evt_0".into();
             cache["open"].as_object_mut().unwrap().remove("kinds");
             let old = cache.clone();
             write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
@@ -2791,6 +2803,20 @@ mod tests {
             let got = go(&api, dir.path(), &events).unwrap();
             assert_eq!(got.moments.len(), 1);
             assert_ne!(kept(dir.path())["open"]["id"], "cnv_1");
+            // Until Sparkle says it ended, more may come: what has is kept, its place in the
+            // stream too, and new lines wait.
+            for how in ["refused", "dropped"] {
+                let api = fake();
+                api.never_ends.set(Some(how));
+                write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+                let got = go(&api, dir.path(), &events).unwrap();
+                assert!(got.reading && got.moments.len() == 1, "{how}");
+                let cache = kept(dir.path());
+                assert_eq!(cache["open"]["id"], "cnv_1", "{how}");
+                assert_eq!(cache["open"]["last_event"], "evt_1", "{how}");
+                assert_eq!(cache["turn_ids"], serde_json::json!(["sent-m1"]));
+                assert!(api.added.borrow().is_empty(), "{how}");
+            }
             // One Sparkle no longer has holds nothing to wait for.
             write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
             api.follow_fails.set(Some(GONE));
@@ -2865,6 +2891,7 @@ mod tests {
             refuses: std::cell::Cell::new(false),
             follow_fails: std::cell::Cell::new(None),
             told_to_end: RefCell::new(Vec::new()),
+            never_ends: std::cell::Cell::new(None),
             turn: "sent-m1",
             says: "Ship it at 5%",
             quiet: std::cell::Cell::new(false),
@@ -2896,6 +2923,9 @@ mod tests {
             Ok(())
         }
         fn end(&self, id: &str) -> Result<(), String> {
+            if self.never_ends.get() == Some("refused") {
+                return Err("Sparkle answered 503.".into());
+            }
             self.told_to_end.borrow_mut().push(id.into());
             Ok(())
         }
@@ -2911,6 +2941,8 @@ mod tests {
             if let Some(e) = self.follow_fails.get() {
                 return Err(e.into());
             }
+            let told = self.told_to_end.borrow().iter().any(|e| e == id);
+            let ended = self.ends.get() || (told && self.never_ends.get().is_none());
             Ok(Followed {
                 moments: if self.quiet.get() {
                     vec![]
@@ -2927,8 +2959,8 @@ mod tests {
                         turn_ids: vec![self.turn.into()],
                     }]
                 },
-                last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
-                ended: self.ends.get(),
+                last: (!ended).then(|| format!("evt_{}", self.followed.borrow().len())),
+                ended,
                 end_reason: None,
                 reset: false,
             })
