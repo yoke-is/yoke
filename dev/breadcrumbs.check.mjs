@@ -5,7 +5,8 @@
 // pressed; a project's People, Library and Memory a "Project › Page" breadcrumb; every other screen
 // "Yoke › Page". Every crumb is a button. The host's checks open Site, so the project's name and
 // Yoke's own can't be confused. Search (⌘K), Hands and Agent conversations open over a screen rather
-// than replace it, and an invited person's sidebar has no Inbox or People.
+// than replace it, and an invited person's sidebar has no Inbox or People. Memory is an Owner's too
+// (src/roleFeaturesLogic.ts): an invited Collaborator or Viewer who lands on it gets the chat.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -31,16 +32,17 @@ const screens = {
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
-  guest: [
+  owner: [
     ['chat', built, { view: 'chat' }],
     ['deploy', 'P › Deploy, Deploy pressed', { view: 'deploy' }],
     ['shipped', 'P › Shipped, Shipped pressed', { view: 'shipped' }],
     ['library', 'P › Library', { view: 'library' }],
-    // Memory is the host's: an invited person who lands on it gets the project's chat.
-    ['memory', built, { view: 'memory' }],
+    ['memory', 'P › Memory', { view: 'memory' }],
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
+  collaborator: [['memory', built, { view: 'memory' }]],
+  viewer: [['memory', built, { view: 'memory' }]],
 };
 
 function readBar() {
@@ -62,13 +64,14 @@ const browser = await chromium.launch({ headless: true });
 const results = [];
 const errors = [];
 try {
-  for (const [role, list] of Object.entries(screens)) {
+  for (const [who, list] of Object.entries(screens)) {
+    const role = who === 'host' ? 'host' : 'guest';
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     // The mock's first read of the local beads file is refused by the page's own access rules; the
     // board falls back to its fixture, as other checks also allow.
-    page.on('pageerror', (error) => { if (!/beads\.local\.json.*access control/.test(error.message)) errors.push(`${role}: ${error.message}`); });
+    page.on('pageerror', (error) => { if (!/beads\.local\.json.*access control/.test(error.message)) errors.push(`${who}: ${error.message}`); });
     const url = new URL(process.env.YOKE_MOCK_URL);
-    url.search = role === 'host' ? '?signedin=1&silent=1&update=none' : '?signedin=1&silent=1&update=none&mode=guest&access=owner';
+    url.search = role === 'host' ? '?signedin=1&silent=1&update=none' : `?signedin=1&silent=1&update=none&mode=guest&access=${who}`;
     await page.goto(url.href);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const actual = await page.evaluate(async () => (await import('/src/app.ts')).state.role);
@@ -91,8 +94,8 @@ try {
       await page.waitForFunction(({ expected, read }) => new Function(`return (${read})()`)() === expected,
         { expected, read: readBar.toString() }, { timeout: 5000 }).catch(() => {});
       const seen = await page.evaluate((read) => new Function(`return (${read})()`)(), readBar.toString());
-      await page.screenshot({ path: join(output, `${role}-${name}.png`) });
-      results.push({ role, screen: name, expected, seen });
+      await page.screenshot({ path: join(output, `${who}-${name}.png`) });
+      results.push({ role: who, screen: name, expected, seen });
     }
     if (role === 'host') {
       // Clicking crumbs for real: what the bar shows after each press.
