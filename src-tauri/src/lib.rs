@@ -1731,6 +1731,9 @@ async fn remove_project(
         preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
+        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
         // The Forget prompt promises this, so a failure is said, not only logged.
         let library = library::forget_project(b.store().dir(), &id)
             .err()
@@ -1760,9 +1763,6 @@ async fn remove_project(
         }
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
-        }
-        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
         }
         if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");

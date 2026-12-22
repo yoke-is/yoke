@@ -32,6 +32,9 @@ pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
         Ok(false) => eprintln!("yoke: kept a forgotten project's Library, which holds items"),
         Err(e) => eprintln!("yoke: couldn't delete a forgotten project's empty Library: {e}"),
     }
+    if let Err(e) = crate::epic_deploy::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't forget where a forgotten project's epics deploy: {e}");
+    }
     Ok(())
 }
 

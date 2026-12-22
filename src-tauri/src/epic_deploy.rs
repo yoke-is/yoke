@@ -211,4 +211,28 @@ mod tests {
         forget_project(d.path(), "p1").unwrap();
         forget_project(d.path(), "p3").unwrap();
     }
+
+    #[test]
+    fn a_project_forgotten_without_asking_forgets_its_epics_picks() {
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let dir = b.store().dir();
+        let kitchen = || crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        let add = |name: &str| {
+            let folder = format!("/Users/test/{name}");
+            b.store().add_project(name, &folder, kitchen()).unwrap()
+        };
+        let (gone, other) = (add("gone"), add("other"));
+        for p in [&gone, &other] {
+            let admin = format!("{}.admin", p.id);
+            let all = targets(p, &[listed(&admin, "Admin")]);
+            choose(dir, &p.id, "yoke-e1", Some(&admin), &all).unwrap();
+        }
+        crate::project_forget::remove_unasked(b, &gone.id).unwrap();
+        assert!(!file(dir, &gone.id).exists());
+        assert_eq!(chosen(dir, &other.id).unwrap().len(), 1);
+    }
 }
