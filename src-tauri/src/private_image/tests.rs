@@ -131,6 +131,10 @@ fn a_making_killed_at_any_step_leaves_nothing_or_a_whole_image() {
         let state = settle(&p, &keys, &disk).unwrap();
         assert!(!p.making().exists(), "{at:?}");
         assert!(!disk.mounted(&p.at), "{at:?}");
+        assert!(
+            std::fs::write(p.at.join("leak.txt"), "x").is_err(),
+            "{at:?}"
+        );
         if at == Step::Named {
             assert_eq!(state, State::Closed);
         } else {
@@ -433,6 +437,10 @@ fn an_open_image_whose_mark_cant_be_read_just_now_stays_open() {
     assert!(disk.mounted(&p.at));
     mode(0o600);
     open(&p, &keys, &disk).unwrap();
+    // Nor does one that isn't there say whose the image is.
+    std::fs::remove_file(&mark).unwrap();
+    open(&p, &keys, &disk).unwrap_err();
+    assert!(disk.mounted(&p.at));
     // One that was read and isn't text is another's.
     std::fs::write(&mark, [0xff, 0xfe]).unwrap();
     open(&p, &keys, &disk).unwrap_err();
@@ -507,23 +515,45 @@ fn a_link_where_an_image_opens_is_refused() {
     assert!(std::fs::write(elsewhere.join("mine.txt"), "x").is_ok());
 }
 
+/// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
+/// person's.
+#[cfg(target_os = "macos")]
+fn real_allowed(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("GITHUB_ACTIONS").as_deref() == Some("true")
+        && var("YOKE_REAL_HDIUTIL").as_deref() == Some("1")
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
+    let with = |set: &'static [(&str, &str)]| {
+        real_allowed(|k| {
+            (set.iter())
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
+    };
+    assert!(with(&[
+        ("GITHUB_ACTIONS", "true"),
+        ("YOKE_REAL_HDIUTIL", "1")
+    ]));
+    assert!(!with(&[("YOKE_REAL_HDIUTIL", "1")]));
+    assert!(!with(&[("GITHUB_ACTIONS", "true")]));
+    assert!(!with(&[]));
+}
+
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
 /// nothing asks for a password; the Keychain is still the stand-in. These mount volumes, so they run
-/// only by hand on a Mac, never on CI:
-/// `YOKE_REAL_HDIUTIL=1 ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib -- private_image::tests::real --ignored`
+/// only in ci.yml's macOS job ([`real_allowed`]).
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
 
-    const ASK: &str =
-        "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored";
-
-    /// Refuses to go on unless asked for by name, so `--include-ignored` alone mounts nothing.
+    /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
-        assert_eq!(
-            std::env::var("YOKE_REAL_HDIUTIL").as_deref(),
-            Ok("1"),
-            "{ASK}"
+        assert!(
+            real_allowed(|k| std::env::var(k).ok()),
+            "mounts disk images: runs only in ci.yml's macOS job"
         );
     }
 
@@ -556,7 +586,7 @@ mod real {
     }
 
     #[test]
-    #[ignore = "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored"]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_makes_opens_and_closes_an_image_that_hides_its_text_and_refuses_a_wrong_key() {
         asked();
         let d = tempfile::tempdir().unwrap();
@@ -586,7 +616,7 @@ mod real {
     }
 
     #[test]
-    #[ignore = "mounts throwaway disk images: run by hand with YOKE_REAL_HDIUTIL=1 and --ignored"]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_cuts_off_a_writer_only_when_forced_and_cuts_at_most_its_last_line() {
         use std::io::Write;
         asked();

@@ -558,6 +558,21 @@ jobs:
         if: matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
+      # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
+      # A filter that matches nothing passes too, so the count is checked.
+      - name: Private image on the real hdiutil
+        if: matrix.ui && matrix.rust
+        working-directory: src-tauri
+        timeout-minutes: 2
+        env:
+          YOKE_REAL_HDIUTIL: '1'
+        run: |
+          log="$RUNNER_TEMP/real-hdiutil.log"
+          code=0
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored > "$log" 2>&1 || code=$?
+          cat "$log"
+          [ "$code" = 0 ] || exit "$code"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$log" || { echo "expected both real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
