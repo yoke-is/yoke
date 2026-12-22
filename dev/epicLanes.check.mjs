@@ -52,9 +52,8 @@ try {
         const seen = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
         return [...g.children].filter(seen).map((e) => [e.className, e.innerText.trim()]);
       });
-      const title = await page.locator(`.board-view .lane ${sel} .t`).first().innerText();
       console.log({ liftedEpic: shown });
-      assert.deepEqual(shown, [['t', title]], 'the lifted epic shows its title alone');
+      assert.deepEqual(shown, [['t', 'Typo-tolerant queries']], 'the lifted epic-50 shows its title alone');
     }
     await page.screenshot({ path: `${out}/lifted-${want === 'rgb(255, 255, 255)' ? 'task' : 'epic'}-${tag}.png` });
     await page.mouse.up();
