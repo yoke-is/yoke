@@ -216,39 +216,86 @@ fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) -> bool {
 /// How long before an ask for the lead's answer that didn't go is tried again.
 const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Ask the lead, once, to answer message `id` from the researcher's findings in `file`; one that
-/// didn't go is tried again on a later poll, and none goes while everything is stopped. The
-/// message stays open for that answer.
+/// Where a message with a researcher's findings stands with the lead that is to answer it.
+#[derive(Default, Clone, Copy)]
+struct LeadAsk {
+    asked: bool,
+    /// When Yoke last tried to ask, in ms.
+    tried: u64,
+}
+
+/// Ask the lead, once, to answer message `id` in `~/.yoke/replies/{answer}.md` from the findings
+/// `label` left in `file`; one that didn't go is tried again on a later poll, and none goes while
+/// everything is stopped. The message stays open for that answer. `save` keeps each change.
+#[allow(clippy::too_many_arguments)]
 fn ask_lead_to_follow_up(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
-    dispatch: &mut Dispatch,
+    label: &str,
     file: &str,
+    answer: &str,
+    mut state: LeadAsk,
+    mut save: impl FnMut(LeadAsk) -> Result<()>,
 ) -> Result<()> {
     let now = now_ms();
-    if dispatch.lead_asked
-        || now.saturating_sub(dispatch.ask_tried) < ASK_AGAIN.as_millis() as u64
+    if state.asked
+        || now.saturating_sub(state.tried) < ASK_AGAIN.as_millis() as u64
         || crate::remote_recovery::running(b).is_err()
     {
         return Ok(());
     }
-    let record = record_path(b, id, "handoff")?;
-    dispatch.ask_tried = now;
-    write_json(&record, dispatch)?;
+    state.tried = now;
+    save(state)?;
     let ask = format!(
-        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{file}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{id}.md using a temporary file and atomic rename.",
-        dispatch.label
+        "@{label}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{file}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{answer}.md using a temporary file and atomic rename."
     );
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
         Ok(_) | Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => {
-            dispatch.lead_asked = true;
-            write_json(&record, dispatch)?;
+            state.asked = true;
+            save(state)?;
         }
         Err(error) => eprintln!("yoke: couldn't ask the lead to answer {id}: {error}"),
     }
     Ok(())
+}
+
+/// The lead's part of a message an earlier Yoke gave a researcher, saved as `<id>.follow-up.json`
+/// once the findings are in. The researcher answers in the message's own reply file, so the lead
+/// gets one of its own.
+#[derive(Serialize, Deserialize)]
+struct FollowUp {
+    reply_id: String,
+    label: String,
+    #[serde(default)]
+    lead_asked: bool,
+    #[serde(default)]
+    ask_tried: u64,
+}
+
+/// The name to show `researcher`'s findings on message `id` under, once the lead's part of it is
+/// saved: the findings are a note, and the lead's answer ends the message.
+pub(super) fn begin_follow_up(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    researcher: &str,
+) -> Result<String> {
+    let path = record_path(b, id, "follow-up")?;
+    if let Some(saved) = read_json::<FollowUp>(&path)? {
+        return Ok(saved.label);
+    }
+    let label = crate::agents::cook_label(b, project, researcher)
+        .unwrap_or_else(|_| researcher.to_string());
+    let follow_up = FollowUp {
+        reply_id: crate::store::new_id(),
+        label: label.clone(),
+        lead_asked: false,
+        ask_tried: 0,
+    };
+    write_json(&path, &follow_up)?;
+    Ok(label)
 }
 
 pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
@@ -606,6 +653,87 @@ impl Threads {
         Ok(Some(dispatch.receipt()))
     }
 
+    /// Asks the lead to answer message `id`, which an earlier Yoke gave a researcher, once the
+    /// findings show, and publishes that answer, which ends the message.
+    pub(super) fn poll_follow_up(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        thread: &str,
+        id: &str,
+    ) -> Result<()> {
+        let Ok(record) = record_path(b, id, "follow-up") else {
+            return Ok(());
+        };
+        let Some(mut follow_up) = read_json::<FollowUp>(&record)? else {
+            return Ok(());
+        };
+        let findings = format!("{id}.md");
+        let answer = b
+            .poll_replies(project, &follow_up.reply_id)?
+            .into_iter()
+            .find(|reply| reply.is_final);
+        let published = {
+            let _route = lock_route(b, id)?;
+            let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let events = self.load(thread)?;
+            let shown = events.iter().any(|e| {
+                matches!(e, Event::Reply { id: original, file, .. } if original == id && *file == findings)
+            });
+            if ended(&events, id) || !shown {
+                return Ok(());
+            }
+            match answer {
+                Some(reply) => {
+                    let event = Event::Reply {
+                        id: id.into(),
+                        at: now_ms(),
+                        file: reply.file.clone(),
+                        seq: None,
+                        is_final: true,
+                        text: crate::reply_review::published_text(b, &reply.text),
+                        from: Some(super::lead_label(project)),
+                    };
+                    let host = events.iter().any(|e| {
+                        matches!(e, Event::Sent { id: original, author, .. } if original == id && author.role == Role::Host)
+                    });
+                    if let Err(error) = super::review_queue::stage(
+                        b,
+                        thread,
+                        project,
+                        &event,
+                        &reply.text,
+                        Some(CHIEF_OF_STAFF),
+                        host,
+                    ) {
+                        // The answer still shows; only its later check is missing.
+                        crate::report::record(&format!(
+                            "couldn't save a pending reply check: {error}"
+                        ));
+                    }
+                    self.append(thread, &[event])?;
+                    Some(reply.file)
+                }
+                None => None,
+            }
+        };
+        if let Some(file) = published {
+            if let Err(e) = b.ack_replies_for(project, &follow_up.reply_id, Some(id), &[file]) {
+                eprintln!("yoke: moving the lead's answer to {id}: {e}");
+            }
+            return Ok(());
+        }
+        let state = LeadAsk {
+            asked: follow_up.lead_asked,
+            tried: follow_up.ask_tried,
+        };
+        let (label, answer) = (follow_up.label.clone(), follow_up.reply_id.clone());
+        ask_lead_to_follow_up(b, project, id, &label, &findings, &answer, state, |now| {
+            (follow_up.lead_asked, follow_up.ask_tried) = (now.asked, now.tried);
+            Ok(write_json(&record, &follow_up)?)
+        })
+    }
+
     /// A confirmed helper has an independent reply slot, but publishes into the original turn. What
     /// a researcher the lead handed the message to writes shows as a note under it, and the lead's
     /// answer ends it. Whether the message's own reply files need no look.
@@ -712,7 +840,16 @@ impl Threads {
             }
         }
         if dispatch.lead && found {
-            ask_lead_to_follow_up(b, project, id, &mut dispatch, &findings)?;
+            let record = record_path(b, id, "handoff")?;
+            let state = LeadAsk {
+                asked: dispatch.lead_asked,
+                tried: dispatch.ask_tried,
+            };
+            let label = dispatch.label.clone();
+            ask_lead_to_follow_up(b, project, id, &label, &findings, id, state, |now| {
+                (dispatch.lead_asked, dispatch.ask_tried) = (now.asked, now.tried);
+                Ok(write_json(&record, &dispatch)?)
+            })?;
         }
         raw.map(|_| !dispatch.lead)
     }
@@ -1285,20 +1422,58 @@ mod tests {
         let path = record_path(&r.bridge, &id, "route").unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, route.to_string()).unwrap();
+        let refused = r.dir.path().join("ticket-refused");
+        fs::write(&refused, "ERR_KITCHEN unknown cook sous").unwrap();
         write_reply(&r, &format!("{id}.md"), "The disk is full.");
         t.poll(&r.bridge, &p.id).unwrap();
         t.poll(&r.bridge, &p.id).unwrap();
-        assert_eq!(reply_text(&t, &p.id, &id, true), ["The disk is full."]);
-        let [ask] = &tickets_to(&r, "sous")[..] else {
-            panic!("expected one ticket to the lead");
+        assert_eq!(reply_text(&t, &p.id, &id, false), ["The disk is full."]);
+        assert!(reply_text(&t, &p.id, &id, true).is_empty());
+        let tried = tickets_to(&r, "sous").len();
+        assert!(tried > 0);
+
+        // The lead is back a minute later, after Yoke started again: it is asked, once.
+        fs::remove_file(&refused).unwrap();
+        let record = record_path(&r.bridge, &id, "follow-up").unwrap();
+        let mut follow_up = read_json::<FollowUp>(&record).unwrap().unwrap();
+        assert!(!follow_up.lead_asked);
+        follow_up.ask_tried -= 61_000;
+        write_json(&record, &follow_up).unwrap();
+        let t = Threads::new(r.bridge.store().dir());
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let lead = tickets_to(&r, "sous");
+        assert_eq!(lead.len(), tried + 1);
+        let answer = &follow_up.reply_id;
+        asked_to_follow_up(&lead[tried..], &id, &format!("{id}.md"), answer);
+
+        // Its answer, under its own name, ends the message.
+        write_reply(&r, &format!("{answer}.md"), "@fern is clearing it.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["@fern is clearing it."]);
+        assert!(t.load(&p.id).unwrap().iter().any(|e| {
+            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if *from == super::super::lead_label(&p))
+        }));
+        assert_eq!(reply_text(&t, &p.id, &id, false), ["The disk is full."]);
+        assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
+
+        // One the host sent the researcher by name still ends with its answer.
+        let Event::Sent { id, .. } = t
+            .send_from_room(&r.bridge, &p.id, &p, to, text, None, &host, true, None)
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
         };
-        assert!(ask.contains(&format!("answered msg-{id}")), "{ask}");
-        assert!(ask.contains("Start or queue any work"), "{ask}");
-        assert!(!ask.contains("No action is needed"), "{ask}");
+        write_reply(&r, &format!("{id}.md"), "Done.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["Done."]);
+        assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
     }
 
     /// The one ticket in `lead` asks it to act on the findings in `file` and answer the person.
-    fn asked_to_follow_up(lead: &[String], id: &str, file: &str) {
+    fn asked_to_follow_up(lead: &[String], id: &str, file: &str, answer: &str) {
         let [ask] = lead else {
             panic!("expected one ticket: {lead:?}");
         };
@@ -1308,7 +1483,7 @@ mod tests {
             "The message is still open and yours to answer.",
             "start or queue any work it asks for",
             &format!("~/.yoke/replies/shown/{file}"),
-            &format!("~/.yoke/replies/{id}.md"),
+            &format!("~/.yoke/replies/{answer}.md"),
         ] {
             assert!(ask.contains(part), "no {part:?} in {ask}");
         }
@@ -1540,7 +1715,7 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         let lead = tickets_to(&r, "sous");
         assert_eq!(lead.len(), tried + 1);
-        asked_to_follow_up(&lead[tried..], &id, &format!("{reply_id}.md"));
+        asked_to_follow_up(&lead[tried..], &id, &format!("{reply_id}.md"), &id);
         let shown_file = format!(".yoke/replies/shown/{reply_id}.md");
         assert!(r.dir.path().join(shown_file).exists());
 
