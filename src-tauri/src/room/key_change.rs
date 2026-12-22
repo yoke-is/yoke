@@ -11,7 +11,7 @@
 //! Nothing in the app hands them over yet: until members' devices can enroll (K4) and fetch
 //! their rows, a new epoch would shut every member out of the room for good.
 
-use super::{EpochKey, HostRoom, Members, RoomRole, SecretLink};
+use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{Halt, RoomNumbers};
 use crate::device::{DeviceKey, HostChains, Vault};
@@ -180,10 +180,45 @@ impl HostRoom {
         self.room.rekey = true;
     }
 
+    /// Note who is let in here with a trusted device but no longer at the relay, by its member
+    /// `list`. A frame saying they left or were taken out may still be on its way in the backlog,
+    /// or have aged out of it: `missing_are_out` settles it.
+    pub(super) fn note_missing(&mut self, list: &[Member]) {
+        let Some(chains) = self
+            .room
+            .chains
+            .as_ref()
+            .filter(|_| self.host_keys.is_some())
+        else {
+            return;
+        };
+        self.missing = (self.room.members.iter())
+            .filter(|m| m.admitted && chains.members.contains_key(&m.id))
+            .filter(|m| !list.iter().any(|l| l.id == m.id && l.admitted))
+            .map(|m| m.id.clone())
+            .collect();
+    }
+
+    /// Those noted as missing whom no frame has taken out by now count as taken out by a domain:
+    /// nothing says they left by themselves.
+    fn missing_are_out(&mut self) {
+        if self.frozen() {
+            return;
+        }
+        let out = std::mem::take(&mut self.missing);
+        for id in &out {
+            self.taken_out(id);
+        }
+        if !out.is_empty() {
+            self.persist();
+        }
+    }
+
     /// What the relay loop calls every minute: go on with a key change only when one is due
     /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
     /// retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
+        self.missing_are_out();
         let due = self.room.key_change.is_some()
             || !self.room.migrated
             || self.room.rekey
@@ -321,7 +356,19 @@ impl HostRoom {
             return Ok(());
         };
         if !c.rows_stored {
-            for part in c.rows.chunks(ROWS_PER_WRITE) {
+            // The relay refuses every row of a write that has one for someone not let in there, and
+            // people leave or are taken out after the rows are made. So the list is read at each
+            // try. Whoever was taken out also has a change of their own due (`rekey`).
+            let list = members.list()?;
+            let me = self.me.as_deref();
+            let rows: Vec<KeyRow> = (c.rows.iter())
+                .filter(|r| {
+                    let to = r.body.member.as_str();
+                    me == Some(to) || list.iter().any(|m| m.id == to && m.admitted)
+                })
+                .cloned()
+                .collect();
+            for part in rows.chunks(ROWS_PER_WRITE) {
                 relay.put_rows(part, &host)?;
             }
             c.rows_stored = true;

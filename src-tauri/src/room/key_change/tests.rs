@@ -36,7 +36,8 @@ fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
 /// The relay's member, link, key-row and epoch routes, as a stand-in that keeps what it's given.
 #[derive(Default)]
 struct Relay {
-    members: Vec<Member>,
+    /// Who is let in at the relay.
+    members: RefCell<Vec<Member>>,
     links: FakeLinks,
     rows: RefCell<Vec<(KeyRow, String)>>,
     epochs: RefCell<Vec<(u64, Announcement)>>,
@@ -47,14 +48,21 @@ struct Relay {
     no_drop: Cell<bool>,
 }
 
+impl Relay {
+    fn take_out(&self, id: &str) {
+        self.members.borrow_mut().retain(|m| m.id != id);
+    }
+}
+
 impl Members for Relay {
     fn list(&self) -> Result<Vec<Member>, String> {
-        Ok(self.members.clone())
+        Ok(self.members.borrow().clone())
     }
     fn admit(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn revoke(&self, _: &str) -> Result<bool, String> {
+    fn revoke(&self, id: &str) -> Result<bool, String> {
+        self.take_out(id);
         Ok(true)
     }
     fn drop_invite(&self, id: &str) -> Result<bool, String> {
@@ -77,6 +85,11 @@ impl Members for Relay {
 
 impl KeyRelay for Relay {
     fn put_rows(&self, rows: &[KeyRow], signer: &str) -> Result<(), String> {
+        // All or none, as `writeKeyRows` in relay/src/roomKeys.ts.
+        let members = self.members.borrow();
+        if !(rows.iter()).all(|r| members.iter().any(|m| m.id == r.body.member && m.admitted)) {
+            return Err("no_member".into());
+        }
         let mut kept = self.rows.borrow_mut();
         kept.extend(rows.iter().map(|r| (r.clone(), signer.to_string())));
         Ok(())
@@ -112,6 +125,7 @@ fn hello() -> Frame {
 fn room(dir: &std::path::Path, relay: &Relay) -> HostRoom {
     let mut h = host_room(dir);
     h.room.members = vec![member(ANN, "Ann"), member(BO, "Bo")];
+    *relay.members.borrow_mut() = h.room.members.clone();
     h.link(RoomRole::Viewer, &relay.links).unwrap();
     h
 }
@@ -281,6 +295,7 @@ fn migrated(dir: &std::path::Path, relay: &Relay, dev: &Kc, kc: &Kc) -> HostRoom
     let host = DeviceKey::load_or_make(dev).unwrap();
     let mut h = room(dir, relay);
     h.room.members.push(member(CY, "Cy"));
+    relay.members.borrow_mut().push(member(CY, "Cy"));
     let mut chains = crate::device::HostChains::new("r1");
     for (at, id) in (1..).zip([ANN, BO, CY]) {
         chains
@@ -325,6 +340,8 @@ fn everyone_a_domain_takes_out_is_shut_out_by_one_key_change_also_after_a_restar
         let (dev, kc) = (Kc::default(), Kc::default());
         let mut h = migrated(d.path(), &relay, &dev, &kc);
         let link = h.room.links[0].id.clone();
+        relay.take_out(BO);
+        relay.take_out(CY);
         h.on_frame(out(1, BO, why.clone()), &sous, &relay);
         h.on_frame(out(2, CY, why), &sous, &relay);
         assert!(h.member(BO).is_none() && h.member(CY).is_none());
@@ -355,11 +372,76 @@ fn someone_who_leaves_by_themselves_changes_no_key_and_keeps_their_devices() {
     let relay = Relay::default();
     let (dev, kc) = (Kc::default(), Kc::default());
     let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.take_out(BO);
+    // The host's app was away: the member list comes before the frame that says Bo left.
+    h.merge_read(relay.list().unwrap(), h.removals());
     h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
     assert!(h.member(BO).is_none());
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 1);
     assert!(h.room.chains.as_ref().unwrap().members.contains_key(BO));
+
+    // Nor do the devices Bo keeps stop a later change, though the relay takes no row for them.
+    h.revoke(CY, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    let rows = relay.rows.borrow();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.body.member, ANN);
+}
+
+#[test]
+fn a_take_out_the_host_never_heard_of_changes_the_key_once() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    // Bo's frame aged out of the backlog while the host's app was away.
+    relay.take_out(BO);
+    for _ in 0..2 {
+        h.merge_read(relay.list().unwrap(), h.removals());
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 2);
+    }
+    let chains = &h.room.chains.as_ref().unwrap().members;
+    assert!(chains.contains_key(ANN) && !chains.contains_key(BO));
+}
+
+#[test]
+fn someone_waiting_again_after_a_take_out_the_host_never_heard_of_loses_their_devices() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.take_out(BO);
+    relay.members.borrow_mut().push(Member {
+        admitted: false,
+        ..member(BO, "Bo")
+    });
+    h.merge_read(relay.list().unwrap(), h.removals());
+    assert!(h.member(BO).is_some_and(|m| !m.admitted));
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
+}
+
+#[test]
+fn a_take_out_during_a_change_does_not_stop_it() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    // A change began, with a row for Bo not stored yet, when a domain took Bo out.
+    h.start_key_change(Why::Remove(CY.into()), 1).unwrap();
+    relay.take_out(BO);
+    let closed = Frame {
+        taken_out: Some(true),
+        ..Frame::default()
+    };
+    h.on_frame(out(1, BO, closed), &FakeSous::default(), &relay);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3, "that change, then one without Bo");
+    assert!(relay.rows.borrow().iter().all(|(r, _)| r.body.member != BO));
+    assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
 }
 
 #[test]

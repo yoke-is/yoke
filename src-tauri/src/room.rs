@@ -1437,6 +1437,9 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
+    /// People let in here whom the relay's member list no longer has, though no frame has said why
+    /// (`note_missing`).
+    missing: Vec<String>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1600,6 +1603,7 @@ impl HostRoom {
             backlog_until: None,
             removals: 0,
             unchecked_leaves: Vec::new(),
+            missing: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -3908,6 +3912,7 @@ impl HostRoom {
                     self.gone(&id);
                 }
             }
+            self.note_missing(&list);
         }
         for m in list {
             let unrecorded =
@@ -5235,6 +5240,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.missing.retain(|m| m != id);
         self.drop_unowned_agents();
     }
 
@@ -5277,6 +5283,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.missing.retain(|m| m != member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
         self.drop_unowned_agents();
