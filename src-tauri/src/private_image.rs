@@ -157,7 +157,8 @@ impl Disk for Hdiutil {
 
     fn mounted(&self, at: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let (Some(parent), Ok(here)) = (at.parent(), std::fs::metadata(at)) else {
+        // Not through a link: what it points at isn't an image, and closing it would eject that.
+        let (Some(parent), Ok(here)) = (at.parent(), std::fs::symlink_metadata(at)) else {
             return false;
         };
         std::fs::metadata(parent).is_ok_and(|p| p.dev() != here.dev())
@@ -393,10 +394,7 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         // Only a making that never finished uses this name, so nothing in it is anyone's data. Its
         // key goes first where it was already kept as the image's own: once the unfinished image is
         // gone, nothing would tell that key from a made image's.
-        if disk.mounted(&place.at) {
-            disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
-            lock_folder(&place.at)?;
-        }
+        unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
         let its = keys.get(&making_id)?;
         if its.is_some() && keys.get(&id)? == its {
             keys.delete(&id)?;
@@ -469,28 +467,26 @@ fn steps(
     disk.create(&making, &key)?;
     stop(Step::Created)?;
 
-    open_at(&place.at)?;
-    disk.attach(&making, &place.at, &key)?;
+    mount(place, disk, &making, &key)?;
     stop(Step::Opened)?;
     std::fs::write(place.at.join(MARK), place.mark())
         .map_err(|e| format!("couldn't mark the image: {e}"))?;
-    disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
+    unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
     stop(Step::Marked)?;
 
     let again = keys
         .get(&place.making_id()?)?
         .ok_or("the Keychain lost the key")?;
-    disk.attach(&making, &place.at, &again)?;
+    mount(place, disk, &making, &again)?;
     stop(Step::Reopened)?;
     check_mark(place).map_err(Mark::words)?;
-    disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
+    unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
     flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
     save_key(keys, &place.id()?, &again)?;
     stop(Step::KeyKept)?;
 
-    lock_folder(&place.at)?;
     std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())?;
     std::fs::File::open(place.bundle.parent().expect("in a folder"))
         .and_then(|folder| folder.sync_all())
@@ -498,7 +494,12 @@ fn steps(
     stop(Step::Named)
 }
 
+/// Saves a new key, never over one that is there: another copy of this data folder, its id copied
+/// with it, may have made an image that only that key opens.
 fn save_key(keys: &dyn Keys, id: &str, key: &[u8]) -> Result<(), String> {
+    if keys.get(id)?.is_some() {
+        return Err("the image already has a key in the Keychain".into());
+    }
     keys.set(id, key)?;
     if keys.get(id)?.as_deref() != Some(key) {
         return Err("the Keychain didn't give the key back as saved".into());
@@ -535,28 +536,48 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
     let key = keys
         .get(&place.id()?)?
         .ok_or("the image's key isn't in the Keychain")?;
-    open_at(&place.at)?;
-    if let Err(e) = disk.attach(&place.bundle, &place.at, &key) {
-        // One that was given up on may be open all the same.
-        if disk.mounted(&place.at) {
-            return Err(shut(place, disk, e));
-        }
-        let _ = lock_folder(&place.at);
-        return Err(e);
-    }
+    mount(place, disk, &place.bundle, &key)?;
     check_mark(place).map_err(|e| shut(place, disk, e.words()))
 }
 
-/// Closes the image open at `place` because of `why`, which it gives back, with why that failed if
-/// it did.
-fn shut(place: &Place, disk: &dyn Disk, why: String) -> String {
-    let closed = match disk.detach(&place.at, true) {
-        Ok(()) => lock_folder(&place.at),
-        Err(e) => Err(format!("{e:?}")),
+/// Opens `bundle` at `place`, and locks the folder it covers: that one shows again the moment the
+/// image closes, before `hdiutil` is done, and a program that opens its file afresh for each line
+/// would make a readable one there. It is held from before it is covered, since its path then leads
+/// into the image. It is locked whatever `hdiutil` says: one that was given up on may open later.
+fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    open_at(&place.at)?;
+    let covered = std::fs::File::open(&place.at).map_err(|e| e.to_string())?;
+    let opened = disk.attach(bundle, &place.at, key);
+    let locked = covered
+        .set_permissions(std::fs::Permissions::from_mode(0o500))
+        .map_err(|e| format!("couldn't lock the folder the image opens at: {e}"));
+    opened.and(locked).map_err(|e| shut(place, disk, e))
+}
+
+/// Closes the image open at `place`, if one is, and locks its folder. What `hdiutil` says doesn't
+/// settle it, since it can be given up on and close the image all the same: closed is when nothing
+/// is open there and the folder is locked.
+fn unmount(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
+    let said = match disk.mounted(&place.at) {
+        true => disk.detach(&place.at, force),
+        false => Ok(()),
     };
-    match closed {
+    if disk.mounted(&place.at) {
+        return Err(match said {
+            Err(e) => e,
+            Ok(()) => Closing::Failed("the image is still open".into()),
+        });
+    }
+    lock_folder(&place.at).map_err(Closing::Failed)
+}
+
+/// Closes the image open at `place`, if one is, because of `why`, which it gives back, with why
+/// that failed if it did.
+fn shut(place: &Place, disk: &dyn Disk, why: String) -> String {
+    match unmount(place, disk, true) {
         Ok(()) => why,
-        Err(e) => format!("{why}, and it couldn't be closed: {e}"),
+        Err(e) => format!("{why}, and it couldn't be closed: {e:?}"),
     }
 }
 
@@ -565,12 +586,14 @@ enum Mark {
     /// It couldn't be read, or isn't there, which says nothing of whose the image is.
     Unread(String),
     Wrong(String),
+    /// It is from a newer Yoke, which changed the format: it may well be this account's own.
+    Newer(String),
 }
 
 impl Mark {
     fn words(self) -> String {
         match self {
-            Mark::Unread(e) | Mark::Wrong(e) => e,
+            Mark::Unread(e) | Mark::Wrong(e) | Mark::Newer(e) => e,
         }
     }
 }
@@ -587,13 +610,10 @@ fn check_mark(place: &Place) -> Result<(), Mark> {
         .lines()
         .next()
         .and_then(|l| l.strip_prefix("yoke-image "));
-    Err(Mark::Wrong(
-        match format.and_then(|n| n.parse::<u32>().ok()) {
-            Some(n) if n > FORMAT => "that image was made by a newer Yoke",
-            _ => "that image belongs to another project or account",
-        }
-        .into(),
-    ))
+    Err(match format.and_then(|n| n.parse::<u32>().ok()) {
+        Some(n) if n > FORMAT => Mark::Newer("that image was made by a newer Yoke".into()),
+        _ => Mark::Wrong("that image belongs to another project or account".into()),
+    })
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
@@ -603,10 +623,7 @@ pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing>
         true => Closing::InUse,
         false => Closing::Failed(e),
     })?;
-    if disk.mounted(&place.at) {
-        disk.detach(&place.at, force)?;
-    }
-    lock_folder(&place.at).map_err(Closing::Failed)
+    unmount(place, disk, force)
 }
 
 /// While closed, the folder the image opens at is an ordinary one: make it unwritable, so nothing

@@ -29,7 +29,8 @@ impl Keys for FakeKeys {
 }
 
 /// Stands in for `hdiutil`: an image is a folder holding its key and a `data` folder, which is moved
-/// to the mount folder while open and back when closed.
+/// to the mount folder while open and back when closed. As a real mount does, it covers the folder it
+/// opens at, which comes back when it closes just as it was left, mode and all.
 #[derive(Default)]
 struct FakeDisk {
     open: RefCell<HashMap<PathBuf, PathBuf>>,
@@ -37,6 +38,29 @@ struct FakeDisk {
     busy: Cell<bool>,
     /// Set: opening an image says it failed, though it opened, as when it is given up on.
     late: Cell<bool>,
+    /// Set: a program that opens its file afresh for each line, as chats are written, writes one
+    /// the moment the image has closed, before `hdiutil` is done.
+    reopens: Cell<bool>,
+    /// Whether that line could be written.
+    wrote: Cell<Option<bool>>,
+    /// What closing an image does instead of closing it and saying so.
+    closing: Cell<FakeClosing>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum FakeClosing {
+    #[default]
+    Honest,
+    /// It closes, and says it timed out.
+    LateButClosed,
+    /// It says it timed out, and it is still open.
+    Stuck,
+    /// It says it closed, and it is still open.
+    SaysSo,
+}
+
+fn covered(at: &Path) -> PathBuf {
+    at.with_extension("covered")
 }
 
 impl Disk for FakeDisk {
@@ -49,7 +73,7 @@ impl Disk for FakeDisk {
         if std::fs::read(bundle.join("key")).unwrap() != key {
             return Err("Authentication error".into());
         }
-        std::fs::remove_dir(at).unwrap();
+        std::fs::rename(at, covered(at)).unwrap();
         std::fs::rename(bundle.join("data"), at).unwrap();
         self.open.borrow_mut().insert(at.into(), bundle.into());
         match self.late.get() {
@@ -61,14 +85,35 @@ impl Disk for FakeDisk {
         if self.busy.get() && !force {
             return Err(Closing::Busy);
         }
+        let timed_out = Err(Closing::Failed("timed out".into()));
+        match self.closing.get() {
+            FakeClosing::Stuck => return timed_out,
+            FakeClosing::SaysSo => return Ok(()),
+            _ => {}
+        }
         let bundle = self.open.borrow_mut().remove(at).expect("open");
         std::fs::rename(at, bundle.join("data")).unwrap();
-        std::fs::create_dir(at).unwrap();
-        Ok(())
+        std::fs::rename(covered(at), at).unwrap();
+        if self.reopens.get() {
+            self.wrote.set(Some(append(at).is_ok()));
+        }
+        match self.closing.get() {
+            FakeClosing::LateButClosed => timed_out,
+            _ => Ok(()),
+        }
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
     }
+}
+
+/// Adds a line to a chat in `at`, as `chat.rs` and `dm.rs` do: opening the file each time, and
+/// making it when it isn't there.
+fn append(at: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    (std::fs::OpenOptions::new().create(true).append(true))
+        .open(at.join("thread.jsonl"))?
+        .write_all(b"private words\n")
 }
 
 const EVERY: [Step; 8] = [
@@ -460,6 +505,15 @@ fn an_image_from_a_newer_yoke_is_left_alone() {
         Err("that image was made by a newer Yoke".into())
     );
     assert!(!disk.mounted(&p.at) && p.bundle.is_dir());
+    // One already open is its own, and may be in use: it stays open.
+    open_at(&p.at).unwrap();
+    let key = keys.items.borrow()[&p.id().unwrap()].clone();
+    disk.attach(&p.bundle, &p.at, &key).unwrap();
+    assert_eq!(
+        open(&p, &keys, &disk),
+        Err("that image was made by a newer Yoke".into())
+    );
+    assert!(disk.mounted(&p.at));
 }
 
 #[test]
@@ -499,6 +553,103 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     std::fs::remove_file(p.private.join("id")).unwrap();
     settle(&p, &keys, &disk).unwrap_err();
     refused();
+}
+
+#[test]
+fn a_line_written_as_an_image_closes_never_lands_outside_it() {
+    for force in [false, true] {
+        let (_d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        append(&p.at).unwrap();
+        disk.reopens.set(true);
+        assert_eq!(close(&p, &disk, force), Ok(()));
+        assert_eq!(disk.wrote.get(), Some(false), "forced: {force}");
+        assert!(!p.at.join("thread.jsonl").exists());
+    }
+    // Nor while one is made, or one that isn't this project's is closed again.
+    let (_d, keys, disk, p) = stand_ins();
+    disk.reopens.set(true);
+    make(&p, &keys, &disk).unwrap();
+    assert_eq!(disk.wrote.take(), Some(false));
+    disk.late.set(true);
+    open(&p, &keys, &disk).unwrap_err();
+    assert_eq!(disk.wrote.get(), Some(false));
+}
+
+#[test]
+fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
+    let opened = || {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        (d, keys, disk, p)
+    };
+    // Given up on, but closed: it is locked, and said to be closed.
+    let (_d, keys, disk, p) = opened();
+    disk.closing.set(FakeClosing::LateButClosed);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(append(&p.at).is_err());
+    assert_eq!(settle(&p, &keys, &disk), Ok(State::Closed));
+    // Still open: that is an error, whatever it said.
+    let (_d, _keys, disk, p) = opened();
+    disk.closing.set(FakeClosing::SaysSo);
+    let closed = close(&p, &disk, true);
+    assert!(matches!(closed, Err(Closing::Failed(_))), "{closed:?}");
+    disk.closing.set(FakeClosing::Stuck);
+    assert_eq!(
+        close(&p, &disk, true),
+        Err(Closing::Failed("timed out".into()))
+    );
+    // It closes later all the same: nothing can be written there then either.
+    disk.closing.set(FakeClosing::Honest);
+    disk.detach(&p.at, true).unwrap();
+    assert!(append(&p.at).is_err());
+}
+
+#[test]
+fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_folder() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    disk.late.set(true);
+    disk.closing.set(FakeClosing::Stuck);
+    let why = open(&p, &keys, &disk).unwrap_err();
+    assert!(why.contains("couldn't be closed"), "{why}");
+    disk.closing.set(FakeClosing::Honest);
+    disk.detach(&p.at, true).unwrap();
+    assert!(append(&p.at).is_err());
+}
+
+#[test]
+fn a_copied_data_folder_never_replaces_the_first_ones_key() {
+    let (d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    // Copied with its id, so both name the same key.
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::create_dir(copy.path().join("private")).unwrap();
+    let id = Path::new("private/id");
+    std::fs::copy(d.path().join(id), copy.path().join(id)).unwrap();
+    let theirs = place(copy.path());
+    let meanwhile = |s: Step| {
+        if s == Step::Checked {
+            assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+        }
+        Ok(())
+    };
+    let refused = make_until(&theirs, &keys, &disk, &meanwhile).unwrap_err();
+    assert!(refused.contains("already has a key"), "{refused}");
+    assert!(!theirs.bundle.exists() && !theirs.making().exists());
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_link_to_another_volume_isnt_an_open_image() {
+    let (_d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    // `/dev` is a volume of its own.
+    std::os::unix::fs::symlink("/dev", &p.at).unwrap();
+    assert!(!Hdiutil.mounted(&p.at));
 }
 
 #[test]
@@ -667,5 +818,41 @@ mod real {
         // The torn line, if any, is the write that failed, which `written` doesn't count.
         assert!(whole.len() as u64 <= written);
         close(&p, &Hdiutil, false).unwrap();
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_leaves_nothing_a_writer_that_reopens_its_file_can_write_to() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        make(&p, &keys, &Hdiutil).unwrap();
+        for _ in 0..3 {
+            open(&p, &keys, &Hdiutil).unwrap();
+            let at = p.at.clone();
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = std::sync::Arc::clone(&done);
+            // one-shot: writes until the image has been closed under it, or 20 s
+            let writer = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                let mut wrote = 0;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst)
+                    && start.elapsed() < std::time::Duration::from_secs(20)
+                {
+                    wrote += usize::from(append(&at).is_ok());
+                }
+                wrote
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let closed = close(&p, &Hdiutil, true);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(writer.join().unwrap() > 0, "the writer never wrote");
+            assert_eq!(closed, Ok(()));
+            assert!(!Hdiutil.mounted(&p.at));
+            assert!(!p.at.join("thread.jsonl").exists());
+            assert!(!contains(&d.path().join("private"), b"private words"));
+        }
     }
 }
