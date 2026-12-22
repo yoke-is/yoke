@@ -111,7 +111,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; held?: ReturnType<typeof setTimeout>; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; reading?: Anchor | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; held?: ReturnType<typeof setTimeout>; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -417,7 +417,7 @@ export function chatView(p: Project): HTMLElement {
   };
   if (!pendingRestore) queueMicrotask(() => {
     const restore = s.restore;
-    const fromBottom = s.fromBottom;
+    let fromBottom = s.fromBottom;
     s.restore = null;
     s.fromBottom = null;
     s.anchor = null;
@@ -430,6 +430,10 @@ export function chatView(p: Project): HTMLElement {
       s.pinned = null;
     } else if (fromBottom !== null) {
       s.el.scrollTop = s.el.scrollHeight - fromBottom;
+      // What came in below them is drawn too, and moves the bottom: go by the message they read.
+      if (s.reading) holdAnchor(s.el, s.reading);
+      s.reading = null;
+      fromBottom = s.el.scrollHeight - s.el.scrollTop;
       s.pinned = null;
       keepFromBottom(s.el, fromBottom);
     } else if (s.win.atBottom) pin(s);
@@ -480,6 +484,7 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
     s.anchor = null;
     s.top = s.el.scrollTop;
     s.win.atBottom = true;
+    s.inputAt = undefined;
     render();
   }, "chat-new-messages");
   pill.hidden = true;
@@ -848,6 +853,7 @@ function goBack(s: Scroller) {
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  s.reading = topVisible(s.el);
   showEarlier(s.win);
   render();
 }

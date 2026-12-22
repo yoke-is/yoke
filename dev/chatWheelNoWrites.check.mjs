@@ -3,7 +3,9 @@
 // still being worked on. Each answer redraws the thread and adds height above the reader. While the wheel moves, the app must
 // not write the thread's scroll position at all, in Chromium and WebKit: a write stops a trackpad
 // glide, and after a long redraw it throws the reader back to where the page last saw them. Nor may
-// the answers push the message being read down the screen.
+// the answers push the message being read down the screen. Show earlier, pressed right after a
+// wheel step, draws at once and leaves the messages on screen where they were, whatever came in
+// below them meanwhile.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -129,6 +131,31 @@ async function run(engine) {
     assert.equal(during.length, 0, `${engine.name()}: the app wrote the thread's scroll position ${during.length} times during the wheel`);
     // Writing nothing must not leave the growth above to push what they read down the screen.
     assert.ok(Math.abs(strayed) <= 1, `${engine.name()}: the message being read moved ${Math.round(strayed)}px besides following the wheel`);
+    const pressed = await page.evaluate(async (id) => {
+      const { chat } = await import('/src/chat.ts');
+      const t = document.querySelector('.thread');
+      const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame); };
+      window.__harness = true;
+      t.scrollTop = 200;
+      window.__harness = false;
+      await new Promise((done) => setTimeout(done, 600));
+      const first = [...t.querySelectorAll('[data-msg]')].find((e) => e.getBoundingClientRect().bottom > t.getBoundingClientRect().top + 40);
+      const key = CSS.escape(first.dataset.msg);
+      const top = () => t.querySelector(`[data-msg="${key}"]`).getBoundingClientRect().top;
+      const drawn = () => t.querySelectorAll('[data-msg]').length;
+      const was = { top: top(), drawn: drawn() };
+      t.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+      // Waiting for the wheel to stop, so drawn along with the earlier messages.
+      chat.threads.set(id, [...chat.threads.get(id), { type: 'posted', id: 'below', at: Date.now(), file: 'below.md', text: 'It came in below. '.repeat(60) }]);
+      t.querySelector('.chat-earlier:not(.chat-later)').click();
+      await frames(2);
+      const soon = drawn() - was.drawn;
+      await new Promise((done) => setTimeout(done, 600));
+      return { soon, moved: top() - was.top };
+    }, ID);
+    console.log(`${engine.name()}: Show earlier right after a wheel step drew ${pressed.soon} more messages at once and moved the one being read ${Math.round(pressed.moved)}px`);
+    assert.ok(pressed.soon > 0, `${engine.name()}: Show earlier is drawn at once`);
+    assert.ok(Math.abs(pressed.moved) <= 1, `${engine.name()}: Show earlier moved the message being read ${Math.round(pressed.moved)}px`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {
     await browser.close();

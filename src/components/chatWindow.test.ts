@@ -517,6 +517,14 @@ describe("following the end", () => {
 });
 
 describe("while the reader scrolls", () => {
+  // The app counts the time since the last scroll step: a slow draw on a loaded Mac isn't that.
+  let now = 0;
+  beforeEach(() => {
+    now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
   const shown = async (n: number) => {
     const { chat } = await import("../chat");
     const { chatView, dropScrollers } = await import("./chatView");
@@ -525,7 +533,8 @@ describe("while the reader scrolls", () => {
     document.body.replaceChildren(chatView(p as never));
     await Promise.resolve();
     const box = document.querySelector<HTMLElement>(".thread")!;
-    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    const size = { height: 1000 };
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
     Object.defineProperty(box, "clientHeight", { get: () => 100 });
     box.scrollTop = 400;
     box.dispatchEvent(new Event("scroll"));
@@ -538,7 +547,7 @@ describe("while the reader scrolls", () => {
       return box.querySelector(`[data-msg="${id}"]`) !== null;
     };
     const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-    return { box, landed, press, draw: () => chatView(p as never) };
+    return { box, size, landed, press, draw: () => chatView(p as never) };
   };
 
   it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
@@ -548,24 +557,37 @@ describe("while the reader scrolls", () => {
     box.dispatchEvent(new Event("wheel"));
     expect(await landed()).toBe(false);
     expect(marks()).toBe("5 prompts");
-    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 300);
+    now += 300;
     expect(await landed()).toBe(true);
     expect(marks()).toBe("7 prompts");
-    vi.restoreAllMocks();
   });
 
   it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
     const { CHAT_PAGE } = await import("./chatView");
     for (const how of ["wheel", "Space"]) {
-      const { box, draw, press } = await shown(250);
+      const { box, size, draw, press } = await shown(250);
       const button = box.querySelector<HTMLButtonElement>(".chat-earlier")!;
       if (how === "wheel") box.dispatchEvent(new Event("wheel"));
       else press(button, " ");
-      app.render.mockImplementationOnce(() => { draw(); });
+      app.render.mockImplementationOnce(() => { size.height = 2000; draw(); });
       button.click();
       await Promise.resolve();
       expect(turnIds(box), how).toHaveLength(2 * CHAT_PAGE);
+      // The 1000 px drawn above moves the view down as far, so the reader sees the same messages.
+      expect(box.scrollTop, how).toBe(1400);
     }
+  });
+
+  it("draws what New messages leads to at once, pressed right after a wheel step", async () => {
+    const { box, landed, draw } = await shown(5);
+    box.dispatchEvent(new Event("wheel"));
+    expect(await landed()).toBe(false);
+    const pill = document.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+    expect(pill.hidden).toBe(false);
+    app.render.mockImplementationOnce(() => { draw(); });
+    pill.click();
+    await Promise.resolve();
+    expect(turnIds(box).at(-1)).toBe("n10");
   });
 
   it("counts only keys that scroll the thread", async () => {
