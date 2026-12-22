@@ -600,6 +600,22 @@ describe("reply review status", () => {
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
+  it("asks for the whole window only when the status changes, since every view shows it", async () => {
+    let held = false, n = 0;
+    const { app, chat, tick } = await polled((id) => (held ? [[id, WAIT]] : []));
+    const { SOON } = await import("./renderSoon");
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async () => ({ events: Array.from({ length: ++n }, (_, i) => ({ type: "posted", id: `p${i}`, at: i, file: `p${i}.md`, text: "Hi." })), cursor: null, full: true, errors: held ? [["a", WAIT]] : [] })) as never);
+      chat.startPolling();
+      const asked = async () => { vi.mocked(app.render).mockClear(); await tick(); return vi.mocked(app.render).mock.calls.map(([when]) => (when === SOON ? "everything" : (when as unknown as { project?: string })?.project)); };
+      await asked();
+      expect(await asked()).toEqual(["a"]);
+      held = true;
+      expect(await asked()).toEqual(["a", "everything"]);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
   it("names each project with held replies and counts a batch, and drops a removed project", async () => {
     const { app, chat, tick } = await polled((id) =>
       id === "a" ? [["m1", WAIT], ["m2", "Reply review: Checking this reply"]] : id === "b" ? [["m3", WAIT]] : []);
