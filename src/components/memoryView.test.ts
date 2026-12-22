@@ -680,6 +680,34 @@ describe("the Memory view", () => {
       expect(memoryView(p).textContent).toContain("Saved, but couldn't reload the list: bd is busy");
     });
 
+    it("brings back the saved text, not the old one, after a reopening whose own read fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      reopen();
+      await flush();
+      await answer(2, true);
+      expect(row()).toBeUndefined();
+      await answer(0);
+      expect(row()).toContain("Newly saved");
+    });
+
+    it("leaves the saved text on screen when it fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      await answer(0, true);
+      expect(row()).toContain("Newly saved");
+    });
+
     it("drops the note once a read from after the save lands", async () => {
       memory = { state: "no_key" };
       const el = (focusMemory("never-idle"), await drawn());
@@ -758,6 +786,17 @@ describe("the Memory view", () => {
       expect(heldLists).toHaveLength(2);
       await answer(0);
       await answer(1, true);
+      expect(pill()).toBe("Newly saved");
+    });
+
+    it("still reaches chat pills when a later pill read has already failed", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      askPill();
+      await answer(1, true);
+      await answer(0);
       expect(pill()).toBe("Newly saved");
     });
 

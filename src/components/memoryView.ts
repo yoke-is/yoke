@@ -169,11 +169,13 @@ let listReads = 0;
 /** For each project, the first read started after its last write: only that one and later ones surely have it. */
 const readAfterWrite = new Map<string, number>();
 
-/** Give the chat's pills a list, unless theirs is newer; whether they took it. */
-function givePills(project: string, list: SavedMemory[], turn: number): boolean {
-  if (turn < (forPills.get(project)?.turn ?? 0)) return false;
-  forPills.set(project, { list, read: Date.now(), turn });
-  return true;
+/** Give the chat's pills a list, unless theirs is newer; the newest one read so far. */
+function givePills(project: string, list: SavedMemory[], turn: number): PillList {
+  const had = forPills.get(project);
+  if (had && turn < had.turn) return had;
+  const got = { list, read: Date.now(), turn };
+  forPills.set(project, got);
+  return got;
 }
 
 async function load(p: Project, redraw = true) {
@@ -194,20 +196,22 @@ async function load(p: Project, redraw = true) {
     guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   const now = loaded.get(p.id);
+  const switched = revision !== memoryRevision.get(p.id);
+  const newest = saved.status === "fulfilled" && !guest && !switched ? givePills(p.id, saved.value, turn) : undefined;
   if (revision !== memoryRevision.get(p.id)) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     deleted: loaded.get(p.id)?.deleted,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
-    saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
-    listRead: saved.status === "fulfilled" ? turn : undefined,
+    saved: newest?.list ?? (saved.status === "fulfilled" ? saved.value : (saved.reason as UiError)),
+    listRead: newest?.turn,
     // A read from before the last write can't settle a note that the write isn't in the list.
-    stale: saved.status === "fulfilled" && turn >= (readAfterWrite.get(p.id) ?? 0) ? undefined : now?.stale,
-    ...(turn < (now?.listRead ?? 0) ? { saved: now!.saved, listRead: now!.listRead } : {}),
+    stale: newest && newest.turn >= (readAfterWrite.get(p.id) ?? 0) ? undefined : now?.stale,
+    // An older read's failure says nothing about the newer list on screen.
+    ...(!newest && turn < (now?.listRead ?? 0) ? { saved: now!.saved, listRead: now!.listRead } : {}),
   });
   if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
-  if (saved.status === "fulfilled" && !guest) givePills(p.id, saved.value, turn);
   render();
   revealFocus();
 }
@@ -662,9 +666,11 @@ function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null
   return select;
 }
 
+/** A saved list, when it landed, and which read it came from (see listReads). */
+interface PillList { list: SavedMemory[]; read: number; turn: number }
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
-const forPills = new Map<string, { list: SavedMemory[]; read: number; turn: number }>();
+const forPills = new Map<string, PillList>();
 /** The project's saved memories as its pills last read them; a new read is a new list. */
 export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
 
@@ -683,7 +689,7 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
       if (revision !== memoryRevision.get(project)) return;
-      if (!givePills(project, list, turn)) return;
+      if (givePills(project, list, turn).list !== list) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
       if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
     })
