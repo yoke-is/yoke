@@ -234,6 +234,14 @@ function installAdvice(root, folder = "") {
   return `\n${missing}: run \`npm ci\` ${where}, then this again.${link("Or link")}`;
 }
 
+/** Whether Rust here can build the relay's redactor, which `npm test` in relay/ does first. */
+function hasWasmTarget(root) {
+  const r = spawnSync("rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8" });
+  return r.status === 0 && existsSync(r.stdout.trim());
+}
+
+const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, isn't installed. Whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
+
 function main() {
   const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -298,10 +306,9 @@ function main() {
   } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
   else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
-  if (picked.relay && hasPackages(join(root, "relay"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
-  else if (picked.relay) {
-    cantRun("relay tests", installAdvice(root, "relay/"));
-  }
+  if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
+  else if (picked.relay && !hasWasmTarget(root)) cantRun("relay tests", WASM_ADVICE);
+  else if (picked.relay) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
   if (picked.rust === "all") cargo("Rust tests", usual);
   else {
     if (picked.rust.length) cargo("Rust tests", ["--lib", ...usual], rustFilters(picked.rust, read));

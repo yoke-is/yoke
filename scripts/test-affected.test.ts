@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -269,6 +269,29 @@ describe("on a real checkout", () => {
     expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
     expect(stdout).toContain("Failed: UI tests, relay tests");
     expect(status).toBe(1);
+  }, 60_000);
+
+  it("says how to get the target that builds redact.wasm instead of running the relay tests without it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n' });
+    const bin = `${dir}-bin`;
+    made.push(bin);
+    write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
+    chmodSync(join(bin, "rustc"), 0o755);
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ PATH: `${bin}:${process.env.PATH}` }) });
+    const without = run();
+    expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
+    expect(without.stdout).not.toContain("slot:");
+    expect(without.stdout).toContain("\nFailed: relay tests\n");
+    expect(without.stdout.slice(without.stdout.lastIndexOf("\nFailed:"))).toContain("`rustup target add wasm32-unknown-unknown`");
+    expect(without.status).toBe(1);
+
+    mkdirSync(join(bin, "wasm-libs"));
+    const installed = run();
+    expect(installed.stdout).toContain("\nslot: -- npm test\n");
+    expect(installed.stdout).toContain("\nEverything picked passed.\n");
+    expect(installed.status).toBe(0);
   }, 60_000);
 
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {
