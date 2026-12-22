@@ -36,7 +36,8 @@ pub(super) type Save<'a> =
     dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), Unsaved> + 'a;
 
 /// What `remember` answered, as a memory request reads it: a refusal the server named is final, and
-/// one it couldn't be asked for (`code` none) is worth asking again.
+/// one with no code (it couldn't be asked, or its answer couldn't be read) is worth asking again,
+/// since the server runs a write's id once.
 pub(super) fn unsaved(r: crate::project_tasks::Refusal) -> Unsaved {
     match r.code {
         Some(_) => Unsaved::Refused(r.why),
