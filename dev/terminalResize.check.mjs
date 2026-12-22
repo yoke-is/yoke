@@ -83,6 +83,20 @@ for (const engine of [chromium, webkit]) {
         assert.equal(await grip.getAttribute('aria-valuenow'), String(high));
         await reachable('grown with the arrow keys');
 
+        // A longer draft takes room from the drawer.
+        const draft = page.locator('.composer-wrap').locator('textarea:visible, [contenteditable="true"]:visible, [contenteditable="plaintext-only"]:visible').first();
+        await draft.click();
+        for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Enter');
+        const squeezed = Math.round((await box('.term-drawer')).height);
+        assert.ok(squeezed < high, `the draft takes room from the drawer: ${squeezed}`);
+        await reachable('beside a longer draft');
+        // So does a shorter window. The grip says its new height at once, not at the next poll's redraw seconds later.
+        await page.setViewportSize({ width, height: height - 20 });
+        const shorter = Math.round((await box('.term-drawer')).height);
+        assert.ok(shorter < squeezed, `the window takes room from the drawer: ${shorter}`);
+        await page.waitForFunction((h) => document.querySelector('.term-grip').getAttribute('aria-valuenow') === String(h), shorter, { timeout: 1000 });
+        await page.setViewportSize({ width, height });
+
         await page.locator('.term-new').click();
         await page.waitForFunction(() => window.mockTerminal.opened.length === 2);
         assert.equal(await page.locator('.term-tab').count(), 2, 'the bar\'s buttons still work');
