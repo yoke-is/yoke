@@ -6340,7 +6340,7 @@ pub(crate) mod tests {
         online(&rooms);
         let link = if me == "Hana" {
             rooms
-                .link(&own.id, RoomRole::Owner)
+                .link(&own.id, RoomRole::Owner, None)
                 .unwrap()
                 .named(project)
                 .url
@@ -8364,6 +8364,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_owners_approved_agent_reaches_every_members_agents_under_its_person_until_removed() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let offer = |name: &str| OwnerAsk::OfferAgent {
+            name: name.into(),
+            runtime: "gemini".into(),
+        };
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle"}]});
+        let send = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            if let Some(f) = h.snapshot("agents", &snap) {
+                for f in relayed(vec![f], HOST, seq) {
+                    g.on_frame(f, Instant::now());
+                }
+            }
+        };
+        let (scout, _) = ask_with(&mut h, &mut g, &relay, offer("scout"), &mut seq, &sous);
+        let (out, done) = h.approve("m1", &scout, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let (probe, _) = ask_with(&mut h, &mut g, &relay, offer("probe"), &mut seq, &sous);
+        assert!(g.is_held(&probe));
+        send(&mut h, &mut g, &mut seq);
+        // Members get the approved agent under Sam's name, beside the host's own; never the one
+        // still waiting for Approve.
+        let agents = g.agents().unwrap();
+        assert_eq!(agents["agents"][0]["name"], "sous");
+        assert_eq!(
+            agents["owner_agents"],
+            serde_json::json!([{"member": "m1", "owner": "Sam", "name": "scout", "runtime": "gemini"}])
+        );
+        // The host's own window lists the waiting one too, marked so.
+        let all = h.shared_owner_agents(true);
+        let listed: Vec<_> = (all.iter())
+            .map(|a| (a.owner.as_str(), a.name.as_str(), a.waiting))
+            .collect();
+        assert_eq!(listed, [("Sam", "scout", false), ("Sam", "probe", true)]);
+        // Not while everything is stopped.
+        let stopped = d.path().join("host").join(crate::stop::FILE);
+        std::fs::write(&stopped, "{}").unwrap();
+        assert_eq!(
+            h.remove_agent("m1", "Scout"),
+            Err(crate::room::REMOVE_STOPPED.to_string())
+        );
+        std::fs::remove_file(&stopped).unwrap();
+        // The host's Remove takes it out of everyone's list, and says so in the log.
+        h.remove_agent("m1", "Scout").unwrap();
+        assert!(h.owner_agents().is_empty());
+        send(&mut h, &mut g, &mut seq);
+        assert_eq!(g.agents().unwrap()["owner_agents"], serde_json::Value::Null);
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["do"], "remove_agent");
+        assert_eq!(last["by"], "host");
+        assert_eq!(last["member"], "m1");
+        assert_eq!(last["agent"], "scout");
+        assert_eq!(
+            last["undo"],
+            "Sam offers scout again and the host approves it"
+        );
+        assert_eq!(
+            h.remove_agent("m1", "scout"),
+            Err(crate::room::NOT_OWNER_AGENT.to_string())
+        );
+    }
+
+    #[test]
     fn an_owners_own_agent_waits_for_the_hosts_approve_once_and_deny_declines_it() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
@@ -9554,6 +9629,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_owners_link_ask_carries_how_long_it_lasts_and_a_length_the_relay_doesnt_take_is_refused()
+    {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = LinkingRelay {
+            people: people(Owner, Collaborator),
+            links: Default::default(),
+        };
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let day = 86_400_000;
+        let now = crate::chat::now_ms();
+        *relay.links.now.borrow_mut() = now;
+        let mut seq = 0;
+        let ask = OwnerAsk::Link {
+            role: Viewer,
+            lasts: Some(day),
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        let Some(Ok(Answer::Links(made))) = g.answer(&id) else {
+            panic!("no links");
+        };
+        assert_eq!(made[0].expires, Some(now + day));
+        let kept = &h.room.links[0];
+        assert_eq!((kept.expires, kept.lasts), (Some(now + day), Some(day)));
+        // Once it ran out, the Owner's list leaves it out and their next ask makes a new one.
+        h.room.links[0].expires = Some(1);
+        let (id, _) = ask_through(&mut h, &mut g, &relay, OwnerAsk::Links, &mut seq);
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
+        let ask = OwnerAsk::Link {
+            role: Viewer,
+            lasts: None,
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        assert!(
+            matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.len() == 1 && l[0].id == "l1" && l[0].expires.is_none())
+        );
+        h.room.links.retain(|l| l.id == "l1");
+        let ask = OwnerAsk::Link {
+            role: Collaborator,
+            lasts: Some(5),
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+        assert!(matches!(g.answer(&id), Some(Err(e)) if e == crate::room::BAD_LASTS));
+        assert_eq!(h.room.links.len(), 1);
+        // No length is left out, so a host from before lengths still takes the ask.
+        let plain = serde_json::to_value(OwnerAsk::Link {
+            role: Viewer,
+            lasts: None,
+        })
+        .unwrap();
+        assert_eq!(plain, serde_json::json!({"do": "link", "role": "viewer"}));
+    }
+
+    #[test]
     fn an_owner_makes_lists_and_revokes_the_hosts_secret_links_through_its_app() {
         use crate::room::Links;
         use crate::room::RoomRole::{Collaborator, Owner, Viewer};
@@ -9571,7 +9703,10 @@ pub(crate) mod tests {
             &mut h,
             &mut g,
             &relay,
-            OwnerAsk::Link { role: Viewer },
+            OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            },
             &mut seq,
         );
         let Some(Ok(Answer::Links(made))) = g.answer(&id) else {
@@ -9595,7 +9730,10 @@ pub(crate) mod tests {
             &mut h,
             &mut g,
             &relay,
-            OwnerAsk::Link { role: Viewer },
+            OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            },
             &mut seq,
         );
         assert!(
@@ -9681,7 +9819,13 @@ pub(crate) mod tests {
         h.refresh(&relay).unwrap();
         for (ask, why) in [
             (OwnerAsk::Links, crate::room::OWNERS_ONLY),
-            (OwnerAsk::Link { role: Owner }, crate::room::OWNERS_ONLY),
+            (
+                OwnerAsk::Link {
+                    role: Owner,
+                    lasts: None,
+                },
+                crate::room::OWNERS_ONLY,
+            ),
             (
                 OwnerAsk::RevokeLink { link: "l0".into() },
                 crate::room::OWNERS_REVOKE,
@@ -9782,7 +9926,7 @@ pub(crate) mod tests {
                         links: Default::default(),
                     };
                     let ask = if link {
-                        OwnerAsk::Link { role }
+                        OwnerAsk::Link { role, lasts: None }
                     } else {
                         OwnerAsk::Invite { role }
                     };
@@ -9910,7 +10054,10 @@ pub(crate) mod tests {
                 people,
                 links: Default::default(),
             };
-            let made = OwnerAsk::Link { role: Viewer };
+            let made = OwnerAsk::Link {
+                role: Viewer,
+                lasts: None,
+            };
             let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
             assert!(matches!(g.answer(&id), Some(Ok(_))), "{actor:?}");
             let l = &h.room.links[0];
@@ -9968,7 +10115,7 @@ pub(crate) mod tests {
             let mut seq = 0;
             // One link a role, so a second non-Owner link that the revoke leaves is a Collaborator's.
             for (made, role) in [(1, Viewer), (2, Collaborator)] {
-                let ask = OwnerAsk::Link { role };
+                let ask = OwnerAsk::Link { role, lasts: None };
                 let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
                 assert_eq!(h.room.links.len(), 1 + made);
                 assert_eq!(shown(&mut g, &id), held(&h), "{asker:?} made one");
@@ -10147,7 +10294,13 @@ pub(crate) mod tests {
             h.link(role, &relay.links).unwrap();
         }
         let mut seq = 0;
-        for ask in [OwnerAsk::Links, OwnerAsk::Link { role: Collaborator }] {
+        for ask in [
+            OwnerAsk::Links,
+            OwnerAsk::Link {
+                role: Collaborator,
+                lasts: None,
+            },
+        ] {
             let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut seq);
             let Some(Ok(Answer::Links(shown))) = g.answer(&id) else {
                 panic!("{ask:?}: no links");

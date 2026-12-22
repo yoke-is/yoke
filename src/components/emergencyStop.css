@@ -7,11 +7,10 @@
 .emergency-stop-actions button { font: inherit; border-radius: 6px; padding: 9px 16px; background: var(--ink); color: var(--white); }
 .emergency-stop-actions .emergency-stop-yes { background: var(--danger); font-weight: 600; }
 
-/* Keep the emergency control and every action reachable at the minimum window width. */
+/* Keep every action reachable at the minimum window width. */
 @media (max-width: 900px) {
   .app-bar { gap: 6px; padding-inline: 10px; }
   .app-bar .meta { display: none; }
   .app-bar h1 { min-width: 0; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
   .app-bar .bar-acts .bar-act { font-size: 0; gap: 0; padding: 5px; }
-  .app-bar .stop-act { flex: none; }
 }

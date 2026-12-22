@@ -9,7 +9,7 @@ import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -45,7 +45,10 @@ const asksUnmarked = (text: string) =>
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
  *  viewer. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
-  events = events.filter(e => !(["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && isQuiet(e.text)));
+  const { talk } = talkIn(events);
+  const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
+  // The same array when nothing in it is quiet: its turns are then the ones the chat draws.
+  events = talk.some(quiet) ? talk.filter((e) => !quiet(e)) : talk;
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const byId = new Map(all.map((t) => [t.id, t]));
