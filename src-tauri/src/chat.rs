@@ -5838,23 +5838,11 @@ exit 5
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("box", "k", "/");
         let id = crate::store::new_id();
+        // As the thread file holds it, so a field added to `Sent` later needs no change here.
+        let sent = serde_json::json!({"type": "sent", "id": id, "at": now_ms(),
+            "text": "Mock up the header", "to": p.id, "label": "X"});
         Threads::new(rig.bridge.store().dir())
-            .append(
-                "T",
-                &[Event::Sent {
-                    ticket: None,
-                    group_id: None,
-                    unwatched: false,
-                    id: id.clone(),
-                    at: now_ms(),
-                    text: "Mock up the header".into(),
-                    to: p.id.clone(),
-                    label: "X".into(),
-                    cook: None,
-                    context: None,
-                    author: Author::default(),
-                }],
-            )
+            .append("T", &[serde_json::from_value(sent).unwrap()])
             .unwrap();
         // A 1x1 PNG, as a researcher embeds one in its reply file.
         let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
