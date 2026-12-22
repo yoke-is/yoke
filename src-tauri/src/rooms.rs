@@ -690,6 +690,11 @@ impl Rooms {
             .get_project(project)
             .map_err(|e| e.to_string())?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        if create {
+            if let Some(why) = self.room_halt(project)? {
+                return Err(why.into());
+            }
+        }
         let host = if let Some(room) = load_item_room(&self.dir, project)? {
             room
         } else {
@@ -722,6 +727,24 @@ impl Rooms {
         }
         let api = Api::with_token(&host, self.token.clone());
         Ok(Some((host, api)))
+    }
+
+    /// Why the host can do nothing in the project's own room, whether it is running or only saved.
+    fn room_halt(&self, project: &str) -> Result<Option<&'static str>, String> {
+        let Some(keys) = self.keys.get() else {
+            return Ok(None);
+        };
+        if let Some((room, _, _)) = self.live(project) {
+            return Ok(room.lock().unwrap_or_else(|e| e.into_inner()).halted());
+        }
+        let saved = HostRoom::load(&self.dir, project).map_err(|_| UNREADABLE.to_string())?;
+        // One kept only for links never changes its key, so it has no number to be out of step.
+        Ok(saved
+            .filter(|h| !h.room.item_shares_only)
+            .and_then(|mut h| {
+                h.use_device_keys(Arc::clone(keys), crate::chat::now_ms() / 1000);
+                h.halted()
+            }))
     }
 
     /// Make an item-only room on this app's relay and keep it with `save`.
@@ -2696,6 +2719,39 @@ mod tests {
         assert!(!room::path(d.path(), "Here").exists());
         assert!(kc.kept().is_empty());
         assert!(r.view("Here").is_none());
+    }
+
+    #[test]
+    fn a_room_out_of_step_takes_no_new_item_link_running_or_not_but_its_links_can_be_revoked() {
+        let d = tempfile::tempdir().unwrap();
+        let r = on_servers(d.path(), NOWHERE, NOWHERE);
+        r.bridge
+            .store()
+            .save_projects(&[project("Here"), project("Well")])
+            .unwrap();
+        let kc = keyed(&r);
+        kc.numbers().raise(ROOM, 5).unwrap();
+        HostRoom::new(d.path(), room::new_room("Here", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        HostRoom::new(
+            d.path(),
+            room::new_room("Well", NOWHERE, TEST_ROOM, "org_1", 0),
+        )
+        .unwrap();
+        let link = |p: &str, create| r.item_share_room(p, create, &|| true).map(|x| x.is_some());
+        let check = || {
+            assert_eq!(link("Here", true), Err(OUT_OF_STEP.to_string()));
+            assert_eq!(link("Here", false), Ok(true), "a revoke still reaches it");
+            assert_eq!(link("Well", true), Ok(true));
+        };
+        assert!(r.view("Here").is_none());
+        check();
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+        assert!(r.view("Here").is_some());
+        check();
+        // Links kept in a room of their own are the project's all the same.
+        let own = room::new_room("Here", NOWHERE, OLD_ROOM, "org_1", 0);
+        save_item_room(d.path(), &own).unwrap();
+        check();
     }
 
     #[test]
