@@ -198,10 +198,10 @@ fn ask(tasks: &[&beads::Bead]) -> String {
     )
 }
 
-/// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long wait too, so a job
-/// still running, or a Board that can't be read, no longer keeps it, except that with such a Board
-/// one that was ever asked for a handoff stays, unless it answered the last one. Nothing is asked or retired
-/// once `stopped`, however long the reads before it took.
+/// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long
+/// wait too, so a job still running, or a Board that can't be read, no longer keeps it. Such a
+/// Board still keeps one that was ever asked for a handoff, unless its answer to that ask counts.
+/// Nothing is asked or retired once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
     threads: &Threads,
