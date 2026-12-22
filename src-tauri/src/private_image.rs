@@ -73,6 +73,8 @@ pub trait Disk {
 pub enum Closing {
     /// A program has a file in it open.
     Busy,
+    /// Something else is making, opening or closing it: try again.
+    InUse,
     Failed(String),
 }
 
@@ -84,6 +86,7 @@ impl Hdiutil {
     fn run(
         args: &[&str],
         paths: &[&Path],
+        last: &[&str],
         key: Option<&[u8]>,
     ) -> Result<(), (Option<i32>, String)> {
         let bad = |what: &str| (None, format!("{what} isn't plain text"));
@@ -91,6 +94,7 @@ impl Hdiutil {
         for p in paths {
             all.push(p.to_str().ok_or_else(|| bad("the image's path"))?.into());
         }
+        all.extend(last.iter().map(|a| a.to_string()));
         let key = key.map(std::str::from_utf8).transpose();
         let out = crate::exec::run(crate::exec::Spec {
             program: "/usr/bin/hdiutil",
@@ -126,7 +130,7 @@ impl Disk for Hdiutil {
             "-volname",
             "Yoke",
         ];
-        Self::run(&args, &[bundle], Some(key)).map_err(|(_, e)| e)
+        Self::run(&args, &[bundle], &[], Some(key)).map_err(|(_, e)| e)
     }
 
     fn attach(&self, bundle: &Path, at: &Path, key: &[u8]) -> Result<(), String> {
@@ -138,15 +142,12 @@ impl Disk for Hdiutil {
             "-noautoopen",
             "-mountpoint",
         ];
-        Self::run(&args, &[at, bundle], Some(key)).map_err(|(_, e)| e)
+        Self::run(&args, &[at, bundle], &[], Some(key)).map_err(|(_, e)| e)
     }
 
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
-        let args: &[&str] = match force {
-            true => &["detach", "-quiet", "-force"],
-            false => &["detach", "-quiet"],
-        };
-        match Self::run(args, &[at], None) {
+        let last: &[&str] = if force { &["-force"] } else { &[] };
+        match Self::run(&["detach", "-quiet"], &[at], last, None) {
             Ok(()) => Ok(()),
             // EBUSY: a program holds a file open there.
             Err((Some(16), _)) if !force => Err(Closing::Busy),
@@ -198,31 +199,43 @@ pub struct Place {
 impl Place {
     /// The image of project `project`'s files for the account `account` of the sign-in service
     /// `issuer`: an account's id is only its own within one service.
+    ///
+    /// Its key's name carries the data folder's own id: another copy of Yoke on this Mac, with a data
+    /// folder of its own, uses the same Keychain and must never meet this one's keys.
     pub fn project(dir: &Path, project: &str, issuer: &str, account: &str) -> Result<Self, String> {
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         if project.is_empty() || !project.chars().all(plain) {
             return Err("unknown project".into());
         }
-        let folder = dir.join("private/projects").join(project);
-        Self::new(folder, &format!("project/{project}"), issuer, account)
+        let folder = Path::new("projects").join(project);
+        Self::new(dir, &folder, &format!("project/{project}"), issuer, account)
     }
 
     /// The image of the account's direct messages, in every project.
     pub fn direct(dir: &Path, issuer: &str, account: &str) -> Result<Self, String> {
-        Self::new(dir.join("private/direct"), "direct", issuer, account)
+        Self::new(dir, Path::new("direct"), "direct", issuer, account)
     }
 
-    fn new(folder: PathBuf, of: &str, issuer: &str, account: &str) -> Result<Self, String> {
+    fn new(
+        dir: &Path,
+        folder: &Path,
+        of: &str,
+        issuer: &str,
+        account: &str,
+    ) -> Result<Self, String> {
         use sha2::Digest;
         if issuer.is_empty() || account.is_empty() {
             return Err("no one is signed in".into());
         }
+        let private = dir.join("private");
+        let folder = private.join(folder);
+        let own = folder_id(&private)?;
         let hash = sha2::Sha256::digest(format!("{}:{issuer}{account}", issuer.len()));
         let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         Ok(Self {
             bundle: folder.join(format!("{name}.sparsebundle")),
             at: folder.join(&name),
-            id: format!("{of}/{name}"),
+            id: format!("{own}/{of}/{name}"),
             whose: format!("{of}/{name}"),
         })
     }
@@ -244,13 +257,9 @@ impl Place {
 
     /// Hold this image for one maker, opener or closer at a time, in this Yoke or another process.
     /// It lets go when dropped, a kill included.
-    fn hold(&self) -> Result<std::fs::File, String> {
+    fn hold(&self) -> Result<Held, String> {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::DirBuilderExt;
-        let folder = self.bundle.parent().expect("in a folder");
-        (std::fs::DirBuilder::new().recursive(true).mode(0o700))
-            .create(folder)
-            .map_err(|e| format!("couldn't make {}: {e}", folder.display()))?;
+        private_folder(self.bundle.parent().expect("in a folder"))?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -259,9 +268,64 @@ impl Place {
             .map_err(|e| format!("couldn't hold the image: {e}"))?;
         // SAFETY: flock on a descriptor this function owns.
         match unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
-            0 => Ok(lock),
-            _ => Err(IN_USE.into()),
+            0 => Ok(Held(lock)),
+            _ => Err(match std::io::Error::last_os_error() {
+                e if e.kind() == std::io::ErrorKind::WouldBlock => IN_USE.into(),
+                e => format!("couldn't hold the image: {e}"),
+            }),
         }
+    }
+}
+
+/// A held image. Dropping it lets go at once, also of a copy of the file that a child forked
+/// meanwhile still has.
+struct Held(std::fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: flock on a descriptor this value owns.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn private_folder(at: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    (std::fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(at)
+        .map_err(|e| format!("couldn't make {}: {e}", at.display()))
+}
+
+/// The id of the data folder `private` is in, made up when the first image is. It goes with the
+/// folder when that is moved. Lost while images are there, it isn't made anew: their keys are named
+/// by it.
+fn folder_id(private: &Path) -> Result<String, String> {
+    use std::io::Write;
+    let file = private.join("id");
+    let failed = |e: std::io::Error| format!("couldn't keep {}: {e}", file.display());
+    if !there(&file)? {
+        if there(&private.join("projects"))? || there(&private.join("direct"))? {
+            return Err(format!(
+                "{} is gone, and it names the keys of the images beside it",
+                file.display()
+            ));
+        }
+        private_folder(private)?;
+        let mut new = tempfile::NamedTempFile::new_in(private).map_err(failed)?;
+        new.write_all(&new_key()?[..32]).map_err(failed)?;
+        new.as_file().sync_all().map_err(failed)?;
+        // Another copy of this code may have made it meanwhile: then that one stands.
+        if let Err(e) = new.persist_noclobber(&file) {
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(failed(e.error));
+            }
+        }
+        (std::fs::File::open(private).and_then(|f| f.sync_all())).map_err(failed)?;
+    }
+    let id = std::fs::read_to_string(&file).map_err(failed)?;
+    match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+        true => Ok(id),
+        false => Err(format!("{} can't be read as an id", file.display())),
     }
 }
 
@@ -425,7 +489,7 @@ fn flush(path: &Path) -> std::io::Result<()> {
 pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), String> {
     let _held = place.hold()?;
     match settled(place, keys, disk)? {
-        State::Open => return check_mark(place),
+        State::Open => return kept_if_its_own(place, disk),
         State::Closed => {}
         State::None => return Err("there is no image to open".into()),
         State::KeyMissing => return Err("the image's key isn't in the Keychain".into()),
@@ -443,12 +507,17 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
         let _ = lock_unless_open(place, disk);
         return Err(e);
     }
-    if let Err(e) = check_mark(place) {
+    kept_if_its_own(place, disk)
+}
+
+/// Checks the mark of the image open at `place`, and closes one that doesn't belong there.
+fn kept_if_its_own(place: &Place, disk: &dyn Disk) -> Result<(), String> {
+    let checked = check_mark(place);
+    if checked.is_err() {
         let _ = disk.detach(&place.at, true);
         let _ = lock_unless_open(place, disk);
-        return Err(e);
     }
-    Ok(())
+    checked
 }
 
 /// Whether the image open at `place` is the one that belongs there, in a format this Yoke knows.
@@ -471,7 +540,10 @@ fn check_mark(place: &Place) -> Result<(), String> {
 /// Close the image. Without `force` it stays open while a program uses a file in it
 /// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
-    let _held = place.hold().map_err(Closing::Failed)?;
+    let _held = place.hold().map_err(|e| match e == IN_USE {
+        true => Closing::InUse,
+        false => Closing::Failed(e),
+    })?;
     if disk.mounted(&place.at) {
         disk.detach(&place.at, force)?;
     }

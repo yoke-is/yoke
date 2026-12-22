@@ -35,6 +35,8 @@ struct FakeDisk {
     open: RefCell<HashMap<PathBuf, PathBuf>>,
     /// Set: a program holds a file open in every open image.
     busy: Cell<bool>,
+    /// Set: opening an image says it failed, though it opened, as when it is given up on.
+    late: Cell<bool>,
 }
 
 impl Disk for FakeDisk {
@@ -50,7 +52,10 @@ impl Disk for FakeDisk {
         std::fs::remove_dir(at).unwrap();
         std::fs::rename(bundle.join("data"), at).unwrap();
         self.open.borrow_mut().insert(at.into(), bundle.into());
-        Ok(())
+        match self.late.get() {
+            true => Err("timed out".into()),
+            false => Ok(()),
+        }
     }
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
         if self.busy.get() && !force {
@@ -101,8 +106,8 @@ fn an_image_is_made_closed_and_opens_with_its_key_to_what_was_put_in_it() {
     assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
     assert!(p.bundle.is_dir());
     // Its own key alone: the making's is gone.
-    let kept: Vec<String> = keys.items.borrow().keys().cloned().collect();
-    assert_eq!(kept, [p.id.clone()]);
+    assert_eq!(keys.items.borrow().len(), 1);
+    assert!(keys.items.borrow().contains_key(&p.id));
     open(&p, &keys, &disk).unwrap();
     assert_eq!(settle(&p, &keys, &disk), Ok(State::Open));
     std::fs::write(p.at.join("thread.jsonl"), "hello\n").unwrap();
@@ -275,11 +280,22 @@ fn one_at_a_time_makes_opens_or_closes_an_image() {
             assert_eq!(make(&p, &keys, &disk), Err(IN_USE.into()));
             assert_eq!(open(&p, &keys, &disk), Err(IN_USE.into()));
             let closing = close(&p, &disk, true);
-            assert_eq!(closing, Err(Closing::Failed(IN_USE.into())));
+            assert_eq!(closing, Err(Closing::InUse));
         }
         Ok(())
     };
     assert_eq!(make_until(&p, &keys, &disk, &second), Ok(State::Closed));
+}
+
+#[test]
+fn letting_go_of_an_image_counts_for_a_childs_copy_too() {
+    let (_d, _keys, _disk, p) = stand_ins();
+    let held = p.hold().unwrap();
+    // What a child forked by another thread has until it runs its own program.
+    let copy = held.0.try_clone().unwrap();
+    drop(held);
+    assert!(p.hold().is_ok());
+    drop(copy);
 }
 
 #[test]
@@ -328,6 +344,54 @@ fn another_projects_image_is_closed_again_and_refused() {
     open_at(&p.at).unwrap();
     disk.attach(&p.bundle, &p.at, &key).unwrap();
     assert_eq!(open(&p, &keys, &disk), refused);
+    assert!(!disk.mounted(&p.at));
+}
+
+#[test]
+fn an_image_that_opened_after_it_was_given_up_on_is_closed_again() {
+    let (_d, keys, disk, p) = stand_ins();
+    disk.late.set(true);
+    assert_eq!(make(&p, &keys, &disk), Err("timed out".into()));
+    assert!(!disk.mounted(&p.at) && !p.making().exists());
+    disk.late.set(false);
+    make(&p, &keys, &disk).unwrap();
+    disk.late.set(true);
+    assert_eq!(open(&p, &keys, &disk), Err("timed out".into()));
+    assert!(!disk.mounted(&p.at));
+    assert!(std::fs::write(p.at.join("leak.txt"), "x").is_err());
+}
+
+#[test]
+fn another_copy_of_yoke_on_this_mac_never_meets_these_keys() {
+    let (d, keys, disk, p) = stand_ins();
+    let other = tempfile::tempdir().unwrap();
+    let theirs = place(other.path());
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    let key = keys.items.borrow()[&p.id].clone();
+    // The same project and account, in the same Keychain.
+    assert_eq!(make(&theirs, &keys, &disk), Ok(State::Closed));
+    assert_eq!(keys.items.borrow().len(), 2);
+    assert_eq!(keys.items.borrow()[&p.id], key);
+    open(&p, &keys, &disk).unwrap();
+    close(&p, &disk, false).unwrap();
+    // The data folder's id is kept, and moves with it.
+    let moved = other.path().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::rename(d.path().join("private"), moved.join("private")).unwrap();
+    open(&place(&moved), &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    std::fs::remove_file(d.path().join("private/id")).unwrap();
+    let again = Place::project(d.path(), "p-1", "https://sign-in", "acct-1");
+    assert!(again.err().unwrap().contains("names the keys"));
+    std::fs::write(d.path().join("private/id"), "").unwrap();
+    let again = Place::direct(d.path(), "https://sign-in", "acct-1");
+    assert!(again.err().unwrap().contains("can't be read as an id"));
+    assert!(p.bundle.is_dir());
 }
 
 #[test]
