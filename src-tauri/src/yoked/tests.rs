@@ -5538,6 +5538,63 @@ fn the_node_gives_other_work_by_the_same_name_an_agent_of_its_own() {
 }
 
 #[test]
+fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_forgotten() {
+    use super::agents::Tools;
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let concierge = |n: &Node| {
+        let r = Client::connected(n).ask(
+            "con",
+            "agent.start",
+            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                   "role": "concierge", "autonomy": "teammate"}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        n.shared.lock().agents.get("con").cloned().unwrap()
+    };
+    {
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let con = concierge(&n);
+        let tools = super::NodeTools(n.shared.clone());
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+        // Sent again while the node remembers it: answered as before, though the Mac is full.
+        *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+    }
+    // More than 14 days on, the node has forgotten both requests, but not the agent it started.
+    let done = home.path().join("yoked/done.jsonl");
+    let aged: String = fs::read_to_string(&done)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut e: Value = serde_json::from_str(l).unwrap();
+            e["at"] = json!(1);
+            format!("{e}\n")
+        })
+        .collect();
+    fs::write(&done, aged).unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    // The Concierge, started again, fills a Mac with room for one.
+    let con = concierge(&n);
+    assert!(n.shared.lock().agents.get("con-helper").is_some());
+    *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+    let tools = super::NodeTools(n.shared.clone());
+    assert_eq!(
+        tools.start(&con, "helper", "helper", "write"),
+        Err("This Mac already runs as many agents as it has room for (1).".into())
+    );
+}
+
+#[test]
 fn a_start_over_stdio_that_failed_can_be_tried_again() {
     let tools = Arc::new(Starts::default());
     let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
