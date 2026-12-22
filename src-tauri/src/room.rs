@@ -6356,6 +6356,7 @@ impl Sous for AppSous<'_> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
         let list = crate::beads::recent(self.bridge, &project, crate::beads::READ_TIMEOUT)
+            .map(crate::ideas::without)
             .map_err(|e| e.to_string())?;
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
