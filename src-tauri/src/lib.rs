@@ -5874,15 +5874,38 @@ async fn memory_read(
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        if !b.config().sparkle_projects.contains(&id) {
-            return Ok(sparkle::MemoryState::Off);
-        }
-        // Whose cache this read uses, from what this Mac already knows: picking the folder
-        // never refreshes a token.
-        let (dir, who) = match memory_store::current(b.store().dir()) {
-            Ok(found) => found,
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
-        };
+        memory_read_for(b, &t, &stop, id, &auth::local_user, |seconds, enabled| {
+            let funded = memory_credits::Funded::authorize(seconds, enabled);
+            memory_credits::credential(funded, enabled, sparkle::key)
+        })
+    })
+    .await
+}
+
+/// `memory_read` for whoever `signed_in` names, paid for by what `credential` gives for a number
+/// of seconds while the check it is handed allows it. Every way out of the read passes the one
+/// check at the end, so finds kept for someone who has left are never shown to who came next.
+fn memory_read_for(
+    b: &KitchenBridge,
+    t: &Threads,
+    stop: &stop::Stop,
+    id: String,
+    signed_in: &dyn Fn() -> auth::LocalUser,
+    credential: impl for<'a> FnOnce(
+        u64,
+        &'a dyn Fn() -> bool,
+    ) -> Result<memory_credits::Credential<'a>, String>,
+) -> R<sparkle::MemoryState> {
+    if !b.config().sparkle_projects.contains(&id) {
+        return Ok(sparkle::MemoryState::Off);
+    }
+    // Whose cache this read uses, from what this Mac already knows: picking the folder
+    // never refreshes a token.
+    let (dir, who) = match memory_store::current_for(b.store().dir(), signed_in()) {
+        Ok(found) => found,
+        Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+    };
+    let read = || -> R<sparkle::MemoryState> {
         let config = b.config();
         if config.no_ai_enabled {
             let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
@@ -5931,11 +5954,7 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let credential = match memory_credits::credential(
-            memory_credits::Funded::authorize(seconds, &enabled),
-            &enabled,
-            sparkle::key,
-        ) {
+        let credential = match credential(seconds, &enabled) {
             Ok(credential) => credential,
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
@@ -5953,15 +5972,16 @@ async fn memory_read(
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
         );
-        // What was kept for someone who is no longer signed in is never shown.
-        if auth::local_user() != who {
-            return Ok(sparkle::MemoryState::Error {
-                message: auth::READER_CHANGED.into(),
-            });
-        }
         Ok(asking(state))
-    })
-    .await
+    };
+    let state = read()?;
+    // What was kept for someone who is no longer signed in is never shown.
+    if signed_in() != who {
+        return Ok(sparkle::MemoryState::Error {
+            message: auth::READER_CHANGED.into(),
+        });
+    }
+    Ok(state)
 }
 
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
@@ -10278,6 +10298,101 @@ mod tests {
         let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
         assert!(read);
         assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn a_memory_read_the_account_changed_during_never_shows_what_was_kept() {
+        use crate::auth::LocalUser::{self, Known, SignedOut};
+        use crate::sparkle::MemoryState;
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().into());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        let quiet = store
+            .add_project("Quiet", "/quiet", kitchen.clone())
+            .unwrap();
+        let busy = store.add_project("Busy", "/busy", kitchen).unwrap();
+        let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
+        std::fs::create_dir_all(ana.join("memory")).unwrap();
+        for p in [&quiet, &busy] {
+            let kept = serde_json::json!({"turn_ids": [], "moments": [{"id": "m", "kind": "memory",
+                "title": null, "text": "Ana's find", "speaker": {"key": "user", "name": "Ana"},
+                "at": 1, "turn_ids": []}]});
+            let file = ana.join(format!("memory/{}.json", p.id));
+            std::fs::write(file, kept.to_string()).unwrap();
+        }
+        let threads = crate::chat::Threads::new(store.dir());
+        let said = serde_json::json!({"type": "sent", "id": "q", "at": 5, "text": "Ship it",
+            "to": busy.id, "label": "AD"});
+        threads
+            .add_from_server(&busy.id, &[serde_json::from_value(said).unwrap()])
+            .unwrap();
+        let stop = crate::stop::Stop::load(d.path());
+        // Which way out the read takes: AI is off, nothing is new, or nothing pays for a read.
+        for (way, project, ai_off, says) in [
+            (
+                "AI off",
+                &quiet,
+                true,
+                Some("AI Enabled is off on this Mac."),
+            ),
+            ("nothing new", &quiet, false, None),
+            ("no credential", &busy, false, Some("No credits.")),
+        ] {
+            let mut config = crate::store::Config::default();
+            config.set_sparkle(&project.id, true);
+            // Without this the read asks this Mac's own swarm and sign-in for the agents' screens.
+            config.sparkle_transcript_projects.clear();
+            assert!(!config.sparkle_transcripts_allowed(&project.id));
+            config.no_ai_enabled = ai_off;
+            store.save_config(&config).unwrap();
+            let store = crate::store::Store::new(d.path().into());
+            let b = crate::bridge::KitchenBridge::open_unresolved(store);
+            let read = |after: LocalUser| {
+                let first = std::cell::Cell::new(true);
+                let signed_in = || {
+                    if first.replace(false) {
+                        Known("user_ana".into())
+                    } else {
+                        after.clone()
+                    }
+                };
+                let asked = std::cell::Cell::new(false);
+                let state = super::memory_read_for(
+                    &b,
+                    &threads,
+                    &stop,
+                    project.id.clone(),
+                    &signed_in,
+                    |_, _| {
+                        asked.set(true);
+                        Err("No credits.".into())
+                    },
+                )
+                .unwrap();
+                assert_eq!(asked.get(), way == "no credential", "{way}");
+                state
+            };
+            match read(Known("user_ana".into())) {
+                MemoryState::Ready {
+                    moments, notice, ..
+                } => {
+                    assert_eq!(moments[0].text, "Ana's find", "{way}: she sees her own");
+                    assert_eq!(notice.as_deref(), says, "{way}");
+                }
+                other => panic!("{way}: {other:?}"),
+            }
+            for after in [Known("user_ben".into()), SignedOut] {
+                match read(after.clone()) {
+                    MemoryState::Error { message } => {
+                        assert_eq!(message, crate::auth::READER_CHANGED, "{way}, {after:?}")
+                    }
+                    other => panic!("{way}, {after:?}: {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
