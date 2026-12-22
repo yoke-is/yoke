@@ -306,6 +306,23 @@ impl HostChains {
         Ok(self.release(host))
     }
 
+    /// A removal went ahead and the Keychain doesn't hold its number yet.
+    pub fn keychain_behind(&self) -> bool {
+        self.gate.retry_at.is_some()
+    }
+
+    /// `retry` without waiting out the minute.
+    pub fn retry_now<V: Vault>(
+        &mut self,
+        numbers: &RoomNumbers<V>,
+        now: u64,
+    ) -> Result<(), String> {
+        if self.gate.retry_at.is_some() {
+            self.gate.retry_at = Some(now);
+        }
+        self.retry(numbers, now)
+    }
+
     /// Every minute: raise the Keychain behind a removal that went ahead. It countersigns
     /// nothing; what adds trust still waits for Try again.
     pub fn retry<V: Vault>(&mut self, numbers: &RoomNumbers<V>, now: u64) -> Result<(), String> {

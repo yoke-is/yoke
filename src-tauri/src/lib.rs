@@ -7637,7 +7637,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
     Ok(path.display().to_string())
 }
 
-/// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
+/// What the host can do to a room: `refresh` members, `retry_key` for a key change or Keychain
+/// write that stopped, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
 /// `close` the room.
 #[tauri::command]
@@ -7664,6 +7665,10 @@ async fn room_act(
         }
         r.with(&id, |h, sous, api| match act.as_str() {
             "refresh" => (h.refresh(api), Vec::new()),
+            "retry_key" => {
+                h.retry_key(api);
+                (Ok(()), Vec::new())
+            }
             "admit" => {
                 let (frames, done) = h.admit(&m, sous, api);
                 (done, frames)

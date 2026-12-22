@@ -104,6 +104,8 @@
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   roomkey=STATE       with members: the first project's key is changing, failed, devices (changed, with
+//                       two people yet to confirm one), keychain (unsaved), locked or outofstep
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
@@ -331,6 +333,18 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+if (params.has("members") && params.has("roomkey")) {
+  const at = params.get("roomkey");
+  (rooms.get("01SEEDLOCAL") as { key?: unknown }).key = {
+    changing: at === "changing" || at === "failed",
+    failed: at === "failed" ? "Yoke's server didn't answer." : null,
+    missed: at === "devices" ? [["m2", "d1"]] : [],
+    without_device: at === "devices" ? ["m0", "m1"] : [],
+    halt: at === "locked" ? "Unlock your Keychain to keep sharing this project" : at === "outofstep" ? "This project's sharing record is older than this Mac's. Stop sharing, then share it again." : null,
+    stop_only: at === "outofstep",
+    keychain: at === "keychain" ? "Couldn't save this change to the Keychain" : null,
+  };
+}
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
@@ -2833,7 +2847,8 @@ mockIPC(async (cmd, args) => {
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
       // Admit lets a waiting member in; Remove takes them out.
-      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[]; key?: object } | undefined;
+      if (r?.key && a.act === "retry_key") r.key = { ...r.key, changing: false, failed: null, keychain: null };
       if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
       if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       // Approve and Deny answer a held request, which then stops waiting.

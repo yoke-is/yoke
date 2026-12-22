@@ -1598,8 +1598,9 @@ fn session(
             rekeyed = Instant::now();
             // A change that stopped (the relay refused or timed out) leaves the room frozen; it
             // goes on here, not only at the next connect.
-            if let Err(e) = lock().retry_key_change(members) {
-                eprintln!("yoke: changing the room's key: {e}");
+            let news = lock().tend_key(members);
+            if news {
+                changed();
             }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
