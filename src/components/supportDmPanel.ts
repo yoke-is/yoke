@@ -22,6 +22,8 @@ interface Drawn {
   send: HTMLButtonElement;
   error: HTMLElement;
   count: number;
+  /** What the card and the list were built from. */
+  built: string;
 }
 let drawn: Drawn | null = null;
 
@@ -54,7 +56,7 @@ function make(key: string, prefill: string): Drawn {
   box.value = prefill;
   const error = h("p", { class: "dm-error support-dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1 };
+  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, built: "" };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.send.disabled) return;
@@ -113,9 +115,15 @@ export function supportDmPanel(): HTMLElement | null {
   d.panel.setAttribute("aria-label", name ? `Conversation with ${name}` : "Message to the Yoke team");
   d.box.placeholder = name ? `Message ${name}` : "";
   d.box.setAttribute("aria-label", name ? `Message to ${name}` : "Message to the Yoke team");
-  d.card.replaceChildren(...(name ? card(c, name) : []));
   const messages = c?.messages ?? [];
-  d.list.replaceChildren(...(messages.length ? messages.map((m) => line(m, name)) : name ? [h("li", { class: "note" }, `No messages with ${name} yet.`)] : []));
+  // Built again only when what they say changed: a redraw then keeps the focus on Block and the
+  // words selected in a message, and has nothing new to announce.
+  const built = JSON.stringify([name, c?.as, c?.blocked, messages]);
+  if (built !== d.built) {
+    d.built = built;
+    d.card.replaceChildren(...(name ? card(c, name) : []));
+    d.list.replaceChildren(...(messages.length ? messages.map((m) => line(m, name)) : name ? [h("li", { class: "note" }, `No messages with ${name} yet.`)] : []));
+  }
   const error = o.error ?? supportReadError();
   d.error.textContent = error ?? "";
   d.error.hidden = !error;

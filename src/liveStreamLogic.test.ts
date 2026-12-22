@@ -3,7 +3,7 @@ import { liveStatus, openingStream, streamEnds, streamLink, type StreamView } fr
 
 const stream = (id: string, state: StreamView["state"] = "live", viewers: number | null = null): StreamView => ({
   id, project: "p", url: state !== "stopping" ? `https://app.yoke.is/live/r/${id}#t=token` : null,
-  visibility: "anyone", hide: true, state, ends_at: null, viewers,
+  visibility: "anyone", visibility_unconfirmed: false, hide: true, state, ends_at: null, viewers,
 });
 
 describe("liveStatus", () => {
@@ -40,6 +40,12 @@ describe("the dialog's stream", () => {
     expect(openingStream([stream("a"), stream("b"), stream("c", "stopping")])?.id).toBe("b");
     expect(openingStream([stream("c", "stopping")])).toBeUndefined();
     expect(openingStream([stream("a"), stream("p", "paused")])?.id).toBe("p");
+  });
+
+  it("never offers the link while who can watch is unconfirmed", () => {
+    expect(streamLink({ ...stream("a"), visibility_unconfirmed: true })).toEqual({ url: "", visibility: "anyone", hide: true, pending: "visibility" });
+    // Stopping it is what matters once it is being stopped.
+    expect(streamLink({ ...stream("c", "stopping"), url: null, visibility_unconfirmed: true }).pending).toBe("revoke");
   });
 
   it("shows a stopping stream as a link whose end is unconfirmed, with no address", () => {
