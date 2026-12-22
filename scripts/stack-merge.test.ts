@@ -85,6 +85,24 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
   }
 });
 
+it("run again after a clean merge, finds the same work on top of main and exits 0", () => {
+  const { dir, git, baseHead } = fixture({
+    "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom, other PR"),
+    "mock.ts": "mock, other PR\n",
+  });
+  try {
+    expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    const merged = git("rev-parse", "HEAD");
+    // Nothing is left to merge, and main's other PR (mock.ts, board.ts's last line) isn't the stack's work.
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.stdout).toContain("stack-merge: checked, the diff against main equals the diff against the base PR's head");
+    expect(again.status).toBe(0);
+    expect(git("rev-parse", "HEAD")).toBe(merged);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("re-merges a file git merged with no conflict but with the base PR's lines twice", () => {
   const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();

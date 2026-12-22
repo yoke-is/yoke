@@ -51,7 +51,7 @@ cd "$(git rev-parse --show-toplevel)"
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
-compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
+compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 ${2:-$base} $1 | $keep)"; }
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
 build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
@@ -191,12 +191,20 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
-if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
+# A branch that already held main (a run after a clean merge) holds main's other PRs too, so its
+# work is measured from the base PR's head merged with that main. Where those two clash (another
+# PR changed one of the base PR's lines), it is measured from the base PR's head, so a line
+# resolved by hand there shows.
+from=$base
+if git merge-base --is-ancestor "$main_sha" "$mine" && both=$(git merge-tree --write-tree "$base" "$main_sha" 2>/dev/null); then
+  from=$(printf '%s\n' "$both" | head -n 1)
+fi
+if [ "$(changes "$main_sha" HEAD)" = "$(changes "$from" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
   echo "$build"
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
-  echo "  $(compare "$mine")"
+  echo "  $(compare "$mine" "$from")"
   echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
   echo "$build"
   exit 1
