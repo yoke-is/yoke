@@ -27,4 +27,12 @@ try {
   for (const c of inLanes) {
     assert.equal(c.lane, c.status, `${c.id} sits in the lane its status names`);
   }
+  // An epic's card is tinted, a task's is white, whatever the Mac's appearance (the app has one theme).
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    const colours = (sel) => page.locator(sel).evaluateAll((cs) => [...new Set(cs.map((c) => getComputedStyle(c).backgroundColor))]);
+    assert.deepEqual(await colours('.board-view .lane .card:not(.epic-card)'), ['rgb(255, 255, 255)'], `task cards, ${colorScheme}`);
+    assert.deepEqual(await colours('.board-view .lane .epic-card'), ['rgb(235, 230, 249)'], `epic cards, ${colorScheme}`);
+    await page.screenshot({ path: `${out}/epic-lanes-${tag}-${colorScheme}.png` });
+  }
 } finally { await browser.close(); }
