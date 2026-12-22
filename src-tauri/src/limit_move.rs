@@ -47,9 +47,10 @@ const CONCIERGE_TOLD: &str = "concierge_told";
 const CONCIERGE_UNREACHED: &str = "concierge_unreached";
 /// The person's one line when the Concierge couldn't be told: no ticket ids, nothing to resend.
 const UNREACHED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check.";
-/// [`UNREACHED`] for a Concierge that has the note but is paused on its own usage limit: the lead
-/// never moves, so it can't check until its limit resets.
-const UNREACHED_PAUSED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it is paused on its usage limit until that resets.";
+/// [`UNREACHED`] for a Concierge that has the note but was paused when Yoke sent it (on its own
+/// usage limit or spend cap, which the lead waits out since it never moves, or by the person), so
+/// it can't check until it resumes. Said as of the send: the line outlives the pause.
+const UNREACHED_PAUSED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it was paused when Yoke sent it.";
 /// The person's line for a failed handover logged before the Concierge took these over.
 const UNCONFIRMED_BEFORE: &str =
     "Yoke couldn't confirm that all of this agent's work reached the new agent.";
@@ -1288,8 +1289,8 @@ fn log_unreached_why(
     )
 }
 
-/// How a ticket to the Concierge went: it reached a Concierge that can act on it, or one paused
-/// on its usage limit, which holds it until the limit resets (the lead never moves).
+/// How a ticket to the Concierge went: it reached a Concierge that can act on it, or one that is
+/// paused ([`lead_paused`]), which holds it until it resumes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Told {
     Reached,
@@ -1310,9 +1311,11 @@ fn tell_concierge(
     send_to_concierge(b, project, &lead.name, lead_paused(lead), text, ask)
 }
 
-/// Whether the Concierge is paused on a usage limit, where it stays until the limit resets.
+/// Whether the Concierge is paused, so a ticket waits for it to resume. Any pause counts: plain
+/// `kitchen status` names no reason for one on a spend cap ([`spend_pauses`]), and a lead the
+/// person keeps paused can't check either.
 fn lead_paused(lead: &crate::bridge::AgentState) -> bool {
-    lead.paused.as_deref().is_some_and(is_limit_pause)
+    lead.state == "paused" || lead.paused.as_deref().is_some_and(is_limit_pause)
 }
 
 /// Ticket `lead`, `project`'s Concierge, `text` from Yoke: an ask, or a notice. A ticket to one
@@ -6736,7 +6739,7 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(
             shown[0].detail,
-            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it is paused on its usage limit until that resets."
+            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it was paused when Yoke sent it."
         );
     }
 
@@ -6750,6 +6753,8 @@ mod tests {
                 format!(r#""state":"paused","paused":"{WINDOW}""#),
                 Told::Paused,
             ),
+            // Plain status names no reason for a spend-cap pause.
+            (r#""state":"paused""#.to_string(), Told::Paused),
             (r#""state":"idle""#.to_string(), Told::Reached),
         ] {
             let rig = Rig::with_status(&format!(
@@ -6766,6 +6771,65 @@ mod tests {
                 rig.calls()
             );
         }
+    }
+
+    /// The live wiring of both paths: a cut-off handover told to a paused Concierge, and the line
+    /// a live handover records for one, each reach the person as the paused line.
+    #[test]
+    fn a_paused_concierge_reaches_the_person_through_the_live_paths() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+
+        let rig = Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"paused"}],"tickets":[],"reports":[]}"#,
+        );
+        let p = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+        let store = rig.bridge.store();
+        let stop = crate::stop::Stop::load(store.dir());
+        let m = Move {
+            project: p.id.clone(),
+            ..eng_to_work()
+        };
+        log_move_line(
+            store,
+            &m,
+            HANDOFF_PENDING,
+            NOW,
+            None,
+            Some(Some("eng-moved")),
+        )
+        .unwrap();
+        tell_of_stalled_handovers(&rig.bridge, &stop, NOW + STALLED_AFTER).unwrap();
+        let shown = handoff_failures(store).unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(
+            shown[0].detail,
+            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it was paused when Yoke sent it."
+        );
+
+        let k = rig.bridge.kitchen_of(&p).unwrap();
+        let hands = LiveHands {
+            b: &rig.bridge,
+            cook: "ops",
+            project: &p,
+            kitchen: &k,
+            folder: String::new(),
+            profile: crate::agents::Profile::default(),
+            to: "work",
+            owner: None,
+            stop: &stop,
+        };
+        let ops = Move {
+            cook: "ops".into(),
+            ..m.clone()
+        };
+        hands.concierge_unreached(&ops, "ops-moved", true).unwrap();
+        let shown = handoff_failures(store).unwrap();
+        let ops = shown.iter().find(|f| f.cook == "ops-moved").unwrap();
+        assert_eq!(
+            ops.detail,
+            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it was paused when Yoke sent it."
+        );
     }
 
     /// A handover cut off by a restart is told to the Concierge once it has stalled, and never
