@@ -444,7 +444,8 @@ mod mac {
                 w: right - left,
                 h: bottom - top,
             };
-            // By application, not by window: a menu or dialog Yoke opens later is recorded too.
+            // By application, not by window: a menu or in-app dialog opened later is recorded too.
+            // macOS draws its file picker in another process, so that one may be missing.
             let filter = SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
                 &display,
