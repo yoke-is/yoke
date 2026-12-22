@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectApi, ServerProject, type Listed } from './project';
+import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
 const listed: Listed = { project: 'p'.repeat(32), name: 'Garden', role: 'collaborator', admitted: true, host: 'Hana' };
@@ -95,6 +95,12 @@ it('forgets the project, and stops trying, once the person is removed', async ()
   expect([f.p.thread(), f.p.beads(), f.p.members()]).toEqual([[], [], []]);
   await expect(f.p.send('hi')).rejects.toThrow('no longer lets');
   expect(f.sockets).toHaveLength(1);
+});
+
+it('names the server it is on, so the sidebar can say where the project is hosted', async () => {
+  const f = fixture(); await f.start();
+  expect(f.p.view().server?.at).toBe('yoke.is');
+  expect([relayHost('https://relay.example.org'), relayHost('yoke.is'), relayHost('')]).toEqual(['relay.example.org', undefined, undefined]);
 });
 
 it('names someone the relay sends with no name, and the person themselves by their own name', async () => {

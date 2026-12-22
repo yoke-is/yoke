@@ -323,6 +323,28 @@ fn twin(accts: &[Listed], id: &str) -> Option<String> {
         .or_else(|| (id == s).then(|| m.clone()))
 }
 
+/// Account `id`'s name as Settings → Accounts shows it: this Mac's own login, while it and the
+/// saved account it is signed in to both read signed in, goes by that account's label, since
+/// Settings shows only that card (`savedTwin` in `src/addAgent.ts`).
+fn shown_label(accts: &[Listed], id: &str) -> String {
+    let Some(a) = accts.iter().find(|a| a.view.account.id == id) else {
+        return id.to_string();
+    };
+    let signed_in = |v: &AccountView| v.logged_in && v.sign_in != Some(SignIn::Out);
+    let saved = accts
+        .iter()
+        .find(|x| x.view.mac_login && signed_in(&x.view));
+    match saved {
+        Some(s)
+            if a.view.same_login_as.as_ref().is_some_and(|l| !l.is_empty())
+                && signed_in(&a.view) =>
+        {
+            s.view.account.label.clone()
+        }
+        _ => a.view.account.label.clone(),
+    }
+}
+
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
 /// whose owner is `me` and that is paused on a limit or, with `switch_at` set, still
 /// running on an account at least that full (paused ones first, then
@@ -391,17 +413,14 @@ pub fn pick_at(
         .iter()
         .find(|(v, _)| v.account.id != from && Some(&v.account.id) != other.as_ref())?
         .0;
-    let from_label = accts
-        .iter()
-        .find(|a| a.view.account.id == from)
-        .map_or_else(|| from.clone(), |a| a.view.account.label.clone());
+    let from_label = shown_label(accts, &from);
     Some(Move {
         project: cook.project.clone(),
         cook: cook.name.clone(),
         from,
         from_label,
         to: to.account.id.clone(),
-        to_label: to.account.label.clone(),
+        to_label: shown_label(accts, &to.account.id),
         active: cook.active.clone(),
         renamed: None,
         at_percent,
@@ -422,7 +441,7 @@ pub struct Stay {
 pub enum StayWhy {
     /// Its latest move in the log keeps the watcher off it ([`held_agents`]).
     Held,
-    /// The lead, on a swarm runtime that can't switch its account now.
+    /// The lead, which keeps its account ([`cooks_of`]).
     Lead,
     /// Not a Claude agent.
     Runtime,
@@ -478,7 +497,7 @@ impl StayWhy {
                     _ => "its last move was never confirmed",
                 }
             ),
-            StayWhy::Lead => "the swarm can't switch the lead's account now".into(),
+            StayWhy::Lead => "the lead keeps its account until the limit resets".into(),
             StayWhy::Runtime => "Yoke moves only Claude agents".into(),
             StayWhy::NotYours => "Yoke moves only the signed-in person's own agents".into(),
             StayWhy::Unsaved => "it runs on an account Yoke hasn't saved".into(),
@@ -510,10 +529,7 @@ fn stay(c: &Cook, accts: &[Listed], why: StayWhy) -> Stay {
     Stay {
         project: c.project.clone(),
         cook: c.name.clone(),
-        from_label: accts
-            .iter()
-            .find(|a| a.view.account.id == from)
-            .map_or_else(|| from.clone(), |a| a.view.account.label.clone()),
+        from_label: shown_label(accts, &from),
         from,
         why,
     }
@@ -2368,20 +2384,17 @@ pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
 }
 
-/// A project's agents as the planner sees them. The lead moves only on a Kitchen that reports
-/// it can cut its account over, while it isn't blocked or already moving, and while no earlier
-/// lead move is still waiting to settle (`lead_free`).
-fn cooks_of(project: &str, st: KitchenStatus, lead_free: bool) -> impl Iterator<Item = Cook> + '_ {
-    st.agents
-        .into_iter()
-        .filter(move |a| a.role != "sous" || lead_ready(a, lead_free))
-        .map(|a| {
-            let busy = a.role != "sous" && (a.state == "busy" || a.active.is_some());
-            Cook {
-                busy,
-                ..cook_of(project, a)
-            }
-        })
+/// A project's agents as the planner sees them. The lead never moves: a Claude conversation
+/// can't follow its agent to another account, and the lead resumed there stops at a prompt Yoke
+/// never answers, leaving the swarm with no working lead.
+fn cooks_of(project: &str, st: KitchenStatus) -> impl Iterator<Item = Cook> + '_ {
+    st.agents.into_iter().filter(|a| a.role != "sous").map(|a| {
+        let busy = a.state == "busy" || a.active.is_some();
+        Cook {
+            busy,
+            ..cook_of(project, a)
+        }
+    })
 }
 
 fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
@@ -2407,8 +2420,6 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanHow {
-    /// A lead its Kitchen cuts over: the same conversation continues on the new account.
-    InPlace,
     /// A replacement starts on the new account and takes over its tickets and tasks.
     Replaced,
     /// A failed move or a Move back: the watcher leaves it until the person presses Move paused
@@ -2416,10 +2427,8 @@ pub enum PlanHow {
     Held,
     /// The person keeps it paused on its limit: nothing moves it.
     Kept,
+    /// The Concierge, the swarm's lead: it never moves ([`cooks_of`]).
     Concierge,
-    /// A lead its Kitchen can cut over that can't move yet: it is blocked, already moving, or an
-    /// earlier lead move hasn't settled.
-    LeadNotReady,
     Codex,
     NotYours,
     /// It runs on an account Yoke hasn't saved, so Yoke can't read how full it is.
@@ -2453,16 +2462,11 @@ const CHECK_IN: std::time::Duration = if cfg!(test) {
 pub struct PlanInput {
     pub cook: Cook,
     pub concierge: bool,
-    /// A lead that can be cut over, but not now.
-    pub lead_waits: bool,
-    /// A lead its Kitchen cuts over now, keeping its conversation.
-    pub in_place: bool,
 }
 
 /// What [`move_next`] would do with each agent, by the same rules: the Concierge, Codex agents,
 /// someone else's agents and agents on an account Yoke hasn't saved never move; a held agent
-/// waits for the person. A lead its Kitchen cuts over keeps its conversation; any other movable
-/// agent is replaced, as [`Live::apply`] does.
+/// waits for the person. Every other agent is replaced, as [`Live::apply`] does.
 pub fn classify(
     agents: &[PlanInput],
     saved: &BTreeSet<String>,
@@ -2494,11 +2498,6 @@ pub fn classify(
                 PlanHow::Kept
             } else if held.contains(&(c.project.clone(), c.name.clone())) {
                 PlanHow::Held
-            } else if p.lead_waits {
-                // Only a lead that could otherwise move is told it switches later.
-                PlanHow::LeadNotReady
-            } else if p.in_place {
-                PlanHow::InPlace
             } else {
                 PlanHow::Replaced
             };
@@ -2515,8 +2514,9 @@ pub fn classify(
 /// [`classify`] for this Mac's projects, read now.
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
+    // The spend caps already read: the plan asks nothing of its own.
+    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let mut agents = Vec::new();
-    let pending = pending_leads(&move_log(store)?);
     for p in store
         .load_projects()?
         .unwrap_or_default()
@@ -2528,14 +2528,8 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         };
         crate::hired_on::stamp(store, p, &mut st)?;
         crate::owners::stamp(store, &p.id, &mut st, || None)?;
-        agents.extend(
-            st.agents
-                .into_iter()
-                .map(|a| plan_input(&p.id, a, !pending.contains_key(&p.id))),
-        );
+        agents.extend(plan_inputs(&p.id, st, &accts));
     }
-    // The spend caps already read: the plan asks nothing of its own.
-    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let saved = accts.into_iter().map(|a| a.view.account.id).collect();
     Ok(classify(
         &agents,
@@ -2546,31 +2540,29 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     ))
 }
 
-/// Whether the lead can move now: its Kitchen reports it can cut the lead over, the lead isn't
-/// blocked or already moving, and no earlier lead move is still waiting to settle.
-fn lead_ready(a: &crate::bridge::AgentState, lead_free: bool) -> bool {
-    lead_free
-        && a.lead_cutover()
-            .is_some_and(|s| !s.moving && a.blocked.is_none())
-}
-
-/// Whether a lead paused on a limit can't be switched now. One already moving isn't left there.
+/// Whether the lead is paused on a limit, where it stays ([`cooks_of`]) until the limit resets.
+/// One an earlier Yoke asked Kitchen to cut over, still moving, isn't logged as staying.
 fn lead_stays(a: &crate::bridge::AgentState) -> bool {
     a.role == "sous"
         && a.paused.as_deref().is_some_and(is_limit_pause)
-        && !lead_ready(a, true)
         && !a.lead_cutover().is_some_and(|s| s.moving)
 }
 
-/// One agent as [`classify`] sees it. A lead ready to cut over keeps its conversation, busy or
-/// not, so it moves in place; one its Kitchen can cut over that isn't ready waits for a later check.
-fn plan_input(project: &str, a: crate::bridge::AgentState, lead_free: bool) -> PlanInput {
-    let cutover = lead_ready(&a, lead_free);
-    let capable = a.role == "sous" && a.lead_cutover().is_some();
+/// A project's agents as [`classify`] sees them, read as the watcher reads them: a paused one on
+/// a used-up spend cap is paused on a limit ([`spend_pauses`]), so the plan names the move the
+/// watcher or Move paused agents would make, not "not running".
+fn plan_inputs(project: &str, mut st: KitchenStatus, accts: &[Listed]) -> Vec<PlanInput> {
+    spend_pauses(&mut st, accts);
+    st.agents
+        .into_iter()
+        .map(|a| plan_input(project, a))
+        .collect()
+}
+
+/// One agent as [`classify`] sees it. The lead stays, as [`cooks_of`] leaves it out.
+fn plan_input(project: &str, a: crate::bridge::AgentState) -> PlanInput {
     PlanInput {
-        concierge: a.role == "sous" && !capable,
-        lead_waits: capable && !cutover,
-        in_place: cutover,
+        concierge: a.role == "sous",
         cook: cook_of(project, a),
     }
 }
@@ -2610,9 +2602,8 @@ impl Mover for Live<'_> {
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
-    /// account each runs on and the owner Yoke recorded for it, and any outstanding lead move
-    /// reconciled from the live status. Only a supervisor that reports cutover state can move
-    /// its lead.
+    /// account each runs on and the owner Yoke recorded for it, and any lead move an earlier Yoke
+    /// asked for reconciled from the live status. The lead itself is never moved ([`cooks_of`]).
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
         let mut cooks = Vec::new();
@@ -2640,7 +2631,7 @@ impl Mover for Live<'_> {
                 lead_stays: true,
                 ..cook_of(&p.id, a.clone())
             }));
-            cooks.extend(cooks_of(&p.id, st, !lead_pending));
+            cooks.extend(cooks_of(&p.id, st));
         }
         if !pending.is_empty() {
             let _guard = MOVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -2660,7 +2651,7 @@ impl Mover for Live<'_> {
         Ok((cooks, accts, crate::owners::current(self.b)))
     }
 
-    fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+    fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
         // The watcher and buttons can request a move together. Keep the local cutover
         // serialized from the fresh roster check through the ticket handover.
         if m.cook != "sous" && self.stopped() {
@@ -2683,7 +2674,6 @@ impl Mover for Live<'_> {
             return Err(failed("saved accounts are for this Mac's agents"));
         }
         let k = b.kitchen_of(&p)?;
-        let to = accounts::saved_id(Some(&m.to));
         let mut status = b.status(&p)?;
         crate::hired_on::stamp(store, &p, &mut status)?;
         crate::owners::stamp(store, &p.id, &mut status, || None)?;
@@ -2720,47 +2710,9 @@ impl Mover for Live<'_> {
         {
             return Err(failed("the agent's state changed"));
         }
-        let register = |id: &str| {
-            let acc = accounts::find(store, id)?;
-            let launch = crate::account_launch::launcher_for(store, &acc)?;
-            let root = crate::account_launch::kitchen_root();
-            Ok(crate::account_launch::set_kitchen_account(
-                &root, &acc, &launch,
-            )?)
-        };
         if lead {
-            if source.lead_cutover().is_none() || source.blocked.is_some() {
-                return Err(failed("the lead isn't ready for an account change"));
-            }
-            if !b
-                .kitchen_call(&k.host, &k.name, &["move", "--help"])
-                .is_ok_and(|help| help.contains("--cutover"))
-            {
-                return Err(failed("this Kitchen command doesn't support lead cutover"));
-            }
-            kitchen_move(to, &m.cook, true, register, |args| {
-                if self.stopped() {
-                    return Err(failed("Stop is on"));
-                }
-                let pending = match how {
-                    "undo" => LEAD_UNDO_PENDING,
-                    "button" => LEAD_BUTTON_PENDING,
-                    _ => LEAD_PENDING,
-                };
-                log_move(store, m, pending, now_secs())?;
-                if self.stopped() {
-                    return Err(failed("Stop is on"));
-                }
-                // A lost command reply doesn't tell us whether the supervisor accepted it.
-                if let Err(e) = b.kitchen_call(&k.host, &k.name, args) {
-                    eprintln!("yoke: couldn't confirm the lead account change request: {e}");
-                    if lead_cutover_refused(&e) {
-                        return Err(failed("the swarm refused the lead account change"));
-                    }
-                }
-                Ok(())
-            })?;
-            return Ok(Applied::LeadPending);
+            // Resumed on another account, its conversation stops at a prompt Yoke never answers.
+            return Err(failed("the lead keeps its account"));
         }
         // Every other agent is replaced. A Claude conversation can't follow its agent to another
         // account: resumed there, Claude Code stops at "This session belongs to another account",
@@ -2909,16 +2861,6 @@ fn tried_before(store: &Store, project: &str, cook: &str) -> Result<Option<Strin
         .filter(|v| v["project"] == project && v["cook"] == cook && v["how"] != REFUSED)
         .take_while(|v| v["how"] == "failed")
         .find_map(|v| v["replacement"].as_str().map(str::to_owned)))
-}
-
-fn lead_cutover_refused(error: &BridgeError) -> bool {
-    match error {
-        BridgeError::MissingTool(_) => true,
-        BridgeError::Failed(detail) => {
-            detail.contains("ERR_USAGE ") || detail.contains("ERR_KITCHEN lead cutover refused:")
-        }
-        _ => false,
-    }
 }
 
 /// [`Hands`] on a real kitchen, recording the replacement's owner and account as Add agent does.
@@ -3116,14 +3058,10 @@ impl Hands for LiveHands<'_> {
 fn kitchen_move(
     to: Option<&str>,
     cook: &str,
-    cutover: bool,
     register: impl FnOnce(&str) -> Result<()>,
     call: impl FnOnce(&[&str]) -> Result<()>,
 ) -> Result<()> {
     let mut args = vec!["move"];
-    if cutover {
-        args.push("--cutover");
-    }
     if let Some(id) = to {
         register(id)?;
         args.extend(["--account", id]);
@@ -3279,13 +3217,7 @@ mod tests {
 
     #[test]
     fn the_plan_says_how_each_agent_would_move_or_why_it_stays() {
-        // `in_place`: a lead its Kitchen cuts over now.
-        let input = |cook: Cook, concierge, in_place| PlanInput {
-            cook,
-            concierge,
-            lead_waits: false,
-            in_place,
-        };
+        let input = |cook: Cook, concierge| PlanInput { cook, concierge };
         let other = Who {
             name: "Sam".into(),
             user_id: Some("u2".into()),
@@ -3299,21 +3231,16 @@ mod tests {
             ..cook("gone", None, None, Some(me()))
         };
         let agents = [
-            input(cook("lead", None, None, Some(me())), true, false),
-            input(codex, false, false),
-            input(cook("theirs", None, None, Some(other)), false, false),
-            input(cook("nobody", None, None, None), false, false),
-            input(
-                cook("stray", Some("unsaved"), None, Some(me())),
-                false,
-                false,
-            ),
-            input(cook("back", None, None, Some(me())), false, false),
-            input(stopped, false, false),
-            input(cook("paused", None, Some(SPEND), Some(me())), false, false),
-            input(cook("calm", None, None, Some(me())), false, false),
-            input(cook("busy", None, None, Some(me())), false, false),
-            input(cook("cutover", None, None, Some(me())), false, true),
+            input(cook("lead", None, None, Some(me())), true),
+            input(codex, false),
+            input(cook("theirs", None, None, Some(other)), false),
+            input(cook("nobody", None, None, None), false),
+            input(cook("stray", Some("unsaved"), None, Some(me())), false),
+            input(cook("back", None, None, Some(me())), false),
+            input(stopped, false),
+            input(cook("paused", None, Some(SPEND), Some(me())), false),
+            input(cook("calm", None, None, Some(me())), false),
+            input(cook("busy", None, None, Some(me())), false),
         ];
         let saved = ["claude-default".to_string(), "w".to_string()].into();
         let held = [("p".to_string(), "back".to_string())].into();
@@ -3331,11 +3258,10 @@ mod tests {
                 ("back", Held),
                 ("gone", NotRunning),
                 // A conversation can't follow an agent to another account: paused, idle or busy,
-                // it is replaced. Only a lead its Kitchen cuts over keeps its conversation.
+                // it is replaced. The lead never moves.
                 ("paused", Replaced),
                 ("calm", Replaced),
                 ("busy", Replaced),
-                ("cutover", InPlace),
             ]
         );
         assert_eq!(plan[1].account, "codex-default");
@@ -3508,84 +3434,29 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_moves_only_where_its_kitchen_reports_cutover_and_none_is_pending() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_path_buf());
-        let saved = serde_json::json!({ "accounts": [
-            { "id": "team", "provider": "claude", "label": "Team", "dir": "/acc/team" },
-        ]});
-        write_json(&dir.path().join("accounts.json"), &saved).unwrap();
-        let file = r#"{"accounts":{"office":{"launcher":["env","CLAUDE_CONFIG_DIR=/acc/team"]}}}"#;
-        std::fs::write(dir.path().join("kitchen.json"), file).unwrap();
-        let project: crate::store::Project = serde_json::from_value(serde_json::json!({
-            "id": "p", "name": "P", "folder": "/p", "kitchen": { "host": "local", "name": "k" },
-        }))
-        .unwrap();
+    fn a_lead_never_moves_even_where_its_kitchen_can_cut_it_over() {
         let status = |lead: &str| {
             let mut st = crate::bridge::parse_status(&format!(
                 r#"{{"agents":[{{"name":"sous","role":"sous","state":"busy","active":"t1"{lead}}}]}}"#
             ))
             .unwrap();
-            crate::hired_on::stamp_in(&store, &project, &mut st, dir.path()).unwrap();
-            st
-        };
-        let leads = |lead: &str, lead_free| {
-            cooks_of("p", status(lead), lead_free)
-                .map(|c| (c.name, c.account))
-                .collect::<Vec<_>>()
-        };
-        let ready = r#","lead_cutover":{"account":"office","moving":false}"#;
-        // The account Kitchen names is read through kitchen.json, as for any other agent.
-        assert_eq!(
-            leads(ready, true),
-            [("sous".to_string(), Some("team".to_string()))]
-        );
-        assert!(
-            leads(ready, false).is_empty(),
-            "a lead move is still pending"
-        );
-        assert!(leads(
-            r#","lead_cutover":{"account":"office","moving":true}"#,
-            true
-        )
-        .is_empty());
-        assert!(
-            leads("", true).is_empty(),
-            "this Kitchen can't cut the lead over"
-        );
-
-        let plan_held = |lead: &str, lead_free, owner: &Who, held: &BTreeSet<(String, String)>| {
-            let mut a = status(lead).agents.remove(0);
-            a.owner = Some(crate::owners::OwnerView {
-                name: owner.name.clone(),
-                user_id: owner.user_id.clone(),
+            st.agents[0].owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
                 this_mac: false,
             });
-            let input = plan_input("p", a, lead_free);
-            let saved = ["team".to_string(), "claude-default".to_string()].into();
-            classify(&[input], &saved, Some(&me()), held, &BTreeSet::new())[0].how
+            st
         };
-        let plan_by = |lead: &str, lead_free, owner: &Who| {
-            plan_held(lead, lead_free, owner, &BTreeSet::new())
-        };
-        let plan = |lead: &str, lead_free| plan_by(lead, lead_free, &me());
-        assert_eq!(plan("", true), PlanHow::Concierge);
-        // Busy, on a Kitchen without `kitchen move`, it still keeps its conversation.
-        assert_eq!(plan(ready, true), PlanHow::InPlace);
-        // The plan holds a lead back by the same rules as the watcher, as one that moves later,
-        // not one that never moves.
-        assert_eq!(plan(ready, false), PlanHow::LeadNotReady);
+        let ready = r#","lead_cutover":{"account":"office","moving":false}"#;
         let moving = r#","lead_cutover":{"account":"office","moving":true}"#;
-        assert_eq!(plan(moving, true), PlanHow::LeadNotReady);
-        // A lead that never moves for a lasting reason isn't promised a later switch.
-        let sam = Who {
-            name: "Sam".into(),
-            user_id: Some("u2".into()),
-        };
-        assert_eq!(plan_by(moving, true, &sam), PlanHow::NotYours);
-        // Nor is a lead the person moved back, which waits for them.
-        let moved_back = [("p".to_string(), "sous".to_string())].into();
-        assert_eq!(plan_held(moving, true, &me(), &moved_back), PlanHow::Held);
+        for lead in [ready, moving, ""] {
+            assert_eq!(cooks_of("p", status(lead)).count(), 0, "{lead}");
+            let input = plan_input("p", status(lead).agents.remove(0));
+            let saved = ["claude-default".to_string()].into();
+            let empty = BTreeSet::new();
+            let plan = classify(&[input], &saved, Some(&me()), &empty, &empty);
+            assert_eq!(plan[0].how, PlanHow::Concierge, "{lead}");
+        }
     }
 
     #[test]
@@ -3614,7 +3485,7 @@ mod tests {
                     this_mac: false,
                 });
             }
-            cooks_of("p", st, true).collect::<Vec<_>>()
+            cooks_of("p", st).collect::<Vec<_>>()
         };
         let accts = [
             acct("claude-default", "This Mac's Claude login", Some(100.0)),
@@ -3656,7 +3527,7 @@ mod tests {
                 this_mac: false,
             });
         }
-        let cooks: Vec<_> = cooks_of("p", st, true).collect();
+        let cooks: Vec<_> = cooks_of("p", st).collect();
         let accts = [
             acct("claude-default", "This Mac's Claude login", Some(100.0)),
             acct("team", "Team", Some(40.0)),
@@ -3712,9 +3583,28 @@ mod tests {
                 this_mac: false,
             });
         }
-        let cooks: Vec<_> = cooks_of("p", st, true).collect();
+        let cooks: Vec<_> = cooks_of("p", st).collect();
         let moved = pick_at(&cooks, &accts, Some(&me()), NOW, None).map(|m| (m.cook, m.to));
         assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
+        // The banner's plan reads it the same way, so it doesn't say the agent stays as not running.
+        let saved = ["claude-default".to_string(), "team".to_string()].into();
+        let mut st = parse();
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let plan = classify(
+            &plan_inputs("p", st, &accts),
+            &saved,
+            Some(&me()),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let iris = plan.iter().find(|p| p.cook == "iris").unwrap();
+        assert_eq!(iris.how, PlanHow::Replaced);
     }
 
     #[test]
@@ -3781,6 +3671,50 @@ mod tests {
         let cooks = [cook("iris", Some("personal"), None, Some(me()))];
         let accts = [personal, mac];
         assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn moves_and_stays_name_this_macs_login_as_settings_shows_it() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(100.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        let accts = [mac, personal, acct("team", "Team", Some(10.0))];
+        let cooks = [cook("iris", None, Some(WINDOW), Some(me()))];
+        let m = pick_at(&cooks, &accts, Some(&me()), NOW, None).expect("a move");
+        assert_eq!(
+            (m.from.as_str(), m.from_label.as_str()),
+            ("claude-default", "Personal")
+        );
+        assert_eq!(
+            stay(&cooks[0], &accts, StayWhy::Held).from_label,
+            "Personal"
+        );
+        // An agent moved onto this Mac's login is named the same way.
+        let onto = shown_label(&accts, "claude-default");
+        assert_eq!(onto, "Personal");
+        // While the saved account reads signed out, Settings shows both cards: their own names.
+        let mut lapsed = accts.clone();
+        lapsed[1].view.sign_in = Some(SignIn::Out);
+        assert_eq!(
+            stay(&cooks[0], &lapsed, StayWhy::Held).from_label,
+            "This Mac's Claude login"
+        );
+        assert_eq!(shown_label(&lapsed, "personal"), "Personal");
+        // A signed-out account also marked as this Mac's login, listed first, never names it.
+        let mut stale = acct("old", "Old", None);
+        stale.view.mac_login = true;
+        stale.view.logged_in = false;
+        let mut with_stale = vec![stale];
+        with_stale.extend(accts.iter().cloned());
+        assert_eq!(shown_label(&with_stale, "claude-default"), "Personal");
+        // No saved account named: its own label.
+        let mut unnamed = accts.clone();
+        unnamed[0].view.same_login_as = Some(String::new());
+        assert_eq!(
+            shown_label(&unnamed, "claude-default"),
+            "This Mac's Claude login"
+        );
     }
 
     #[test]
@@ -4412,7 +4346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_lead_stays_unless_it_can_switch_or_is_switching() {
+    fn a_paused_lead_stays_unless_an_earlier_switch_is_under_way() {
         let stays = |role: &str, paused: &str, cutover: serde_json::Value| {
             let agent = serde_json::json!({
                 "name": "sous", "role": role, "state": "paused", "paused": paused, "lead_cutover": cutover,
@@ -4422,7 +4356,7 @@ mod tests {
         };
         let can = |moving: bool| serde_json::json!({"account": null, "moving": moving});
         assert!(stays("sous", SPEND, serde_json::Value::Null));
-        assert!(!stays("sous", SPEND, can(false)));
+        assert!(stays("sous", SPEND, can(false)));
         assert!(!stays("sous", SPEND, can(true)));
         assert!(!stays(
             "sous",
@@ -4987,12 +4921,11 @@ mod tests {
 
     #[test]
     fn kitchen_move_names_a_saved_account_first_and_sends_none_for_this_macs_login() {
-        let run = |to: Option<&str>, cook: &str, cutover| {
+        let run = |to: Option<&str>, cook: &str| {
             let log = RefCell::new(Vec::<String>::new());
             kitchen_move(
                 to,
                 cook,
-                cutover,
                 |id| {
                     log.borrow_mut().push(format!("register {id}"));
                     Ok(())
@@ -5005,25 +4938,16 @@ mod tests {
             .unwrap();
             log.into_inner()
         };
-        assert_eq!(run(None, "eng", false), ["move -- eng"]);
+        assert_eq!(run(None, "eng"), ["move -- eng"]);
         assert_eq!(
-            run(Some("01jwork"), "eng", false),
+            run(Some("01jwork"), "eng"),
             ["register 01jwork", "move --account 01jwork -- eng"]
         );
-        assert_eq!(
-            run(Some("01jwork"), "sous", true),
-            [
-                "register 01jwork",
-                "move --cutover --account 01jwork -- sous"
-            ]
-        );
-        assert_eq!(run(None, "sous", true), ["move --cutover -- sous"]);
         // An account kitchen can't be told about isn't moved onto.
         let called = Cell::new(false);
         let r = kitchen_move(
             Some("01jwork"),
             "eng",
-            false,
             |_| Err(failed("no launcher")),
             |_| {
                 called.set(true);
@@ -5034,124 +4958,99 @@ mod tests {
     }
 
     #[test]
-    fn a_cutover_refusal_is_distinct_from_a_lost_reply() {
-        assert!(lead_cutover_refused(&BridgeError::Failed(
-            "kitchen move on local: ERR_KITCHEN lead cutover refused: the sous is not ready".into(),
-        )));
-        assert!(!lead_cutover_refused(&BridgeError::Failed(
-            "kitchen move on local: ERR_KITCHEN could not read the supervisor's reply".into(),
-        )));
-        assert!(!lead_cutover_refused(&BridgeError::Timeout(
-            "request timeout".into()
-        )));
+    fn a_lead_its_kitchen_could_cut_over_is_left_running_on_its_account() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+
+        let status = r#"{"agents":[{"name":"sous","role":"sous","state":"busy","lead_cutover":{"account":"work","moving":false}}]}"#;
+        let rig = Rig::with_status(status);
+        rig.kitchen_cases("  move) case \" $* \" in *\" --help \"*) echo ' --account ACCOUNT --cutover' ;; *) exit 1 ;; esac ;;");
+        let store = rig.bridge.store();
+        let project = rig.project(LOCAL, "chef", "/work/chef").id;
+        let owner = crate::owners::current(&rig.bridge).unwrap();
+        crate::owners::hired(store, &project, "sous", Some(owner)).unwrap();
+        crate::hired_on::hired(store, &project, "sous", Some("work")).unwrap();
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let m = Move {
+            project: project.clone(),
+            cook: "sous".into(),
+            from: "work".into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: Some(90),
+        };
+
+        for how in ["auto", "button", "undo"] {
+            assert!(live.apply(&m, how).is_err(), "{how}");
+        }
+        let calls = rig.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c[0].as_str(), "move" | "hire" | "clock-out" | "release")),
+            "{calls:?}"
+        );
+        assert!(pending_leads(&move_log(store).unwrap()).is_empty());
     }
 
     #[test]
-    fn a_busy_lead_uses_only_native_cutover_and_waits_for_the_effective_account() {
-        use crate::bridge::{parse_status, tests::Rig, LeadCutover};
-        use crate::store::LOCAL;
+    fn a_lead_change_an_earlier_yoke_asked_for_settles_on_the_effective_account() {
+        use crate::bridge::LeadCutover;
 
-        for supported in [false, true] {
-            let status = if supported {
-                r#"{"agents":[{"name":"sous","role":"sous","state":"busy","lead_cutover":{"account":"work","moving":false}}]}"#
-            } else {
-                r#"{"agents":[{"name":"sous","role":"sous","state":"busy"}]}"#
-            };
-            let rig = Rig::with_status(status);
-            rig.kitchen_cases("  move) case \" $* \" in *\" --help \"*) echo ' --account ACCOUNT --cutover' ;; *) exit 1 ;; esac ;;");
-            let store = rig.bridge.store();
-            let chef = rig.project(LOCAL, "chef", "/work/chef");
-            let project = chef.id.clone();
-            let owner = crate::owners::current(&rig.bridge).unwrap();
-            crate::owners::hired(store, &project, "sous", Some(owner)).unwrap();
-            crate::hired_on::hired(store, &project, "sous", Some("work")).unwrap();
-            let stop = crate::stop::Stop::load(store.dir());
-            let live = Live {
-                b: &rig.bridge,
-                stop: &stop,
-                threads: None,
-            };
-            let m = Move {
-                project: project.clone(),
-                cook: "sous".into(),
-                from: "work".into(),
-                from_label: "Work".into(),
-                to: "claude-default".into(),
-                to_label: "This Mac".into(),
-                active: None,
-                renamed: None,
-                at_percent: Some(90),
-            };
-
-            let result = live.apply(&m, "auto");
-            let calls = rig.calls();
-            assert!(
-                !calls
-                    .iter()
-                    .any(|c| matches!(c[0].as_str(), "hire" | "clock-out")),
-                "{calls:?}"
-            );
-            if !supported {
-                assert!(result.is_err());
-                assert!(!calls.iter().any(|c| c[0] == "move"), "{calls:?}");
-                continue;
-            }
-
-            assert!(matches!(result.unwrap(), Applied::LeadPending));
-            assert!(
-                calls
-                    .iter()
-                    .any(|c| c == &["move", "--kitchen", "chef", "--cutover", "--", "sous"]),
-                "{calls:?}"
-            );
-            assert!(matches!(
-                live.apply(&m, "auto").unwrap(),
-                Applied::LeadPending
-            ));
-            assert_eq!(
-                rig.calls()
-                    .iter()
-                    .filter(|c| c.iter().any(|a| a == "--cutover"))
-                    .count(),
-                1
-            );
-            let pending = pending_leads(&move_log(store).unwrap());
-            let (request, how) = &pending[&project];
-            assert_eq!(request.moved, m);
-            assert_eq!(*how, "auto");
-            assert!(last_move(store).unwrap().is_none());
-            let mut observed = parse_status(status).unwrap();
-            let mut lead = LeadCutover {
-                account: Some("work".into()),
-                moving: false,
-            };
-            finish_lead(store, request, how, Some(Some(&lead)), request.at + 1).unwrap();
-            assert!(pending_leads(&move_log(store).unwrap()).contains_key(&project));
-            lead.moving = true;
-            let expiry = request.at + 2 * WATCH_EVERY.as_secs() as i64;
-            finish_lead(store, request, how, Some(Some(&lead)), expiry).unwrap();
-            assert!(last_move(store).unwrap().is_none());
-            let lead = LeadCutover {
-                account: None,
-                moving: false,
-            };
-            finish_lead(store, request, how, Some(Some(&lead)), expiry + 1).unwrap();
-            observed.agents[0].lead_cutover = Some(lead);
-            crate::hired_on::stamp_in(store, &chef, &mut observed, store.dir()).unwrap();
-            assert_eq!(observed.agents[0].account, None);
-            assert_eq!(last_move(store).unwrap().unwrap().moved, m);
-            assert!(pending_leads(&move_log(store).unwrap()).is_empty());
-            log_move(store, &m, LEAD_UNDO_PENDING, NOW + 2).unwrap();
-            assert!(last_move(store).unwrap().is_none());
-            let pending = pending_leads(&move_log(store).unwrap());
-            let (request, how) = &pending[&project];
-            let expiry = request.at + 2 * WATCH_EVERY.as_secs() as i64;
-            finish_lead(store, request, how, None, expiry).unwrap();
-            assert!(pending_leads(&move_log(store).unwrap()).contains_key(&project));
-            finish_lead(store, request, how, Some(None), expiry).unwrap();
-            assert!(pending_leads(&move_log(store).unwrap()).is_empty());
-            assert_eq!(handoff_failures(store).unwrap().len(), 1);
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = &Store::new(dir.path().to_path_buf());
+        let m = Move {
+            project: "p".into(),
+            cook: "sous".into(),
+            from: "work".into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: Some(90),
+        };
+        log_move(store, &m, LEAD_PENDING, NOW).unwrap();
+        let pending = pending_leads(&move_log(store).unwrap());
+        let (request, how) = &pending["p"];
+        assert_eq!(request.moved, m);
+        assert_eq!(*how, "auto");
+        assert!(last_move(store).unwrap().is_none());
+        let mut lead = LeadCutover {
+            account: Some("work".into()),
+            moving: false,
+        };
+        finish_lead(store, request, how, Some(Some(&lead)), request.at + 1).unwrap();
+        assert!(pending_leads(&move_log(store).unwrap()).contains_key("p"));
+        lead.moving = true;
+        let expiry = request.at + 2 * WATCH_EVERY.as_secs() as i64;
+        finish_lead(store, request, how, Some(Some(&lead)), expiry).unwrap();
+        assert!(last_move(store).unwrap().is_none());
+        let lead = LeadCutover {
+            account: None,
+            moving: false,
+        };
+        finish_lead(store, request, how, Some(Some(&lead)), expiry + 1).unwrap();
+        assert_eq!(last_move(store).unwrap().unwrap().moved, m);
+        assert!(pending_leads(&move_log(store).unwrap()).is_empty());
+        log_move(store, &m, LEAD_UNDO_PENDING, NOW + 2).unwrap();
+        assert!(last_move(store).unwrap().is_none());
+        let pending = pending_leads(&move_log(store).unwrap());
+        let (request, how) = &pending["p"];
+        let expiry = request.at + 2 * WATCH_EVERY.as_secs() as i64;
+        finish_lead(store, request, how, None, expiry).unwrap();
+        assert!(pending_leads(&move_log(store).unwrap()).contains_key("p"));
+        finish_lead(store, request, how, Some(None), expiry).unwrap();
+        assert!(pending_leads(&move_log(store).unwrap()).is_empty());
+        assert_eq!(handoff_failures(store).unwrap().len(), 1);
     }
 
     #[test]
@@ -5309,6 +5208,15 @@ mod tests {
         );
     }
 
+    /// A signed-in `claude` ahead of any installed one: the Rig runs this Mac's hire check under
+    /// its temp HOME, where a real `claude auth status` reads signed out.
+    fn signed_in_claude(rig: &crate::bridge::tests::Rig) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = rig.dir.path().join("claude");
+        std::fs::write(&p, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// Replaced mid-turn, a busy agent's half-done work could be done twice: under 98% used it
     /// finishes its turn first, and the next check tries again.
     #[test]
@@ -5319,6 +5227,7 @@ mod tests {
             let rig = Rig::with_status(
                 r#"{"agents":[{"name":"eng","role":"eng","state":"busy","active":"t1","queued":0}],"tickets":[],"reports":[]}"#,
             );
+            signed_in_claude(&rig);
             let store = rig.bridge.store();
             let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
             let owner = crate::owners::current(&rig.bridge).unwrap();
@@ -5383,6 +5292,7 @@ mod tests {
         let rig = Rig::with_status(&format!(
             r#"{{"agents":[{{"name":"eng","role":"eng","state":"idle","paused":"{WINDOW}"}}],"tickets":[],"reports":[]}}"#
         ));
+        signed_in_claude(&rig);
         // A Kitchen that could: `kitchen move --account` is there.
         std::fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
         let store = rig.bridge.store();
@@ -5416,6 +5326,99 @@ mod tests {
         assert!(!calls.iter().any(|c| c[0] == "clock-out"), "{calls:?}");
         let error = result.err().unwrap().to_string();
         assert!(error.contains("didn't report ready"), "{error}");
+    }
+
+    /// Both on a full account and paused on its limit, on a Kitchen that could cut the lead over:
+    /// the lead stays on its login, and the agent beside it is replaced.
+    #[test]
+    fn the_lead_keeps_its_login_while_the_agent_beside_it_is_replaced() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        let status = format!(
+            r#"{{"agents":[{{"name":"sous","role":"sous","state":"idle","paused":"{WINDOW}","lead_cutover":{{"account":"work","moving":false}}}},{{"name":"eng","role":"eng","state":"idle","paused":"{WINDOW}"}}],"tickets":[],"reports":[]}}"#
+        );
+        let rig = Rig::with_status(&status);
+        signed_in_claude(&rig);
+        rig.kitchen_cases("  move) case \" $* \" in *\" --help \"*) echo ' --account ACCOUNT --cutover' ;; *) exit 1 ;; esac ;;");
+        let store = rig.bridge.store();
+        let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+        let owner = crate::owners::current(&rig.bridge).unwrap();
+        for cook in ["sous", "eng"] {
+            crate::owners::hired(store, &chef.id, cook, Some(owner.clone())).unwrap();
+            crate::hired_on::hired(store, &chef.id, cook, Some("work")).unwrap();
+        }
+
+        // The planner offers only the agent, and the plan says the lead stays.
+        let mut st = crate::bridge::parse_status(&status).unwrap();
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let names: Vec<_> = cooks_of("p", st.clone()).map(|c| c.name).collect();
+        assert_eq!(names, ["eng"]);
+        let inputs: Vec<_> = st.agents.into_iter().map(|a| plan_input("p", a)).collect();
+        let saved = ["claude-default".to_string()].into();
+        let empty = BTreeSet::new();
+        let plan: Vec<_> = classify(&inputs, &saved, Some(&me()), &empty, &empty)
+            .into_iter()
+            .map(|p| (p.cook, p.how))
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                ("sous".to_string(), PlanHow::Concierge),
+                ("eng".to_string(), PlanHow::Replaced),
+            ]
+        );
+
+        // Asked directly, the lead is refused before any Kitchen call; the agent is replaced.
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let to_mac = |cook: &str| Move {
+            project: chef.id.clone(),
+            cook: cook.into(),
+            from: "work".into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: None,
+        };
+        let lead = live
+            .apply(&to_mac("sous"), "button")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(lead.contains("the lead keeps its account"), "{lead}");
+        assert!(
+            !rig.calls()
+                .iter()
+                .any(|c| matches!(c[0].as_str(), "move" | "hire" | "clock-out" | "release")),
+            "{:?}",
+            rig.calls()
+        );
+        // The stand-in swarm never lists the new agent, so it never reports ready.
+        let _ = live.apply(&to_mac("eng"), "button");
+        let calls = rig.calls();
+        let hires: Vec<_> = calls.iter().filter(|c| c[0] == "hire").collect();
+        assert_eq!(hires.len(), 1, "{calls:?}");
+        assert_ne!(hires[0].last().map(String::as_str), Some("sous"));
+        assert!(!calls.iter().any(|c| c[0] == "move"), "{calls:?}");
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c[0] == "clock-out" && c.iter().any(|a| a == "sous")),
+            "{calls:?}"
+        );
+        assert!(pending_leads(&move_log(store).unwrap()).is_empty());
     }
 
     /// Records the fallback's steps in order; `hire` answers with `hire_says`.
