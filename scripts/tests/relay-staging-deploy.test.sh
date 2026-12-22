@@ -18,6 +18,49 @@ grep -q 'branches: \[main\]' <<<"$code" && ok "push is main only" || bad "push i
 grep -q -- '- relay/\*\*' <<<"$code" && ok "runs for relay/ changes" || bad "no relay/** paths filter"
 grep -qF -- '- src/invitePath.ts' <<<"$code" && ok "runs for shared invite path changes" || bad "no shared invite path filter"
 grep -Eq 'pull_request|workflow_run' <<<"$code" && bad "a PR or workflow_run trigger would run branch code with the token" || ok "no PR triggers"
+
+# Every file outside relay/ that the relay is built from (its sources' imports, followed through
+# the files they reach, and the app's Rust files the redactor compiles) is in the push paths, so a
+# change to only that file still deploys staging.
+paths=$(awk '/^    paths:$/ { on = 1; next } on && /^[[:space:]]*$/ { next } on && /^      - / { sub(/^      - /, ""); print; next } on { exit }' <<<"$code")
+outside=$(node -e '
+  const fs = require("fs"), path = require("path");
+  const seen = new Set(), out = new Set();
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+  const resolve = (from, spec) => {
+    const base = path.normalize(path.join(path.dirname(from), spec));
+    for (const f of [base, base + ".ts", base + ".js", path.join(base, "index.ts")])
+      if (fs.existsSync(f) && fs.statSync(f).isFile()) return f;
+    return base;
+  };
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    if (!file.startsWith("relay/")) out.add(file);
+    if (!/\.(ts|js|mjs)$/.test(file) || !fs.existsSync(file)) return;
+    const text = fs.readFileSync(file, "utf8");
+    for (const m of text.matchAll(/(?:from|import)\s*\(?\s*["\x27](\.[^"\x27]+)["\x27]/g)) visit(resolve(file, m[1]));
+  };
+  walk("relay/src").filter((f) => /\.(ts|js|mjs)$/.test(f) && !/\.d\.ts$/.test(f)).forEach(visit);
+  for (const f of walk("relay/redact-wasm/src").filter((f) => f.endsWith(".rs")))
+    for (const m of fs.readFileSync(f, "utf8").matchAll(/#\[path\s*=\s*"([^"]+)"\]/g))
+      out.add(path.normalize(path.join(path.dirname(f), m[1])));
+  console.log([...out].sort().join("\n"));
+')
+[ -n "$outside" ] || bad "found no file outside relay/ that the relay builds from"
+covered() { # file; whether one of the push paths matches it
+  local p re
+  while IFS= read -r p; do
+    re=$(printf '%s' "$p" | sed -e 's/[.]/\\./g' -e 's/\*\*/@@/g' -e 's/\*/[^\/]*/g' -e 's/@@/.*/g')
+    grep -Eqx "$re" <<<"$1" && return 0
+  done <<<"$paths"
+  return 1
+}
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  covered "$f" && ok "runs for $f, which the relay is built from" || bad "the relay is built from $f, but a change to it alone doesn't deploy staging"
+done <<<"$outside"
 grep -q "if: github.ref == 'refs/heads/main'" <<<"$code" && ok "the job runs only on main" || bad "the job isn't limited to main"
 grep -q 'environment: relay-staging' <<<"$code" && ok "uses the relay-staging environment" || bad "no relay-staging environment"
 grep -qi 'production' <<<"$code" && bad "the workflow mentions production outside comments" || ok "never names production"
