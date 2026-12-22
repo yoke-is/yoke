@@ -89,5 +89,22 @@ describe("the Yoke team panel", () => {
     id = "user_ada";
     expect(supportDmPanel()!.querySelector("textarea")!.value).toBe("typed early");
   });
+
+  it("a redraw keeps an unchanged conversation's lines and Block button, and a new message or a block shows", async () => {
+    const { s, panel } = await load();
+    const bob = (blocked: boolean, ...ids: number[]) => page([{ id: 4, as: "member", with: { name: "Bob" }, blocked, messages: ids.map((id) => ({ id, from: "them", body: `m${id}`, created_at: at })) }], "cs_00000000000000aa");
+    app.call.mockResolvedValueOnce(bob(false, 1));
+    await s.refreshSupport();
+    s.openSupportConversation(4);
+    const line = panel().querySelector(".support-dm-line");
+    const block = panel().querySelector(".support-dm-block");
+    expect(line).not.toBeNull();
+    expect(panel().querySelector(".support-dm-line")).toBe(line);
+    expect(panel().querySelector(".support-dm-block")).toBe(block);
+    app.call.mockResolvedValueOnce(bob(true, 2));
+    await s.refreshSupport();
+    expect(panel().querySelectorAll(".support-dm-line")).toHaveLength(2);
+    expect(panel().querySelector(".support-dm-block")!.textContent).toBe("Unblock");
+  });
 });
 

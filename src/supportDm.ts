@@ -4,6 +4,7 @@
 import { call, render } from "./app";
 import { provideHelpOffer } from "./help";
 import { plainSentence } from "./logic";
+import { SOON } from "./renderSoon";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
@@ -149,16 +150,29 @@ export function setSupportAccount(account: () => string | null): void {
  *  Signed out, nothing leaves the Mac: the Rust side has no token to send. While everything is
  *  stopped, Stop refuses the read (stop.rs). */
 
+/** Everything a read can change on screen. */
+const readState = () => JSON.stringify([owner, member, readError, conversations, open?.conversation]);
+
+/** Whether the open conversation has messages not marked read: one drawn while the window was in
+ *  the background is marked at a later draw. */
+const openUnread = () => open?.conversation != null && unreadSupport(conversations, reads()).some((i) => i.conversation === open?.conversation);
+
 export function startSupportPolling(account: () => string | null): void {
   setSupportAccount(account);
   let again = false;
+  let shown = readState();
   const tick = () => {
     if (polling) {
       again = true;
       return;
     }
     polling = true;
-    void refreshSupport().then(() => render()).finally(() => {
+    void refreshSupport().then(() => {
+      const now = readState();
+      if (now === shown && !openUnread()) return;
+      shown = now;
+      render(SOON);
+    }).finally(() => {
       polling = false;
       if (again) {
         again = false;

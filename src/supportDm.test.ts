@@ -315,5 +315,33 @@ describe("messages with the Yoke team", () => {
     expect(await s.blockSupport(true)).toBeNull();
     expect(app.call).not.toHaveBeenCalledWith("support_dm_block", expect.anything());
   });
+
+  it("a read draws only when it changed something, at the next frame, or when the open conversation is still unread", async () => {
+    vi.useFakeTimers();
+    try {
+      const { SOON } = await import("./renderSoon");
+      const s = await import("./supportDm");
+      const read = async (p: unknown) => {
+        app.render.mockReset();
+        app.call.mockResolvedValueOnce(p);
+        await vi.advanceTimersByTimeAsync(30_000);
+        return app.render.mock.calls;
+      };
+      app.call.mockResolvedValueOnce(page([], 0));
+      s.startSupportPolling(() => who.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await read(page([], 0))).toEqual([]);
+      expect(await read(page([withDrodio({ id: 1, from: "them", body: "hi" })], 1))).toEqual([[SOON]]);
+      expect(await read(page([], 1))).toEqual([]);
+      // Drawn in the background, so not marked read: the next read draws it again.
+      s.openSupportConversation(7);
+      await read(page([], 1));
+      expect(await read(page([], 1))).toEqual([[SOON]]);
+      s.markSupportRead(7);
+      expect(await read(page([], 1))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
