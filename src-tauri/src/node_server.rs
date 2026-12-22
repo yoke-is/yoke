@@ -176,7 +176,8 @@ fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, 
 }
 
 /// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
-/// was told in `follow.json`; one that isn't running is told at the next change or pairing.
+/// was told in `follow.json`, but sends no output by it after a restart until it is told again;
+/// one that isn't running is told once [`follow_each_node`] sees it start.
 pub fn follow_later(app_dir: std::path::PathBuf) {
     // A test's rooms are in a temporary folder, but the node is the real one: a test only notes
     // that it would be told.
@@ -195,6 +196,41 @@ pub fn follow_later(app_dir: std::path::PathBuf) {
             }
         }
     });
+}
+
+/// How often the app looks for a node that started since it last told one what to follow.
+const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Tell each node that starts on this Mac what to follow, for as long as the app runs. A node
+/// sends no output until it is told in its own run, so one that restarted, was updated, or came
+/// up after the app would otherwise wait for the next change in this Mac's rooms.
+pub fn follow_each_node(app_dir: std::path::PathBuf) {
+    // process-lifetime: a look at the node's socket every NODE_LOOK, and a node.follow for each new node.
+    std::thread::spawn(move || {
+        let home = crate::store::home();
+        let dir = crate::yoked::contract::dir(&home);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        tell_each_node(&dir, NODE_LOOK, &never, || follow(&app_dir, &home).is_ok());
+    });
+}
+
+/// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't there before: each node
+/// binds a socket of its own. One `tell` couldn't reach is told at the next look. The node there
+/// at the start was told as the app opened.
+fn tell_each_node(
+    dir: &std::path::Path,
+    every: std::time::Duration,
+    quit: &std::sync::atomic::AtomicBool,
+    mut tell: impl FnMut() -> bool,
+) {
+    let mut told = crate::node_local::socket_of(dir);
+    while !quit.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(every);
+        let now = crate::node_local::socket_of(dir);
+        if now.is_some() && now != told && tell() {
+            told = now;
+        }
+    }
 }
 
 /// The app folders [`follow_later`] was called for, in tests.
@@ -442,6 +478,63 @@ mod tests {
             .collect();
         assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
         assert!(listed(&json!({"error": "x"}), None).is_err());
+    }
+
+    #[test]
+    fn each_new_node_is_told_what_to_follow_and_one_not_reached_is_told_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let socket = dir.join(crate::yoked::contract::CALL_SOCKET);
+        // As each node does: a socket of its own, renamed over the last one.
+        let start_node = |n: u32| {
+            let fresh = dir.join(format!("call.new{n}"));
+            let l = std::os::unix::net::UnixListener::bind(&fresh).unwrap();
+            std::fs::rename(&fresh, &socket).unwrap();
+            l
+        };
+        let _first = start_node(0);
+        let (told, reach, quit) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (t, r, q, at) = (told.clone(), reach.clone(), quit.clone(), dir.clone());
+        // one-shot: ends when the test sets quit.
+        let watch = std::thread::spawn(move || {
+            super::tell_each_node(&at, Duration::from_millis(10), &q, || {
+                t.fetch_add(1, Ordering::SeqCst);
+                r.load(Ordering::SeqCst)
+            })
+        });
+        let settle = || std::thread::sleep(Duration::from_millis(100));
+        settle();
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            0,
+            "the node the app opened with"
+        );
+        let _second = start_node(1);
+        settle();
+        assert_eq!(told.load(Ordering::SeqCst), 1, "a node that started since");
+        reach.store(false, Ordering::SeqCst);
+        let _third = start_node(2);
+        settle();
+        let tries = told.load(Ordering::SeqCst);
+        assert!(tries > 2, "one not reached is asked again: {tries}");
+        reach.store(true, Ordering::SeqCst);
+        settle();
+        let after = told.load(Ordering::SeqCst);
+        settle();
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            after,
+            "and once it was told, no more"
+        );
+        quit.store(true, Ordering::SeqCst);
+        watch.join().unwrap();
     }
 
     #[test]

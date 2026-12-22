@@ -104,8 +104,9 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
-    /// Set once the app has said what to follow since the node started. Until then no output
-    /// goes: the saved list may name a project the app removed while the node was down.
+    /// Set once the app has said what to follow since the node started, and cleared when a
+    /// `node.follow` fails. Until then no output goes: the list the node has may name a project
+    /// the app removed meanwhile.
     follow_told: bool,
     /// While the connection is up: its pairing, and the followed projects the server said it has.
     pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
@@ -563,7 +564,11 @@ impl Server {
                         self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
                     }
-                    Err(e) => reply(Message::error(id, &e)),
+                    Err(e) => {
+                        // What it follows may have changed: no output goes until a follow saves.
+                        self.follow_told = false;
+                        reply(Message::error(id, &e))
+                    }
                 }
             }
             "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"

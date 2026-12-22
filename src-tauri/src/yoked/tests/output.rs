@@ -666,3 +666,32 @@ fn a_restarted_node_told_its_projects_again_sends_what_was_written_meanwhile() {
     d.follow(&[("01APP", &a)]);
     d.arrives("b", &a, 4, "two");
 }
+
+#[test]
+fn a_follow_that_fails_sends_nothing_until_one_is_saved() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    // The app drops the project, but what the node follows can't be saved.
+    let path = super::super::uplink::Follow::path(&d.n.dir);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir_all(path.join("in-the-way")).unwrap();
+    let r = d.c.ask(
+        "f-unsaved",
+        "node.follow",
+        json!({"projects": [SEEN.1], "project_ids": {}}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    d.write("b", "two,");
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = d.n.shared.lock().agents.get("b").cloned().unwrap();
+    assert_eq!(d.n.shared.lock().sends(&paired, &b), None);
+    fs::remove_dir_all(&path).unwrap();
+    d.follow(&[]);
+    d.looked();
+    d.sent("b", &[(&a, 0, "one,")]);
+}
