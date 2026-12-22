@@ -7,9 +7,14 @@ const bar = () => document.querySelector<HTMLElement>(".screen-video-bar");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 let stopAnswer: () => Promise<string | null>;
+let startAnswer: () => Promise<number>;
+let recording: boolean | Promise<boolean>;
+let revealAnswer: () => Promise<null>;
 const call = vi.fn(async (cmd: string, _args?: Record<string, unknown>): Promise<unknown> => {
-  if (cmd === "screen_video_start") return 180;
+  if (cmd === "screen_video_start") return startAnswer();
   if (cmd === "screen_video_stop") return stopAnswer();
+  if (cmd === "screen_video_recording") return recording;
+  if (cmd === "screen_video_reveal") return revealAnswer();
   return null;
 });
 const say = vi.fn();
@@ -17,6 +22,9 @@ const calls = (cmd: string) => call.mock.calls.filter((c) => c[0] === cmd);
 
 beforeEach(() => {
   stopAnswer = async () => "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4";
+  startAnswer = async () => 180;
+  recording = true;
+  revealAnswer = async () => null;
   call.mockClear();
   say.mockClear();
 });
@@ -39,7 +47,7 @@ it("records the selected area until Stop, then offers the saved video in Finder"
   expect(calls("screen_video_stop")).toHaveLength(1);
   expect(bar()?.textContent).toContain("Video saved: Yoke-video-01ABC.mp4");
   bar()!.querySelector<HTMLButtonElement>(".screen-video-show")!.click();
-  expect(calls("reveal_file")).toEqual([["reveal_file", { path: "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4" }]]);
+  expect(calls("screen_video_reveal")).toEqual([["screen_video_reveal", { path: "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4" }]]);
   expect(say).not.toHaveBeenCalled();
 });
 
@@ -75,6 +83,66 @@ it("says nothing was kept when everything was stopped during the recording", asy
   await flush();
   expect(bar()?.textContent).toContain("Everything was stopped, so the recording ended. Nothing was kept.");
   expect(bar()?.querySelector(".screen-video-show")).toBeNull();
+});
+
+it("says the video is starting while the Mac starts it", async () => {
+  let started!: (cap: number) => void;
+  startAnswer = () => new Promise((r) => (started = r));
+  const starting = startSelectionVideo(call as never, rect, say);
+  expect(bar()?.textContent).toBe("Starting the video…");
+  await startSelectionVideo(call as never, rect, say);
+  expect(calls("screen_video_start")).toHaveLength(1);
+  started(180);
+  await starting;
+  expect(bar()?.textContent).toContain("Recording the area you selected, with the microphone");
+});
+
+it("ends the bar when the Mac says the video ended without this Stop", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false, toFake: ["setInterval", "clearInterval", "Date"] });
+  stopAnswer = async () => null;
+  await startSelectionVideo(call as never, rect, say);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(calls("screen_video_stop")).toHaveLength(0);
+  recording = false;
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(calls("screen_video_stop")).toHaveLength(1);
+  expect(bar()?.textContent).toContain("Nothing was kept.");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(calls("screen_video_stop")).toHaveLength(1);
+});
+
+it("ends once when the Mac's answer that it ended comes after Stop", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false, toFake: ["setInterval", "clearInterval", "Date"] });
+  let answer!: (on: boolean) => void;
+  recording = new Promise((r) => (answer = r));
+  await startSelectionVideo(call as never, rect, say);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(calls("screen_video_recording")).toHaveLength(1);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  answer(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls("screen_video_stop")).toHaveLength(1);
+});
+
+it("starts the next video in place of a finished bar", async () => {
+  await startSelectionVideo(call as never, rect, say);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  await flush();
+  expect(bar()?.textContent).toContain("Video saved");
+  await startSelectionVideo(call as never, rect, say);
+  expect(calls("screen_video_start")).toHaveLength(2);
+  expect(document.querySelectorAll(".screen-video-bar")).toHaveLength(1);
+  expect(bar()?.querySelector(".screen-video-stop")).not.toBeNull();
+});
+
+it("says so when Finder can't show the video", async () => {
+  revealAnswer = async () => { throw { kind: "forbidden", message: "host only" }; };
+  await startSelectionVideo(call as never, rect, say);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  await flush();
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-show")!.click();
+  await flush();
+  expect(bar()?.textContent).toContain("Couldn't show Yoke-video-01ABC.mp4 in Finder.");
 });
 
 it("starts one video at a time", async () => {

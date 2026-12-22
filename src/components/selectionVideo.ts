@@ -6,8 +6,12 @@ import { button, h } from "../dom";
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export interface PageRect { left: number; top: number; right: number; bottom: number }
 
-/** The bar of the video recording now, if one is. */
-let current: HTMLElement | null = null;
+/** The bar on screen, if any, and whether its video is still starting or recording. */
+let current: { bar: HTMLElement; live: boolean } | null = null;
+
+/** How often the bar asks whether the video still records: the cap, the global Stop or a failure
+ *  can end it without this window's Stop. */
+const POLL_MS = 1000;
 
 /** `seconds` as a clock reads: 0:05, 2:40. */
 export function clockText(seconds: number): string {
@@ -25,50 +29,68 @@ export function startRefusal(e: unknown): string {
   return "Couldn't start the video. Try again.";
 }
 
-/** Start recording `rect` of the page. `say` shows a refusal. */
+/** Start recording `rect` of the page. `say` shows a refusal. A finished bar gives way to the
+ *  next video; one still starting or recording is left as it is. */
 export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void): Promise<void> {
-  if (current) return;
+  if (current?.live) return;
+  current?.bar.remove();
+  const bar = h("div", { class: "screen-video-bar", role: "status" }, h("span", {}, "Starting the video…"));
+  document.body.append(bar);
+  const mine = { bar, live: true };
+  current = mine;
+  const close = button("Close", () => {
+    bar.remove();
+    if (current === mine) current = null;
+  }, "btn screen-video-close");
   let cap: number;
   try {
     cap = await call<number>("screen_video_start", { rect });
   } catch (e) {
+    bar.remove();
+    current = null;
     say(startRefusal(e));
     return;
   }
   const began = Date.now();
   const time = h("span", { class: "screen-video-time" }, `0:00 of ${clockText(cap)}`);
   const stop = button("Stop", () => void end(), "btn primary screen-video-stop");
-  const bar = h("div", { class: "screen-video-bar", role: "status" },
+  bar.replaceChildren(
     h("span", { class: "screen-video-dot", "aria-hidden": "true" }),
-    h("span", {}, "Recording the area you selected "), time, stop,
+    h("span", {}, "Recording the area you selected, with the microphone "), time, stop,
     h("p", { class: "muted screen-video-note" }, "The area stays where it was on screen if you move the window."));
-  document.body.append(bar);
-  current = bar;
+  let ended = false;
   const tick = setInterval(() => {
     const seconds = (Date.now() - began) / 1000;
     time.textContent = `${clockText(seconds)} of ${clockText(cap)}`;
     if (seconds >= cap) void end();
   }, 500);
-  // Ends once: the cap's timer stops here, and the Stop button is disabled.
+  const poll = setInterval(() => {
+    void call<boolean>("screen_video_recording").then((on) => { if (!on) void end(); }, () => {});
+  }, POLL_MS);
+  // Ends once, whichever comes first: Stop, the cap, or the backend saying it ended.
   async function end() {
+    if (ended) return;
+    ended = true;
     clearInterval(tick);
+    clearInterval(poll);
     stop.disabled = true;
     stop.textContent = "Saving…";
-    const close = button("Close", () => {
-      bar.remove();
-      if (current === bar) current = null;
-    }, "btn screen-video-close");
     try {
       const path = await call<string | null>("screen_video_stop");
       if (path === null) {
         bar.replaceChildren(h("span", {}, "Everything was stopped, so the recording ended. Nothing was kept."), close);
       } else {
         const name = path.split("/").pop() ?? path;
-        const show = button("Show in Finder", () => void call("reveal_file", { path }), "btn screen-video-show");
-        bar.replaceChildren(h("span", {}, `Video saved: ${name}`), show, close);
+        const said = h("span", {}, `Video saved: ${name}`);
+        const show = button("Show in Finder", () => {
+          call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
+        }, "btn screen-video-show");
+        bar.replaceChildren(said, show, close);
       }
     } catch {
       bar.replaceChildren(h("span", {}, "Couldn't save the video."), close);
+    } finally {
+      mine.live = false;
     }
   }
 }

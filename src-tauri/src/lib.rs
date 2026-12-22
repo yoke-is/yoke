@@ -548,6 +548,8 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_recording",
+    "screen_video_reveal",
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
@@ -8224,7 +8226,7 @@ async fn screen_video_start(
     window: tauri::WebviewWindow,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
-    videos: State<'_, screen_video::Videos>,
+    videos: State<'_, Arc<screen_video::Videos>>,
     rect: screen_video::PageRect,
 ) -> R<u64> {
     if capture::screen_access() == "not_granted" {
@@ -8246,25 +8248,60 @@ async fn screen_video_start(
         .inner_position()
         .map_err(failed)?
         .to_logical::<f64>(scale);
-    let area = screen_video::on_screen(rect, at.x, at.y)
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let area = screen_video::on_screen(rect, at.x, at.y, size.width, size.height)
         .ok_or_else(|| BridgeError::Invalid("Drag out a larger area to record.".into()))?;
     let dir = b.store().dir().join("screen-videos");
     let stop = s.inner().clone();
-    let videos = videos.inner();
-    videos.start(
-        &dir,
-        area,
-        std::time::Duration::from_secs(screen_video::MAX_SECS),
-        Arc::new(move || stop.is_stopped()),
-        screen_video::begin,
-    )?;
+    let videos = videos.inner().clone();
+    // Starting waits on ScreenCaptureKit, so it runs off the async workers.
+    // one-shot: one start of a screen video
+    tauri::async_runtime::spawn_blocking(move || {
+        videos.start(
+            &dir,
+            area,
+            std::time::Duration::from_secs(screen_video::MAX_SECS),
+            Arc::new(move || stop.is_stopped()),
+            screen_video::begin,
+        )
+    })
+    .await
+    .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
     Ok(screen_video::MAX_SECS)
+}
+
+/// Whether a video is still recording; false once the cap, the global Stop or a failure ended it.
+#[tauri::command]
+fn screen_video_recording(videos: State<'_, Arc<screen_video::Videos>>) -> bool {
+    videos.recording()
+}
+
+/// Show a saved screen video in Finder: only a file this feature saved, so it serves any window.
+#[tauri::command]
+async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = std::path::Path::new(&path);
+        if !screen_video::is_video_in(&b.store().dir().join("screen-videos"), path) {
+            return Err(BridgeError::Invalid("That isn't a saved screen video.".into()).into());
+        }
+        Ok(desktop::reveal(path, desktop::system_open)?)
+    })
+    .await
 }
 
 /// End the video: the saved file's path, or None when everything was stopped and nothing kept.
 #[tauri::command]
-async fn screen_video_stop(videos: State<'_, screen_video::Videos>) -> R<Option<String>> {
-    Ok(match videos.inner().stop()? {
+async fn screen_video_stop(videos: State<'_, Arc<screen_video::Videos>>) -> R<Option<String>> {
+    let videos = videos.inner().clone();
+    // Saving waits for the file to be finished, so it runs off the async workers.
+    // one-shot: one stop of a screen video
+    let ended = tauri::async_runtime::spawn_blocking(move || videos.stop())
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
+    Ok(match ended {
         screen_video::Ended::Saved(p) => Some(p.to_string_lossy().into_owned()),
         screen_video::Ended::Stopped => None,
     })
@@ -8880,7 +8917,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
-        .manage(screen_video::Videos::default())
+        .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
@@ -9409,6 +9446,8 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_recording,
+            screen_video_reveal,
             screen_video_start,
             screen_video_stop,
             blog_list,

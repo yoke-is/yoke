@@ -3383,6 +3383,10 @@ mockIPC(async (cmd, args) => {
       return 180;
     case "screen_video_stop":
       return mockStop.stopped ? null : `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`;
+    case "screen_video_recording":
+      return !mockStop.stopped;
+    case "screen_video_reveal":
+      return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
