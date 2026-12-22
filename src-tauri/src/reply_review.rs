@@ -50,9 +50,18 @@ struct Review {
     /// ID and may follow a ticket that was queued after all, so it goes to the same agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reviewer: Option<String>,
+    /// The first request's ID, once a task's review was sent again. Both asked about the same text
+    /// under the same policy, so an answer to either settles it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earlier: Option<String>,
 }
 
 impl Review {
+    /// The IDs an answer can come under.
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.id).chain(&self.earlier)
+    }
+
     fn expired(&self) -> bool {
         self.older_than(WAIT_MS)
     }
@@ -408,43 +417,45 @@ fn poll_verdict(
     path: &std::path::Path,
     review: Review,
 ) -> Result<VerdictPoll> {
-    if let Some(verdict) = review.verdict {
-        return Ok(VerdictPoll::Ready(verdict));
+    if let Some(verdict) = &review.verdict {
+        return Ok(VerdictPoll::Ready(verdict.clone()));
     }
-    for reply in bridge
-        .poll_replies(project, &review.id)?
-        .iter()
-        .filter(|r| r.is_final)
-    {
-        if let Some(verdict) =
-            parsed(&reply.text).filter(|v| v.review_id == review.id && v.candidate_hash == hash)
+    for id in review.ids() {
+        for reply in bridge
+            .poll_replies(project, id)?
+            .iter()
+            .filter(|r| r.is_final)
         {
-            // Poll remotely without the dispatch lock, but merge the verdict with the
-            // latest receipt under the lock so submission cannot overwrite it.
-            let saved = try_dispatch(bridge, project, || -> Result<_> {
-                let Some(mut current) =
-                    store::read_json::<Review>(path)?.filter(|current| current.id == review.id)
-                else {
-                    return Err(held());
-                };
-                current.verdict = Some(verdict.clone());
-                current.retry = None;
-                current.submitting = false;
-                store::write_json(path, &current)?;
-                Ok(())
-            })
-            .unwrap_or_else(|| Err(held()));
-            if let Err(error) = saved {
-                return Ok(VerdictPoll::Unsaved(error));
-            }
-            if let Err(error) =
-                bridge.ack_replies(project, &review.id, std::slice::from_ref(&reply.file))
+            if let Some(verdict) =
+                parsed(&reply.text).filter(|v| v.review_id == *id && v.candidate_hash == hash)
             {
-                crate::report::record(&format!(
-                    "Could not acknowledge the saved reply review: {error}"
-                ));
+                // Poll remotely without the dispatch lock, but merge the verdict with the
+                // latest receipt under the lock so submission cannot overwrite it.
+                let saved = try_dispatch(bridge, project, || -> Result<_> {
+                    let Some(mut current) =
+                        store::read_json::<Review>(path)?.filter(|current| current.id == review.id)
+                    else {
+                        return Err(held());
+                    };
+                    current.verdict = Some(verdict.clone());
+                    current.retry = None;
+                    current.submitting = false;
+                    store::write_json(path, &current)?;
+                    Ok(())
+                })
+                .unwrap_or_else(|| Err(held()));
+                if let Err(error) = saved {
+                    return Ok(VerdictPoll::Unsaved(error));
+                }
+                if let Err(error) =
+                    bridge.ack_replies(project, id, std::slice::from_ref(&reply.file))
+                {
+                    crate::report::record(&format!(
+                        "Could not acknowledge the saved reply review: {error}"
+                    ));
+                }
+                return Ok(VerdictPoll::Ready(verdict));
             }
-            return Ok(VerdictPoll::Ready(verdict));
         }
     }
     Ok(VerdictPoll::Waiting)
@@ -507,6 +518,7 @@ pub(crate) fn check_in_background(
             submitting: true,
             retry: prior.and_then(|record| record.retry),
             reviewer: None,
+            earlier: None,
         };
         // An interrupted send can have queued a ticket. Keep its ID for verdict polling.
         store::write_json(&path, &review)?;
@@ -544,34 +556,36 @@ pub(crate) fn allows(
     let hash = key(&project.id, source, text, &policy);
     let path = review_path(bridge, &hash);
     if source.starts_with("task/") {
-        let retried = if let Some(review) = read_review(&path)? {
+        let earlier = if let Some(review) = read_review(&path)? {
             let expired = review.expired();
             // A first review still within its time is waiting for the reviewer, not lost. The retry
             // keeps the short wait: after it the task goes on the list, and a late verdict still
             // reaches it (hands.rs collects late answers).
             let first_pending = review.can_retry() && !review.older_than(TASK_RETRY_MS);
             let retry = review.can_retry() && !first_pending;
+            let first = review.id.clone();
             match poll_verdict(bridge, project, &hash, &path, review) {
                 Ok(VerdictPoll::Ready(_)) => return Ok(true),
                 Ok(VerdictPoll::Unsaved(error)) => return Err(error),
-                Ok(VerdictPoll::Waiting) if retry && enabled(bridge) => true,
+                Ok(VerdictPoll::Waiting) if retry && enabled(bridge) => Some(first),
                 _ if expired && !first_pending => return Ok(true),
                 _ => return Err(held()),
             }
         } else {
-            false
+            None
         };
         let mut review = Review {
             id: store::new_id(),
             at: crate::chat::now_ms(),
             verdict: None,
             sent: false,
-            retried,
+            retried: earlier.is_some(),
             project: project.id.clone(),
             swept: false,
             submitting: false,
             retry: None,
             reviewer: None,
+            earlier,
         };
         // Persist the fresh ID and reserve the retry before crossing the dispatch boundary.
         store::write_json(&path, &review)?;
@@ -700,6 +714,7 @@ fn dispatch(
         submitting: true,
         retry,
         reviewer: reviewer.clone(),
+        earlier: None,
     };
     // Until receipt is confirmed, hold the reply and keep polling the same ID.
     store::write_json(path, &review)?;
@@ -1017,7 +1032,7 @@ mod failure_tests {
     }
 
     #[test]
-    fn an_unanswered_task_review_retries_once_and_ignores_its_old_verdict() {
+    fn a_late_answer_to_the_first_request_settles_a_task_review_sent_again() {
         let (rig, project, threads, _) = setup();
         let source = format!("task/{}/test-1", project.id);
         let text = "Finish sign-in.";
@@ -1048,6 +1063,7 @@ mod failure_tests {
             "the retry has its own review binding"
         );
         assert!(!settled(&rig.bridge, &hash).unwrap());
+        // The same text under the same policy, so the first reviewer's answer is as good.
         answer(
             &rig,
             &original,
@@ -1055,22 +1071,76 @@ mod failure_tests {
             Some("The original review is late."),
             false,
         );
-        assert!(
-            check().is_err(),
-            "a late answer to the old ticket leaves the retry pending"
-        );
+        let shown = check().unwrap().unwrap();
+        assert!(shown.contains("The original review is late."));
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(ticket_count(), 2);
+        let reply = rig
+            .dir
+            .path()
+            .join(".yoke/replies")
+            .join(format!("{}.md", original.id));
+        assert!(!reply.exists(), "its reply file moved to shown/");
 
+        // The second reviewer's own answer comes too late to change what was shown.
+        answer(&rig, &retry, &hash, None, false);
+        assert_eq!(check().unwrap().unwrap(), shown);
+    }
+
+    #[test]
+    fn a_task_review_nobody_answers_is_sent_twice_and_then_given_up() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        assert!(check().is_err());
+        let (path, mut review, hash) = record(&rig, &project, &source, text);
+        review.at = crate::chat::now_ms().saturating_sub(TASK_RETRY_MS + 1);
+        store::write_json(&path, &review).unwrap();
+        assert!(check().is_err());
+
+        let (_, mut retry, _) = record(&rig, &project, &source, text);
+        // An answer to neither request, whatever it says, settles nothing.
+        let mut other = retry.clone();
+        other.id = store::new_id();
+        answer(&rig, &other, &hash, Some("For another review."), false);
+        assert!(check().is_err());
         retry.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
         store::write_json(&path, &retry).unwrap();
-        let shown = check().unwrap().unwrap();
-        assert!(shown.contains(text));
-        assert!(!shown.contains("The original review is late."));
+        assert!(check().unwrap().unwrap().contains(text));
         assert!(settled(&rig.bridge, &hash).unwrap());
+        let tickets = rig.calls();
         assert_eq!(
-            ticket_count(),
+            tickets.iter().filter(|call| call[0] == "ticket").count(),
             2,
             "no more dispatches after the retry expires"
         );
+    }
+
+    #[test]
+    fn a_sweep_collects_a_late_answer_to_either_request() {
+        for first in [true, false] {
+            let (rig, project, threads, _) = setup();
+            let source = format!("task/{}/late-2", project.id);
+            let text = "Rotate the deploy key.";
+            let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+            assert!(check().is_err());
+            let (path, mut original, hash) = record(&rig, &project, &source, text);
+            original.at = crate::chat::now_ms().saturating_sub(TASK_RETRY_MS + 1);
+            store::write_json(&path, &original).unwrap();
+            assert!(check().is_err());
+            let (_, mut retry, _) = record(&rig, &project, &source, text);
+            retry.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+            store::write_json(&path, &retry).unwrap();
+            let answered = if first { &original } else { &retry };
+            answer(&rig, answered, &hash, None, false);
+
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+            let kept: Review = store::read_json(&path).unwrap().unwrap();
+            assert!(kept.verdict.is_some_and(|v| v.allow), "first: {first}");
+            let reply = rig.dir.path().join(".yoke/replies");
+            assert!(!reply.join(format!("{}.md", answered.id)).exists());
+        }
     }
 
     #[test]
@@ -1596,6 +1666,7 @@ mod failure_tests {
                     reported: false,
                 }),
                 reviewer: first.map(str::to_owned),
+                earlier: None,
             };
             store::write_json(&review_path(&rig.bridge, &hash), &unconfirmed).unwrap();
 
@@ -2172,6 +2243,7 @@ mod failure_tests {
                 submitting: false,
                 retry: None,
                 reviewer: None,
+                earlier: None,
             },
         )
         .unwrap();
@@ -2227,6 +2299,7 @@ mod failure_tests {
             submitting: false,
             retry: None,
             reviewer: None,
+            earlier: None,
         };
         store::write_json(&path, &review).unwrap();
         aged(&path, 30);
@@ -2261,6 +2334,7 @@ mod failure_tests {
             submitting: false,
             retry: None,
             reviewer: None,
+            earlier: None,
         };
         store::write_json(&path, &review).unwrap();
         aged(&path, 30);
@@ -2289,6 +2363,7 @@ mod failure_tests {
             submitting: false,
             retry: None,
             reviewer: None,
+            earlier: None,
         };
         for n in 0..KEEP + 2 {
             let path = dir.join(format!("r{n:05}.json"));
@@ -2524,6 +2599,7 @@ mod hands_settlement_tests {
             submitting: false,
             retry: None,
             reviewer: None,
+            earlier: None,
         };
         store::write_json(&path, &review).unwrap();
         assert!(!settled(&rig.bridge, "expired").unwrap());
@@ -2693,14 +2769,19 @@ fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<O
     let Some(project) = projects.into_iter().find(|p| p.id == review.project) else {
         return Ok(None);
     };
-    let replies = bridge.poll_replies(&project, &review.id)?;
-    let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
-    let verdict = finals.iter().find_map(|r| {
-        parsed(&r.text).filter(|v| v.review_id == review.id && v.candidate_hash == hash)
-    });
-    let files: Vec<String> = finals.iter().map(|r| r.file.clone()).collect();
-    if !files.is_empty() {
-        bridge.ack_replies(&project, &review.id, &files)?;
+    let mut verdict = None;
+    for id in review.ids() {
+        let replies = bridge.poll_replies(&project, id)?;
+        let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
+        verdict = verdict.or_else(|| {
+            finals.iter().find_map(|r| {
+                parsed(&r.text).filter(|v| v.review_id == *id && v.candidate_hash == hash)
+            })
+        });
+        let files: Vec<String> = finals.iter().map(|r| r.file.clone()).collect();
+        if !files.is_empty() {
+            bridge.ack_replies(&project, id, &files)?;
+        }
     }
     Ok(verdict)
 }
@@ -3033,6 +3114,7 @@ mod objection_tests {
                 retried: false,
                 project: String::new(),
                 swept: false,
+                earlier: None,
             },
         )
         .unwrap();
