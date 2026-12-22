@@ -31,7 +31,8 @@ export type Call = {
   keeper: string | null;
   /** When the keeper was named. */
   keeper_since: number;
-  /** Whose app didn't hand the last generation's key out: not the next keeper while another could be. */
+  /** Whose app didn't hand the last generation's key out: not the next keeper, unless someone waits
+   *  `KEY_WAIT_MS` and nobody else could be. */
   not_keeper: string | null;
   /** Generations in a row whose key didn't reach everyone. */
   key_misses: number;
@@ -101,6 +102,10 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       if (call?.id !== event.id) return refuse({ error: "call_ended" });
       if (call.state === "changing") return refuse({ error: "changing", retry_ms: RETRY_MS });
       const { member, can } = event;
+      // Their role changed and this came before word of it: the pass to speak they hold still works.
+      if (call.passes[member]?.can === "speak" && can !== "speak") {
+        return { ...replace(call), refused: { error: "changing", retry_ms: RETRY_MS } };
+      }
       const was = call.people.some((x) => x.member === member);
       if (was && call.key_from === "keeper") {
         // Their app may have restarted and lost the key, so they come in as if they had left. An app
@@ -145,6 +150,11 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       if (call?.id !== event.id || call.gen !== event.gen || call.key_from !== "keeper") return same;
       const me = call.people.find((x) => x.member === event.member);
       if (!me || me.key || at - Math.max(me.since, call.keeper_since) < KEY_WAIT_MS) return same;
+      if (call.keeper === null) {
+        // Nobody was asked to make one. If the only one who could is whoever failed last time, ask them.
+        const asked = withKeeper({ ...call, not_keeper: null }, at);
+        return asked.keeper === null ? same : to(asked);
+      }
       // Others have it, so it may be only this person's app that fails: someone else hands it to
       // them, and nobody else's call is touched.
       const other = call.people.find((x) => x.key && x.member !== call.keeper && speaks(call, x));

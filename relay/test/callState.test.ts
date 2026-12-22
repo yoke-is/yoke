@@ -124,6 +124,17 @@ it("making a speaker a Viewer replaces the call; they come back to watch", () =>
   expect(p.gen).toBe(2);
 });
 
+it("a speaker who asks to come back as a Viewer before the relay says their role changed replaces the call", () => {
+  for (const key_from of ["relay", "keeper"] as const) {
+    const p = talking(key_from);
+    p.leave("bo");
+    expect(p.join("bo", "watch").refused).toEqual({ error: "changing", retry_ms: 1000 });
+    expect(p.gen).toBe(2);
+    p.role("bo", "watch");
+    expect(p.gen).toBe(2);
+  }
+});
+
 it("letting a Viewer speak needs only a new pass", () => {
   const p = talking();
   p.join("vi", "watch");
@@ -214,6 +225,38 @@ it("what an app says about the key of a generation that is gone counts for nothi
   p.held("bo", 1);
   p.missing("bo", 1);
   expect(p.state).toEqual(before);
+});
+
+it("the keeper whose key didn't come is asked again only when nobody else could make one", () => {
+  const p = project();
+  p.start("ada");
+  p.serve();
+  p.join("ada");
+  p.join("bo");
+  p.at += 10_000;
+  p.missing("bo");
+  p.serve();
+  p.join("ada");
+  p.join("vi", "watch");
+  expect(p.call.keeper).toBeNull();
+  p.at += 9_999;
+  p.missing("vi");
+  expect(p.call.keeper).toBeNull();
+  p.at += 1;
+  p.missing("vi");
+  expect(p.call).toMatchObject({ gen: 2, keeper: "ada", key_misses: 1 });
+});
+
+it("Viewers with nobody to make a key wait: that is no failure", () => {
+  const p = project();
+  p.start("ada");
+  p.serve();
+  p.join("vi", "watch");
+  for (let i = 0; i < 5; i++) {
+    p.at += 10_000;
+    expect(p.missing("vi").ended).toBeUndefined();
+  }
+  expect(p.call).toMatchObject({ gen: 1, state: "live", key_misses: 0, keeper: null });
 });
 
 it("a key that reaches everyone starts the count again", () => {
