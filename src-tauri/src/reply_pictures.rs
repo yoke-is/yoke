@@ -22,38 +22,26 @@ enum Flaw {
     CutShort,
 }
 
-/// The label and target of a line that is only `![label](target)`, or that starts a data URL
-/// broken over several lines, whose target then has no end.
+/// The label and target of a line that is only `![label](target)`.
 fn picture_line(line: &str) -> Option<(&str, &str)> {
-    let (label, rest) = line.strip_prefix("![")?.split_once("](")?;
-    match rest.strip_suffix(')') {
-        Some(target) => Some((label, target)),
-        None if rest.starts_with("data:image") => Some((label, rest)),
-        None => None,
-    }
+    line.strip_prefix("![")?.strip_suffix(')')?.split_once("](")
 }
 
-/// `line` with each embedded picture cut to its label, and the first one's label, when a picture
-/// shares it with words or another picture: the window draws only one alone on its line.
-fn shared_line(line: &str) -> Option<(String, String)> {
-    static PICTURE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    if !line.contains("](data:image") || line.contains('`') {
+/// The label of an embedded picture that isn't whole on one line of its own, which the window
+/// shows as its letters. Code, and the quotes and tables it draws its own way, are left out.
+fn not_alone(line: &str) -> Option<String> {
+    static CODE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    const DATA: &str = "](data:image";
+    if !line.contains(DATA) || line.starts_with(['>', '|']) {
         return None;
     }
-    let picture =
-        PICTURE.get_or_init(|| regex::Regex::new(r"!\[([^\]]*)\]\(data:image[^)]*\)?").unwrap());
-    let first = picture.captures(line)?;
-    (first[0].len() < line.len())
-        .then(|| (picture.replace_all(line, "$1").into(), first[1].to_string()))
-}
-
-/// Whether `line` can be the rest of a data URL broken over several lines.
-fn goes_on(line: &str) -> bool {
-    let body = line.strip_suffix(')').unwrap_or(line);
-    !body.is_empty()
-        && body
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+    if picture_line(line).is_some_and(|(_, target)| !target.contains(')')) {
+        return None;
+    }
+    let code = CODE.get_or_init(|| regex::Regex::new("`[^`]*`").unwrap());
+    let plain = code.replace_all(line, "");
+    let (before, _) = plain.split_once(DATA)?;
+    Some(before.rsplit_once("![")?.1.to_string())
 }
 
 /// A picture's label as a note quotes it.
@@ -107,7 +95,6 @@ pub(crate) fn with_notes(text: &str) -> String {
     }
     let mut out = String::with_capacity(text.len());
     let mut open: Option<String> = None;
-    let mut wrapped = false;
     for raw in text.split_inclusive('\n') {
         let line = raw.trim();
         if let Some(marker) = &open {
@@ -117,17 +104,13 @@ pub(crate) fn with_notes(text: &str) -> String {
             out.push_str(raw);
             continue;
         }
-        if wrapped && goes_on(line) {
-            continue;
-        }
-        wrapped = false;
         open = chat::fence_opening(raw).map(str::to_string);
-        if let Some((words, label)) = shared_line(line) {
+        if let Some(label) = not_alone(line) {
             let name = quoted(&label);
-            out.push_str(&format!("{words}\n\n_Picture not shown: {name} wasn't on a line of its own. Ask for it again._\n"));
-            if raw.ends_with('\n') {
-                out.push('\n');
-            }
+            out.push_str(&format!(
+                "_Picture not shown: {name} isn't whole on one line of its own. Ask for it again._\n\n"
+            ));
+            out.push_str(raw);
             continue;
         }
         let found =
@@ -137,7 +120,6 @@ pub(crate) fn with_notes(text: &str) -> String {
             continue;
         };
         let name = quoted(label);
-        wrapped = flaw == Flaw::Damaged && !line.ends_with(')');
         let note = match flaw {
             Flaw::Address => format!("Picture not shown: {name} came as an address, not the picture itself. Ask for it again."),
             Flaw::Damaged => format!("Picture not shown: {name} arrived damaged. Ask for it again."),
@@ -299,59 +281,63 @@ mod tests {
     }
 
     #[test]
-    fn pictures_that_share_a_line_keep_its_words_and_say_so() {
+    fn a_picture_not_whole_on_a_line_of_its_own_is_noted_and_no_word_is_removed() {
         let data = url("png", &png());
-        let own_line = "Put each picture on a line of its own.";
-        let both = format!("![Before (actual)]({data}) ![After (actual)]({data})");
-        assert_eq!(
-            with_notes(&both),
-            "Before (actual) After (actual)\n\n_Picture not shown: “Before (actual)” wasn't on a line of its own. Ask for it again._\n"
-        );
-        let (ok, said) = check(&both);
-        assert!(!ok && said.contains(own_line), "{said}");
-        for words in [
-            format!("![Board (concept)]({data}) the new layout (dark)"),
-            format!("Here: ![Board (concept)]({data})"),
+        let picture = format!("![Board (actual)]({data})");
+        let (a, b) = data.split_at(50);
+        for text in [
+            format!("{picture} ![After (actual)]({data})"),
+            format!("{picture} the new layout (dark)"),
+            format!("{picture} uses `amber`\nShip"),
+            format!("Here: {picture}"),
+            format!("![Board (actual)]({a}\n{b})\nShip\nThanks"),
         ] {
-            let kept = words.replace(&format!("![Board (concept)]({data})"), "Board (concept)");
-            let shown = with_notes(&words);
-            assert!(
-                shown.starts_with(&format!("{kept}\n\n_Picture not shown")),
-                "{shown}"
+            assert_eq!(
+                with_notes(&text),
+                format!("_Picture not shown: “Board (actual)” isn't whole on one line of its own. Ask for it again._\n\n{text}")
             );
-            let (ok, said) = check(&words);
-            assert!(!ok && said.contains(own_line), "{said}");
+            let (ok, said) = check(&text);
+            assert!(
+                !ok && said.starts_with("Line 1 (Board (actual)): it isn't whole on one line"),
+                "{said}"
+            );
         }
     }
 
     #[test]
-    fn a_picture_broken_over_lines_leaves_no_wall_of_letters() {
-        let data = url("png", &png());
-        let (a, b) = data.split_at(50);
-        let (b, c) = b.split_at(20);
-        let text = format!("![Board (actual)]({a}\n{b}\n{c})\nI'd ship it.");
-        assert_eq!(
-            with_notes(&text),
-            "_Picture not shown: “Board (actual)” arrived damaged. Ask for it again._\n\nI'd ship it."
-        );
-        let (ok, said) = check(&text);
-        assert!(
-            !ok && said.contains("on one line. Encode it again"),
-            "{said}"
-        );
-        assert_eq!(said.lines().count(), 1, "{said}");
+    fn pictures_in_quotes_tables_and_code_get_no_note() {
+        let picture = format!("![Board (actual)]({})", url("png", &png()));
+        for text in [
+            format!("> {picture}"),
+            format!("| {picture} | dark |"),
+            format!("Write `{picture}` for one."),
+        ] {
+            assert_eq!(with_notes(&text), text);
+            let (ok, said) = check(&text);
+            assert!(!ok && said.starts_with("No picture."), "{said}");
+        }
     }
 
     #[test]
-    fn a_page_preview_counts_as_the_picture() {
-        let text =
-            "```preview\n{\"id\":\"menu\",\"url\":\"http://localhost:3000/\"}\n```\nI'd ship it.\n";
-        assert_eq!(with_notes(text), text);
-        let (ok, said) = check(text);
+    fn a_page_preview_the_window_can_draw_counts_as_the_picture() {
+        let fence = |lang: &str, body: &str| format!("```{lang}\n{body}\n```\nI'd ship it.\n");
+        let page = r#"{"id":"menu","url":"http://localhost:3000/"}"#;
+        let text = fence("preview", page);
+        assert_eq!(with_notes(&text), text);
+        let (ok, said) = check(&text);
         assert!(
             ok && said.starts_with("1 readable: a page preview."),
             "{said}"
         );
+        for text in [
+            fence("preview", ""),
+            fence("preview", r#"{"id":"menu"}"#),
+            fence("preview", "http://localhost:3000/"),
+            fence("preview-old", page),
+        ] {
+            let (ok, said) = check(&text);
+            assert!(!ok && said.starts_with("No picture."), "{text}: {said}");
+        }
     }
 
     #[test]

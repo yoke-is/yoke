@@ -6,26 +6,26 @@ use MIME::Base64;
 
 my $file = shift // die "usage: perl check-pictures.pl FILE\n";
 open(my $in, '<', $file) or die "Can't read $file: $!\n";
-my ($open, $wrapped, $said, $first, @labels, @wrong) = (undef, 0, 0);
+my ($open, $page, $said, $first, @labels, @wrong) = (undef, undef, 0);
 while (my $line = <$in>) {
     $line =~ s/^\s+|\s+$//g;
-    if (defined $open) { undef $open if index($line, $open) == 0; next }
-    if ($line =~ /^(`{3,}|~{3,})\s*(\w*)/) {
-        $open = $1;
-        if ($2 eq 'preview') { $first //= $said; push @labels, 'a page preview' }
+    if (defined $open) {
+        if (index($line, $open) != 0) { $page .= $line if defined $page; next }
+        if (defined $page && $page =~ m{^\{.*"url"\s*:\s*"https?://.*\}$}) { $first //= $said; push @labels, 'a page preview' }
+        ($open, $page) = ();
         next;
     }
-    next if $wrapped && $line =~ m{^[A-Za-z0-9+/=]+\)?$};
-    $wrapped = 0;
-    if ($line !~ /`/ && $line =~ /!\[([^\]]*)\]\(data:image/ && $line !~ /^!\[[^\]]*\]\([^)]*\)?$/) {
+    if ($line =~ /^(`{3,}|~{3,})\s*(.*)/) { ($open, $page) = ($1, $2 eq 'preview' ? '' : undef); next }
+    (my $plain = $line) =~ s/`[^`]*`//g;
+    if ($plain =~ /^[^>|].*?\]\(data:image/ && $line !~ /^!\[[^\]]*\]\([^)]*\)$/) {
+        my $label = $plain =~ /!\[([^\]]*)\]\(data:image/ ? $1 : '';
         $first //= $said;
-        push @labels, $1;
-        push @wrong, "Line $. (" . ($1 || 'no label') . "): it shares its line. Put each picture on a line of its own.";
+        push @labels, $label;
+        push @wrong, "Line $. (" . ($label || 'no label') . "): it isn't whole on one line of its own. Put each picture on one line, alone.";
         next;
     }
-    if ($line !~ /^!\[([^\]]*)\]\((?:(.*)\)|(data:image.*))$/) { $said++ if $line =~ /\S/ && $line !~ /^<!--/; next }
-    my ($label, $target) = ($1, $2 // "$3 ");
-    $wrapped = !defined $2;
+    if ($line !~ /^!\[([^\]]*)\]\((.*)\)$/) { $said++ if $line =~ /\S/ && $line !~ /^<!--/; next }
+    my ($label, $target) = ($1, $2);
     $first //= $said;
     push @labels, $label;
     my $why = flaw($target);
