@@ -726,6 +726,7 @@ export const SCENES = {
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: a check takes the copy button's place, then the button is back.
       // Wait for that, or the swap can take the control away while it is being measured.
+      await page.locator('.share-role.has-link .share-copied').waitFor();
       await page.locator('.share-role.has-link .share-copy').waitFor();
       await page.mouse.move(0, 0);
       return { selector: '.share-roles', pad: 60 };

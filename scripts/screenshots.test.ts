@@ -295,7 +295,7 @@ describe("captureScene", () => {
   });
 
   it("takes a scene again when a redraw took a control away as it was measured, and fails when it is missing both times", async () => {
-    const { captureScene, sceneClip } = await import("./screenshots/release-features.mjs");
+    const { captureScene, measured, sceneClip } = await import("./screenshots/release-features.mjs");
     const still = { query: "", steps: [], run: async () => ({ selector: ".card" }) };
     const pages = (sized: (n: number) => boolean) => {
       let n = 0;
@@ -310,6 +310,13 @@ describe("captureScene", () => {
     await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
     expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
     await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+    // One of its steps' controls, rather than what the picture frames.
+    const step = async (page: { n: number }) => {
+      const control = { evaluate: async () => (page.n > 0 ? { x: 10, y: 10, width: 20, height: 20 } : null) };
+      await measured({ locator: () => ({ all: async () => [control] }) } as never, [{ text: "Press it.", at: ".go" }] as never, { x: 0, y: 0, width: 100, height: 100 });
+      return page.n;
+    };
+    await expect(captureScene("card", still, pages(() => true), step)).resolves.toBe(1);
   });
 
   it("says once that the page navigated when a quiet reload spoils both tries", async () => {
