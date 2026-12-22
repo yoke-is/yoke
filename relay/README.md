@@ -712,6 +712,8 @@ holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` a
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.
+`THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists, icons and crates the bundle includes, worked
+out from the build itself; packaging fails on an icon or `.wasm` module with no notice listed in `noticesFor`.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes
