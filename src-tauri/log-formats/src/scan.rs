@@ -32,10 +32,7 @@ const CALLS: [&str; 3] = ["eprintln!(", "report::record(", "applog::write("];
 
 /// The formats of the log calls in `source`, those of its unit tests left out.
 pub fn formats(source: &str) -> Vec<Format> {
-    let source = source
-        .split("#[cfg(test)]\nmod ")
-        .next()
-        .unwrap_or_default();
+    let source = without_tests(source);
     let mut found = Vec::new();
     for call in CALLS {
         for (at, _) in source.match_indices(call) {
@@ -49,6 +46,21 @@ pub fn formats(source: &str) -> Vec<Format> {
         }
     }
     found
+}
+
+/// `source` without its unit test modules, whether they are written there or in a file of their own.
+fn without_tests(source: &str) -> String {
+    let mut parts = source.split("#[cfg(test)]\nmod ");
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // A module closes at the start of a line, since rustfmt indents all that is in it.
+        let end = match part.find(['{', ';']) {
+            Some(at) if part[at..].starts_with(';') => Some(at + 1),
+            _ => part.find("\n}").map(|at| at + 2),
+        };
+        kept += end.map_or("", |at| &part[at..]);
+    }
+    kept
 }
 
 /// The string literal `code` starts with, unescaped, and the code after it.
@@ -238,6 +250,15 @@ mod tests {
             formats("eprintln!(concat!(\"a\"));record(\"b\");eprintln!(\"{\");"),
             []
         );
-        assert_eq!(formats("#[cfg(test)]\nmod tests { eprintln!(\"a\"); }"), []);
+        let tests =
+            "#[cfg(test)]\nmod tests {\n    fn a() {\n        eprintln!(\"a\");\n    }\n}\n";
+        assert_eq!(formats(tests), []);
+        // What comes after them is the app's again.
+        assert_eq!(
+            words(&one(&format!("{tests}fn b() {{ eprintln!(\"b\"); }}"))),
+            ["b"]
+        );
+        let named = "#[cfg(test)]\nmod more_tests;\nfn b() { eprintln!(\"b\"); }";
+        assert_eq!(words(&one(named)), ["b"]);
     }
 }

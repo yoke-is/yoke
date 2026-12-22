@@ -106,10 +106,13 @@ fn shown(format: &Format, text: &str) -> Option<String> {
     if first.chars().filter(|c| c.is_alphabetic()).count() < 4 {
         return None;
     }
-    let early = values(format.words, text, |t, w| t.find(w))?;
+    if format.fields.is_empty() {
+        return (text == first).then(|| text.to_string());
+    }
+    let early = values(format.words, text)?;
     // Where a field's text repeats the fixed words, the fields could be cut in more than one
     // way. One that isn't the same both ways may be a piece of another, so it is hidden.
-    let late = values(format.words, text, |t, w| t.rfind(w))?;
+    let late = values_from_the_end(format.words, text)?;
     let mut out = first.to_string();
     for (i, field) in format.fields.iter().enumerate() {
         let sure = early[i] == late[i];
@@ -119,25 +122,38 @@ fn shown(format: &Format, text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The text of each field, with every fixed word found as `find` finds it: first or last.
-fn values<'a>(
-    words: &[&str],
-    text: &'a str,
-    find: impl Fn(&str, &str) -> Option<usize>,
-) -> Option<Vec<&'a str>> {
+/// What stands between the first and last of `words` in `text`, and the words that part it.
+fn inside<'a, 'w>(words: &'w [&'w str], text: &'a str) -> Option<(&'a str, &'w [&'w str])> {
     let (first, rest) = words.split_first()?;
-    let mut text = text.strip_prefix(first)?;
-    let Some((last, middle)) = rest.split_last() else {
-        return text.is_empty().then(Vec::new);
-    };
-    text = text.strip_suffix(last)?;
+    let (last, middle) = rest.split_last()?;
+    let text = text.strip_prefix(first)?.strip_suffix(last)?;
+    Some((text, middle))
+}
+
+/// The text of each field, with every fixed word at the first place it can stand.
+fn values<'a>(words: &[&str], text: &'a str) -> Option<Vec<&'a str>> {
+    let (mut text, middle) = inside(words, text)?;
     let mut out = Vec::new();
     for word in middle {
-        let at = find(text, word)?;
-        out.push(&text[..at]);
-        text = &text[at + word.len()..];
+        let (value, after) = text.split_once(word)?;
+        out.push(value);
+        text = after;
     }
     out.push(text);
+    Some(out)
+}
+
+/// The same, with every fixed word at the last place it can stand.
+fn values_from_the_end<'a>(words: &[&str], text: &'a str) -> Option<Vec<&'a str>> {
+    let (mut text, middle) = inside(words, text)?;
+    let mut out = Vec::new();
+    for word in middle.iter().rev() {
+        let (before, value) = text.rsplit_once(word)?;
+        out.push(value);
+        text = before;
+    }
+    out.push(text);
+    out.reverse();
     Some(out)
 }
 
@@ -338,7 +354,7 @@ mod tests {
                     .iter()
                     .any(|f| f.words.iter().any(|l| l.contains(*w)))
             };
-            assert!(!private.iter().all(|w| own(&w)), "{text}");
+            assert!(!private.iter().all(|w| own(w)), "{text}");
         }
     }
 
@@ -379,6 +395,11 @@ mod tests {
                 "yoke: panic in thread [hidden] panicked at src/applog.rs:12:5:",
             ),
             ("(this run)".into(), "(this run)"),
+            // From files whose tests come before other code.
+            (
+                "Could not check held replies: dana's file: Permission denied (os error 13)".into(),
+                "Could not check held replies: [hidden] (permission denied, os error 13)",
+            ),
         ] {
             assert_eq!(one(&line), want);
         }
@@ -460,6 +481,15 @@ mod tests {
             "yoke: [hidden] tried [hidden] times"
         );
         assert_eq!(shown(&format, "yoke: x tried 3 times!"), None);
+        // The words come again in the last field, and twice in one format.
+        let format = Format {
+            words: &["yoke: ", " in ", ": ", ": ", ""],
+            fields: &[Number, Hidden, Hidden, Error],
+        };
+        assert_eq!(
+            shown(&format, "yoke: 7 in dana: rafe: timed out in room: x").unwrap(),
+            "yoke: 7 in [hidden]: [hidden]: [hidden] (timed out)"
+        );
     }
 
     #[test]
