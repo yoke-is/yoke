@@ -281,18 +281,13 @@ fn record_of(said: &str) -> Option<(String, Recorded)> {
 }
 
 /// Takes the lines that record handoffs, such as `<!-- yoke:handoff msg-ID queued -->`, from the
-/// markers at the top of what the lead wrote, saves each, and returns the words left to show.
-/// Without words saying who has the work or why it can't start, `queued` and `blocked` record
-/// nothing; nor does any record in an `answer`, which the person waits for. The text then stays as
-/// written and the handoff stays open. A record that can't be saved never holds the words back.
-pub(super) fn take_records(
-    b: &KitchenBridge,
-    project: &Project,
-    text: &str,
-    answer: bool,
-) -> String {
+/// markers at the top of the lead's own answer to a message, saves each, and returns the words left
+/// to show. The lines can be about earlier messages too. In an answer with no words, which the
+/// person waits for, they record nothing: it stays as written and the handoff stays open. A record
+/// that can't be saved never holds the words back.
+pub(super) fn take_records(b: &KitchenBridge, project: &Project, text: &str) -> String {
     let mut records = Vec::new();
-    // Other markers, such as the one for a post that needs an answer, stay.
+    // Other markers, such as the one for an answer that asks something, stay.
     let mut shown = String::new();
     let mut rest = text.trim_start();
     while rest.starts_with("<!-- yoke:") {
@@ -309,8 +304,7 @@ pub(super) fn take_records(
         }
         rest = after.trim_start();
     }
-    let needs_words = answer || records.iter().any(|(_, o)| *o != Recorded::Nothing);
-    if records.is_empty() || (rest.is_empty() && needs_words) {
+    if records.is_empty() || rest.is_empty() {
         return text.into();
     }
     for (id, outcome) in records {
@@ -324,9 +318,6 @@ pub(super) fn take_records(
         if let Err(error) = saved {
             eprintln!("yoke: saving what the lead recorded about {id}: {error}");
         }
-    }
-    if rest.is_empty() {
-        return String::new();
     }
     shown.push_str(rest);
     shown
@@ -832,7 +823,7 @@ impl Threads {
             }
             match answer {
                 Some(mut reply) => {
-                    reply.text = take_records(b, project, &reply.text, true);
+                    reply.text = take_records(b, project, &reply.text);
                     let event = Event::Reply {
                         id: id.into(),
                         at: now_ms(),
@@ -1956,7 +1947,8 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_records_nothing_shows_and_its_handoff_stays_open_until_a_post_records_it() {
+    fn an_answer_that_records_nothing_shows_and_only_a_later_answer_of_the_leads_closes_its_handoff(
+    ) {
         let r = researcher_rig(IDLE_LEAD);
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
@@ -1973,28 +1965,51 @@ mod tests {
         assert_eq!(open.len(), 2, "{open:?}");
         assert!(open[0].contains(&first) && open[1].contains(&second));
 
-        // Saying it is blocked without saying why records nothing.
+        // A post in the outbox closes nothing.
         let record = format!("<!-- yoke:handoff msg-{first} blocked -->");
-        write_post(&r, &t, &p, "a.md", &record);
+        write_post(
+            &r,
+            &t,
+            &p,
+            "a.md",
+            &format!("{record}\nThe build Mac is off."),
+        );
         assert_eq!(posted(&t, &p.id).len(), 1);
         assert_eq!(listed(&r, &t, &p, "Two").len(), 2);
 
-        // Another marker beside the record stays with the post.
+        // Nor does an agent that isn't the lead, answering a message of its own.
+        let (host, to) = (Author::default(), Some("fern"));
+        let Event::Sent { id, .. } = t
+            .send_from_room(&r.bridge, &p.id, &p, to, "Hi", None, &host, true, None)
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        write_reply(&r, &format!("{id}.md"), &format!("{record}\nHello."));
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true).len(), 1);
+        assert_eq!(listed(&r, &t, &p, "Three").len(), 2);
+
+        let answer = |text: &str| {
+            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "And now?").unwrap() else {
+                panic!("expected a recorded human ask");
+            };
+            write_reply(&r, &format!("{id}.md"), text);
+            t.poll(&r.bridge, &p.id).unwrap();
+            reply_text(&t, &p.id, &id, true).pop().unwrap()
+        };
+        // Saying it is blocked without saying why records nothing.
+        answer(&record);
+        assert_eq!(listed(&r, &t, &p, "Four").len(), 2);
+
+        // The lead's next answer records both, and another marker beside them stays with it.
         let needs = "<!-- yoke:needs-answer -->";
         let why = "The build Mac is off. Turn it on?";
-        write_post(&r, &t, &p, "b.md", &format!("{record}\n{needs}\n{why}"));
-        let shown = posted(&t, &p.id).pop().unwrap();
+        let nothing = format!("<!-- yoke:handoff msg-{second} nothing -->");
+        let shown = answer(&format!("{record}\n{nothing}\n{needs}\n{why}"));
         assert!(shown.contains(needs) && shown.ends_with(why), "{shown}");
         assert!(!shown.contains("yoke:handoff"), "{shown}");
-        let open = listed(&r, &t, &p, "Three");
-        assert!(open.len() == 1 && open[0].contains(&second), "{open:?}");
-
-        // One that needs no work needs no words, and shows nothing.
-        let before = posted(&t, &p.id).len();
-        let nothing = format!("<!-- yoke:handoff msg-{second} nothing -->\n");
-        write_post(&r, &t, &p, "c.md", &nothing);
-        assert_eq!(posted(&t, &p.id).len(), before);
-        assert!(listed(&r, &t, &p, "Four").is_empty());
+        assert!(listed(&r, &t, &p, "Five").is_empty());
     }
 
     #[test]

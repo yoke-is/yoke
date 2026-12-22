@@ -2344,14 +2344,7 @@ impl Threads {
                         }
                     }
                 } else {
-                    let text = front_desk::take_records(bridge, project, &post.text, false);
-                    // A post that only records a handoff shows nothing.
-                    if !text.is_empty() || post.text.is_empty() {
-                        ordinary.push(Outgoing {
-                            file: post.file.clone(),
-                            text,
-                        });
-                    }
+                    ordinary.push(post.clone());
                 }
                 files.push(post.file);
             }
@@ -2455,7 +2448,7 @@ impl Threads {
             }
             if let Some((sender, _)) = &sent {
                 if reply.is_final && sender == CHIEF_OF_STAFF {
-                    reply.text = front_desk::take_records(bridge, &project, &reply.text, true);
+                    reply.text = front_desk::take_records(bridge, &project, &reply.text);
                 }
                 let shown = crate::reply_review::published_text(bridge, &reply.text);
                 original.insert(

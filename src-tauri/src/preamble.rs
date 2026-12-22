@@ -423,9 +423,8 @@ fn handoffs_brief(lines: &[String]) -> String {
     }
     let mut out = String::from(
         "- Handoffs still open: record what became of the work these findings leave. Start
-  your answer, or an outbox post if you answered, with
-  <!-- yoke:handoff msg-ID queued --> and who has it, or blocked and why, or
-  nothing if it needs no work.
+  your next answer with a line for each, <!-- yoke:handoff msg-ID queued -->, and
+  say who has it; or put blocked and say why, or nothing if it needs no work.
 ",
     );
     for line in lines {
