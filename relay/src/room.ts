@@ -819,16 +819,22 @@ export class Room extends DurableObject<RoomEnv> {
       return new Response(null, { status: 204 });
     }
     if (typeof part === "number") {
-      const video = closed() ? undefined : this.videos.get(id);
-      if (!video || (video.state !== "uploading" && video.state !== "live") || part >= chunkCount(video.bytes)) return error("not_found", 404);
+      const taking = () => {
+        const video = closed() ? undefined : this.videos.get(id);
+        return video && (video.state === "uploading" || video.state === "live") && part < chunkCount(video.bytes) ? video : null;
+      };
+      let video = taking();
       // A chunk is written once: one sent again after a lost answer is already here.
-      if (video.have[part] === "1") return new Response(null, { status: 204 });
-      const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
-      if (!sealed) return error("bad_chunk", 400);
-      if (closed() || this.videos.get(id)?.state !== "uploading") return error("not_found", 404);
-      if (!await this.videos.put(id, part, sealed)) return error("not_found", 404);
-      await this.schedule();
-      return new Response(null, { status: 204 });
+      if (video && video.have[part] !== "1") {
+        const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
+        if (!sealed) return error("bad_chunk", 400);
+        video = taking();
+        if (video && video.have[part] !== "1") {
+          if (!await this.videos.put(id, part, sealed)) return error("not_found", 404);
+          await this.schedule();
+        }
+      }
+      return video ? new Response(null, { status: 204 }) : error("not_found", 404);
     }
     if (part === "upload") {
       const video = closed() ? undefined : this.videos.get(id);

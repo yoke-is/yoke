@@ -52,6 +52,18 @@ const stuck = (p: Project) => runInDurableObject(p.stub, (room: Room) => {
   return () => { bucket.bucket = real; };
 });
 
+/** The room's chunks wait on their way to the bucket until `land`; `sent` counts them. */
+const holdChunks = (p: Project) => runInDurableObject(p.stub, (room: Room) => {
+  const videos = (room as unknown as { videos: { bucket: R2Bucket } }).videos;
+  const real = videos.bucket;
+  const held = { sent: 0, land: () => {} };
+  const wait = new Promise<void>((r) => { held.land = r; });
+  videos.bucket = new Proxy(real, { get: (t, k) => k === "put"
+    ? async (key: string, bytes: Uint8Array) => { held.sent++; await wait; return t.put(key, bytes); }
+    : (t[k as keyof R2Bucket] as () => unknown).bind(t) });
+  return held;
+});
+
 describe("who opens a video link", () => {
   it("lets the host and admitted people alone read a members' video, on every chunk", async () => {
     const p = await project({ moved: false });
@@ -163,6 +175,18 @@ describe("uploading a video", () => {
     expect(new Uint8Array(await (await v.send(null, "GET", "/chunks/0")).arrayBuffer())).toEqual(chunk(bytes, 0));
   });
 
+  it("takes the last chunk sent twice at once, both times", async () => {
+    const p = await project({ moved: false });
+    const v = links(p);
+    expect((await v.create("anyone", 5)).status).toBe(201);
+    const landing = await holdChunks(p);
+    const both = [v.put(0, chunk(5, 0)), v.put(0, chunk(5, 0))];
+    await vi.waitFor(() => expect(landing.sent).toBe(2));
+    await runInDurableObject(p.stub, () => landing.land());
+    expect((await Promise.all(both)).map((r) => r.status)).toEqual([204, 204]);
+    expect(await v.opens(null)).toEqual([200, 200]);
+  });
+
   it("refuses a chunk of the wrong size or place, and a malformed or oversized video", async () => {
     const p = await project({ moved: false });
     const v = links(p);
@@ -242,21 +266,12 @@ describe("ending a video link", () => {
     const p = await project({ moved: false });
     const v = links(p);
     expect((await v.create("anyone", 5)).status).toBe(201);
-    let land!: () => void;
-    let sent = false;
-    await runInDurableObject(p.stub, (room: Room) => {
-      const videos = (room as unknown as { videos: { bucket: R2Bucket } }).videos;
-      const real = videos.bucket;
-      const wait = new Promise<void>((r) => { land = r; });
-      videos.bucket = new Proxy(real, { get: (t, k) => k === "put"
-        ? async (key: string, bytes: Uint8Array) => { sent = true; await wait; return t.put(key, bytes); }
-        : (t[k as keyof R2Bucket] as () => unknown).bind(t) });
-    });
+    const landing = await holdChunks(p);
     const putting = v.put(0, chunk(5, 0));
-    await vi.waitFor(() => expect(sent).toBe(true));
+    await vi.waitFor(() => expect(landing.sent).toBe(1));
     const revoking = v.send(p.host, "DELETE");
     await vi.waitFor(async () => expect(await v.state()).toBe("going"));
-    await runInDurableObject(p.stub, () => land());
+    await runInDurableObject(p.stub, () => landing.land());
     expect((await revoking).status).toBe(204);
     expect((await putting).status).toBe(404);
     expect([await v.state(), await stored(p)]).toEqual(["gone", 0]);

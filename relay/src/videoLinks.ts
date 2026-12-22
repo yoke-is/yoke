@@ -90,7 +90,9 @@ export class VideoLinks {
       others.delete(landing);
       if (!others.size) this.landing.delete(id);
     }
-    if (this.get(id)?.state !== "uploading") return false;
+    const { state } = this.get(id) ?? {};
+    // Live already when the same chunk, sent twice, was the last one: it is here all the same.
+    if (state !== "uploading") return state === "live";
     this.sql.exec(
       `UPDATE video_links SET have = substr(have, 1, ?2) || '1' || substr(have, ?2 + 2), touched = ?3 WHERE id = ?1`, id, n, Date.now(),
     );

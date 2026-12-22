@@ -182,6 +182,11 @@ export class Directory extends DurableObject<MailEnv> {
     return true;
   }
 
+  /** The rooms holding a video of this person's, by their object's id. */
+  async videoRooms(): Promise<string[]> {
+    return this.sql.exec<{ room: string }>("SELECT DISTINCT room FROM videos").toArray().map((r) => r.room);
+  }
+
   async releaseVideo(room: string, id: string): Promise<void> {
     this.sql.exec("DELETE FROM videos WHERE room = ? AND id = ?", room, id);
   }

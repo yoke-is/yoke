@@ -204,6 +204,21 @@ describe("DELETE /api/account", () => {
     /** The log's tables the room has. */
     const tables = async (r: { stub: DurableObjectStub }) => (await all(r)).filter((t) => logTables().includes(t));
 
+    it("delete a video's chunks at once, in a room the directory doesn't list too", async () => {
+      const r = await owned({ claim: false });
+      const at = `https://relay.test/videos/${"d".repeat(32)}`;
+      const headers = { authorization: `Bearer ${bearer}` };
+      const sent = (sub: string, method: string, body: BodyInit) => r.stub.fetch(at + sub, { method, headers, body }).then((res) => res.status);
+      expect(await sent("", "POST", JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), bytes: 5 }))).toBe(201);
+      expect(await sent("/chunks/0", "PUT", new Uint8Array(33))).toBe(204);
+      const stored = async () => (await env.VIDEOS.list({ prefix: `videos/${r.stub.id}/` })).objects.length;
+      expect(await stored()).toBe(1);
+      expect((await directory().rooms()).some(({ room }) => room === r.room), "the directory doesn't list it").toBe(false);
+      expect((await call()).status).toBe(204);
+      expect(await stored()).toBe(0);
+      expect(await directory().videoRooms()).toEqual([]);
+    });
+
     it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
       const r = await owned();
       // The room's own tables, before the log makes any.
