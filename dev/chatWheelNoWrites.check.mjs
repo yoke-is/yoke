@@ -46,7 +46,7 @@ function instrument() {
   });
   for (const name of ['scrollTo', 'scrollBy', 'scroll']) {
     const was = Element.prototype[name];
-    Element.prototype[name] = function (...a) { if (mine(this)) log.push({ at: performance.now(), from: this.scrollTop, to: `${name}(${JSON.stringify(a)})`, by: where() }); return was.apply(this, a); };
+    Element.prototype[name] = function (...a) { if (mine(this)) log.push({ at: performance.now(), from: this.scrollTop, to: name === 'scrollBy' ? this.scrollTop + a[0].top : `${name}(${JSON.stringify(a)})`, by: where() }); return was.apply(this, a); };
   }
 }
 
