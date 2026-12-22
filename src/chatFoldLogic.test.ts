@@ -51,6 +51,8 @@ describe("routine", () => {
     "Do not delete the old folder.",
     "Don\u2019t close the window while it syncs.",
     "This will cost $40 a month.",
+    "It\u2019ll cost $40 a month.",
+    "The server is denying my key.",
   ])
     it(`never folds a warning or an ask in plain words: ${text}`, () => {
       expect(routine(progress(text))).toBe(false);
