@@ -55,7 +55,8 @@ export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-
  *  pause (D10). */
 export function becomeGuest(v: GuestView) {
   state.joined = v;
-  void askNameOnOpen();
+  // Asking is optional: a failure here must not stop the join that called it.
+  void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e));
   wasViewer = v.access === "viewer";
   void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   if (state.role === "host") return;

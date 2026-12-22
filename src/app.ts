@@ -271,7 +271,7 @@ export async function loadProjects() {
   state.loaded = true;
   render();
   // The project open at launch is chosen here, not by `select`.
-  void import("./guest").then((g) => g.askNameOnOpen());
+  void import("./guest").then((g) => g.askNameOnOpen()).catch((e) => console.warn("Yoke: asking for a name:", e));
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
 }
@@ -319,7 +319,7 @@ export function select(id: string) {
   render();
   refreshProject(id);
   ensureBeadIds(id);
-  if (opened) void import("./guest").then((g) => g.projectOpened(id));
+  if (opened) void import("./guest").then((g) => g.projectOpened(id)).catch((e) => console.warn("Yoke: asking for a name:", e));
 }
 
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {

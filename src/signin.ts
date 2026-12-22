@@ -66,7 +66,7 @@ export function loadPerson(): Promise<void> {
     await readPerson();
     render();
     // The project open at launch can be shared and wait on knowing who is signed in.
-    void import("./guest").then((g) => g.askNameOnOpen());
+    void import("./guest").then((g) => g.askNameOnOpen()).catch((e) => console.warn("Yoke: asking for a name:", e));
   })());
 }
 
