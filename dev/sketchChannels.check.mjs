@@ -20,7 +20,6 @@ async function sketching(browser, width, height, how) {
   if (how === 'annotate') {
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
-    await media.scrollIntoViewIfNeeded();
     await media.locator('img').hover();
     await media.getByRole('button', { name: 'Annotate' }).click();
   } else {

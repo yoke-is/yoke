@@ -4,6 +4,7 @@ import { call, render, state } from "./app";
 import { chat } from "./chat";
 import { sameList, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
+import { SOON } from "./renderSoon";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
 
@@ -53,12 +54,12 @@ async function readList(id: string): Promise<void> {
     const list = await call<DmList>("dm_conversations", { id });
     if (sameList(dmLists.get(id), list)) return;
     dmLists.set(id, list);
-    render();
+    render(SOON);
   } catch (e) {
     // "invalid" is lib.rs's answer for a project with no one to write to here: never shared,
     // not let in yet, or left or removed. Its list goes. Any other failure, such as a read of
     // this Mac's files that failed ("failed"), may pass, so the last list stays.
-    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render();
+    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render(SOON);
   }
 }
 

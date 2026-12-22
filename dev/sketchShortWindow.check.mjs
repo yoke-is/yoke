@@ -22,7 +22,6 @@ async function run(name, browser) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
-    await media.scrollIntoViewIfNeeded();
     await media.locator('img').hover();
     await media.getByRole('button', { name: 'Annotate' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });

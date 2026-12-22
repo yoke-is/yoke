@@ -1112,6 +1112,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("canvas_send", "send a canvas to agents"),
     ("capacity_estimate", "estimate available room"),
+    ("chat_ask_again", "ask an agent again"),
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),

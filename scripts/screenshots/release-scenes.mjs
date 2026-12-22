@@ -6,6 +6,19 @@
 // detach, as `reactions` does.
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
+
+/** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
+ *  the element meanwhile, as the chat's does a moment after a message arrives. */
+async function bring(it) {
+  for (let left = 5; ; left--) {
+    try {
+      return await it.scrollIntoViewIfNeeded();
+    } catch (e) {
+      if (!left || !/not attached/.test(e.message)) throw e;
+    }
+  }
+}
+
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
 /**
@@ -129,7 +142,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'chat');
       const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
-      await media.scrollIntoViewIfNeeded();
+      await bring(media);
       await media.hover();
       return { selector: await frame(media) };
     },
@@ -281,7 +294,7 @@ export const SCENES = {
       for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
         try {
           await reply.locator('.reaction-chip').first().waitFor();
-          await reply.scrollIntoViewIfNeeded();
+          await bring(reply);
           await reply.hover();
           await reply.locator('.reaction-add > summary').click();
         } catch (e) {
@@ -696,7 +709,7 @@ export const SCENES = {
       const sent = page.locator('main.chat .msg.me').last();
       await sent.locator('.attach-strip.sent .attach-tile').nth(1).waitFor({ timeout: 10000 });
       for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
-      await sent.scrollIntoViewIfNeeded();
+      await bring(sent);
       return { selector: await frame(sent) };
     },
   },
@@ -713,6 +726,7 @@ export const SCENES = {
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
+      await settled(page, '.share-role.has-link');
       await page.mouse.move(0, 0);
       return { selector: '.share-roles', pad: 60 };
     },
@@ -795,7 +809,7 @@ export const SCENES = {
       const tile = sent.locator('.attach-strip.sent .attach-tile').first();
       await tile.waitFor({ timeout: 10000 });
       for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
-      await sent.scrollIntoViewIfNeeded();
+      await bring(sent);
       await tile.hover();
       const keep = tile.locator('.lib-keep');
       await keep.hover();
@@ -892,7 +906,7 @@ export const SCENES = {
       await view(page, 'chat');
       const reply = page.locator('main.chat .msg:has(.arci)').last();
       await reply.waitFor();
-      await reply.scrollIntoViewIfNeeded();
+      await bring(reply);
       return { selector: 'main.chat .msg:has(.arci)', pad: 60 };
     },
   },
@@ -900,15 +914,17 @@ export const SCENES = {
     alt: 'A note in the chat that an agent hasn’t picked up a message',
     query: 'notpickedup',
     steps: [
-      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: '[data-release-frame] p' },
-      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .agent-needs-label' },
+      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") p' },
+      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") .agent-needs-label' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const note = page.locator('main.chat .msg.agent-needs-you').filter({ hasText: 'Not picked up' }).last();
       await note.waitFor();
-      await note.scrollIntoViewIfNeeded();
-      return { selector: await frame(note), pad: 60 };
+      // The chat draws its notes anew as it loads, which can detach one being scrolled to or measured.
+      await settled(page, 'main.chat .msg.agent-needs-you');
+      await bring(note);
+      return { selector: 'main.chat .msg.agent-needs-you:has-text("Not picked up") >> nth=-1', pad: 60 };
     },
   },
   'ask-progress': {
@@ -922,7 +938,7 @@ export const SCENES = {
       await view(page, 'chat');
       const line = page.locator('main.chat .work-state').last();
       await line.waitFor();
-      await line.scrollIntoViewIfNeeded();
+      await bring(line);
       return { selector: await frame(line), pad: 120 };
     },
   },
@@ -968,7 +984,7 @@ export const SCENES = {
       await view(page, 'chat');
       const card = page.locator('main.chat .agent-prompt[aria-label$="is waiting to join"]');
       await card.waitFor();
-      await card.scrollIntoViewIfNeeded();
+      await bring(card);
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1131,7 +1147,7 @@ export const SCENES = {
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
-      await request.scrollIntoViewIfNeeded();
+      await settled(page, '.share-person.request');
       return { selector: '.share-person.request:has-text("Lena Fischer")', pad: 90 };
     },
   },
@@ -1207,7 +1223,7 @@ export const SCENES = {
       await page.locator('.side button.people-invite').click();
       const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move sharing to the live server' }) });
       await note.waitFor();
-      await note.scrollIntoViewIfNeeded();
+      await bring(note);
       return { selector: '.room-note:has(button:text-is("Move sharing to the live server"))', pad: 90 };
     },
   },

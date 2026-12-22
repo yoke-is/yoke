@@ -84,6 +84,26 @@ try {
   await bar.getByText('Stopping…').waitFor();
   await shot('live-stream-stopping.png');
 
+  // The answer to a change of who can watch is lost: neither choice reads as made, also after the
+  // dialog opens again, and the earlier one can be chosen.
+  await open({ streamwho: 'lost' });
+  await dialogOpen();
+  await visibility.selectOption('anyone');
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'Secret link' }).waitFor();
+  await visibility.selectOption('members');
+  const unsure = dialog.getByText('Who can watch is unconfirmed. Choose it again or stop the live stream.');
+  await unsure.waitFor();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await dialogOpen();
+  await unsure.waitFor();
+  assert.equal(await visibility.inputValue(), '');
+  await shot('live-stream-who-unconfirmed.png');
+  await visibility.selectOption('anyone');
+  await dialog.getByRole('textbox', { name: 'Secret link' }).waitFor();
+  assert.equal(await visibility.inputValue(), 'anyone');
+  assert.equal(await unsure.count(), 0);
+
   assert.deepEqual(errors, []);
   console.log(`live stream screenshots in ${output}`);
 } finally {
