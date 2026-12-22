@@ -12,7 +12,7 @@ let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
 let forgetFails = false;
-/** When set, memory_forget (and memory_restore) waits for it before answering. */
+/** When set, memory_forget, memory_restore and allow_memory_agents wait for it before answering. */
 let holdForget: Promise<void> | null = null;
 /** When set, each memory_save waits here until the test lets it finish. */
 let gated: (() => void)[] | null = null;
@@ -45,6 +45,7 @@ vi.mock("../app", () => ({
       return answer;
     }
     if (cmd === "allow_memory_agents") {
+      if (holdForget) await holdForget;
       if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
       memory = { ...(memory as object), ask_agents: false };
       return null;
@@ -113,6 +114,7 @@ afterEach(async () => {
   holdForget = null;
   saveFails = false;
   holdSave = null;
+  allowFails = false;
   byAccount.clear();
   forgetFails = false;
   holdFeedback = null;
@@ -1120,6 +1122,90 @@ describe("Memory left open while the account changes", () => {
       await flush(); await flush();
       expect(memoryView(p).textContent).not.toContain("Restored, but couldn't reload the list");
     } finally { saved = before; listFails = false; }
+  });
+
+  it("keeps the memory asked for before anyone was signed in open once the first person signs in", async () => {
+    account = null;
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
+    account = "ana";
+    expect((await drawn()).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
+  });
+
+  it("shows Ben the saved text, not what Ana typed and left unsaved, and gives Ana hers back", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    const box = el.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!;
+    const kept = box.value;
+    box.value = "Ana typed this, unsaved";
+    box.dispatchEvent(new Event("input"));
+    account = "ben";
+    await drawn();
+    focusMemory("crawl-cap");
+    const ben = (await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!;
+    expect(ben.value).toBe(kept);
+    account = "ana";
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ana typed this, unsaved");
+  });
+
+  it("carries out Ana's Undo that was still queued when Ben signed in", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      // A save ahead of the Undo holds the project's queue.
+      let land!: () => void;
+      holdSave = new Promise((r) => (land = r));
+      focusMemory("never-idle");
+      const open = await drawn();
+      [...open.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      [...memoryView(p).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+      account = "ben";
+      memoryView(p);
+      await flush();
+      land();
+      await flush(); await flush(); await flush();
+      expect(calls.filter(([cmd]) => cmd === "memory_restore")).toHaveLength(1);
+    } finally { saved = before; }
+  });
+
+  it("restores once on a double click of Undo", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      const undo = [...memoryView(p).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!;
+      undo.click();
+      undo.click();
+      await flush(); await flush(); await flush();
+      expect(calls.filter(([cmd]) => cmd === "memory_restore")).toHaveLength(1);
+      expect(memoryView(p).querySelector(".mem-deleted")).toBeNull();
+    } finally { saved = before; }
+  });
+
+  it("keeps the error of Ana's agent-conversations switch that fails after Ben signed in out of Ben's view", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    byAccount.set("ben", ask);
+    const el = await drawn();
+    let release!: () => void;
+    holdForget = new Promise<void>((done) => { release = done; });
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    account = "ben";
+    memoryView(p);
+    await flush();
+    release();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
   });
 
   it("drops a read asked for Ana that answers after she signs out, before anything draws again", async () => {

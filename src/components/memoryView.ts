@@ -128,7 +128,10 @@ const navFor = (project: string) => {
 let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
-const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
+/** A saved memory, by project and key. */
+const memKey = (project: string, key: string) => JSON.stringify([project, key]);
+/** An unsaved edit is the typist's own: the next person to sign in starts from the saved text. */
+const draftKey = (project: string, key: string, who: string | null = account()) => JSON.stringify([project, key, who]);
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;
@@ -269,7 +272,7 @@ async function reloadSaved(p: Project, what: string, who: string | null) {
 const deleting = new Set<string>();
 
 function forget(p: Project, key: string): Promise<void> {
-  const id = draftKey(p.id, key);
+  const id = memKey(p.id, key);
   if (deleting.has(id)) return Promise.resolve();
   deleting.add(id);
   render();
@@ -292,7 +295,7 @@ function forget(p: Project, key: string): Promise<void> {
       deleting.delete(id);
       render();
     }
-    drafts.delete(id);
+    drafts.delete(draftKey(p.id, key, who));
     if (editing === key) edit(null);
     const got = current();
     if (got) {
@@ -304,20 +307,31 @@ function forget(p: Project, key: string): Promise<void> {
   });
 }
 
+/** Deleted memories being put back, by project and key, so a second click doesn't restore twice. */
+const restoring = new Set<string>();
+
 function undoForget(p: Project): Promise<void> {
   const who = account();
+  // Taken at the click: an account change before the queue gets here clears what was read.
+  const memory = loaded.get(p.id)?.deleted?.memory;
+  if (!memory) return Promise.resolve();
+  const id = memKey(p.id, memory.key);
+  if (restoring.has(id)) return Promise.resolve();
+  restoring.add(id);
   return queue(p, async () => {
-    const got = loaded.get(p.id);
-    const memory = got?.deleted?.memory;
-    if (!got || !memory) return;
+    const current = () => (who === account() ? loaded.get(p.id) : undefined);
     try {
       await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      got.deleted = { memory, error: (e as UiError).message };
+      const got = current();
+      if (got) got.deleted = { memory, error: (e as UiError).message };
       render();
       return;
+    } finally {
+      restoring.delete(id);
     }
-    delete got.deleted;
+    const got = current();
+    if (got?.deleted?.memory.key === memory.key) delete got.deleted;
     await reloadSaved(p, "Restored", who);
     render();
   });
@@ -326,7 +340,7 @@ function undoForget(p: Project): Promise<void> {
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
   const who = account();
-  const id = draftKey(p.id, key);
+  const id = draftKey(p.id, key, who);
   const pending = pendingDrafts.get(id) ?? new Set<symbol>();
   const request = Symbol();
   pending.add(request);
@@ -356,7 +370,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
     render();
     return;
   }
-  const id = draftKey(p.id, key);
+  const id = draftKey(p.id, key, who);
   const current = drafts.get(id);
   const unchanged = !current || (current.text === text && current.priority === priority);
   // A completed save must not consume typing done after the person pressed Save.
@@ -539,10 +553,11 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
 
 async function allowAgents(p: Project) {
   allowErrors.delete(p.id);
+  const who = account();
   try {
     await call("allow_memory_agents", { id: p.id });
   } catch (e) {
-    allowErrors.set(p.id, (e as UiError).message);
+    if (who === account()) allowErrors.set(p.id, (e as UiError).message);
     render();
     return;
   }
@@ -585,7 +600,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
   );
   edit_.title = "Edit this memory";
   const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
-  remove.disabled = deleting.has(draftKey(p.id, it.key!));
+  remove.disabled = deleting.has(memKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
   const items = libraryRefsIn(it.text);
   const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
@@ -771,6 +786,8 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 /** For tests. */
 export function resetMemory() {
   readFor = undefined;
+  allowErrors.clear();
+  restoring.clear();
   feedbackWrites.clear();
   feedbackPending.clear();
   feedbackErrors.clear();
