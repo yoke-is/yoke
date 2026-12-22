@@ -354,7 +354,7 @@ mod tests {
                     .iter()
                     .any(|f| f.words.iter().any(|l| l.contains(*w)))
             };
-            assert!(!private.iter().all(|w| own(w)), "{text}");
+            assert!(!private.iter().all(own), "{text}");
         }
     }
 
@@ -418,6 +418,7 @@ mod tests {
             ),
             ("ERROR dana left", "ERROR [hidden]"),
             ("ERRORS by dana", "[hidden]"),
+            ("(this run) by dana", "[hidden]"),
             ("dana 2026-12-21 10:02:14 -0800", "[hidden]"),
             (
                 "thread 'dana' panicked at src/dana.rs:1:2:",
@@ -481,6 +482,15 @@ mod tests {
             "yoke: [hidden] tried [hidden] times"
         );
         assert_eq!(shown(&format, "yoke: x tried 3 times!"), None);
+        // Both 5 and 7 could be the count, and the one that isn't is someone's words.
+        let format = Format {
+            words: &["yoke: ", " tried ", " in ", ""],
+            fields: &[Hidden, Number, Hidden],
+        };
+        assert_eq!(
+            shown(&format, "yoke: a tried 5 in b tried 7 in c").unwrap(),
+            "yoke: [hidden] tried [hidden] in [hidden]"
+        );
         // The words come again in the last field, and twice in one format.
         let format = Format {
             words: &["yoke: ", " in ", ": ", ": ", ""],
