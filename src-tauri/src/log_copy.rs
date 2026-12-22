@@ -798,25 +798,40 @@ const ORDINARY: [&str; 14] = [
 /// Words that name a device wherever they stand; `mac`, `mini`, `mba` and `air` need both ends.
 const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop|mbp";
 
-/// Where the name `re` finds is followed by an s: before a device (`danas airpods`), or with a
+/// Where the name `re` finds is followed by an s: before a device (`dana's airpods`), or with a
 /// capital before anything (`Danas Beats`). `Thi` and an s are `This`, so ordinary words stay.
+/// Also where a name of three letters or more runs into a short device word, which ends too many
+/// other words to be looked for alone (`danasmac`, but `repair`).
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i)^\s(?:{DEVICES}|(?:mac|mini|mba|air)(?:[^a-z]|$))"
+            r"(?i)^'?s\s(?:{DEVICES}|(?:mac|mini|mba|air)(?:[^a-z]|$))"
         ))
         .unwrap()
     });
+    static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^([a-z]{0,3}?)(?:mac|mini|mba|air)(?:[^a-z]|$)").unwrap()
+    });
     re.find_iter(text).filter_map(|m| {
-        let s = m.end() + usize::from(text[m.end()..].starts_with(['s', 'S']));
-        let after = &text[s..];
-        let word = text[m.start()..s].to_lowercase();
-        let owns = s > m.end()
-            && !text[..m.start()].ends_with(char::is_alphabetic)
-            && !after.starts_with(char::is_alphabetic)
-            && !ORDINARY.contains(&word.as_str());
-        let capital = !m.as_str().starts_with(char::is_lowercase);
-        (owns && (capital || DEVICE.is_match(after))).then(|| m.start()..s)
+        if text[..m.start()].ends_with(char::is_alphabetic) {
+            return None;
+        }
+        let after = &text[m.end()..];
+        let s = m.end() + usize::from(after.starts_with(['s', 'S']));
+        if ORDINARY.contains(&text[m.start()..s].to_lowercase().as_str()) {
+            return None;
+        }
+        let capital = !m.as_str().starts_with(char::is_lowercase)
+            && s > m.end()
+            && !text[s..].starts_with(char::is_alphabetic);
+        if capital || DEVICE.is_match(after) {
+            return Some(m.start()..s);
+        }
+        let long = m.as_str().chars().count() >= 3;
+        let ending = JOINED.captures(after).and_then(|c| c.get(1));
+        ending
+            .filter(|_| long)
+            .map(|e| m.start()..m.end() + e.len())
     })
 }
 
@@ -847,7 +862,18 @@ const DEVICE_PARTS: [&str; 20] = [
 
 /// What else stays readable in a word that names a device: models and agents, and the small words
 /// between them, unless someone is called that (`Max`).
-const PLAIN_WORDS: [&str; 52] = [
+const PLAIN_WORDS: [&str; 63] = [
+    "arm",
+    "dmg",
+    "env",
+    "json",
+    "log",
+    "md",
+    "rs",
+    "settings",
+    "sh",
+    "toml",
+    "zip",
     "a",
     "an",
     "and",
@@ -909,7 +935,7 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mba|air)(?:[^a-z]|$)"
+            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mba|air|studio)(?:[^a-z]|$)|\.(?:local|lan|ts\.net)$"
         ))
         .unwrap()
     });
@@ -931,8 +957,18 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .flat_map(|n| [bare(n), latin(n), n.clone()])
         .flat_map(|n| words(&n).into_iter().map(|w| w.2))
         .collect();
+    // The host ssh's own errors name, whatever it is called.
+    static TOLD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:connect to host|resolve hostname) $").unwrap());
+    let told = |at: usize| {
+        let from = text[..at].char_indices().rev().nth(30).map_or(0, |c| c.0);
+        TOLD.is_match(&text[from..at])
+    };
     let mut hits = Vec::new();
-    for word in WORD.find_iter(text).filter(|w| NAMES.is_match(w.as_str())) {
+    for word in WORD.find_iter(text) {
+        if !NAMES.is_match(word.as_str()) && !told(word.start()) {
+            continue;
+        }
         if agents.contains(&word.as_str().to_lowercase()) {
             continue;
         }
@@ -2468,6 +2504,7 @@ mod tests {
             ("Dana의 AirPods Pro", "[name]의 AirPods Pro"),
             ("Dana Whitfield的AirPods", "[name]AirPods"),
             ("Danas AirPods Pro", "[name] AirPods Pro"),
+            ("dana\u{2019}s AirPods", "[name]'s AirPods"),
             ("Danas Beats Studio Pro", "[name] Beats Studio Pro"),
             ("Zoes AirPods Pro", "[name] AirPods Pro"),
             ("Bens Beats Studio Pro", "[name] Beats Studio Pro"),
@@ -2547,6 +2584,17 @@ mod tests {
             ("mjkaya-mba", "[name]-mba"),
             ("weissj-mbp", "[name]-mbp"),
             ("dana-work-macmini", "[name]-work-macmini"),
+            // Joined to a short device word, and network names with none.
+            ("danasmac.local", "[name].local"),
+            ("DanasMac-2", "[name]Mac-2"),
+            ("danamini", "[name]mini"),
+            ("DanasMBA", "[name]MBA"),
+            ("dana-studio", "[name]-studio"),
+            ("dana-server.local", "[name]-[name].local"),
+            (
+                "dana-server.tail1a2b.ts.net",
+                "[name]-[name].tail1a2b.ts.net",
+            ),
             // Nobody on record, and every other way to write an owner.
             ("tvandyke-mbp.local", "[name]-mbp.local"),
             ("TVanDyke-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
@@ -2668,5 +2716,19 @@ mod tests {
             ),
             "yoke: k on mac-1; k on mac-2; my-studio, a.studio"
         );
+    }
+
+    #[test]
+    fn the_host_an_ssh_error_names_is_hidden_and_ordinary_files_arent() {
+        let known = Known::default();
+        assert_eq!(
+            cleaned(
+                "yoke: ssh: connect to host danaserver port 22: refused; ssh: Could not resolve hostname pats: unknown",
+                &known
+            ),
+            "yoke: ssh: connect to host [name] port 22: refused; ssh: Could not resolve hostname [name]: unknown"
+        );
+        let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
+        assert_eq!(cleaned(line, &known), line);
     }
 }
