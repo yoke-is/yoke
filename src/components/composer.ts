@@ -248,7 +248,8 @@ let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  // A message sent before the box was lent out is still only in its send until it goes or comes back.
+  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -549,14 +550,19 @@ const mic = handover({
     current = null;
     handedOff += 1;
     lettingGo = !!b;
-    render();
-    if (!b) return;
     try {
-      const words = await b.vc.controller.release();
-      if (p) keepDraft(p.id, words);
+      render();
     } finally {
-      lettingGo = false;
-      b.vc.destroy();
+      // A redraw that fails still lets the words go to the drafts, and stops holding up updates.
+      if (b) {
+        try {
+          const words = await b.vc.controller.release();
+          if (p) keepDraft(p.id, words);
+        } finally {
+          lettingGo = false;
+          b.vc.destroy();
+        }
+      }
     }
   },
   takeBack: () => render(),
