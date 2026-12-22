@@ -205,6 +205,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([
         ...said('01MSGHOST', 0, 'Can we ship the new invite email today?', { name: 'Dan Rodio', role: 'host' }, 'Yes. It passed review, and goes out with the next release.'),
         ...said('01MSGANA', 8, 'Please add the German version too.', { id: 'user_ana', name: 'Ana', role: 'guest' }, 'Added. It is in the same release.'),
+        ...said('01MSGKIM', 16, 'Is the French one next?', { id: 'user_kim', name: 'Kim Lee', role: 'guest' }, 'Yes, next week.'),
       ]));
     });
     await open('signedin=1&mode=guest&access=owner');
@@ -217,10 +218,27 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       const hosts = page.locator('.thread [data-msg="01MSGHOST"] .who');
       assert.match(await hosts.textContent(), /^DROdioowner, /);
       await round(hosts, 1);
-      assert.equal(await page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar').count(), 0);
+      // Ana has no photo, so her message carries her initial.
+      const ana = page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar');
+      assert.deepEqual(await ana.allTextContents(), ['A']);
+      assert.equal(await ana.locator('.face').count(), 0);
     }
     await shot('9-owner-guest', facts);
     await shot('10-guest-chat', page.locator('main.chat'));
+
+    // Another invited person's photo is on their messages for an Owner, who is given the project's
+    // people, without opening that list; a Collaborator isn't, so sees their initials.
+    const kims = page.locator('.thread [data-msg="01MSGKIM"] .who .member-avatar');
+    await open('signedin=1&mode=guest&access=owner');
+    await kims.waitFor();
+    if (!before) await kims.locator('.face').waitFor();
+    await shot('11-owner-guest-chat', page.locator('main.chat'));
+    await open('signedin=1&mode=guest&access=collaborator');
+    await kims.waitFor();
+    await page.waitForTimeout(1500); // Longer than the mock takes to give an Owner the list and photo.
+    assert.equal(await kims.textContent(), 'KL');
+    assert.equal(await kims.locator('.face').count(), 0);
+    await shot('12-collaborator-guest-chat', page.locator('main.chat'));
 
     assert.deepEqual(errors, []);
     console.log(`${engine} (${tag}): OK`);
