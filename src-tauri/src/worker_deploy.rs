@@ -514,16 +514,21 @@ fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
 }
 
 /// The wrangler installed for the project in `folder`: its own, or, in a repository that installs
-/// its packages at its root (a monorepo), one in a folder above it up to that repository's root.
-/// Outside a repository only `folder`'s own counts.
+/// its packages at its root (a monorepo), one in a folder above it, up to that repository's root,
+/// that has a `package.json` of its own. Outside a repository only `folder`'s own counts. Links
+/// are followed first, so a folder reached through one is judged where it really is.
 fn find_wrangler(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
     let own = |dir: &Path| Some(dir.join("node_modules/.bin/wrangler")).filter(|w| w.exists());
-    let Some(root) = folder.ancestors().find(|d| d.join(".git").exists()) else {
-        return own(folder);
-    };
+    if let Some(w) = own(&folder) {
+        return Some(w);
+    }
+    let root = folder.ancestors().find(|d| d.join(".git").exists())?;
     folder
         .ancestors()
+        .skip(1)
         .take_while(|d| d.starts_with(root))
+        .filter(|d| d.join("package.json").is_file())
         .find_map(own)
 }
 
@@ -583,29 +588,14 @@ fn strip_ansi(text: &str) -> String {
 /// The most of a build's output read back for its reason.
 const OUTPUT_TAIL: u64 = 64 * 1024;
 
-/// The line the build's command prints first, once the shell's start-up files have run: what
-/// comes before it is theirs, never wrangler's.
-const BUILD_STARTS: &str = "yoke: the worker build starts";
-
 /// How long the shell's start-up files (`.zshrc` and the like) may take before the build runs.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// What the build printed after `BUILD_STARTS`, or `None` when the build never got that far. A
-/// tail cut past the line, from a build that printed more than it holds, is all the build's.
-fn build_output(tail: &str, cut: bool) -> Option<&str> {
-    let mut at = 0;
-    for line in tail.split_inclusive('\n') {
-        at += line.len();
-        if line.trim_end() == BUILD_STARTS {
-            return Some(&tail[at..]);
-        }
-    }
-    cut.then_some(tail)
-}
 
 /// Runs the project's own wrangler, in the person's shell as an interactive login shell, so it
 /// finds the node their Terminal does (one set up in `.zshrc`, as nvm is, as well as in a
 /// profile), to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
+/// Wrangler's output goes to a file of its own, so nothing the shell's start-up or exit files
+/// print can pass for it, and that file appearing is how Yoke knows the build has started.
 /// The build runs in a process group of its own, so Stop or the timeout ends whatever it started
 /// too (a config's build command, esbuild).
 fn build(
@@ -636,15 +626,21 @@ fn build_in(
                 .into(),
         );
     };
+    let logs = tempfile::tempdir().map_err(|_| "The Worker's build couldn't start.")?;
+    let log = logs.path().join("wrangler.log");
     // Paths go in single quotes, which sh, zsh, bash and fish all read the same way, so the
     // command never depends on the person's shell. The config is one of `CONFIGS`, in `folder`.
     let out = out.to_string_lossy();
+    let log_text = log.to_string_lossy();
     let wrangler = wrangler.to_string_lossy();
     let config = config
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    if out.contains(['\'', '\\']) || !CONFIGS.contains(&config.as_ref()) {
+    if out.contains(['\'', '\\'])
+        || log_text.contains(['\'', '\\'])
+        || !CONFIGS.contains(&config.as_ref())
+    {
         return Err("Couldn't make a folder for the Worker's build.".into());
     }
     if wrangler.contains(['\'', '\\']) {
@@ -653,15 +649,10 @@ fn build_in(
         );
     }
     let command = format!(
-        "printf '%s\\n' \"{BUILD_STARTS}\"; env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}'"
+        "env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}' > '{log_text}' 2>&1"
     );
-    // What the build prints goes to a file no one else can open, read back for its reason when
-    // it fails: a pipe left unread would stall a build that prints a lot.
-    let mut log = tempfile::tempfile().map_err(|_| "The Worker's build couldn't start.")?;
-    let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
-        (Ok(a), Ok(b)) => (a, b),
-        _ => return Err("The Worker's build couldn't start.".into()),
-    };
+    // The shell's own output is its start-up files' and is dropped; a file, not a pipe, takes
+    // wrangler's, since a pipe left unread would stall a build that prints a lot.
     let mut child = std::process::Command::new(shell)
         .arg("-ilc")
         .arg(command)
@@ -669,21 +660,22 @@ fn build_in(
         .env_clear()
         .envs(crate::exec::child_env(&crate::exec::path_for(&[])))
         .stdin(std::process::Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|_| "The Worker's build couldn't start.")?;
-    // The last `OUTPUT_TAIL` of what was printed, and whether that cut off its start.
-    let mut output = || {
-        let end = log.seek(SeekFrom::End(0)).unwrap_or(0);
-        let from = end.saturating_sub(OUTPUT_TAIL);
-        let _ = log.seek(SeekFrom::Start(from));
+    // The last `OUTPUT_TAIL` of what wrangler printed.
+    let output = || {
+        let Ok(mut file) = std::fs::File::open(&log) else {
+            return String::new();
+        };
+        let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
+        let _ = file.seek(SeekFrom::Start(end.saturating_sub(OUTPUT_TAIL)));
         let mut bytes = Vec::new();
-        let _ = log.read_to_end(&mut bytes);
-        (String::from_utf8_lossy(&bytes).into_owned(), from > 0)
+        let _ = file.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     };
-    let mut started = false;
     let start_by = std::time::Instant::now() + start_within;
     let start_failed = "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy.";
     let group = child.id() as i32;
@@ -698,26 +690,20 @@ fn build_in(
             Ok(Some(status)) => {
                 // Anything the build left running goes with it.
                 end(&mut child);
-                if status.success() {
-                    return Ok(());
+                if !log.exists() {
+                    return Err(start_failed.into());
                 }
-                let (tail, cut) = output();
-                return Err(match build_output(&tail, cut) {
-                    Some(built) => build_failure(status.code(), built),
-                    None => start_failed.into(),
-                });
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(build_failure(status.code(), &output()))
+                };
             }
             Ok(None) if stopped() => {
                 end(&mut child);
                 return Err("Everything is stopped. Resume to deploy a preview.".into());
             }
-            Ok(None)
-                if !started && {
-                    let (tail, cut) = output();
-                    started = build_output(&tail, cut).is_some();
-                    !started && std::time::Instant::now() >= start_by
-                } =>
-            {
+            Ok(None) if std::time::Instant::now() >= start_by && !log.exists() => {
                 end(&mut child);
                 return Err(format!(
                     "Your shell's start-up files (such as .zshrc) took over {} seconds, so Yoke stopped before the Worker's build ran.",
@@ -1014,6 +1000,11 @@ mod tests {
     fn builds_with_the_wrangler_a_monorepo_installs_at_its_root() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir(repo.path().join(".git")).unwrap();
+        write(
+            repo.path(),
+            "package.json",
+            "{\"workspaces\": [\"packages/*\"]}",
+        );
         script(repo.path(), "node_modules/.bin/wrangler", BUILDS);
         let site = repo.path().join("packages/site");
         write(&site, "wrangler.toml", "main = \"src/index.ts\"");
@@ -1032,16 +1023,39 @@ mod tests {
             "built\n"
         );
 
+        let refused = |site: &Path| {
+            build_in(
+                "/bin/sh",
+                START_TIMEOUT,
+                site,
+                &site.join("wrangler.toml"),
+                out.path(),
+                &|| false,
+            )
+            .unwrap_err()
+        };
+        let uninstalled =
+            "This Worker project's packages aren't installed: install them (with wrangler), then deploy.";
+
         // Outside a repository, a wrangler in a folder above isn't the project's.
         let loose = tempfile::tempdir().unwrap();
         script(loose.path(), "node_modules/.bin/wrangler", BUILDS);
         let site = loose.path().join("site");
         write(&site, "wrangler.toml", "main = \"src/index.ts\"");
-        assert_eq!(
-            build_in("/bin/sh", START_TIMEOUT, &site, &site.join("wrangler.toml"), out.path(), &|| false)
-                .unwrap_err(),
-            "This Worker project's packages aren't installed: install them (with wrangler), then deploy."
-        );
+        assert_eq!(refused(&site), uninstalled);
+
+        // Nor is one reached through a link from inside a repository that has one.
+        std::os::unix::fs::symlink(&site, repo.path().join("packages/linked")).unwrap();
+        assert_eq!(refused(&repo.path().join("packages/linked")), uninstalled);
+
+        // Nor one at a repository's root with no package.json there, as a home folder kept in git
+        // has.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".git")).unwrap();
+        script(home.path(), "node_modules/.bin/wrangler", BUILDS);
+        let site = home.path().join("Projects/site");
+        write(&site, "wrangler.toml", "main = \"src/index.ts\"");
+        assert_eq!(refused(&site), uninstalled);
     }
 
     #[test]
@@ -1143,20 +1157,29 @@ mod tests {
             "echo '[ERROR] zplug: plugin not found' >&2\nexec /bin/sh \"$@\"\n",
         );
         let out = tempfile::tempdir().unwrap();
-        let shell = shell.to_str().unwrap();
         let config = project.path().join("wrangler.toml");
-        assert_eq!(
+        let built = |shell: &Path| {
             build_in(
-                shell,
+                shell.to_str().unwrap(),
                 START_TIMEOUT,
                 project.path(),
                 &config,
                 out.path(),
-                &|| false
+                &|| false,
             )
-            .unwrap_err(),
-            "The Worker didn't build. Run the project's wrangler build in it to see why."
+            .unwrap_err()
+        };
+        let unknown = "The Worker didn't build. Run the project's wrangler build in it to see why.";
+        assert_eq!(built(&shell), unknown);
+
+        // Nor what the shell prints after the build: an EXIT trap, `.zlogout`, a job .zshrc left
+        // running.
+        let after = script(
+            project.path(),
+            "after",
+            "/bin/sh \"$@\"\ncode=$?\necho '[ERROR] from .zlogout' >&2\nexit $code\n",
         );
+        assert_eq!(built(&after), unknown);
     }
 
     #[test]
@@ -1202,16 +1225,39 @@ mod tests {
             built(&exits),
             "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy."
         );
+        // A .zshrc that ends the shell with no error, or execs another shell that does.
+        let quits = script(project.path(), "quits", "exit 0\n");
+        assert_eq!(
+            built(&quits),
+            "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy."
+        );
         assert!(!ran.exists());
-    }
 
-    #[test]
-    fn reads_a_builds_reason_only_after_its_start_line() {
-        let tail = format!("[ERROR] from .zshrc\n{BUILD_STARTS}\n[ERROR] from wrangler\n");
-        assert_eq!(build_output(&tail, false), Some("[ERROR] from wrangler\n"));
-        assert_eq!(build_output("[ERROR] from .zshrc\n", false), None);
-        // A long build's tail can start past the line: then it is all the build's.
-        assert_eq!(build_output("[ERROR] late\n", true), Some("[ERROR] late\n"));
+        // A .zshrc that prints without ending its line (iTerm2's shell integration does), then a
+        // build that runs longer than start-up may: it builds.
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            &format!("sleep 3\n{BUILDS}"),
+        );
+        let marks = script(
+            project.path(),
+            "marks",
+            "printf '\\033]1337;X\\007'\nexec /bin/sh \"$@\"\n",
+        );
+        build_in(
+            marks.to_str().unwrap(),
+            Duration::from_secs(2),
+            project.path(),
+            &config,
+            out.path(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("index.js")).unwrap(),
+            "built\n"
+        );
     }
 
     #[test]
