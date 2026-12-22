@@ -234,6 +234,8 @@ async function capture(p: Project, channel: string) {
   }
 }
 
+/** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
+type KeptDraft = SketchDraft & { channel?: string };
 /** The channel each project's open sketch was started in. */
 const sketchedIn = new Map<string, string>();
 /** What a sketch is called, attached or kept in the Library. */
@@ -260,7 +262,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
     // Told on the canvas's first use: only a sketch reopened here can be one whose channel nobody knows.
     trackUnplaced(unplacedTracker);
-    const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    const load = () => call<KeptDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
     // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
     const reopen = () => load().then((saved) => {
       if (draftInProgress(saved)) sketchedIn.set(p.id, saved!.channel ?? UNPLACED);
@@ -282,7 +284,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       seeded: !!seed,
       save: draft => {
         const drawnIn = sketchedIn.get(p.id);
-        const kept = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
+        const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
         return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
       },
       history: {

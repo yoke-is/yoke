@@ -6,9 +6,8 @@ import { confirmDialog } from "./confirmDialog";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
 
-/** `channel`: the chat channel it was drawn in. `entry`: the history entry this draft was kept as,
- *  so keeping it again updates that one. */
-export interface SketchDraft { scene: string; note: string; channel?: string; entry?: string }
+/** `entry`: the history entry this draft was kept as, so keeping it again updates that one. */
+export interface SketchDraft { scene: string; note: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. */
 export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null }
 export interface SketchHistory {
