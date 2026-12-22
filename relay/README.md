@@ -194,8 +194,9 @@ whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
 above on an app's access token, or `verifyPreviewSession` on a browser session
 token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
-reads the account from Clerk's Backend API and adds the addresses Clerk verified
-(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+reads the account from Clerk's Backend API and adds the addresses that count for
+an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
+the primary one when it is among them (`email`) and the name; a banned,
 locked or deleted account is then signed out. RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 

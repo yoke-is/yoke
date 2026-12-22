@@ -63,6 +63,16 @@ describe("whoami", () => {
     expect(other.ok && other.signed.emails).toEqual(["ada@example.com", "work@example.org"]);
   });
 
+  it("gives no addresses when the sign-in's issuer isn't one whose addresses count", async () => {
+    for (const issuers of [undefined, "", "https://clerk.other.test"]) {
+      settings = { ...env, CLERK_DOMAIN_ISSUERS: issuers } as Env;
+      expect(await whoami(settings, await appToken(), { profile: true })).toEqual({
+        ok: true,
+        signed: { issuer: "https://clerk.yoke.test", user: "user_me", emails: [], email: "", name: "Ada Lovelace" },
+      });
+    }
+  });
+
   it("refuses a token that isn't a valid sign-in", async () => {
     for (const bad of [undefined, "", 42, "not.a.jwt", await sign({ client_id: "someone-elses-app" }, "at+jwt"), await sign({ client_id: env.CLERK_AUDIENCE }, "at+jwt", "user_me", "https://clerk.evil.test")]) {
       expect(await whoami(settings, bad, { origin: SITE })).toEqual({ ok: false, error: "signed_out" });
