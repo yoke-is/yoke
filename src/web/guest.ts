@@ -348,7 +348,7 @@ export class GuestRoom {
       const members = answer?.members;
       return Array.isArray(members) && members.every(m =>
         m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
-        && (m.role === undefined || ['owner', 'collaborator', 'viewer'].includes(m.role))) ? members as Member[] : undefined;
+        && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role))) ? members as Member[] : undefined;
     }, { owner: true, failed: "The host's Yoke couldn't list the people in this project. Try again.",
       unreadable: "The host's Yoke didn't send a readable member list. Try again." });
   }
