@@ -37,7 +37,7 @@ const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
 const unsent = (rooms: RoomRecord[]) =>
   rooms.reduce((n, r) => n + (r.outbox ?? []).filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length, 0);
 function signedIn(record: BrowserRecord | undefined, sub: string) {
-  if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Sign in again.');
+  if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Log in again.');
 }
 function currentJoin(rooms: RoomRecord[], expected: RoomRecord) {
   const saved = rooms.find(room => sameJoin(room, expected));
@@ -74,7 +74,7 @@ export class BrowserStore {
   }
   async write(sub: string, room: RoomRecord | string) {
     return this.transaction(async (r, _rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Sign in again.');
+      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Log in again.');
       if (typeof room === 'string') tx.objectStore('rooms').delete(room); else tx.objectStore('rooms').put(room);
     });
   }

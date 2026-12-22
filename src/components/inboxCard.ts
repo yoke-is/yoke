@@ -3,16 +3,17 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
-import { channelOfMessage, choose, forChosenPeople } from "./channelsPanel";
+import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
+import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
 import { kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
@@ -297,7 +298,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   closeInboxCard();
   setMode({ kind: "view" });
   select(p.id);
-  choose(p.id, channel || GENERAL);
+  showChannel(p.id, channel || GENERAL);
   setView("chat");
   return true;
 }
@@ -352,7 +353,7 @@ function drawTalk(source: CardSource) {
     title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
-    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
+    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
     ...(moved ? [h("p", { class: "muted" }, "Taken to the main chat.")] : []),
     move,
   );
@@ -374,7 +375,7 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (open && state.mode.kind !== "inbox") forget();
+  if (open && !inboxShown()) forget();
   if (!open) return null;
   const source = open;
   if (!shown) {

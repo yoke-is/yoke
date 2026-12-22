@@ -17,6 +17,12 @@ const asker = { token: null, standing: null, retry: false, reading: null };
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
 let blurred = false;
+/** Whether the item's tasks and epics go by aliases (`hidden-1`), as a link for anyone with Hide
+ *  sensitive data on seals them: their pills say `task-•••` and open nothing in the app. */
+let hiddenIds = false;
+const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
+/** The id of the item this page shows: only it can be opened by the page's own link. */
+let ownId = null;
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -33,6 +39,12 @@ function encodeBase64Url(bytes) {
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
+  // The app finds a task or epic sealed under an alias by its link, which its host keeps.
+  if (kind !== 'message' && isHidden(id)) {
+    if (id !== ownId) return null;
+    const share = main.dataset.item?.split('/').pop();
+    return share && /^[A-Za-z0-9_-]{1,64}$/.test(share) ? new URLSearchParams({ room: main.dataset.room, kind, share }) : null;
+  }
   const valid = kind === 'message' ? /^[A-Za-z0-9_-]+(?:#[0-9]+)?$/ : /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
   return valid.test(id) ? new URLSearchParams({ room: main.dataset.room, kind, id }) : null;
 }
@@ -58,6 +70,58 @@ function showUnavailable(message = unavailable) {
 }
 
 let currentKey = null;
+/** The link's key as the fragment gave it, for the key of a member's full copy. */
+let linkBytes = null;
+
+/** Opens a sealed item and checks it is one; `bound` is what it was sealed beside, if anything. */
+async function openItem(key, sealed, bound) {
+  const bytes = decodeBase64Url(sealed);
+  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
+  const cipher = { name: 'AES-GCM', iv: bytes.subarray(0, 12), ...(bound && { additionalData: bound }) };
+  const plain = await crypto.subtle.decrypt(cipher, key, bytes.subarray(12));
+  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
+      typeof item.text !== 'string') throw new Error();
+  return item;
+}
+
+/**
+ * A member's full copy of a link that hides sensitive data, or null, and then the page shows the
+ * hidden one. Its key needs the link's key and a half the relay gives only to members; it opens
+ * only for this link, beside the hidden copy `hidden` it was sealed with.
+ */
+async function readFull(token, hidden) {
+  try {
+    const response = await fetch(main.dataset.item + '/full', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return null;
+    const { sealed, half } = await response.json();
+    const halfBytes = decodeBase64Url(half);
+    if (!linkBytes || halfBytes.length !== 32) return null;
+    const words = new TextEncoder();
+    const both = new Uint8Array(64);
+    both.set(linkBytes);
+    both.set(halfBytes, 32);
+    const base = await crypto.subtle.importKey('raw', both, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: words.encode('yoke item full copy v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+    );
+    const id = words.encode(main.dataset.item.split('/').pop());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', words.encode(hidden)));
+    const bound = new Uint8Array(id.length + digest.length);
+    bound.set(id);
+    bound.set(digest, id.length);
+    return await openItem(key, sealed, bound);
+  } catch {
+    return null;
+  }
+}
 
 async function readItem(key, token) {
   currentKey = key;
@@ -76,19 +140,23 @@ async function readItem(key, token) {
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
-  const bytes = decodeBase64Url(sealed);
-  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
-  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
-  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
-      typeof item.text !== 'string') throw new Error();
+  let item = await openItem(key, sealed);
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
+  hiddenIds = item.level === 'full';
+  ownId = item.id;
   title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
+  // As the host's Yoke puts it (`reply_context` in item_shares.rs).
+  replyContext = 'Reply on the shared ' + item.kind + (itemTarget(item) ? ' ' + item.id : '');
   offerReply(key, !!token, member === true && !!session);
   // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
   if (member !== true && token) asker.reading = offerRequest(token, false);
@@ -154,7 +222,7 @@ function pillOf(raw) {
 }
 
 /** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
-const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + (isHidden(id) ? '•••' : id.slice(id.lastIndexOf('-') + 1));
 const wordsOf = ({ status, needsYou, epic }) => {
   const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
   return epic ? 'Epic, ' + words.toLowerCase() : words;
@@ -183,10 +251,11 @@ function beadPill(pill, text) {
   if (pill.priority !== null || pill.size) {
     link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
   }
-  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const hidden = isHidden(pill.id);
+  if (!hidden) link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
   const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
-  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
-  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  link.title = [hidden ? labelOf(pill) : pill.id, ...details.filter(Boolean), hidden ? null : 'open in Yoke for Mac'].filter(Boolean).join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), hidden ? null : 'Open in Yoke for Mac'].filter(Boolean).join(' · '));
   return link;
 }
 
@@ -274,7 +343,8 @@ function initials(name) {
  *  and its @-mentions as the app draws them. */
 function withPills(text, refs, mentions = null) {
   const spelled = new Map();
-  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  // A hidden ref's label is the same for every one of them, so only its alias finds it.
+  for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
   const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
@@ -411,10 +481,14 @@ function tableCells(line) {
 }
 
 const LIST_ENTRY = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+/** A quote line, as the app reads one: up to three spaces, `>`, then a space or the line's end. */
+const QUOTE = /^ {0,3}>(?: |$)/;
+/** Quotes in quotes past this depth stay as their `>` text, as in the app. */
+const QUOTE_DEPTH = 8;
 
-/** The item's words as the app shows a message: paragraphs, headings, lists, rules, tables and code
- *  blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
-function formatted(text, refs, mentions) {
+/** The item's words as the app shows a message: paragraphs, headings, lists, quotes, rules, tables and
+ *  code blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
+function formatted(text, refs, mentions, depth = 0) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let paragraph = null;
@@ -427,6 +501,16 @@ function formatted(text, refs, mentions) {
       const code = [];
       for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
       blocks.push(el('pre', null, el('code', null, ...shown(code.join('\n')))));
+      paragraph = list = null;
+      continue;
+    }
+    // Consecutive `>` lines are one quote, read again as blocks of their own; the line after them is
+    // the writer's own.
+    if (depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      const inner = [];
+      for (; i < lines.length && QUOTE.test(lines[i]); i++) inner.push(lines[i].replace(QUOTE, ''));
+      i--;
+      blocks.push(el('blockquote', 'md-quote', ...formatted(inner.join('\n'), refs, mentions, depth + 1)));
       paragraph = list = null;
       continue;
     }
@@ -648,11 +732,11 @@ async function requestToJoin() {
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
     for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    const again = linkTo(signInHref(currentKey), 'Log in again');
     again.dataset.signIn = '';
     again.dataset.again = '';
     if (join.open) join.querySelector('.choices')?.prepend(again);
-    return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
+    return 'Your sign-in here expired. Log in again in the new tab, and the request goes then.';
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
@@ -692,6 +776,8 @@ let session = null;
 let postAfterSignIn = false;
 /** The reply being posted and its id, kept while it is retried so the host takes it once. */
 let posting = null;
+/** What a reply is about, ahead of its words in a chat on the server. */
+let replyContext = '';
 const REPLY_MAX = 4000;
 /** The most reply the relay takes (SHARE_REPLY_MAX in room.ts, 12 KiB of base64), as UTF-8 JSON before
  *  sealing, less the nonce and tag, with room to spare. */
@@ -785,11 +871,11 @@ function freshSession(wait = 5000) {
 }
 
 function offerSignIn(key, required) {
-  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in browser');
+  const link = linkTo(signInHref(key), required ? 'Sign up or log in' : 'Open in browser');
   link.dataset.signIn = '';
-  if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
+  if (required) status.textContent = 'Only project members can view this item. Sign up or log in in the new tab, then return here.';
   else link.addEventListener('click', () => {
-    status.textContent = 'Sign in in the new tab, then return here.';
+    status.textContent = 'Sign up or log in in the new tab, then return here.';
   });
 }
 
@@ -829,9 +915,30 @@ function replyNote(text) {
   if (said) said.textContent = text;
 }
 
+const sendReply = body => fetch(main.dataset.item + '/reply', {
+  method: 'POST',
+  cache: 'no-store',
+  credentials: 'omit',
+  redirect: 'error',
+  referrerPolicy: 'no-referrer',
+  headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const refusal = response => response.ok ? undefined : response.json().then(body => body?.error, () => undefined);
+
+/** The reply is in the chat, or on its way: the box is free for another. */
+function took(text) {
+  posting = null;
+  const box = document.querySelector('.reply textarea');
+  if (box?.value.trim() === text) box.value = '';
+  showSent(text);
+}
+
 /** Seals the member's reply with this link's key, which only the host's Yoke also holds, and sends
  *  it. The relay checks who is signed in and passes it on; the host's Yoke opens it and posts it in
- *  the project's chat as theirs. */
+ *  the project's chat as theirs. When the project's chat is on the server instead, the relay says so,
+ *  and the reply goes again in words, for it to post there. */
 async function post(key) {
   const reply = document.querySelector('.reply');
   const box = reply?.querySelector('textarea');
@@ -854,19 +961,24 @@ async function post(key) {
     }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-    const response = await fetch(main.dataset.item + '/reply', {
-      method: 'POST',
-      cache: 'no-store',
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
-      body: JSON.stringify({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) }),
-    });
+    let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
+    let error = await refusal(response);
+    if (error === 'tasks_on_server') {
+      response = await sendReply({ id, text: replyContext + '\n\n' + text });
+      error = await refusal(response);
+    }
+    if (response.status === 201) {
+      took(text);
+      replyNote('Posted in the project\'s chat.');
+      return;
+    }
+    // The id is this draft's alone, so another account signed in here before posted these words.
+    if (error === 'id_used') {
+      took(text);
+      return replyNote('Already in the project\'s chat, from the account you used here before.');
+    }
     if (response.status === 202) {
-      posting = null;
-      if (box.value.trim() === text) box.value = '';
-      showSent(text);
+      took(text);
       replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
@@ -874,12 +986,11 @@ async function post(key) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;
       if (!actions.querySelector('a[data-sign-in]')) {
-        const again = linkTo(signInHref(key), 'Sign in to post');
+        const again = linkTo(signInHref(key), 'Sign up or log in to post');
         again.dataset.signIn = '';
       }
-      return replyNote('Sign in again in the new tab to post your reply. It stays here until then.');
+      return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
-    const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
     if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
     if (error === 'bad_reply') return replyNote(TOO_LONG);
@@ -992,6 +1103,7 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
+    linkBytes = bytes;
     // Decrypts the item, and encrypts a member's reply for the host's Yoke.
     const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);

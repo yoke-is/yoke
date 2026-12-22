@@ -7,7 +7,8 @@ import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
-import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { readingMarker } from "./readingLogic";
+import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -29,7 +30,17 @@ export interface Banner {
   message?: string;
 }
 
-/** Another person's message, what the Concierge posted unasked, and each answer to one of the
+/** Whether an agent's message needs the person to see it: it asks them something, warns of
+ *  something urgent, or holds two people's asks that need one reading. */
+const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
+
+/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
+ *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
+const asksUnmarked = (text: string) =>
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
+
+/** Another person's message, what the Concierge posted unasked when it needs the viewer or
+ *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
  *  viewer. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
@@ -44,7 +55,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     return n < 0 ? t.id : `${t.id}#${n}`;
   };
   const out: Item[] = all
-    .filter((t) => !isMine(t, viewer))
+    .filter((t) => !isMine(t, viewer) && (!t.posted || needsPerson(t.replies[0]?.text ?? "") || asksUnmarked(t.replies[0]?.text ?? "") || mentionsAny(t.replies[0]?.text ?? "", me)))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(t.replies[0]?.text ?? "", `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(t.text, t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
@@ -66,10 +77,14 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   return out;
 }
 
-/** A reply's first line or heading, as plain text short enough for a banner. */
+/** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
+export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
+
+/** A message's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
   const line =
     stripMarkers(text)
+      .replace(REF_LINE, "")
       .split("\n")
       .map((l) => l.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";
@@ -87,7 +102,8 @@ export class Attention {
   /**
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
-   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
+   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. One that needs
+   * the person gets a banner however recent the last, and is the one it names. A message that
    * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
    * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
@@ -114,9 +130,11 @@ export class Attention {
       this.bannerAt.set(thread, o.now);
       return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
-    if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
+    // A post is an item only when it needs the person, marked or not.
+    const ask = fresh.filter((i) => i.key.startsWith("posted|") || needsPerson(i.text)).at(-1);
+    if (!ask && o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
-    const last = fresh[fresh.length - 1];
+    const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
     return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
   }
@@ -142,7 +160,8 @@ export class Attention {
 const attention = new Attention();
 let badge = 0;
 
-const inFront = () => document.visibilityState === "visible" && document.hasFocus();
+/** Whether Yoke is the app in front, its window showing. */
+export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
 const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
 
 function showBadge() {
@@ -165,7 +184,7 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
@@ -184,6 +203,12 @@ export function tellAboutTask(thread: string, title: string, body: string) {
   void call("notify", { thread, title, body }).catch(() => {});
 }
 
+/** A host's news of a task's change: a banner that opens `thread` while Yoke is in the background,
+ *  and nothing in the window, where the Inbox lists it until it's read. */
+export function bannerAboutTask(thread: string, title: string, body: string) {
+  if (!inFront()) void call("notify", { thread, title, body }).catch(() => {});
+}
+
 let said: string | null = null;
 /** The last task news said in the window: shown with its line breaks, one task to a line. */
 export function saidNews(): string | null {
@@ -195,7 +220,7 @@ function say(line: string) {
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */
@@ -218,9 +243,23 @@ export function showMessagesWith(f: (project: string, key: string) => void) {
   showMessage = f;
 }
 
-/** A click on a banner opens its thread, and the message it is about when it names one. */
+let openTaskChat: (project: string, task: string) => void = () => {};
+/** How to open a task's chat on the Board, for a banner about the task. */
+export function openTaskChatWith(f: (project: string, task: string) => void) {
+  openTaskChat = f;
+}
+
+/** A click on a banner opens its thread, and the message it is about when it names one, or the
+ *  chat of the task it names. */
 export function watchBanners(threads: () => Iterable<string>) {
-  void listen<{ thread: string; message?: string | null }>("attention://open", (e) => {
+  void listen<{ thread: string; message?: string | null; task?: string | null }>("attention://open", (e) => {
+    const { thread, task } = e.payload;
+    if (task && state.projects.some((p) => p.id === thread)) {
+      openTaskChat(thread, task);
+      noteSeen(threads());
+      sayUnsaid();
+      return;
+    }
     setMode({ kind: "view" });
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);

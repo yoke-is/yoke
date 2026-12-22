@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+
+// The first import of chatView (and the app it draws from) takes seconds on a loaded Mac. Paid here,
+// under the hook's own timeout, it isn't charged to whichever test happens to run first.
+beforeAll(async () => {
+  await import("./chatView");
+}, 30_000);
 
 describe("the thread's prompt rail", () => {
   it("is the same rail from one render to the next, so a scrub on it survives", async () => {
@@ -156,7 +162,7 @@ describe("a message sent to several agents", () => {
     app.state.projects = [p];
     chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
     app.call.mockClear();
-    app.call.mockImplementation((async () => ({ ...build, id: "second-check" })) as never);
+    app.call.mockImplementation((async () => ({ type: "asked_again", id: build.id, at: Date.now(), resent: false })) as never);
 
     const view = chatView(p as never);
     expect(view.querySelector('[data-msg="to-ops#0"] .who b')?.textContent).toBe("Operations");
@@ -165,7 +171,7 @@ describe("a message sent to several agents", () => {
     again[0].click();
     await new Promise((r) => setTimeout(r, 0));
     expect(app.call).toHaveBeenCalledOnce();
-    expect(app.call.mock.calls[0]).toEqual(["chat_send", expect.objectContaining({ to: "p", cook: "build", text: "Check the relay" })]);
+    expect(app.call.mock.calls[0]).toEqual(["chat_ask_again", { id: "p", message: build.id, text: "Check the relay" }]);
   });
 });
 
@@ -715,7 +721,7 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
 });
 
 describe("a project with an empty chat", () => {
-  it("offers Add agents, and Invite people while the relay is up, to the host only", async () => {
+  it("offers the host only Invite people, and until the relay answers says when it will", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -724,11 +730,13 @@ describe("a project with an empty chat", () => {
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
-    expect(labels()).toEqual(["Add agents"]);
-    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
+    expect(labels()).toEqual([]);
+    // relayUp is false until the first check answers too, so the line can't claim sharing is down.
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below. You can invite people once Yoke connects to sharing.");
     (app.state as { relayUp?: boolean }).relayUp = true;
-    expect(labels()).toEqual(["Add agents", "Invite people"]);
-    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
+    expect(labels()).toEqual(["Invite people"]);
+    expect(start()!.querySelector("button")!.classList.contains("primary")).toBe(true);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or invite people.");
     Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
     expect(start()).toBeNull();
     Object.assign(app.state, { role: "host", joined: undefined });
@@ -834,7 +842,7 @@ describe("a question asked about a selection", () => {
     expect(text).not.toContain("Tell me about this.");
   });
 
-  it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
+  it("leaves an otherwise empty chat its start: what to ask", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     const { contextBlock } = await import("../drag/selection");

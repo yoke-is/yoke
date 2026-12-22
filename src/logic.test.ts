@@ -6,7 +6,7 @@ import {
   problemDetail,
   isUnreachable,
   isRemoteAgent,
-  kitchenLabel,
+  hostedOn, kitchenLabel,
   projectLabel,
   orderAgents,
   toUiError,
@@ -21,8 +21,9 @@ describe("validateNewProject", () => {
   it("accepts a complete local project", () => {
     expect(validateNewProject(form)).toEqual([]);
   });
-  it("needs a name and a folder for local projects, never a kitchen: each gets its own", () => {
-    expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toHaveLength(2);
+  it("needs only a name for a local project, never a folder or a kitchen: each gets its own", () => {
+    expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toEqual(["Give the project a name."]);
+    expect(validateNewProject({ name: "Game", folder: " ", host: "local", kitchen: "" })).toEqual([]);
     expect(validateNewProject({ ...form, kitchen: "" })).toEqual([]);
   });
   it("requires an explicit remote folder so a project cannot share an arbitrary swarm", () => {
@@ -53,6 +54,15 @@ describe("kitchenLabel", () => {
     expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
     expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
     expect(kitchenLabel(p("imac", ""))).toBe("finding swarm on imac");
+  });
+});
+
+describe("hostedOn", () => {
+  const p = (host: string): Project => ({ id: "1", name: "x", folder: "/x", kitchen: { host, name: "x" } });
+  it("names this Mac, another Mac, or the server", () => {
+    expect(hostedOn(p("local"))).toBe("Hosted on this Mac");
+    expect(hostedOn(p("imac"))).toBe("Hosted on imac");
+    expect(hostedOn(p("local"), "yoke.is")).toBe("Hosted on yoke.is");
   });
 });
 

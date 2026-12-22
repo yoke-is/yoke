@@ -129,7 +129,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(saved['updates'], [{**self.update, 'target': str(target.resolve())}])
         post = Path(result['post']).read_text()
         self.assertTrue(post.startswith('1 recommended updates to your agents.md files'))
-        self.assertIn('Accept or Skip', post)
+        self.assertTrue(post.endswith('Will you accept or skip each update in Settings → Agents?\n'))
         self.assertIn('https://agents.md', post)
         with self.assertRaises(scan.ScanError):
             self.publish()

@@ -52,6 +52,14 @@ try {
   await menu.waitFor();
   await page.locator('main').first().click({ position: { x: 400, y: 300 } });
   await menu.waitFor({ state: 'detached' });
+  // A press outside that ends without a click closes it too: a right-click, a Ctrl-click (a context
+  // menu on the Mac) and a middle click.
+  for (const [how, opts] of [['right-click', { button: 'right' }], ['Ctrl-click', { modifiers: ['Control'] }], ['middle click', { button: 'middle' }]]) {
+    await trigger.click();
+    await menu.waitFor();
+    await page.locator('main').first().click({ position: { x: 400, y: 300 }, ...opts });
+    await menu.waitFor({ state: 'detached', timeout: 2000 }).catch(() => assert.fail(`a ${how} outside left the menu open`));
+  }
 
   // A click on another sidebar row while the menu is open does what it says, and closes the menu.
   await trigger.click();
