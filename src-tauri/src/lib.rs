@@ -1950,7 +1950,7 @@ async fn site_deploy_state(
 
 /// What adding `folder` as a product of local project `id` would deploy, for the Add a product form
 /// to say before a name is given. The relay is asked whether it hosts Workers only for a Worker
-/// project. While everything is stopped it asks nothing and answers as a deploy would: refused.
+/// project. While everything is stopped it asks nothing and is refused, as a deploy is.
 #[tauri::command]
 async fn site_product_plan(
     b: State<'_, Bridge>,
@@ -1961,7 +1961,7 @@ async fn site_product_plan(
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let p = preview_project(b.store(), &id)?;
-        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_product_plan") {
             return Err(err);
         }
         let invalid = |message: String| UiError {

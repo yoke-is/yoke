@@ -129,9 +129,9 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Deploys are open to invited people only for now."));
   expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev");
-  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
+  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
-  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to check what a folder deploys."));
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
@@ -483,11 +483,11 @@ it("says what a picked product folder deploys, a Worker's build included, and on
   expect(form()!.textContent).not.toContain("Builds the Worker");
   // Picking the same folder again reads it again: after a Resume, a sign-in or a build.
   vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
-    ? Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." })
+    ? Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." })
     : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
   vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
   form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
-  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to deploy a preview."));
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
   vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
     ? Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null })
     : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));

@@ -1134,6 +1134,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1288,8 +1289,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
-    // Reads the picked folder; while everything is stopped it answers with a deploy's refusal.
-    "site_product_plan",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
