@@ -1422,6 +1422,66 @@ fn a_codex_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
     assert_eq!(report["text"], "hello from codex");
 }
 
+/// A stand-in `codex app-server` Concierge that, in its turn, asks the node to start a helper and
+/// records the answer. The helper it starts (prompt "help") just ends its turn.
+const CONCIERGE_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+ended() {
+  echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'
+}
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      case "$line" in
+        *'"text":"help"'*) ended ;;
+        *) echo '{"id":70,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","callId":"c70","namespace":null,"tool":"start_agent","arguments":{"name":"helper","prompt":"help"}}}' ;;
+      esac ;;
+    *'"id":70'*) printf '%s\n' "$line" > answer.tmp; mv answer.tmp answer.txt; ended ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_codex_concierge_starts_an_agent_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), CONCIERGE_CODEX).unwrap();
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "codex",
+               "role": "concierge", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    // The start is answered later, from its own thread, to the numbered call it answers.
+    let answer = file_when_written(&work.join("answer.txt"));
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["id"], 70);
+    assert_eq!(answer["result"]["success"], true, "{answer}");
+    let started = answer["result"]["contentItems"][0]["text"].as_str();
+    let started: Value = serde_json::from_str(started.unwrap()).unwrap();
+    assert_eq!(started["agent"], "con-helper");
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list.to_string().contains("con-helper"), "{list}");
+}
+
 /// A stand-in Claude Code Concierge that, in its turn, asks the node over its own stdout to start
 /// a helper, then to report for another project, and records each answer. The helper it starts
 /// (prompt "help") just ends its turn.
