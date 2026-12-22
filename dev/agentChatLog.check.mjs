@@ -58,7 +58,7 @@ const place = (page) => page.locator('.agent-chat-log').evaluate((list) => {
 const focused = (page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent);
 
 async function headings(page) {
-  assert.equal(await page.locator('.panel > .panel-head > h2 + button').getAttribute('title'), NAME, 'the icon is right after the Agents heading');
+  assert.equal(await page.locator('.panel > .panel-head .panel-title > h2 + button').getAttribute('title'), NAME, 'the icon is right after the Agents heading');
   assert.equal(await page.locator('.remote-mac .agent-log-button').getAttribute('title'), `${NAME}: Pool House iMac`, 'and one on the other Mac\'s row');
   assert.equal(await page.locator(`.app-bar [title="${NAME}"]`).count(), 0, 'and no longer in the toolbar');
   assert.doesNotMatch(await page.locator('main.chat').innerText(), /Agents exchanged|Open log/);

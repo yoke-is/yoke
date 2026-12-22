@@ -12,18 +12,18 @@ import { agentsPaused, elapsed, oldestWaiting } from "../thread";
 import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, PanelRightClose, Pencil } from "lucide";
+import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
-import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
+import { addCounts, countMarks, countsLabel, type MarkCounts } from "../agentCountsLogic";
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
@@ -67,8 +67,6 @@ export function agentsPanel(p: Project): HTMLElement {
   let body: Node;
   /** Whether this project's agents are listed, with the person's other Macs among them. */
   let listed = false;
-  /** Every agent the panel lists, counted by its mark: the header's total. */
-  let total: MarkCounts | null = null;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
@@ -96,8 +94,6 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
-    // Another Mac's agents are the project's, never a channel's.
-    total = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id)).reduce(addCounts, agentCounts(p, ordered));
     const everyone = () => {
       const ul = h("ul", { class: "agents" });
       // With more than one person's agents here, or the person's other Macs, each person gets a header
@@ -159,19 +155,70 @@ export function agentsPanel(p: Project): HTMLElement {
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
-  if (macsAlone.length) {
-    body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
-    total = otherMacs(p).map((r) => macCounts(r, p.id)).reduce(addCounts);
-  }
+  if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE);
-  const named = `Agents in ${only ? `#${only.name}` : p.name}`;
-  // Its band shortens a long name: the title still says it whole.
-  const heading = h("h2", { title: named }, named);
-  const collapse = iconButton(PanelRightClose, "Collapse the agents panel", () => { setAgentsPanelCollapsed(true); render(); }, "agents-collapse");
+  const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent") : null;
+  head.firstElementChild!.append(...[log, add].filter((x) => x !== null));
+  const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
-  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, collapse, heading, log, add, counts), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  if (counts) head.append(counts);
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+}
+
+/** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
+ *  join; its total goes after them, on a line of its own when it doesn't fit beside them. */
+function panelHead(named: string): { heading: HTMLElement; head: HTMLElement } {
+  // The band shortens a long name: the title still says it whole.
+  const heading = h("h2", { title: named }, h("span", { class: "panel-name" }, named));
+  // Each of the two buttons goes with the press, so the keyboard goes on from the other.
+  const collapse = focusKeyed(iconButton(PanelRightClose, "Collapse the agents panel", () => {
+    setAgentsPanelCollapsed(true);
+    render();
+  }, "agents-collapse"), "agents-collapse", "agents-panel-open");
+  return { heading, head: h("div", { class: "panel-head" }, h("div", { class: "panel-title" }, collapse, heading)) };
+}
+
+/** Every agent the agents panel lists for `p`, counted by its mark: its header's total, and what
+ *  the button that opens it again shows while it is folded away. */
+export function agentsTotal(p: Project): MarkCounts | null {
+  if (onServer(p.id)) return null;
+  const only = limitedChannel(p.id);
+  // Another Mac's agents are the project's, never a channel's.
+  const macs = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id));
+  const st = state.status.get(p.id);
+  const problem = remoteProblem(p, st);
+  if (!(problem && !problem.connected) && st && st !== "loading" && !restartOf(st) && !("kind" in st)) {
+    return macs.reduce(addCounts, agentCounts(p, only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents));
+  }
+  return macs.length ? macs.reduce(addCounts) : null;
+}
+
+/** The app bar's button that opens the agents panel again, while it is folded away. It carries the
+ *  panel's total, so an agent that needs the person still shows red, and says when the agents of
+ *  this project or another of the person's Macs can't be read. */
+export function agentsPanelOpener(p: Project): HTMLElement {
+  const total = agentsTotal(p);
+  const unread = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))].filter((r) => {
+    const st = state.status.get(r.id);
+    return !!st && typeof st === "object" && "kind" in st;
+  }).length;
+  const said = [total && countsLabel(total), unread ? `${unread === 1 ? "a Mac's agents" : `${unread} Macs' agents`} can't be read` : null].filter(Boolean).join("; ");
+  const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
+    setAgentsPanelCollapsed(false);
+    render();
+  }, "agents-panel-open"), "agents-panel-open", "agents-collapse");
+  const counts = total ? countsBadge(total) : null;
+  if (counts) {
+    // The button's own name says the counts.
+    counts.removeAttribute("role");
+    counts.removeAttribute("aria-label");
+    counts.setAttribute("aria-hidden", "true");
+    b.append(counts);
+  }
+  if (unread) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
+  return b;
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -179,7 +226,7 @@ export function agentsPanel(p: Project): HTMLElement {
 function serverAgents(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`)),
+  return h("aside", { class: "panel" }, panelHead(`Agents in ${p.name}`).head,
     list.length
       ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));

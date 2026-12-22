@@ -925,10 +925,21 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 .panel-head { display: flex; align-items: center; gap: 4px; }
 .panel-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-/* The agents panel's heading keeps one line; when the total doesn't fit beside it, the total
-   takes a line of its own and the band grows to hold it. A name too long for the panel shortens. */
-.panel > .panel-head h2 { flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* The agents panel's band: its fold button, heading and buttons keep one line, where the heading's
+   name shortens first and its ? stays; the total follows on that line, or on a line of its own
+   when it doesn't fit, and the band grows to hold it. */
 .panel > .panel-head:has(> .agent-counts) { flex-wrap: wrap; height: auto; min-height: var(--sub-bar-h); padding-top: 6px; padding-bottom: 6px; row-gap: 2px; }
+.panel-title { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.panel-title h2 { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; }
+.panel-title h2 .panel-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.panel-title h2 > *:not(.panel-name) { flex: none; }
+/* Folded away, the panel's button in the bar keeps its counts beside the icon, and a mark when a
+   Mac's agents can't be read. */
+.agents-panel-open { align-items: center; gap: 6px; }
+.agents-panel-open .agent-counts { font-size: 11px; }
+.agents-unread-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+/* A narrow guest window opens and closes its Agents pane from the bar, so the panel has no fold there. */
+.compact-guest .agents-collapse { display: none; }
 .agent-log-button, .panel-add-agent, .agents-collapse, .agents-panel-open { flex: none; display: inline-flex; padding: 5px; border-radius: var(--radius-control); color: var(--muted); }
 .agent-log-button:hover, .panel-add-agent:hover, .agents-collapse:hover, .agents-panel-open:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .agent-log-button .icon, .panel-add-agent .icon, .agents-collapse .icon, .agents-panel-open .icon { width: 14px; height: 14px; }

@@ -1165,6 +1165,42 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".panel-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
+  it("folds a project on the server's agents panel away from its header too", async () => {
+    const { joined } = app.state as { joined?: unknown };
+    Object.assign(app.state, { joined: { room: "p", server: "https://yoke.is" } });
+    try {
+      const { agentsPanel } = await import("./agentsPanel");
+      const panel = agentsPanel(p as never);
+      expect([panel.querySelector(".server-agents, .note") !== null, panel.querySelector(".panel-head button.agents-collapse")?.getAttribute("aria-label")]).toEqual([true, "Collapse the agents panel"]);
+    } finally {
+      Object.assign(app.state, { joined });
+    }
+  });
+
+  it("opens a folded agents panel from a button that keeps its total, and says when a Mac's agents can't be read", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true }, blocked: "Waiting for you" },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "busy", active: null }] } as never);
+    const { agentsPanel, agentsPanelOpener } = await import("./agentsPanel");
+    const panes = await import("./panes");
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    // The header's total and the button's are one count: this Mac's two and the other Mac's one.
+    expect(counts(agentsPanel(p as never).querySelector(".panel-head"))).toEqual(["green 2", "gray 0", "red 1"]);
+    panes.setAgentsPanelCollapsed(true);
+    const button = agentsPanelOpener(p as never);
+    expect([button.getAttribute("aria-label"), counts(button), button.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 2 working, 0 idle, 1 needs you", ["green 2", "gray 0", "red 1"], null]);
+    // A Mac whose agents can't be read is named, with a mark, while its agents go uncounted.
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
+    const unread = agentsPanelOpener(p as never);
+    expect([unread.getAttribute("aria-label"), !!unread.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents can't be read", true]);
+    app.render.mockClear();
+    unread.click();
+    expect(panes.agentsPanelCollapsed()).toBe(false);
+    expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
   it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1240,7 +1276,7 @@ describe("remote agents", () => {
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
     // The header reads, in order: fold it away, its name, the log, Add agents, then the total.
     const head = agentsPanel(p as never).querySelector(".panel-head")!;
-    expect([...head.children].map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
     // Lines the agents wrote since the person last looked put no count on it.
     const inbox = await import("./inboxView");
     const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));

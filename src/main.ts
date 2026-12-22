@@ -16,7 +16,7 @@ import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -225,7 +225,11 @@ function draw(top: HTMLElement[]) {
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
-  const panel = side ?? (p && main.classList.contains("chat") && !agentsPanelCollapsed() ? agentsPanel(p) : null);
+  // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
+  const compact = state.role === "guest" && compactWidth?.matches === true;
+  // Folded away, the panel the chat would show gives its place to a button in the bar.
+  const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
+  const panel = side ?? (p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
@@ -242,7 +246,6 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
-  const compact = state.role === "guest" && compactWidth?.matches === true;
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
   if (guestPane === "projects" && guestRoute !== route) guestPane = null;
@@ -254,6 +257,7 @@ function draw(top: HTMLElement[]) {
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : sidebar();
   const bar = toolbar();
+  if (folded && p) bar.append(agentsPanelOpener(p));
   if (compact) {
     const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.

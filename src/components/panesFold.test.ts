@@ -1,0 +1,48 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it } from "vitest";
+
+const panes = await import("./panes");
+const saved = () => JSON.parse(localStorage.getItem("yoke.panes.main") ?? "null");
+
+beforeEach(() => {
+  localStorage.clear();
+  panes.loadPanes();
+  panes.setSideCollapsed(false);
+  panes.setAgentsPanelCollapsed(false);
+});
+
+it("keeps the agents panel folded away for this window, beside the sidebar's own fold", () => {
+  expect(panes.agentsPanelCollapsed()).toBe(false);
+  panes.setAgentsPanelCollapsed(true);
+  expect(saved()).toEqual({ side: 232, panel: 264, panelCollapsed: true });
+  // A new window session reads it back.
+  panes.loadPanes();
+  expect(panes.agentsPanelCollapsed()).toBe(true);
+  // Both folds are kept, and opening one leaves the other.
+  panes.setSideCollapsed(true);
+  expect(saved()).toEqual({ side: 232, panel: 264, collapsed: true, panelCollapsed: true });
+  panes.setAgentsPanelCollapsed(false);
+  expect(saved()).toEqual({ side: 232, panel: 264, collapsed: true });
+  panes.loadPanes();
+  expect([panes.sideCollapsed(), panes.agentsPanelCollapsed()]).toEqual([true, false]);
+});
+
+it("keeps the fold when the sidebar is resized while the panel is folded away", () => {
+  panes.setAgentsPanelCollapsed(true);
+  const handle = panes.paneHandle("side");
+  document.body.append(handle);
+  handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  expect(saved()).toEqual({ side: 248, panel: 264, panelCollapsed: true });
+  panes.loadPanes();
+  expect(panes.agentsPanelCollapsed()).toBe(true);
+  handle.remove();
+});
+
+it("reads a damaged or older entry as open", () => {
+  localStorage.setItem("yoke.panes.main", JSON.stringify({ side: 240, panel: 300 }));
+  panes.loadPanes();
+  expect(panes.agentsPanelCollapsed()).toBe(false);
+  localStorage.setItem("yoke.panes.main", JSON.stringify({ panelCollapsed: "yes" }));
+  panes.loadPanes();
+  expect(panes.agentsPanelCollapsed()).toBe(false);
+});

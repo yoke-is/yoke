@@ -1,20 +1,19 @@
 import { availabilityControl } from "./availability";
 import { boardFilters } from "../board";
-import { lastBuildView, render, selectedProject, setMode, setView, state } from "../app";
+import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, iconButton, type Icon } from "./icons";
-import { agentsPanelCollapsed, setAgentsPanelCollapsed } from "./panes";
+import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, Hammer, PackageCheck, PanelRightOpen, UserPlus, Rocket } from "lucide";
+import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
@@ -86,10 +85,6 @@ export function toolbar(): HTMLElement {
       action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
     ) : null,
     browserGuest ? null : withStop(),
-    // The chat's agents panel, folded away from its own header, opens again from here.
-    buildView() === "chat" && agentsPanelCollapsed()
-      ? iconButton(PanelRightOpen, "Open the agents panel", () => { setAgentsPanelCollapsed(false); render(); }, "agents-panel-open")
-      : null,
   );
   return bar;
 }

@@ -194,7 +194,6 @@
 .agents > .owner-head { display: flex; align-items: center; gap: 7px; margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
 .owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
-/* Add agents, from the viewer's own row: just right of their name, as quiet as the row's other marks. */
 /* A person's and a Mac's row: how many of its agents show each mark colour, as a small square in
    that colour beside the number, which stays in plain text so it reads at any colour. */
 .agent-counts { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 11.5px; font-weight: 400; font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
