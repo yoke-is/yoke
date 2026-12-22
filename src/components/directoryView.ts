@@ -118,13 +118,10 @@ function personHeading(p: Person, project: string | null): HTMLElement {
 
 /** What People says of a person: their roles, then their agents and what each is on. */
 function personFacts(p: Person): HTMLElement[] {
-  // Until the relay names the host to an invited person, anyone without a role may be the host.
-  const project = shownProject();
-  const hostUnnamed = !!project && isGuestIn(project.id) && !state.joined?.host_id;
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : hostUnnamed ? "Their agents are in this project." : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),

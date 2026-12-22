@@ -289,21 +289,19 @@ it("shows an invited Owner the agents of the owner's Mac account as that Mac's, 
   }
 });
 
-it("doesn't call anyone a nonmember to an invited Owner until the relay has named the host", async () => {
+it("shows an invited Owner the host's own agents under the host: the room sends an owner's name, never their account", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();
   const kept = app.state.status.get("q");
-  // The host's own agent, under their account.
-  app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "host-id", this_mac: false } }] });
-  const facts = () => [...directoryView().querySelectorAll('section[aria-label="DROdio"]')].map((el) => (el.querySelector(".dir-roles") ?? el.querySelector("p"))?.textContent);
-  const host = "Owner in Site: manages the project and approves what ships";
   try {
-    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: null };
     app.state.selected = "q";
-    await vi.waitFor(() => expect(facts()).toEqual([host, "Their agents are in this project."]));
-    // Once it has, that account is the host.
-    app.state.joined = { ...(app.state.joined as object), host_id: "host-id" };
-    expect(facts()).toEqual([host]);
+    // As `shared_agents` in src-tauri/src/room.rs sends it.
+    app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } }] });
+    for (const host_id of [null, "host-id"]) {
+      app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id };
+      await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["1 agent"]);
+    }
   } finally {
     app.state.status.set("q", kept);
     app.state.joined = null;

@@ -113,8 +113,8 @@ function status(a: DirAgent): string {
  * Everyone in the host's projects, the host first, then by name; each with their roles and their
  * agents. An agent belongs to its recorded owner; it is the host's when that owner is the signed-in
  * host (`viewer`) under any account of theirs (`isViewer`) or this Mac's own account, and when no
- * owner is recorded. Two entries are never joined for sharing a name. Room members supply the
- * display name and photo for their account, while the owners' records may carry an older name.
+ * owner is recorded; a shared name never makes it so. Room members supply the display name and
+ * photo for their account, while the owners' records may carry an older name.
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
  * the host still comes first, not as "you", and the viewer is the member `joined.member`.
@@ -166,11 +166,12 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const id = o?.user_id;
       // As the agents panel groups them (`own` in ownerLogic.ts): by account when the owner has one.
       // An owner without one is this Mac's account, whose agents are the person's at this Mac.
-      // For an invited person: the host's account, once the relay has named the host. A Mac account
-      // stays its own entry: a guest can't tell whose it is.
-      const mine = id
-        ? joined ? id === joined.hostId : isViewer(o!, viewer)
-        : !owner || (!joined && !!o?.this_mac);
+      // An invited person has only the name to go by: the host's app takes the account id out before
+      // it sends the agents (`shared_agents` in src-tauri/src/room.rs). A Mac account stays its own
+      // entry: a guest can't tell whose it is.
+      const mine = joined
+        ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
+        : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac;
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);
