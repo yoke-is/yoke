@@ -47,7 +47,10 @@ try {
       const button = el.querySelector("button.message-image");
       return {
         src: img.getAttribute("src"),
-        drawn: img.complete && img.naturalWidth > 0,
+        // Painted from its own bytes: a box that can't show one hides its blank stand-in.
+        drawn: img.complete && img.naturalWidth > 0 && getComputedStyle(img).visibility === "visible",
+        // What follows the picture, in order: the caption, then the note when there is one.
+        after: [...el.querySelectorAll(":scope > .media-caption, :scope > .media-missing")].map((n) => n.className),
         enlarge: !button.disabled,
         missing: button.classList.contains("missing"),
         // What a person reads in the box, besides its caption.
@@ -73,9 +76,9 @@ try {
 
   for (const r of [first, again]) {
     // The agent's own bytes, drawn, under its caption, and enlarged on a press.
-    assert.deepEqual([r.a.src, r.a.drawn, r.a.enlarge, r.a.missing, r.a.says], [PNG, true, true, false, ""]);
+    assert.deepEqual([r.a.src, r.a.drawn, r.a.enlarge, r.a.missing, r.a.says, r.a.after], [PNG, true, true, false, "", ["media-caption"]]);
     // Neither empty box is offered for enlarging, and each says why it is empty.
-    assert.deepEqual([r.b.drawn, r.b.enlarge, r.b.missing, r.b.says], [false, false, true, "This image can't be shown."]);
+    assert.deepEqual([r.b.drawn, r.b.enlarge, r.b.missing, r.b.says, r.b.after], [false, false, true, "This image can't be shown.", ["media-caption", "media-missing"]]);
     assert.deepEqual([r.c.drawn, r.c.enlarge, r.c.missing, r.c.says], [false, false, true, "This image can't be shown."]);
   }
   await media("Option A: tighter header").locator("button.message-image").click();

@@ -126,6 +126,20 @@ describe("a message's referenced image", () => {
     near();
     await tick();
     expect([...sized.querySelector(".message-image")!.classList]).toEqual(["message-image", "sized", "missing"]);
+    // The note follows the caption.
+    expect([...sized.children].map((n) => n.className)).toEqual(["message-image sized missing", "media-caption", "media-missing"]);
+    // Bytes that came but don't decode give their place back to the stand-in of the image's size.
+    call.mockResolvedValue(PNG);
+    const decoded = messageImage(`yoke-image:01T.122.0.${PNG.length}.640.480`, "tall", "01T");
+    near();
+    await tick();
+    const img = decoded.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(PNG);
+    img.dispatchEvent(new Event("error"));
+    expect([[...decoded.querySelector(".message-image")!.classList], img.getAttribute("src")]).toEqual([
+      ["message-image", "sized", "missing"],
+      `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>')}`,
+    ]);
   });
 
   it("says it can't be shown when the bytes it got aren't a picture, and offers nothing to enlarge", async () => {
