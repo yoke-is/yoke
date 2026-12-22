@@ -54,6 +54,14 @@ try {
   });
   await assertTargets(redrawn, 'redrawn', ['button']);
   await redrawn.close();
+  // One that starts hidden, or with no size, is waited for.
+  for (const early of ['visibility: hidden', 'width: 0; height: 0; padding: 0; border: 0']) {
+    const late = await browser.newPage(phone);
+    await late.setContent(`<meta name="viewport" content="width=device-width"><button style="${early}"></button>`);
+    await late.evaluate(() => { setTimeout(() => { document.querySelector('button').style = 'margin: 40px; width: 44px; height: 44px'; }, 500); });
+    await assertTargets(late, `at first ${early}`, ['button']);
+    await late.close();
+  }
 
   const guest = `${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none&filed=1`;
   const page = await browser.newPage(phone);
