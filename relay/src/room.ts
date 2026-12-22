@@ -4,7 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import {
-  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
+  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
   readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
 } from "./roomKeys";
 import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
@@ -1128,13 +1128,10 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it, their device chain too unless
-   *  `chain` keeps it (a leave). The addresses whose invites it ended, for `unnote`, or null when
-   *  they had no membership. */
-  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
+  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
+   *  ended, for `unnote`, or null when they had no membership. */
+  private takeOut(member: string, code: number, reason: string): string[] | null {
     const had = this.access(member);
-    // A chain kept from a leave still ends at a removal that comes after it.
-    if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
@@ -1142,7 +1139,7 @@ export class Room extends DurableObject<RoomEnv> {
       member,
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
-    forgetMemberKeys(this.sql, member, chain);
+    forgetMemberKeys(this.sql, member);
     this.sql.exec(
       "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
       member,
@@ -1264,7 +1261,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
+      const ended = this.takeOut(caller.user, 4001, "unauthorized");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
       await this.schedule();
@@ -1765,12 +1762,12 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
-    const allowed = pathname === "/keys" || pathname === "/chain" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
+    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/chain" ? ["GET", "PUT", "DELETE"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
     if (!allowed) return error("not_found", 404);
     if (!allowed.includes(method)) return error("method_not_allowed", 405);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
-    const read = method === "PUT" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
+    const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
@@ -1798,6 +1795,12 @@ export class Room extends DurableObject<RoomEnv> {
         // A member reads only their own chain; the host reads any.
         if (!isHost && member !== undefined && member !== caller.user) return error("not_yours", 403);
         return json({ rows: readChainRows(this.sql, isHost ? member : caller.user) });
+      }
+      if (method === "DELETE") {
+        if (!isHost) return error("host_only", 403);
+        const declined = declineRevocation(this.sql, read?.body);
+        if (declined === null) return error("bad_revocation", 400);
+        return declined ? new Response(null, { status: 204 }) : error("no_revocation", 404);
       }
       const rows = chainRows(read?.body);
       if (!rows) return error("bad_rows", 400);

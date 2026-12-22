@@ -205,22 +205,22 @@ it("never names the host by an email address in anyone's list", async () => {
   for (const who of [vic, ada]) expect(JSON.stringify(await list(who))).not.toContain(mail(p.host));
 });
 
-it("keeps the device chain of a member who left, for when they come back", async () => {
+it("forgets the relay's copy of a member's device chain when they leave, or are removed", async () => {
   const p = await project();
-  const ada = await p.member("ada");
-  const row = { member: ada.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null };
-  expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
-  expect((await call(ada, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row, revoked: "R".repeat(200) }] })).status).toBe(204);
+  const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
+  const count = () => runInDurableObject(p.stub, (_, state) =>
+    [state.storage.sql.exec("SELECT count(*) AS c FROM device_chain").one().c, state.storage.sql.exec("SELECT count(*) AS c FROM chain_revocations").one().c]);
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  for (const who of [ada, bo]) {
+    expect((await p.rooms("PUT", "/chain", { rows: [row(who)] })).status).toBe(204);
+    expect((await call(who, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row(who), revoked: "R".repeat(200) }] })).status).toBe(204);
+  }
+  expect(await count()).toEqual([2, 2]);
+  // The host's app keeps the chain itself, and writes it here again if they come back.
   expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
-  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows.map((r: Msg) => r.device)).toEqual([row.device]);
-  // A removal ends it, even one that comes after the leave, and the revocations waiting on it.
-  await p.rooms("DELETE", `/members/${ada.user}`);
-  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows).toEqual([]);
-  await runInDurableObject(p.stub, (_, state) => {
-    expect(state.storage.sql.exec("SELECT count(*) AS c FROM chain_revocations").one().c).toBe(0);
-  });
-  await p.join(ada, "collaborator");
-  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows).toEqual([]);
+  expect(await count()).toEqual([1, 1]);
+  expect((await p.rooms("DELETE", `/members/${bo.user}`)).status).toBe(204);
+  expect(await count()).toEqual([0, 0]);
 });
 
 it("lets a member leave, and the creator not", async () => {

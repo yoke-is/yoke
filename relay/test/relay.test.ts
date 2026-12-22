@@ -3832,13 +3832,20 @@ describe("device chains", () => {
     expect(await error(nothing)).toBe("no_device");
   });
 
-  it("the host settles a device's revocations: confirmed for good, or declined", async () => {
+  it("the host settles a device's revocations: confirmed for good, or declined by name", async () => {
     const r = await createRoom();
     const ada = await guest(r);
+    const decline = (tok: string, revoked: string) =>
+      call(`/api/rooms/${r.room}/chain`, { method: "DELETE", token: tok, body: { member: ada.member, device: device(1), revoked } });
     expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
     expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
-    // Declined: the host writes the row again as it was.
+    // A host write that doesn't name it leaves it waiting: one posted after the host read the row.
     expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await read(r, ada.token)).rows![0].pending).toEqual(["R".repeat(200)]);
+    // Declined by name, and only by the host.
+    expect((await decline(ada.token, "R".repeat(200))).status).toBe(403);
+    expect((await decline(r.hostToken, "Q")).status).toBe(404);
+    expect((await decline(r.hostToken, "R".repeat(200))).status).toBe(204);
     expect((await read(r, ada.token)).rows![0].pending).toEqual([]);
     // Confirmed: the host writes the revocation, and no member write changes the row after.
     expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
@@ -3848,6 +3855,9 @@ describe("device chains", () => {
     const back = await put(r, ada.token, [row(ada.member, device(1), null, "U".repeat(300))]);
     expect(back.status).toBe(409);
     expect(await error(back)).toBe("chain_revoked");
+    // The member's Mac sends the confirmed revocation again: nothing new waits.
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    expect((await read(r, ada.token)).rows![0].pending).toEqual([]);
     // The host may still take it back, and writes its own row again later.
     expect((await put(r, r.hostToken, [row(ada.member, device(1), null, "U".repeat(300))])).status).toBe(204);
     expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host U`]);

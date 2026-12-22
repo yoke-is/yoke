@@ -157,21 +157,20 @@ export function readEpochs(sql: SqlStorage): { epoch: number; announcement: stri
 }
 
 /** A removed member's rows go with them, their device chain's too (§6). */
-export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" | "forget") {
+export function forgetMemberKeys(sql: SqlStorage, member: string) {
   sql.exec("DELETE FROM room_keys WHERE member = ?", member);
-  // Only a removal ends a member's chain (K7): one who left and comes back keeps theirs.
-  if (chain === "forget") {
-    sql.exec("DELETE FROM device_chain WHERE member = ?", member);
-    sql.exec("DELETE FROM chain_revocations WHERE member = ?", member);
-  }
+  // Only the relay's copy: the host's app keeps each chain (K7) and writes it here again when
+  // someone who left is let back in.
+  sql.exec("DELETE FROM device_chain WHERE member = ?", member);
+  sql.exec("DELETE FROM chain_revocations WHERE member = ?", member);
 }
 
 /** Each member's devices (K2): one signed statement per device, such as the one a member's old Mac
  *  signs adding a new one (K3), kept until the host countersigns it. `revoked` caches the
  *  revocation the host confirmed, which devices check for themselves; `host` marks a row the host
  *  wrote. A revocation a member posts (K9) waits in `chain_revocations` instead, a few per device,
- *  so one Mac's junk never takes the place of another's real one, until the host next writes that
- *  row: confirmed in `revoked`, or declined. */
+ *  so one Mac's junk never takes the place of another's real one, until the host confirms one
+ *  (writing it in `revoked`) or declines it by name. */
 export const DEVICE_CHAIN_TABLE = `CREATE TABLE IF NOT EXISTS device_chain (
   member TEXT NOT NULL, device TEXT NOT NULL, statement TEXT NOT NULL, signature TEXT NOT NULL,
   signer TEXT NOT NULL, revoked TEXT, created INTEGER NOT NULL, host INTEGER NOT NULL,
@@ -217,8 +216,8 @@ export function chainRows(body: unknown): ChainRow[] | null {
 
 export type ChainResult = "ok" | "not_member" | "not_yours" | "no_device" | "row_held" | "revoked" | "too_many";
 
-/** Writes chain `rows` as `writer`, all or none. The host writes any admitted member's rows, and its
- *  write settles that device's waiting revocations. Anyone else writes only for their own member
+/** Writes chain `rows` as `writer`, all or none. The host writes any admitted member's rows; one with
+ *  `revoked` set confirms that revocation, which no longer waits. Anyone else writes only for their own member
  *  id: a row with `revoked` set posts that revocation for the host (to a device that has a row);
  *  one without writes their own statement, never over a row the host wrote or revoked. Writing a
  *  row again as it is changes nothing. Member and host rows count against limits of their own,
@@ -240,9 +239,10 @@ export function writeChainRows(
           .exec<ChainRow & { host: number }>("SELECT * FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
           .toArray()[0];
         if (isHost) {
-          sql.exec("DELETE FROM chain_revocations WHERE member = ? AND device = ?", r.member, r.device);
+          sql.exec("DELETE FROM chain_revocations WHERE member = ? AND device = ? AND revoked = ?", r.member, r.device, r.revoked);
         } else if (r.revoked) {
           if (!had) throw new ChainRollback("no_device");
+          if (had.revoked === r.revoked) continue;
           sql.exec("INSERT OR IGNORE INTO chain_revocations VALUES (?, ?, ?, ?)", r.member, r.device, r.revoked, now);
           const waiting = sql.exec<{ n: number }>("SELECT count(*) AS n FROM chain_revocations WHERE member = ? AND device = ?", r.member, r.device).one().n;
           if (waiting > PENDING_MAX) throw new ChainRollback("too_many");
@@ -273,6 +273,14 @@ export function writeChainRows(
     if (e instanceof ChainRollback) return e.result;
     throw e;
   }
+}
+
+/** The host declines a waiting revocation, named as it was posted. False when none waits so. */
+export function declineRevocation(sql: SqlStorage, body: unknown): boolean | null {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 3) return null;
+  const { member, device, revoked } = body as Record<string, unknown>;
+  if (!isMember(member) || !isDevice(device) || !b64(revoked, CHAIN_SIZES.revoked)) return null;
+  return sql.exec("DELETE FROM chain_revocations WHERE member = ? AND device = ? AND revoked = ?", member, device, revoked).rowsWritten > 0;
 }
 
 class ChainRollback extends Error {
