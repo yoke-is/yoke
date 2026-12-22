@@ -172,6 +172,27 @@ async function saved(browser, engine) {
   return `${engine} saved Speak`;
 }
 
+/** The card open beside the chat, both in Speak: a canvas over the card leaves the mic closed,
+ *  rather than let the project chat hear what is said while drawing. */
+async function beside(browser, engine) {
+  const { page, context, errors } = await open(browser, SIZES[0], CARDS.task, 'speak');
+  await page.evaluate(async ([project, card]) => {
+    (await import('/src/app.ts')).setView('chat');
+    (await import('/src/components/chatTaskPanel.ts')).openChatTask(project, card, null);
+    (await import('/src/app.ts')).render();
+  }, [PROJECT, CARDS.task]);
+  await page.locator('main.chat .vc-text').first().waitFor();
+  await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
+  await page.waitForFunction(() => window.__mic && !/Paused/.test(document.querySelector('.drawer .task-compose .vc-listen').textContent), null, { timeout: 20_000 });
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
+  await page.waitForTimeout(1000);
+  assert.equal(await page.evaluate(() => window.__mic), false, `${engine}: the chat beside it doesn't take the mic`);
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} beside the chat`;
+}
+
 const engines = { chromium, webkit };
 await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -180,6 +201,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
       ...SIZES.flatMap((size) => Object.keys(CARDS).map((kind) => () => layout(browser, engine, size, kind))),
       () => redraw(browser, engine),
       () => saved(browser, engine),
+      () => beside(browser, engine),
       ...Object.keys(CARDS).map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.

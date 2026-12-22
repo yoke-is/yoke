@@ -822,6 +822,30 @@ describe("two composers on the page", () => {
     card.el.remove();
   });
 
+  it("lets no other hear while the one used last is only hidden", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { starts, make } = page();
+    const chat = make("chat", "speak", false);
+    await vi.waitFor(() => expect(starts).toEqual(["chat on"]));
+    const card = make("card", "speak", true);
+    const panel = document.createElement("aside");
+    document.body.append(panel);
+    panel.append(card.el);
+    await card.controller.init();
+    use(card);
+    await vi.waitFor(() => expect(starts).toHaveLength(3));
+    panel.hidden = true;
+    voiceMoved();
+    await vi.waitFor(() => expect(starts.filter((s) => s === "card off")).toHaveLength(1));
+    await flush();
+    expect(starts.filter((s) => s === "chat on")).toHaveLength(1);
+    // Gone from the page, it leaves the voice to the chat.
+    panel.remove();
+    voiceMoved();
+    await vi.waitFor(() => expect(starts.filter((s) => s === "chat on")).toHaveLength(2));
+    chat.el.remove();
+  });
+
   it("stops hearing in one that is hidden, and hears there again once it is shown", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const { starts, make } = page();

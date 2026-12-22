@@ -4,9 +4,6 @@
 let holder: HTMLElement | null = null;
 const listeners = new Set<() => void>();
 
-/** A composer taken off the page, or hidden with its panel, no longer hears anyone. */
-const live = (el: HTMLElement) => el.isConnected && !el.closest("[hidden]");
-
 export function takeVoice(el: HTMLElement) {
   if (holder === el) return;
   holder = el;
@@ -25,11 +22,15 @@ export function dropVoice(el: HTMLElement) {
   voiceMoved();
 }
 
-/** Whether `el` is the one that hears. With no composer used yet, or the last one gone, each does
- *  except one that stands by, which waits to be used. */
+/** Whether `el` is the one that hears. With no composer used yet, or the last one gone from the
+ *  page, each does except one that stands by, which waits to be used. While the last one is only
+ *  hidden, as behind a canvas, none does: what is said then isn't for another box. */
 export function hearsVoice(el: HTMLElement, standsBy: boolean): boolean {
-  return holder && live(holder) ? holder === el : !standsBy;
+  return holder?.isConnected ? holder === el && !el.closest("[hidden]") : !standsBy;
 }
+
+/** Whether `el` is the one used last, even while it is hidden. */
+export const holdsVoice = (el: HTMLElement) => holder === el && el.isConnected;
 
 export function onVoiceHolder(fn: () => void): () => void {
   listeners.add(fn);

@@ -539,6 +539,20 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Words written here before, such as a post that failed, go ahead of the draft and wait for
+   *  Send, as a failed send's do. */
+  handBack(text: string): void {
+    if (!text.trim()) return;
+    if (this.utteranceFrom !== null) this.utteranceFrom += joinTranscript(text, this.s.draft).length - this.s.draft.length;
+    this.s.draft = joinTranscript(text, this.s.draft);
+    this.command = null;
+    this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.o.onDraftReplaced?.(this.s.draft);
+    this.changed();
+  }
+
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {

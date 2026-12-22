@@ -9,7 +9,6 @@ import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP } from "./arciLogic";
 import { cardComposer, type CardComposer } from "./cardComposer";
 import { voiceMoved } from "./voice/holder";
-import type { TextBox } from "./voice/textBox";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
@@ -3036,13 +3035,8 @@ class Board {
   /** Words written for `card` whose box has since gone: into its new box, or its draft until then. */
   private giveBack(card: string, words: string) {
     if (!words.trim()) return;
-    const text = this.composer?.card === card ? this.composer.el.querySelector<TextBox>(".vc-text") : null;
-    const all = [words, text ? text.value : this.discussionDrafts.get(card)].filter(Boolean).join(" ");
-    if (!text) this.discussionDrafts.set(card, all);
-    else {
-      text.value = all;
-      text.dispatchEvent(new Event("input"));
-    }
+    if (this.composer?.card === card) this.composer.handBack(words);
+    else this.discussionDrafts.set(card, [words, this.discussionDrafts.get(card)].filter(Boolean).join(" "));
   }
 
   private state(title: string, sub?: string, action?: HTMLElement): HTMLElement {
