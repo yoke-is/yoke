@@ -235,10 +235,11 @@ function installAdvice(root, folder = "") {
 }
 
 /** Whether Rust here surely can't build the relay's redactor, which `npm test` in relay/ does first.
- *  When rustc can't say, the build itself does. It is looked for where scripts/cargo-slot.sh looks. */
+ *  When rustc can't say, the build itself does. It is the one Cargo's environment names, else looked for
+ *  where scripts/cargo-slot.sh looks; one named only in a Cargo config file (build.rustc) isn't seen. */
 function lacksWasmTarget(root) {
   const env = { ...process.env, PATH: `${process.env.PATH}:${join(process.env.HOME ?? "", ".cargo/bin")}` };
-  const r = spawnSync("rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8", env });
+  const r = spawnSync(process.env.RUSTC || process.env.CARGO_BUILD_RUSTC || "rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8", env });
   return r.status === 0 && !existsSync(r.stdout.trim());
 }
 

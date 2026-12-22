@@ -282,7 +282,7 @@ describe("on a real checkout", () => {
     for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
     for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
     write(dir, { "relay/src/room.ts": "export const room = 2;" });
-    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin` }) });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
     const without = run();
     expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
     expect(without.stdout).not.toContain("slot:");
@@ -290,12 +290,19 @@ describe("on a real checkout", () => {
     expect(without.stdout.slice(without.stdout.lastIndexOf("\nFailed:"))).toContain("`rustup target add wasm32-unknown-unknown`");
     expect(without.status).toBe(1);
 
-    const runs = () => {
-      const { stdout, status } = run();
+    const runs = (env = {}) => {
+      const { stdout, status } = run(env);
       expect(stdout).toContain("\nslot: -- npm test\n");
       expect(stdout).toContain("\nEverything picked passed.\n");
       expect(status).toBe(0);
     };
+    // The Rust that Cargo is told to use has the target, though the usual one doesn't.
+    const other = join(home, "other");
+    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
+    chmodSync(join(other, "rustc"), 0o755);
+    runs({ RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") });
+    runs({ CARGO_BUILD_RUSTC: join(other, "rustc") });
+
     mkdirSync(join(bin, "wasm-libs"));
     runs();
     // A rustc that can't answer leaves it to the build.
