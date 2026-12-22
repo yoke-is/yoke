@@ -151,14 +151,15 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
     /// alone may be out of date: a node that restarted isn't told when an agent it finds still
     /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
-    /// started for it wherever it went, still runs.
+    /// started for it wherever it went, still runs, or its own pid does, which a listing can
+    /// skip as it does a process it can't read.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
             Life::Starting => true,
-            Life::Running => self.runs(procs),
+            Life::Running => self.runs(procs) || self.leader_may_run(),
             _ => false,
         }
     }
@@ -166,8 +167,7 @@ impl Agent {
 
 /// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
 /// saved as running, a listing that fails, or is empty, which a real one can't be (it would hold
-/// the reader), can't tell it ended, so it counts as running; so does one whose own pid still
-/// runs, which a listing can skip as it does a process it can't read.
+/// the reader), can't tell it ended, so it counts as running.
 pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
     let procs = if agents.iter().any(|a| a.life == Life::Running) {
         match listed().filter(|p| !p.is_empty()) {
@@ -177,9 +177,7 @@ pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::
     } else {
         Vec::new()
     };
-    !agents
-        .iter()
-        .any(|a| a.may_run(&procs) || (a.life == Life::Running && a.leader_may_run()))
+    !agents.iter().any(|a| a.may_run(&procs))
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
