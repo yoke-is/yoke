@@ -6803,14 +6803,15 @@ async fn room_delete(
     s: State<'_, Arc<stop::Stop>>,
     room: String,
     relay: String,
-) -> R<()> {
+) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        for room in r.delete(&room, &relay)? {
+        let ended = r.delete(&room, &relay)?;
+        for room in ended.rooms {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
         }
-        Ok(())
+        Ok(ended.still_shared)
     })
     .await
 }
