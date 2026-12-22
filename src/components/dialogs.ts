@@ -73,9 +73,10 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
-  render();
+  // Before the first draw, which shows Share already being set up rather than a way to start it.
   const p = selectedProject();
-  if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) void prepareInvite(p);
+  render();
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
@@ -129,19 +130,13 @@ export function openLinear(project: string) {
   open = { kind: "linear", project };
   linearEl = null;
   render();
-  document.querySelector<HTMLInputElement>(".dialog .linear-form input")?.focus();
-}
-
-function clearLinear() {
-  const key = linearEl?.querySelector("input");
-  if (key) key.value = "";
-  linearEl = null;
+  // Not on the switch, which can't be undone: a second Enter would press it.
+  document.querySelector<HTMLButtonElement>(".dialog:has(.linear-form) .dialog-x")?.focus();
 }
 
 export function closeDialog() {
-  clearLinear();
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
+  open = linearEl = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -184,7 +179,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
-    clearLinear();
+    linearEl = null;
     return (open = null);
   }
   if (open.kind === "invite") {

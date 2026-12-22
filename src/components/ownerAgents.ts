@@ -7,10 +7,11 @@ import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { isGuestIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent } from "../room";
+import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -58,12 +59,15 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
 
 function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   const kind = kindOf(a.runtime);
-  const remove = host && !a.waiting
-    ? withContext(
-        button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "btn danger owner-agent-remove"),
-        controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p),
-      )
-    : null;
+  let remove: HTMLElement | null = null;
+  if (host && !a.waiting) {
+    const ask: HTMLButtonElement = button("Remove", () => confirmDialog({
+      ...removeOwnerAgentQuestion(a, p.name),
+      from: ask,
+      act: () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)),
+    }), "btn danger owner-agent-remove");
+    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p));
+  }
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },

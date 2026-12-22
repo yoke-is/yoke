@@ -1353,6 +1353,32 @@ mod tests {
     }
 
     #[test]
+    fn an_update_waits_while_a_start_holds_the_node() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let (open, gate) = std::sync::mpsc::channel();
+        // It says it is the app's own version, so an update that went ahead would find nothing
+        // to replace and say it is done.
+        let (seen, _) = node_without_count(&h, gate, "not_found");
+        let at_home = h.clone();
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || start_on(&at_home, &|| true));
+        until(|| seen.lock().unwrap().len() == 1);
+        assert!(!update(&h), "an update ran while a start held the node");
+        open.send(()).unwrap();
+        started.join().unwrap().unwrap();
+        // Other tests' starts hold the same lock now and then, so it is asked until it is free.
+        let done = std::cell::Cell::new(false);
+        until(|| {
+            done.set(update(&h));
+            done.get()
+        });
+        assert!(done.get(), "an update with nothing to replace isn't done");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+    }
+
+    #[test]
     fn the_older_node_is_asked_again_just_before_it_is_taken_down() {
         let mac = Mac::running("0.1.2", json!([]));
         assert!(mac.update());

@@ -1,0 +1,42 @@
+// While a slow piece of work holds the page, macOS goes on scrolling it, and `scrollTop` keeps
+// saying where the reader was before. Writing a scroll position then throws them back there. So
+// code that scrolls a box by itself first gives the page a moment to hear where the reader is.
+
+/** How long the page is left alone for the reader's position to arrive. One frame isn't enough in
+ *  WebKit. Zero, as in the unit tests, trusts the position at once. */
+export const STILL = { ms: 50 };
+/** A pause that ran over by this much was itself held up, so the position may be old again. */
+const LATE_MS = 50;
+/** How many such pauses in a row are given up on: on a Mac too busy for a quiet one, what waits
+ *  must still be drawn. */
+const LATE_TRIES = 5;
+
+/** Run `then` once `el`'s scroll position is the reader's and has stopped changing, and nothing is
+ *  `busy`. It runs at the start of a frame, so what it changes and how it scrolls for that are seen
+ *  together. Gives back what calls it off. */
+export function whenStill(el: Element, busy: () => boolean, then: () => void): () => void {
+  let late = 0;
+  let timer: ReturnType<typeof setTimeout>;
+  let frame = 0;
+  // Nobody scrolls a page that is hidden, and it has no frames.
+  const watched = () => el.isConnected && document.visibilityState !== "hidden";
+  const pause = () => {
+    const from = performance.now();
+    const top = el.scrollTop;
+    timer = setTimeout(() => {
+      if (!watched()) return then();
+      // A scroll under way moves only as a frame is drawn, and a busy page may have drawn none yet.
+      frame = requestAnimationFrame(() => {
+        late = performance.now() - from > STILL.ms + LATE_MS ? late + 1 : 0;
+        const heldUp = late > 0 && late <= LATE_TRIES;
+        if (watched() && (heldUp || busy() || Math.abs(el.scrollTop - top) >= 1)) pause();
+        else then();
+      });
+    }, STILL.ms);
+  };
+  pause();
+  return () => {
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+  };
+}
