@@ -173,15 +173,20 @@ export class ServerProject {
       let events = Promise.resolve();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.seq }));
       ws.onmessage = e => {
-        this.heard = this.env.now();
+        if (ws === this.socket) this.heard = this.env.now();
         // One that can't be taken in ends the connection: the next one starts again from the last that was.
         events = events.then(() => ws === this.socket ? this.take(JSON.parse(String(e.data))) : undefined).catch(() => ws.close());
       };
       ws.onerror = () => ws.close();
       ws.onclose = e => { if (ws === this.socket) this.closed(e.code); };
       clearInterval(this.heartbeat);
-      // A browser can't ping, so after a minute's silence the connection is made again.
-      this.heartbeat = setInterval(() => { if (this.env.now() - this.heard >= 60_000) ws.close(); }, 20_000);
+      // A browser can't ping, so after a minute's silence the connection is made again. On a dead
+      // network close() waits for an answer that can't come (Chrome waits a minute), so don't wait for it.
+      this.heartbeat = setInterval(() => {
+        if (this.env.now() - this.heard < 60_000) return;
+        if (ws === this.socket) this.closed(1006);
+        ws.close();
+      }, 20_000);
     })();
   }
   private retry() {

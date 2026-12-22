@@ -31,7 +31,7 @@ export interface MacFold {
   caret: (r: Project) => HTMLElement;
   /** Whether the Mac's agents are folded, by its own caret or its person's. */
   shut: (r: Project) => boolean;
-  /** The rows a folded Mac still shows: those that need the person. */
+  /** The rows still shown while folded: those that need the person, unless the Mac itself is folded. */
   keep: (r: Project, a: AgentState) => boolean;
   /** The person's own group is folded: a Mac's row shows only for a problem or a row it keeps. */
   personShut: boolean;
@@ -81,7 +81,7 @@ function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) =>
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
-  // Folded, only the rows that need the person stay, nested only under a lead that is drawn.
+  // Folded, only the rows `keep` picks stay, nested only under a lead that is drawn.
   const listed = orderAgents(st.agents);
   const all = keep ? listed.filter(keep) : listed;
   if (!all.length) return null;

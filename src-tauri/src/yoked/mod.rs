@@ -63,11 +63,34 @@ pub struct Shared {
     pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.
     pub budget: Mutex<budget::Budget>,
+    /// Each running agent's conversation, by agent id, while its output is read, with the access
+    /// it runs with now (its launch's, until a lower): how a lower reaches it. Its own lock, so a
+    /// write to an agent never waits on the server's.
+    pub talks: Mutex<std::collections::HashMap<String, Talking>>,
+}
+
+/// A running agent's conversation, and the access it runs with now.
+pub type Talking = (Arc<dyn Lowers>, adapters::Access);
+
+/// A running agent whose access can be brought down while it works.
+pub trait Lowers: Send + Sync {
+    /// Bring it down to `to` now: true once done in place, false when its runtime can't.
+    fn lower(&self, to: adapters::Access) -> std::io::Result<bool>;
+}
+
+impl<W: std::io::Write + Send> Lowers for Live<W> {
+    fn lower(&self, to: adapters::Access) -> std::io::Result<bool> {
+        Live::lower(self, to)
+    }
 }
 
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Server> {
         self.server.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn talks(&self) -> MutexGuard<'_, std::collections::HashMap<String, Talking>> {
+        self.talks.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -382,7 +405,45 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
         "project": a.project, "from": from, "to": to.name()}),
     );
+    drop(s);
+    // Its runtime took its permission mode at launch: a lower reaches the running agent now, its
+    // running turn included. One whose runtime can't be lowered in place is stopped, and the log
+    // says so; a raise waits for its next start.
+    // Compared with the access it runs with, not its saved level, which a raise changed without
+    // touching the running agent: a lower must never raise it.
+    let lower = agents::access(Some(to));
+    // One lower at a time per node, held from reading the running access to recording the new
+    // one, so two can't both pass on the old value or reach the runtime out of order.
+    let mut talks = shared.talks();
+    let was = talks
+        .get(id)
+        .map_or(agents::access(now), |(_, running)| *running);
+    if lower < was {
+        let done = talks.get(id).map(|(t, _)| t.lower(lower));
+        if matches!(done, Some(Ok(true))) {
+            if let Some(entry) = talks.get_mut(id) {
+                entry.1 = entry.1.min(lower);
+            }
+        } else {
+            drop(talks);
+            // A stop that didn't end it leaves it with its old access: said, not reported as a stop.
+            if let Some(left) = unconfirmed_stop(stop_agent(shared, id).0, &a.name) {
+                return Err(left);
+            }
+            let why = format!("{} was stopped: its runtime can't drop to {} while it works. Start it again to go on at {}.", a.name, to.name(), to.name());
+            let _ = shared.lock().record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "why": why}));
+            return Ok(why);
+        }
+    }
     Ok(to.name().to_string())
+}
+
+/// What a stop that ended a lower's agent says when it couldn't confirm the agent ended: nothing
+/// when it did. A stop also fails when the processes couldn't be listed, so it may have ended.
+fn unconfirmed_stop(stopped: State, name: &str) -> Option<String> {
+    (stopped != State::Done).then(|| {
+        format!("Couldn't confirm that {name} stopped. It may still have its old access. Stop it, then start it again.")
+    })
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
@@ -601,6 +662,10 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
         let live = Arc::new(live);
         let _ = live.send(&start.prompt);
+        let mine: Arc<dyn Lowers> = live.clone();
+        shared
+            .talks()
+            .insert(id.to_string(), (mine.clone(), want.access));
         let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
         let served = served.clone();
         // one-shot: reads one agent's output until its last process closes it.
@@ -617,6 +682,14 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
                 }
                 event => heard(&sh, &who, &stdin, event),
             });
+            // Only its own: a later start of this id may have put its own in place.
+            let mut talks = sh.talks();
+            if talks
+                .get(&who.id)
+                .is_some_and(|(t, _)| Arc::ptr_eq(t, &mine))
+            {
+                talks.remove(&who.id);
+            }
         });
     }
     let conn = sp.conn;
@@ -637,15 +710,22 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
 /// Record what an agent's runtime said, for every attached client, with any secret it quotes
 /// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
 /// ended, or it can't take one, its stdin closes and the runtime ends.
-fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
+fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
     let (kind, mut body) = match event {
         Event::TurnEnded { outcome, text } => {
             stdin.close();
             let outcome = format!("{outcome:?}").to_lowercase();
             ("agent.turn", json!({"outcome": outcome, "text": text}))
         }
-        Event::Broken(why) => {
+        Event::Broken(mut why) => {
             stdin.close();
+            // Closing its stdin lets the running turn finish: one that kept more access than its
+            // level allows is ended now, and the log says when that isn't certain.
+            if why.starts_with(adapters::LOWER_REFUSED) {
+                if let Some(left) = unconfirmed_stop(stop_agent(shared, &a.id).0, &a.name) {
+                    why = format!("{why} {left}");
+                }
+            }
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
@@ -695,8 +775,10 @@ impl agents::Tools for NodeTools {
         let id = started_id(by, id);
         let taken = {
             let s = self.0.lock();
-            if s.agents.get(&id).is_some() {
-                // Sent again: answered as before, below, without spending the budget again.
+            if s.has_request(&id) {
+                // Sent again: answered as before, below, without spending the budget again. Once
+                // the node has forgotten the request, an agent left under that id doesn't make
+                // this the same start, so it is counted.
                 None
             } else {
                 let live = s.agents.live();

@@ -286,6 +286,8 @@ jobs:
       # WebKit, as the Mac app draws it: a redraw keeps a scrolled-up reader's place.
       - name: Chat keeps a reader's place through redraws
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
+      - name: Chat writes no scroll position while the reader scrolls
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
@@ -408,6 +410,9 @@ jobs:
         run: npx playwright-core install --with-deps chromium
       - name: App bar fits with the relay down and up
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
+      # macOS goes on scrolling a page a slow redraw froze; only the Mac's own WebKit does that.
+      - name: Chat keeps the reader's scroll through a slow redraw
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
@@ -475,6 +480,7 @@ jobs:
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/ios-check-signing.test.sh
+          bash scripts/tests/ios-xcode.test.sh
           bash scripts/tests/ios-project.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh

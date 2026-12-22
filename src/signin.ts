@@ -111,15 +111,22 @@ function checkAvailable() {
     .then(() => render());
 }
 
+/** What waits for a look at the saved session before it runs or the Sign in step comes up. */
+const checking = new Set<string>();
+const checked = (what: string, look: Promise<void>) => (checking.add(what), look.finally(() => checking.delete(what)));
+
+/** Whether `what`, passed to `signedIn`, still waits on the saved session or the Sign in step. */
+export const awaitsSignIn = (what: string) => checking.has(what) || pending?.what === what;
+
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what`, capitalized, titles it.
  *  Before the saved session is read, it waits for that rather than asking. */
 export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return void loading.then(() => signedIn(what, then));
+  if (person === undefined && loading) return void checked(what, loading).then(() => signedIn(what, then));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
   // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
   // someone else) only if that still can't say.
-  if (unchecked) return void recheckSignIn().then(() => person ? then() : signInStep(what, then));
+  if (unchecked) return void checked(what, recheckSignIn()).then(() => person ? then() : signInStep(what, then));
   signInStep(what, then);
 }
 

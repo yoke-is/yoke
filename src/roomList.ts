@@ -15,7 +15,12 @@ export interface OwnedRoom {
   created: number;
   /** The project on this Mac the room serves, if it is still here. */
   project: string | null;
+  /** Its name, when it is on this Mac or kept on the server. */
   name: string | null;
+  /** Its project is kept on Yoke's server, the only live copy, so it has no Stop sharing here. */
+  on_server?: boolean;
+  /** The room its project moved from: the project stays shared from Yoke's server without it. */
+  old_room?: boolean;
 }
 
 export interface OwnedRooms {
@@ -87,8 +92,13 @@ const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
 /** One project can have a share on each of two servers. */
 const sameProject = (a: OwnedRoom, b: OwnedRoom) => a.room === b.room || (a.project !== null && a.project === b.project);
 
+/** What pressing Stop sharing on the room a project moved from did, the project still being shared. */
+const oldEnded = (what: string) =>
+  `Ended the old sharing for ${what}. Its old links no longer work. The project is still shared from Yoke's server.`;
+
 /** What a read of every server without `r` in it says of a Stop sharing of it that got no clear answer. */
 function outcome(r: OwnedRoom, now: OwnedRoom[]): string {
+  if (r.old_room) return oldEnded(nameOf(r));
   const name = capital(nameOf(r));
   // Another share of it: Stop sharing this one may well have worked.
   if (now.some((x) => sameProject(x, r))) return `${name} is still shared: it's in the list below.`;
@@ -206,10 +216,13 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     timer = undefined;
     draw();
     try {
-      await call("room_delete", { room: r.room, relay: r.relay });
+      // Whether only the old room ended, which the list may not have known when it was pressed.
+      const stillShared = await call<boolean>("room_delete", { room: r.room, relay: r.relay });
       rooms = rooms.filter((x) => x.room !== r.room);
       unsure.delete(r.room);
-      status = `Stopped sharing ${nameOf(r)}. Everyone who joined was disconnected, and its links no longer work.`;
+      status = stillShared
+        ? oldEnded(nameOf(r))
+        : `Stopped sharing ${nameOf(r)}. Everyone who joined was disconnected, and its links no longer work.`;
     } catch (e) {
       const why = message(e);
       if (REFUSED.test(why)) {
@@ -236,9 +249,21 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
       h(
         "span",
         { class: "help" },
-        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}`,
+        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}${r.old_room ? ", before it moved" : ""}`,
       ),
     );
+    if (r.on_server) {
+      return h(
+        "li",
+        {},
+        label,
+        h(
+          "span",
+          { class: "help" },
+          "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.",
+        ),
+      );
+    }
     if (confirming === r.room) {
       return h(
         "li",
@@ -250,9 +275,11 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
           h(
             "span",
             { class: "help" },
-            "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
+            r.old_room
+              ? "End the old sharing for good? Its old links stop working, and anyone who hasn't moved over yet needs a new invite. The project stays shared from Yoke's server."
+              : "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
-          button("Stop sharing", () => void remove(r), "danger"),
+          button(r.old_room ? "End old sharing" : "Stop sharing", () => void remove(r), "danger"),
           button("Cancel", () => {
             confirming = null;
             draw();
@@ -260,7 +287,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
         ),
       );
     }
-    const b = button(deleting === r.room ? "Stopping…" : "Stop sharing…", () => {
+    const b = button(deleting === r.room ? "Stopping…" : r.old_room ? "End old sharing…" : "Stop sharing…", () => {
       confirming = r.room;
       draw();
     });
