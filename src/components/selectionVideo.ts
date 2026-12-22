@@ -43,8 +43,9 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     if (current === mine) current = null;
   }, "btn screen-video-close");
   let cap: number;
+  let sound: boolean;
   try {
-    cap = await call<number>("screen_video_start", { rect });
+    ({ cap, sound } = await call<{ cap: number; sound: boolean }>("screen_video_start", { rect }));
   } catch (e) {
     bar.remove();
     current = null;
@@ -56,7 +57,8 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   const stop = button("Stop", () => void end(), "btn primary screen-video-stop");
   bar.replaceChildren(
     h("span", { class: "screen-video-dot", "aria-hidden": "true" }),
-    h("span", {}, "Recording the area you selected, with the microphone "), time, stop,
+    h("span", {}, sound ? "Recording the area you selected, with the microphone "
+      : "Recording the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, stop,
     h("p", { class: "muted screen-video-note" }, "The area stays where it was on screen if you move the window."));
   let ended = false;
   const tick = setInterval(() => {

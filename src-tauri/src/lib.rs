@@ -8323,7 +8323,8 @@ async fn short_clip_record(
 
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 /// Record the dragged area of the window, with the microphone, until `screen_video_stop` or
-/// the cap. Answers the cap in seconds, so the window can count down to it.
+/// the cap. Answers the cap in seconds, so the window can count down to it, and whether the
+/// video has sound.
 #[tauri::command]
 async fn screen_video_start(
     window: tauri::WebviewWindow,
@@ -8331,7 +8332,7 @@ async fn screen_video_start(
     s: State<'_, Arc<stop::Stop>>,
     videos: State<'_, Arc<screen_video::Videos>>,
     rect: screen_video::PageRect,
-) -> R<u64> {
+) -> R<screen_video::Started> {
     if capture::screen_access() == "not_granted" {
         return Err(UiError {
             kind: "screen-denied".into(),
@@ -8360,6 +8361,7 @@ async fn screen_video_start(
     let dir = b.store().dir().join("screen-videos");
     let stop = s.inner().clone();
     let videos = videos.inner().clone();
+    let sound = screen_video::sound_allowed();
     // Starting waits on ScreenCaptureKit, so it runs off the async workers.
     // one-shot: one start of a screen video
     tauri::async_runtime::spawn_blocking(move || {
@@ -8368,12 +8370,15 @@ async fn screen_video_start(
             area,
             std::time::Duration::from_secs(screen_video::MAX_SECS),
             Arc::new(move || stop.is_stopped()),
-            screen_video::begin,
+            move |area, path| screen_video::begin(area, path, sound),
         )
     })
     .await
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
-    Ok(screen_video::MAX_SECS)
+    Ok(screen_video::Started {
+        cap: screen_video::MAX_SECS,
+        sound,
+    })
 }
 
 /// Whether a video is still recording; false once the cap, the global Stop or a failure ended it.

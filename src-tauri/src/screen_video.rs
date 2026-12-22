@@ -4,7 +4,7 @@
 //! recording and keeps nothing.
 
 use crate::bridge::{BridgeError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,28 @@ pub fn on_screen(rect: PageRect, x: f64, y: f64, width: f64, height: f64) -> Opt
     })
 }
 
+/// What a start tells the window: the cap in seconds, and whether the video has sound.
+#[derive(Debug, Serialize)]
+pub struct Started {
+    pub cap: u64,
+    pub sound: bool,
+}
+
+/// Whether Yoke may record the microphone: false only when macOS says it was refused, so the
+/// bar can say the video has no sound. Not asked yet counts as yes: macOS asks when it starts.
+/// Builds without voice, which aren't released, can't tell and say yes.
+pub fn sound_allowed() -> bool {
+    #[cfg(feature = "voice")]
+    {
+        use crate::voice::permission::{status, MicAuth};
+        !matches!(status(), MicAuth::Denied | MicAuth::Restricted)
+    }
+    #[cfg(not(feature = "voice"))]
+    {
+        true
+    }
+}
+
 /// Whether `path` is a video this feature saved in `dir`, so a window may show it in Finder.
 pub fn is_video_in(dir: &Path, path: &Path) -> bool {
     let name = path
@@ -86,6 +108,9 @@ pub fn is_video_in(dir: &Path, path: &Path) -> bool {
 pub trait Recording: Send {
     fn finish(self: Box<Self>) -> Result<()>;
     fn discard(self: Box<Self>);
+    /// Whether the recording failed on its own (macOS stopped the stream, or the file failed), so
+    /// the watcher ends it without waiting for Stop or the cap.
+    fn broke(&self) -> bool;
 }
 
 /// How a video ended, for Stop to say.
@@ -137,6 +162,8 @@ impl Videos {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break true,
                     Err(RecvTimeoutError::Timeout) if stopped() => break false,
                     Err(RecvTimeoutError::Timeout) if began.elapsed() >= cap => break true,
+                    // finish then answers the failure, which Stop reports.
+                    Err(RecvTimeoutError::Timeout) if recording.broke() => break true,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             };
@@ -182,12 +209,13 @@ impl Videos {
 
 /// Record `area` into `path` with ScreenCaptureKit, the microphone included.
 #[cfg(target_os = "macos")]
-pub fn begin(area: Area, path: &Path) -> Result<Box<dyn Recording>> {
-    mac::begin(area, path)
+/// Start recording `area` into `path`, with the microphone when `sound`.
+pub fn begin(area: Area, path: &Path, sound: bool) -> Result<Box<dyn Recording>> {
+    mac::begin(area, path, sound)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn begin(_area: Area, _path: &Path) -> Result<Box<dyn Recording>> {
+pub fn begin(_area: Area, _path: &Path, _sound: bool) -> Result<Box<dyn Recording>> {
     Err(BridgeError::Failed("Screen videos need a Mac.".into()))
 }
 
@@ -203,7 +231,9 @@ mod mac {
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
         SCRecordingOutputDelegate, SCShareableContent, SCStream, SCStreamConfiguration,
+        SCStreamDelegate,
     };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// How the recording output said its file ended: done, or why not.
     type Word = std::result::Result<(), String>;
@@ -211,6 +241,7 @@ mod mac {
 
     pub struct Ivars {
         said: Mutex<Option<Said>>,
+        broke: Arc<AtomicBool>,
     }
 
     define_class!(
@@ -230,15 +261,24 @@ mod mac {
 
             #[unsafe(method(recordingOutput:didFailWithError:))]
             fn did_fail(&self, _output: &SCRecordingOutput, error: &NSError) {
+                self.ivars().broke.store(true, Ordering::SeqCst);
                 self.say(Err(error.localizedDescription().to_string()));
+            }
+        }
+
+        unsafe impl SCStreamDelegate for Delegate {
+            #[unsafe(method(stream:didStopWithError:))]
+            fn stream_stopped(&self, _stream: &SCStream, _error: &NSError) {
+                self.ivars().broke.store(true, Ordering::SeqCst);
             }
         }
     );
 
     impl Delegate {
-        fn new(said: Said) -> Retained<Self> {
+        fn new(said: Said, broke: Arc<AtomicBool>) -> Retained<Self> {
             let this = Self::alloc().set_ivars(Ivars {
                 said: Mutex::new(Some(said)),
+                broke,
             });
             // SAFETY: NSObject's init on a freshly allocated object.
             unsafe { msg_send![super(this), init] }
@@ -267,6 +307,7 @@ mod mac {
     struct Thread {
         end: mpsc::Sender<bool>,
         ended: mpsc::Receiver<Result<()>>,
+        broke: Arc<AtomicBool>,
     }
 
     impl Recording for Thread {
@@ -281,9 +322,13 @@ mod mac {
             let _ = self.end.send(false);
             let _ = self.ended.recv_timeout(FINISH_TIME + STEP);
         }
+
+        fn broke(&self) -> bool {
+            self.broke.load(Ordering::SeqCst)
+        }
     }
 
-    pub fn begin(area: Area, path: &Path) -> Result<Box<dyn Recording>> {
+    pub fn begin(area: Area, path: &Path, sound: bool) -> Result<Box<dyn Recording>> {
         if !available!(macos = 15.0) {
             return Err(BridgeError::Invalid(
                 "Screen videos need macOS 15 or later.".into(),
@@ -293,8 +338,10 @@ mod mac {
         let (end, end_asked) = mpsc::channel::<bool>();
         let (ended_tell, ended) = mpsc::channel();
         let path = path.to_path_buf();
+        let broke = Arc::new(AtomicBool::new(false));
+        let heard = broke.clone();
         // one-shot: ends when the recording does.
-        std::thread::spawn(move || match record(area, &path) {
+        std::thread::spawn(move || match record(area, &path, sound, heard) {
             Ok(live) => {
                 let _ = started.send(Ok(()));
                 let keep = end_asked.recv().unwrap_or(false);
@@ -309,7 +356,7 @@ mod mac {
         start_said
             .recv_timeout(STEP * 3)
             .unwrap_or_else(|_| Err(failed("ScreenCaptureKit didn't start")))?;
-        Ok(Box::new(Thread { end, ended }))
+        Ok(Box::new(Thread { end, ended, broke }))
     }
 
     /// A running stream, its recording output and the delegate that hears how the file ended.
@@ -321,7 +368,8 @@ mod mac {
     }
 
     /// Start the stream on the display under `area`, with a recording output into `path`.
-    fn record(area: Area, path: &Path) -> Result<Live> {
+    /// `broke` is set when macOS ends the stream or the file fails on its own.
+    fn record(area: Area, path: &Path, sound: bool, broke: Arc<AtomicBool>) -> Result<Live> {
         let display = display_under(area)?;
         // SAFETY: plain property reads and writes on objects this thread made.
         unsafe {
@@ -359,19 +407,19 @@ mod mac {
             config.setWidth(even(area.w));
             config.setHeight(even(area.h));
             config.setShowsCursor(true);
-            config.setCaptureMicrophone(true);
+            config.setCaptureMicrophone(sound);
+            let (said, finished) = mpsc::channel();
+            let delegate = Delegate::new(said, broke);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
                 &config,
-                None,
+                Some(ProtocolObject::from_ref(&*delegate)),
             );
 
             let out = SCRecordingOutputConfiguration::new();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
             out.setOutputURL(&url);
-            let (said, finished) = mpsc::channel();
-            let delegate = Delegate::new(said);
             let output = SCRecordingOutput::initWithConfiguration_delegate(
                 SCRecordingOutput::alloc(),
                 &out,
@@ -380,19 +428,37 @@ mod mac {
             stream
                 .addRecordingOutput_error(&output)
                 .map_err(|e| failed(&e.localizedDescription().to_string()))?;
+            // The handler answers under `late`'s lock. Once the wait below has given up, it is
+            // set, and a start that succeeds after that stops its stream at once, so the screen
+            // and microphone are never left on with no handle to stop them.
+            let late = Arc::new(Mutex::new(false));
             let (tell, told) = mpsc::channel();
+            let (gave_up, own) = (late.clone(), stream.clone());
             let handler = RcBlock::new(move |error: *mut NSError| {
-                let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+                let gave_up = gave_up.lock().unwrap_or_else(|e| e.into_inner());
+                if !*gave_up {
+                    let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+                } else if error.is_null() {
+                    own.stopCaptureWithCompletionHandler(None);
+                }
             });
             stream.startCaptureWithCompletionHandler(Some(&handler));
-            match told.recv_timeout(STEP) {
-                Ok(None) => {}
-                Ok(Some(e)) => return Err(failed(&e)),
+            let answer = match told.recv_timeout(STEP) {
+                Ok(answer) => answer,
                 Err(_) => {
-                    // A start that answers late must not leave the screen and microphone on.
-                    stream.stopCaptureWithCompletionHandler(None);
-                    return Err(failed("ScreenCaptureKit didn't start"));
+                    let mut gave_up = late.lock().unwrap_or_else(|e| e.into_inner());
+                    // It may have answered between the timeout and the lock.
+                    match told.try_recv() {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            *gave_up = true;
+                            return Err(failed("ScreenCaptureKit didn't start"));
+                        }
+                    }
                 }
+            };
+            if let Some(e) = answer {
+                return Err(failed(&e));
             }
             Ok(Live {
                 stream,
@@ -478,16 +544,26 @@ mod tests {
     struct Fake {
         path: PathBuf,
         log: Arc<Mutex<Vec<&'static str>>>,
+        broke: Arc<AtomicBool>,
     }
 
     impl Recording for Fake {
         fn finish(self: Box<Self>) -> Result<()> {
+            if self.broke() {
+                self.log.lock().unwrap().push("failed");
+                return Err(BridgeError::Failed(
+                    "Couldn't record the video: it stopped.".into(),
+                ));
+            }
             std::fs::write(&self.path, b"movie").unwrap();
             self.log.lock().unwrap().push("finish");
             Ok(())
         }
         fn discard(self: Box<Self>) {
             self.log.lock().unwrap().push("discard");
+        }
+        fn broke(&self) -> bool {
+            self.broke.load(Ordering::SeqCst)
         }
     }
 
@@ -507,6 +583,24 @@ mod tests {
         stopped: Arc<AtomicBool>,
         log: &Arc<Mutex<Vec<&'static str>>>,
     ) -> Result<()> {
+        start_breakable(
+            videos,
+            dir,
+            cap,
+            stopped,
+            log,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn start_breakable(
+        videos: &Videos,
+        dir: &Path,
+        cap: Duration,
+        stopped: Arc<AtomicBool>,
+        log: &Arc<Mutex<Vec<&'static str>>>,
+        broke: Arc<AtomicBool>,
+    ) -> Result<()> {
         let log = log.clone();
         videos.start(
             dir,
@@ -520,6 +614,7 @@ mod tests {
                 Ok(Box::new(Fake {
                     path: p.to_path_buf(),
                     log,
+                    broke,
                 }) as Box<dyn Recording>)
             },
         )
@@ -721,5 +816,31 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(!videos.recording());
         assert_eq!(videos.stop().unwrap(), Ended::Stopped);
+    }
+
+    #[test]
+    fn a_recording_that_fails_on_its_own_ends_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        let broke = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        start_breakable(
+            &videos,
+            dir.path(),
+            Duration::from_secs(60),
+            stopped,
+            &log,
+            broke.clone(),
+        )
+        .unwrap();
+        assert!(videos.recording());
+        broke.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!videos.recording());
+        assert_eq!(*log.lock().unwrap(), vec!["failed"]);
+        let Err(BridgeError::Failed(why)) = videos.stop() else {
+            panic!("a failed recording must not say it saved");
+        };
+        assert_eq!(why, "Couldn't record the video: it stopped.");
     }
 }

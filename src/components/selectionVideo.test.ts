@@ -7,7 +7,7 @@ const bar = () => document.querySelector<HTMLElement>(".screen-video-bar");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 let stopAnswer: () => Promise<string | null>;
-let startAnswer: () => Promise<number>;
+let startAnswer: () => Promise<{ cap: number; sound: boolean }>;
 let recording: boolean | Promise<boolean>;
 let revealAnswer: () => Promise<null>;
 const call = vi.fn(async (cmd: string, _args?: Record<string, unknown>): Promise<unknown> => {
@@ -22,7 +22,7 @@ const calls = (cmd: string) => call.mock.calls.filter((c) => c[0] === cmd);
 
 beforeEach(() => {
   stopAnswer = async () => "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4";
-  startAnswer = async () => 180;
+  startAnswer = async () => ({ cap: 180, sound: true });
   recording = true;
   revealAnswer = async () => null;
   call.mockClear();
@@ -86,13 +86,13 @@ it("says nothing was kept when everything was stopped during the recording", asy
 });
 
 it("says the video is starting while the Mac starts it", async () => {
-  let started!: (cap: number) => void;
+  let started!: (answer: { cap: number; sound: boolean }) => void;
   startAnswer = () => new Promise((r) => (started = r));
   const starting = startSelectionVideo(call as never, rect, say);
   expect(bar()?.textContent).toBe("Starting the video…");
   await startSelectionVideo(call as never, rect, say);
   expect(calls("screen_video_start")).toHaveLength(1);
-  started(180);
+  started({ cap: 180, sound: true });
   await starting;
   expect(bar()?.textContent).toContain("Recording the area you selected, with the microphone");
 });
@@ -122,6 +122,13 @@ it("ends once when the Mac's answer that it ended comes after Stop", async () =>
   answer(false);
   await vi.advanceTimersByTimeAsync(0);
   expect(calls("screen_video_stop")).toHaveLength(1);
+});
+
+it("says the video has no sound when Yoke may not use the microphone", async () => {
+  startAnswer = async () => ({ cap: 180, sound: false });
+  await startSelectionVideo(call as never, rect, say);
+  expect(bar()?.textContent).toContain("Recording the area you selected, without sound: Yoke doesn't have the Microphone permission");
+  expect(bar()?.textContent).not.toContain("with the microphone");
 });
 
 it("starts the next video in place of a finished bar", async () => {
