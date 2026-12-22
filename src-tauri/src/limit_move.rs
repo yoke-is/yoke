@@ -47,6 +47,9 @@ const CONCIERGE_TOLD: &str = "concierge_told";
 const CONCIERGE_UNREACHED: &str = "concierge_unreached";
 /// The person's one line when the Concierge couldn't be told: no ticket ids, nothing to resend.
 const UNREACHED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent, and couldn't tell the Concierge to check.";
+/// [`UNREACHED`] for a Concierge that has the note but is paused on its own usage limit: the lead
+/// never moves, so it can't check until its limit resets.
+const UNREACHED_PAUSED: &str = "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it is paused on its usage limit until that resets.";
 /// The person's line for a failed handover logged before the Concierge took these over.
 const UNCONFIRMED_BEFORE: &str =
     "Yoke couldn't confirm that all of this agent's work reached the new agent.";
@@ -1264,13 +1267,33 @@ fn plain_detail(detail: &str) -> String {
 
 /// Append that the Concierge couldn't be told what the handover from `from` to `cook` left.
 fn log_unreached(store: &Store, project: &str, cook: &str, from: &str, at: i64) -> Result<()> {
+    log_unreached_why(store, project, cook, from, at, UNREACHED)
+}
+
+/// [`log_unreached`], saying `detail` to the person.
+fn log_unreached_why(
+    store: &Store,
+    project: &str,
+    cook: &str,
+    from: &str,
+    at: i64,
+    detail: &str,
+) -> Result<()> {
     append(
         store,
         &serde_json::json!({
             "at": at, "how": CONCIERGE_UNREACHED, "project": project, "cook": cook,
-            "replaced": from, "detail": UNREACHED,
+            "replaced": from, "detail": detail,
         }),
     )
+}
+
+/// How a ticket to the Concierge went: it reached a Concierge that can act on it, or one paused
+/// on its usage limit, which holds it until the limit resets (the lead never moves).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Told {
+    Reached,
+    Paused,
 }
 
 /// Ticket `project`'s Concierge `text` from Yoke ([`Hands::tell_concierge`]).
@@ -1279,23 +1302,29 @@ fn tell_concierge(
     project: &crate::store::Project,
     text: &str,
     ask: bool,
-) -> Result<()> {
-    let lead = b
-        .status(project)?
+) -> Result<Told> {
+    let st = b.status(project)?;
+    let lead = st
         .sous()
-        .map(|a| a.name.clone())
         .ok_or_else(|| failed("the swarm has no Concierge"))?;
-    send_to_concierge(b, project, &lead, text, ask)
+    send_to_concierge(b, project, &lead.name, lead_paused(lead), text, ask)
 }
 
-/// Ticket `lead`, `project`'s Concierge, `text` from Yoke: an ask, or a notice.
+/// Whether the Concierge is paused on a usage limit, where it stays until the limit resets.
+fn lead_paused(lead: &crate::bridge::AgentState) -> bool {
+    lead.paused.as_deref().is_some_and(is_limit_pause)
+}
+
+/// Ticket `lead`, `project`'s Concierge, `text` from Yoke: an ask, or a notice. A ticket to one
+/// `paused` on its usage limit is still queued, for when its limit resets.
 fn send_to_concierge(
     b: &KitchenBridge,
     project: &crate::store::Project,
     lead: &str,
+    paused: bool,
     text: &str,
     ask: bool,
-) -> Result<()> {
+) -> Result<Told> {
     let sent = if ask {
         b.send_yoke_ask(project, lead, text)
     } else {
@@ -1303,7 +1332,8 @@ fn send_to_concierge(
     };
     match sent {
         // It may have been queued: sent again, the Concierge would get it twice.
-        Ok(_) | Err(BridgeError::Unconfirmed(_)) => Ok(()),
+        Ok(_) | Err(BridgeError::Unconfirmed(_)) if paused => Ok(Told::Paused),
+        Ok(_) | Err(BridgeError::Unconfirmed(_)) => Ok(Told::Reached),
         Err(e) => Err(e),
     }
 }
@@ -1372,13 +1402,11 @@ pub fn tell_of_stalled_handovers(
                 NotTold::Yet(e.into())
             }
         })?;
-        let lead = b
-            .status(&p)
-            .map_err(NotTold::Yet)?
+        let st = b.status(&p).map_err(NotTold::Yet)?;
+        let lead = st
             .sous()
-            .map(|a| a.name.clone())
             .ok_or_else(|| NotTold::Never(failed("the swarm has no Concierge")))?;
-        send_to_concierge(b, &p, &lead, note, true).map_err(NotTold::Yet)
+        send_to_concierge(b, &p, &lead.name, lead_paused(lead), note, true).map_err(NotTold::Yet)
     })
 }
 
@@ -1397,7 +1425,7 @@ fn tell_stalled(
     store: &Store,
     stop: &crate::stop::Stop,
     now: i64,
-    tell: &dyn Fn(&str, &str) -> std::result::Result<(), NotTold>,
+    tell: &dyn Fn(&str, &str) -> std::result::Result<Told, NotTold>,
 ) -> Result<()> {
     for line in stalled_handovers(&move_log(store)?, now) {
         if stop.is_stopped() {
@@ -1422,10 +1450,16 @@ fn tell_stalled(
             }
         };
         match told {
-            Ok(()) => append(
-                store,
-                &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
-            )?,
+            Ok(how) => {
+                append(
+                    store,
+                    &serde_json::json!({"at": now, "how": CONCIERGE_TOLD, "project": project, "cook": cook}),
+                )?;
+                // Told, but paused until its limit resets: the person hears it waits.
+                if how == Told::Paused {
+                    log_unreached_why(store, project, cook, cook, now, UNREACHED_PAUSED)?;
+                }
+            }
             Err(not) => {
                 let (never, e) = match not {
                     NotTold::Never(e) => (true, e),
@@ -1995,10 +2029,10 @@ trait Hands {
     fn hand_off(&self, name: &str, text: &str, original: Option<&str>) -> Result<()>;
     /// Ticket the swarm's Concierge `text` from Yoke: an ask when `ask`, else a notice it may
     /// answer silently. A ticket that may have gone counts as sent, so it is never sent twice.
-    fn tell_concierge(&self, text: &str, ask: bool) -> Result<()>;
+    fn tell_concierge(&self, text: &str, ask: bool) -> Result<Told>;
     /// Record, for the person, that the Concierge couldn't be told what Yoke left of the
-    /// handover from `m`'s agent to `name`.
-    fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()>;
+    /// handover from `m`'s agent to `name`, or holds it `paused` on its usage limit.
+    fn concierge_unreached(&self, m: &Move, name: &str, paused: bool) -> Result<()>;
     /// Hold `m`'s agent, which may still run beside its replacement, for [`RETRY_AFTER`]
     /// ([`OLD_UNCONFIRMED`]).
     fn hold_old(&self, m: &Move) -> Result<()>;
@@ -2112,16 +2146,22 @@ fn rehire(
         hand_over(h, m, &name, &before, pending, &mut left)
     };
     let (note, ask) = concierge_note(m, &name, sent, tasks, &left, old_runs);
-    if let Err(e) = h.tell_concierge(&note, ask) {
-        eprintln!(
-            "yoke: couldn't tell the Concierge about {}'s replacement: {e}",
-            m.cook
-        );
-        if ask {
-            // The move itself landed: a log that can't be written doesn't undo it.
-            if let Err(e) = h.concierge_unreached(m, &name) {
-                eprintln!("yoke: couldn't log that the Concierge wasn't told: {e}");
-            }
+    let unreached = match h.tell_concierge(&note, ask) {
+        Ok(Told::Reached) => None,
+        // Queued for a lead that can't act until its limit resets: the person hears it waits.
+        Ok(Told::Paused) => Some(true),
+        Err(e) => {
+            eprintln!(
+                "yoke: couldn't tell the Concierge about {}'s replacement: {e}",
+                m.cook
+            );
+            Some(false)
+        }
+    };
+    if let (true, Some(paused)) = (ask, unreached) {
+        // The move itself landed: a log that can't be written doesn't undo it.
+        if let Err(e) = h.concierge_unreached(m, &name, paused) {
+            eprintln!("yoke: couldn't log that the Concierge wasn't told: {e}");
         }
     }
     if old_runs {
@@ -2972,15 +3012,16 @@ impl Hands for LiveHands<'_> {
         )
     }
 
-    fn tell_concierge(&self, text: &str, ask: bool) -> Result<()> {
+    fn tell_concierge(&self, text: &str, ask: bool) -> Result<Told> {
         if self.stop.is_stopped() {
             return Err(failed("Stop is on"));
         }
         tell_concierge(self.b, self.project, text, ask)
     }
 
-    fn concierge_unreached(&self, m: &Move, name: &str) -> Result<()> {
-        log_unreached(self.b.store(), &m.project, name, &m.cook, now_secs())
+    fn concierge_unreached(&self, m: &Move, name: &str, paused: bool) -> Result<()> {
+        let why = if paused { UNREACHED_PAUSED } else { UNREACHED };
+        log_unreached_why(self.b.store(), &m.project, name, &m.cook, now_secs(), why)
     }
 
     fn hold_old(&self, m: &Move) -> Result<()> {
@@ -5440,6 +5481,7 @@ mod tests {
         after: &'static str,
         /// Sending to the Concierge fails.
         concierge_fails: bool,
+        concierge_paused: bool,
         /// Whether `interrupted` fails.
         interrupted_fails: bool,
         steps: RefCell<Vec<String>>,
@@ -5481,16 +5523,23 @@ mod tests {
             }
             interrupted_tickets(self.after, name, pending)
         }
-        fn tell_concierge(&self, text: &str, ask: bool) -> Result<()> {
+        fn tell_concierge(&self, text: &str, ask: bool) -> Result<Told> {
             self.steps.borrow_mut().push("concierge".into());
             if self.concierge_fails {
                 return Err(BridgeError::NotDelivered("no Concierge".into()));
             }
             self.concierge.borrow_mut().push((text.into(), ask));
-            Ok(())
+            Ok(if self.concierge_paused {
+                Told::Paused
+            } else {
+                Told::Reached
+            })
         }
-        fn concierge_unreached(&self, _m: &Move, name: &str) -> Result<()> {
-            self.steps.borrow_mut().push(format!("unreached {name}"));
+        fn concierge_unreached(&self, _m: &Move, name: &str, paused: bool) -> Result<()> {
+            let how = if paused { " (paused)" } else { "" };
+            self.steps
+                .borrow_mut()
+                .push(format!("unreached {name}{how}"));
             Ok(())
         }
         fn hold_old(&self, m: &Move) -> Result<()> {
@@ -5661,6 +5710,7 @@ mod tests {
             busy_now: Some(false),
             after: r#"{"tickets":[],"reports":[]}"#,
             concierge_fails: false,
+            concierge_paused: false,
             interrupted_fails: false,
             steps: RefCell::default(),
             tickets: RefCell::default(),
@@ -6627,6 +6677,97 @@ mod tests {
         );
     }
 
+    /// The lead never moves, so a Concierge paused on its own usage limit holds Yoke's note until
+    /// the limit resets: the note still goes, and the person hears it waits.
+    #[test]
+    fn a_concierge_paused_on_its_limit_gets_the_note_and_the_person_hears_it_waits() {
+        let ask = FakeHands {
+            concierge_paused: true,
+            transfer_fails: true,
+            ..hands(Ok(None))
+        };
+        assert_eq!(
+            rehire(&ask, &eng_to_work(), &[], &[]).unwrap(),
+            Some("eng-moved".into())
+        );
+        assert_eq!(ask.concierge.borrow().len(), 1);
+        assert_eq!(
+            ask.steps.borrow().last().map(String::as_str),
+            Some("unreached eng-moved (paused)")
+        );
+        // A notice asks nothing of it: the person isn't told.
+        let notice = FakeHands {
+            concierge_paused: true,
+            ..hands(Ok(None))
+        };
+        rehire(&notice, &eng_to_work(), &[], &[]).unwrap();
+        assert!(
+            !notice
+                .steps
+                .borrow()
+                .iter()
+                .any(|s| s.starts_with("unreached")),
+            "{:?}",
+            notice.steps.borrow()
+        );
+
+        // A handover a restart cut off: told once, and the person hears it waits.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log_move_line(
+            &store,
+            &eng_to_work(),
+            HANDOFF_PENDING,
+            NOW,
+            None,
+            Some(Some("eng-moved")),
+        )
+        .unwrap();
+        let stop = crate::stop::Stop::load(store.dir());
+        let tries = Cell::new(0);
+        let paused = |_: &str, _: &str| {
+            tries.set(tries.get() + 1);
+            Ok(Told::Paused)
+        };
+        tell_stalled(&store, &stop, NOW + STALLED_AFTER, &paused).unwrap();
+        tell_stalled(&store, &stop, NOW + 3 * STALLED_AFTER, &paused).unwrap();
+        assert_eq!(tries.get(), 1);
+        let shown = handoff_failures(&store).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            shown[0].detail,
+            "Yoke moved this agent but couldn't confirm that all of its work reached the new agent. The Concierge has a note to check, but it is paused on its usage limit until that resets."
+        );
+    }
+
+    #[test]
+    fn a_ticket_to_a_concierge_paused_on_a_limit_still_goes_and_says_it_waits() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+
+        for (sous, want) in [
+            (
+                format!(r#""state":"paused","paused":"{WINDOW}""#),
+                Told::Paused,
+            ),
+            (r#""state":"idle""#.to_string(), Told::Reached),
+        ] {
+            let rig = Rig::with_status(&format!(
+                r#"{{"agents":[{{"name":"sous","role":"sous",{sous}}}],"tickets":[],"reports":[]}}"#
+            ));
+            let project = rig.project(LOCAL, "chef", "/work/chef");
+            assert_eq!(
+                tell_concierge(&rig.bridge, &project, "check eng-moved", true).unwrap(),
+                want
+            );
+            assert!(
+                rig.calls().iter().any(|c| c[0] == "ticket"),
+                "{:?}",
+                rig.calls()
+            );
+        }
+    }
+
     /// A handover cut off by a restart is told to the Concierge once it has stalled, and never
     /// again: each pass reads the log from disk, as one after a restart does.
     #[test]
@@ -6661,7 +6802,7 @@ mod tests {
         let tell = |project: &str, note: &str| {
             sent.borrow_mut()
                 .push((project.to_string(), note.to_string()));
-            Ok(())
+            Ok(Told::Reached)
         };
         tell_stalled(&store, &stop, NOW + STALLED_AFTER, &tell).unwrap();
         assert_eq!(sent.borrow().len(), 1);
