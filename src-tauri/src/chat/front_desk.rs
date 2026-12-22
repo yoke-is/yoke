@@ -334,6 +334,15 @@ pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String
     }))
 }
 
+/// The helper message `id` was handed on to, or may have been: any handoff that wasn't refused.
+pub(super) fn handed_to(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
+    let Ok(path) = record_path(b, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(read_json::<Dispatch>(&path)?
+        .and_then(|d| (!matches!(d.outcome, Outcome::Refused)).then_some(d.helper)))
+}
+
 pub(super) fn desk_prompt(
     b: &KitchenBridge,
     thread: &str,

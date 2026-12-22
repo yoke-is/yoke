@@ -251,11 +251,53 @@ impl Record {
     }
 }
 
-/// Whether the agent holding `ticket` in `project`'s swarm has it now: queued, being delivered,
-/// or delivered or completed (taken up, answered or not). False when it failed, was interrupted,
-/// stopped with its agent paused or is gone, its agent left, or the swarm can't be read or
-/// doesn't say.
-pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str) -> bool {
+/// What `project`'s swarm says of `ticket`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
+    /// up, answered or not).
+    Has,
+    /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
+    Failed,
+    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    Unknown,
+}
+
+pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -> Holding {
+    let record = match record(bridge, project, vec![ticket.to_string()]) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
+            return Holding::Unknown;
+        }
+    };
+    let pickup = record.pickup(ticket);
+    if held(&pickup) {
+        return Holding::Has;
+    }
+    let failed = record.tickets.iter().any(|t| {
+        t.id == ticket
+            && t.status == "failed"
+            && (record.agents.iter()).any(|v| {
+                v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
+            })
+    });
+    if failed {
+        Holding::Failed
+    } else {
+        Holding::Unknown
+    }
+}
+
+/// Whether `project`'s swarm says that `agent` has `ticket` and is neither blocked nor paused. One
+/// stopped mid-turn is blocked until someone types at it; the Concierge never reads as blocked.
+pub(super) fn still_with(
+    bridge: &KitchenBridge,
+    project: &Project,
+    ticket: &str,
+    agent: &str,
+) -> bool {
     let record = match record(bridge, project, vec![ticket.to_string()]) {
         Ok(record) => record,
         Err(e) => {
@@ -263,7 +305,10 @@ pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str)
             return false;
         }
     };
-    held(&record.pickup(ticket))
+    let its = (record.tickets.iter()).any(|t| t.id == ticket && t.cook == agent);
+    let free = (record.agents.iter())
+        .any(|v| v.agent.name == agent && v.agent.blocked.is_none() && v.agent.paused.is_none());
+    its && free && held(&record.pickup(ticket))
 }
 
 fn held(pickup: &Pickup) -> bool {

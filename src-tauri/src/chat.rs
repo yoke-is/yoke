@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
+pub use ask_again::MayAsk;
 pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -304,13 +305,22 @@ pub enum Event {
     /// `author` asked again for an answer to their message `id`. `resent`: the message's
     /// ticket had failed or couldn't be found, so its words went again under the same id and
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
-    /// naming it. The message waits afresh from `at`.
+    /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
+    /// is its retry number, from 1; without one, the person pressed Ask again.
     AskedAgain {
         id: String,
         at: u64,
         resent: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<u8>,
+        /// The agent it went to; none on a line from before this was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cook: Option<String>,
+        /// The swarm didn't confirm it took this, so it may not have.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
         #[serde(default)]
         author: Author,
     },
@@ -772,6 +782,12 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashSet<String>>,
+    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
+    /// is looked at again only every so often.
+    retry_held: Mutex<HashMap<String, u64>>,
+    /// Whether this process asks again on its own for unanswered messages. Only the app does: a
+    /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
+    retrying: std::sync::atomic::AtomicBool,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -796,6 +812,8 @@ impl Threads {
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             sending: Mutex::new(HashSet::new()),
+            retry_held: Mutex::new(HashMap::new()),
+            retrying: Default::default(),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -2001,6 +2019,7 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
+        self.retry_unanswered(bridge, thread, &unanswered, now_ms());
         if self.desk_sweep_due(thread) {
             if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
                 eprintln!("yoke: moving reply files left behind in {thread}: {e}");
@@ -2672,6 +2691,16 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
+    /// The host's own message, the only kind Yoke asks again for on its own.
+    host: bool,
+    /// The agent it was sent to by name, if any.
+    cook: Option<String>,
+    /// When it was last asked for, by its sending or any ask since, Yoke's own included.
+    asked: u64,
+    /// How many times Yoke has asked again on its own.
+    retries: u8,
+    /// Its agent was interrupted since it was last asked for.
+    interrupted: bool,
 }
 
 impl OpenIndex {
@@ -2709,6 +2738,7 @@ impl OpenIndex {
                 ticket,
                 unwatched,
                 author,
+                cook,
                 ..
             } if author.role != Role::Notice
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
@@ -2720,6 +2750,11 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
+                    host: author.role == Role::Host,
+                    cook: cook.clone(),
+                    asked: *at,
+                    retries: 0,
+                    interrupted: false,
                 })
             }
             Event::AgentChat {
@@ -2736,6 +2771,11 @@ impl OpenIndex {
                 ticket: None,
                 session: to.session.then(|| to.name.clone()),
                 unwatched: false,
+                host: false,
+                cook: None,
+                asked: *at,
+                retries: 0,
+                interrupted: false,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -2753,23 +2793,58 @@ impl OpenIndex {
                 self.settled.insert(id.clone());
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
-            // pickup from then, under the ticket its words went again with.
+            // pickup from then, under the ticket its words went again with. Yoke's own retries
+            // leave the pickup wait alone, so a message nobody took up is still called out on time.
             Event::AskedAgain {
                 id,
                 at,
                 resent,
                 ticket,
+                retry,
                 ..
             } => {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
-                    m.at = m.at.max(*at);
-                    if *resent {
+                    match retry {
+                        Some(n) => m.retries = m.retries.max(*n),
+                        None => m.at = m.at.max(*at),
+                    }
+                    m.asked = m.asked.max(*at);
+                    m.interrupted = false;
+                    // One that wasn't confirmed names no ticket: the last known one is still watched.
+                    if *resent && ticket.is_some() {
                         m.ticket.clone_from(ticket);
+                    }
+                }
+            }
+            Event::Interrupted { at, to, cook, .. } => {
+                for m in self.asked.iter_mut() {
+                    let its_agent = m.cook.as_ref().is_none_or(|c| c == cook);
+                    if m.to == *to && its_agent && *at >= m.asked {
+                        m.interrupted = true;
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// The host's messages due a retry at `now`, each with its project and retry number: still
+    /// unanswered, sent to a swarm, not Yoke's own setup, their agent not interrupted since, and
+    /// the gap after their last ask passed.
+    fn retries_due(&self, now: u64) -> Vec<(String, String, u8)> {
+        self.asked
+            .iter()
+            .filter(|m| {
+                m.host
+                    && !m.unwatched
+                    && m.session.is_none()
+                    && !m.interrupted
+                    && !self.answered.contains(&m.id)
+                    && now.saturating_sub(m.at) < POLL_FOR_MS
+                    && ask_again::retry_due(m.retries, m.asked, now)
+            })
+            .map(|m| (m.id.clone(), m.to.clone(), m.retries + 1))
+            .collect()
     }
 
     fn open(&mut self, now: u64) -> Vec<(String, String)> {

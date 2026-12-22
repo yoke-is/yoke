@@ -1753,7 +1753,28 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         self.send_ticket_id_with(
-            project, agent, id, text, context, author, thread, threads, hand_off,
+            project, agent, id, text, context, author, thread, threads, hand_off, true,
+        )
+    }
+
+    /// Yoke's reminder `text` of the message `id`, in `author`'s name. It never joins the messages
+    /// waiting for the agent's turn: kept there under the message's own id, it would be answered,
+    /// or sent again later, in place of the message.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_reminder_in_thread(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
+        check_id(id)?;
+        crate::agents::check_cook(agent)?;
+        self.send_ticket_id_with(
+            project, agent, id, text, None, author, thread, threads, false, false,
         )
     }
 
@@ -1793,6 +1814,7 @@ impl KitchenBridge {
             &project.id,
             threads,
             false,
+            true,
         )
         .map(|_| ())
     }
@@ -1917,6 +1939,7 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
         hand_off: bool,
+        joins: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -1987,14 +2010,14 @@ impl KitchenBridge {
                 }
             })?;
         }
-        let joined = person
+        let joined = (person && joins)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
             None => {
                 let sent = self.queue_message(&k, agent, id, &body)?;
-                if let Some(ticket) = sent.ticket_id().filter(|_| person) {
+                if let Some(ticket) = sent.ticket_id().filter(|_| person && joins) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
                         &project.id,

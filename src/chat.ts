@@ -763,7 +763,8 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
 const askingAgain = new Set<string>();
 export const isAskingAgain = (id: string) => askingAgain.has(id);
 
-/** Ask again for an answer to the host's message `t`. The core reminds its agent while it still has
+/** Ask again for an answer to the viewer's own message `t`. The core, or for an invited person the
+ *  host's app from its own copy of the words, reminds its agent while it still has
  *  the message, and sends the words again only when it doesn't, so no second copy waits; either
  *  way the message's own line says it was asked again, and its wait starts over. */
 export async function askAgain(p: Project, t: Turn) {
@@ -772,7 +773,7 @@ export async function askAgain(p: Project, t: Turn) {
   chat.sendError.delete(p.id);
   render();
   try {
-    const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
+    const [text, context] = isGuestIn(p.id) ? ["", undefined] : await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
     const e = await call<ChatEvent>("chat_ask_again", { id: p.id, message: t.id, text, ...(context ? { context } : {}) });
     const current = chat.threads.get(p.id) ?? [];
     if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(p.id, [...current, e]);

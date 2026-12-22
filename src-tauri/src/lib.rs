@@ -332,7 +332,6 @@ const HOST_ONLY: &[&str] = &[
     "canvas_stamp",
     "change_memory_provider",
     "change_task_tracker",
-    "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -575,6 +574,7 @@ const GUEST_SAFE: &[&str] = &[
     "agent_aliases",
     "beads_list",
     // An Owner's or Collaborator's own message: the host's app checks both.
+    "chat_ask_again",
     "chat_cancel",
     "chat_history",
     "chat_outbox",
@@ -3503,7 +3503,8 @@ async fn chat_cancel(
 
 /// Ask again for an answer to the host's open message `message` in project `id`: its agent is
 /// reminded of it while it still has it, and only otherwise gets `text` (and `context`), the
-/// message's words with its images inlined, again. Returns the thread line that says which.
+/// message's words with its images inlined, again. In a joined project the host's app does it, from
+/// its own copy of the words, if this person sent the message. Returns the thread line that says which.
 #[tauri::command]
 async fn chat_ask_again(
     b: State<'_, Bridge>,
@@ -3515,10 +3516,8 @@ async fn chat_ask_again(
     context: Option<String>,
 ) -> R<Event> {
     if !g.hosts(&id) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: "Only the project owner can ask an agent again.".into(),
-        });
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.ask_again(&id, &message))).await;
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
@@ -8876,6 +8875,7 @@ pub fn run() {
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.

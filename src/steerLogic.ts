@@ -1,6 +1,6 @@
 import type { Target } from "./thread";
 
-/** Whether this window offers Cancel on its own unanswered message: always in a project this Mac
+/** Whether this window offers Cancel, and past 10 minutes Ask again, on its own unanswered message: always in a project this Mac
  *  runs; in a joined one, to an admitted Owner or Collaborator the project still lets in, in Yoke
  *  for Mac (the browser can't ask yet). The project owner's app checks the role and that the
  *  message is theirs again. */
