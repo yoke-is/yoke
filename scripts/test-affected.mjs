@@ -234,10 +234,12 @@ function installAdvice(root, folder = "") {
   return `\n${missing}: run \`npm ci\` ${where}, then this again.${link("Or link")}`;
 }
 
-/** Whether Rust here can build the relay's redactor, which `npm test` in relay/ does first. */
-function hasWasmTarget(root) {
-  const r = spawnSync("rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8" });
-  return r.status === 0 && existsSync(r.stdout.trim());
+/** Whether Rust here surely can't build the relay's redactor, which `npm test` in relay/ does first.
+ *  When rustc can't say, the build itself does. It is looked for where scripts/cargo-slot.sh looks. */
+function lacksWasmTarget(root) {
+  const env = { ...process.env, PATH: `${process.env.PATH}:${join(process.env.HOME ?? "", ".cargo/bin")}` };
+  const r = spawnSync("rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8", env });
+  return r.status === 0 && !existsSync(r.stdout.trim());
 }
 
 const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, isn't installed. Whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
@@ -307,7 +309,7 @@ function main() {
   else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
   if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
-  else if (picked.relay && !hasWasmTarget(root)) cantRun("relay tests", WASM_ADVICE);
+  else if (picked.relay && lacksWasmTarget(root)) cantRun("relay tests", WASM_ADVICE);
   else if (picked.relay) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
   if (picked.rust === "all") cargo("Rust tests", usual);
   else {

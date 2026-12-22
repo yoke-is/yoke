@@ -287,11 +287,17 @@ describe("on a real checkout", () => {
     expect(without.stdout.slice(without.stdout.lastIndexOf("\nFailed:"))).toContain("`rustup target add wasm32-unknown-unknown`");
     expect(without.status).toBe(1);
 
+    const runs = () => {
+      const { stdout, status } = run();
+      expect(stdout).toContain("\nslot: -- npm test\n");
+      expect(stdout).toContain("\nEverything picked passed.\n");
+      expect(status).toBe(0);
+    };
     mkdirSync(join(bin, "wasm-libs"));
-    const installed = run();
-    expect(installed.stdout).toContain("\nslot: -- npm test\n");
-    expect(installed.stdout).toContain("\nEverything picked passed.\n");
-    expect(installed.status).toBe(0);
+    runs();
+    // A rustc that can't answer leaves it to the build.
+    write(bin, { rustc: "#!/bin/sh\nexit 1\n" });
+    runs();
   }, 60_000);
 
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {
