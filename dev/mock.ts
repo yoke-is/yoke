@@ -117,6 +117,7 @@
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
 //   nocred              Plow has no agent credential on this Mac
+//   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
 //                       saved before spawns had tags of their own (so it has no Stop)
 //   nokey               Memory has no saved global Sparkle key
@@ -316,9 +317,9 @@ if (params.has("members") && params.has("held"))
 // `&heldhire`: an admitted Owner's new agent waits for the host's Approve.
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
-// `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve of its first join.
+// `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve to return, after they removed it.
 if (params.has("members") && params.has("heldoffer"))
-  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join again", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
 // The Owners' agents the host's window lists: `&owneragent` approved, and a waiting `&heldoffer`.
 if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"))) {
   const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string }[]; owner_agents?: unknown[] };
@@ -416,7 +417,9 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
         // Saved before each spawn had a tag of its own.
         { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "unconfirmed", runtime: "claude", at: Date.now() - 1 },
       ]
-    : [];
+    : params.get("nodeagents") === "running"
+      ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
+      : [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
@@ -2785,6 +2788,11 @@ mockIPC(async (cmd, args) => {
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
       const o = guestOffers.find((x) => x.name.toLowerCase() === String(a.name).toLowerCase());
+      const running = mockNodeAgents.find((n) => n.life === "running" && n.name.toLowerCase() === String(a.name).toLowerCase());
+      if (!o && cmd === "guest_offer_agent" && running) {
+        guestOffers.push({ name: running.name, runtime: running.runtime, state: "approved" });
+        return guestOffers.map((x) => ({ ...x }));
+      }
       if (!o) throw { kind: "invalid", message: "That agent isn't one you offered to this project." };
       if (cmd === "guest_offer_agent") o.state = o.state === "removed" ? "waiting" : "approved";
       else if (o.state === "declined" || o.state === "removed") o.state = "withdrawn";
@@ -3363,13 +3371,6 @@ mockIPC(async (cmd, args) => {
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
       mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
-      // As the guest's 30 s look at its own agents, sooner: an Owner guest's new agent joins unasked.
-      if ((params.get("mode") === "guest" || joined) && params.get("access") === "owner") {
-        setTimeout(() => {
-          guestOffers.push({ name: a.name, runtime: "claude", state: "approved" });
-          void emit("guest-changed", null);
-        }, 1000);
-      }
       return `mock-${a.name}`;
     }
     case "node_agent_stop": {
@@ -3380,6 +3381,8 @@ mockIPC(async (cmd, args) => {
       agent.life = "stopped";
       return "cancelled";
     }
+    case "own_agents_here":
+      return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.

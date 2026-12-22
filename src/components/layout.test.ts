@@ -56,6 +56,8 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "own_agents_here") return [["builder-mary", "claude"], ["acme-merger", "claude"]];
+  if (cmd === "guest_offer_agent") return [{ name: a!.name, runtime: "claude", state: "asking" }];
   if (cmd === "node_agent_stop") return nodeStopped;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
@@ -1544,11 +1546,25 @@ describe("toolbar", () => {
       name.value = "Builder-Mary";
       submit();
       expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
+      // Nor one of an agent already running on this Mac.
+      await vi.waitFor(() => expect(adding.querySelector('[aria-label="Your running agents"]')).not.toBeNull());
+      name.value = "acme-merger";
+      submit();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
       name.value = "builder-2";
       submit();
       await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
       expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
       expect(call).not.toHaveBeenCalledWith("guest_hire", expect.anything());
+      // The one they started is added, and it alone: their other running agent is only listed here.
+      const offered = () => call.mock.calls.filter(([c]) => c === "guest_offer_agent").map(([, a]) => a);
+      expect(offered()).toEqual([{ id: p.id, name: "builder-2" }]);
+      const running = adding.querySelector('[aria-label="Your running agents"]')!;
+      expect([...running.querySelectorAll(".name")].map((n) => n.textContent)).toEqual(["acme-merger"]);
+      expect(call.mock.calls.filter(([c, a]) => c !== "own_agents_here" && JSON.stringify(a ?? {}).includes("acme-merger"))).toEqual([]);
+      running.querySelector<HTMLButtonElement>("button")!.click();
+      await vi.waitFor(() => expect(running.textContent).toContain("Added"));
+      expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
       // With no project of their own here, it says why and offers to add one.

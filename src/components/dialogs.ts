@@ -20,6 +20,7 @@ import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
+import type { OwnerOffer } from "../ownerAgentsLogic";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
@@ -231,9 +232,47 @@ function stopNodeAgent(id: string, agent: string, name: string, say: (text: stri
   return end;
 }
 
+/** Add the person's own agent `name`, running on this Mac, to joined project `p`. */
+async function addOwn(p: Project, name: string) {
+  const offers = await call<OwnerOffer[]>("guest_offer_agent", { id: p.id, name });
+  if (state.joined?.room === p.id) state.joined.offers = offers;
+  render();
+}
+
+/** The person's agents already running on this Mac, each with Add. The list stays in this window:
+ *  the project hears only of one they add. */
+function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
+  const box = h("div", { class: "own-running" });
+  const inProject = (n: string) => (state.joined?.room === p.id ? state.joined.offers ?? [] : []).some((o) => o.name.toLowerCase() === n.toLowerCase());
+  void running.then((all) => {
+    const free = all.filter((n) => !inProject(n));
+    if (!free.length) return;
+    box.append(
+      h("p", { class: "help" }, `Or add one already running on this Mac. Only you see this list; ${p.name} sees the ones you add.`),
+      h("ul", { "aria-label": "Your running agents" }, ...free.map((n) => {
+        const said = h("span", { class: "note", role: "status" });
+        const add = button("Add", async () => {
+          add.disabled = true;
+          try {
+            await addOwn(p, n);
+            add.remove();
+            said.textContent = "Added";
+          } catch (e) {
+            add.disabled = false;
+            said.textContent = message(e);
+          }
+        }, "btn");
+        add.setAttribute("aria-label", `Add ${n}`);
+        return h("li", {}, h("span", { class: "name" }, n), said, add);
+      })),
+    );
+  });
+  return box;
+}
+
 /** The person's own agent, for joined project `p`: started on this Mac's node, on their own Claude
- *  login, in a project of their own. Their Yoke then offers it to `p`, where it joins unasked. */
-function ownAgentForm(p: Project): HTMLElement {
+ *  login, in a project of their own, and added to `p`, where it joins unasked. */
+function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const places = ownProjects().filter((x) => x.kitchen.host === "local");
   if (!places.length) {
     return h(
@@ -247,9 +286,21 @@ function ownAgentForm(p: Project): HTMLElement {
       }, "btn primary")),
     );
   }
-  // A name offered before keeps how it stood (withdrawn, say), so a new agent takes another.
+  // A name offered before keeps how it stood (withdrawn, say), and every agent of this Mac's own
+  // projects keeps its own, so a new agent takes another.
   const taken = new Set<string>(["sous", "Concierge", ...(state.joined?.room === p.id ? state.joined.offers ?? [] : []).map((o) => o.name)]);
+  for (const x of ownProjects()) {
+    const st = state.status.get(x.id);
+    const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+    for (const a of roster) for (const n of [a.name, agents.aliases[x.id]?.[a.name]]) if (n) taken.add(n);
+    for (const n of [x.chief, x.name, slugAlias(x.name), ...sessionNames(x.id)]) if (n) taken.add(n);
+  }
   const name = h("input", { name: "own-agent", value: nextCookName(taken), "aria-label": "Your agent's name", autocomplete: "off", spellcheck: "false" });
+  void running.then((all) => {
+    const suggested = nextCookName(taken);
+    for (const n of all) taken.add(n);
+    if (name.value === suggested) name.value = nextCookName(taken);
+  });
   const place = h("select", { name: "own-project", "aria-label": "Works in" }, ...places.map((x) => h("option", { value: x.id }, x.name)));
   const start = h("button", { type: "submit", class: "btn primary" }, "Start on this Mac");
   const out = h("div", { class: "hire-status", role: "status" });
@@ -269,7 +320,13 @@ function ownAgentForm(p: Project): HTMLElement {
       const agent = await call<string>("node_agent_start", { id: at.id, name: n, folder: at.folder });
       taken.add(n);
       name.value = nextCookName(taken);
-      say(ownAgentStarted(n, at.name, p.name), stopNodeAgent(at.id, agent, n, say));
+      const stop = stopNodeAgent(at.id, agent, n, say);
+      try {
+        await addOwn(p, n);
+        say(ownAgentStarted(n, at.name, p.name), stop);
+      } catch (e) {
+        say(`Started ${n} on this Mac, but it couldn't be added to ${p.name}: ${message(e)} `, stop);
+      }
     } catch (e) {
       say(message(e));
     } finally {
@@ -285,7 +342,9 @@ function ownerAddAgentForm(p: Project): HTMLElement {
   const there = h("details", { class: "agent-there" }, h("summary", {}, `Add one on the Mac that runs ${p.name} instead`), askForAgentForm(p));
   // One already asked for shows with how it stands.
   if (state.joined?.room === p.id && state.joined.hires?.length) there.open = true;
-  return h("div", { class: "add-agent" }, ownAgentForm(p), there);
+  const own = ownProjects().some((x) => x.kitchen.host === "local");
+  const running = own ? call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []) : Promise.resolve([]);
+  return h("div", { class: "add-agent" }, ownAgentForm(p, running), own ? runningAgents(p, running) : null, there);
 }
 
 /** Asks the host's app for a Claude or Codex agent on the host's Mac, under the host's agent login,

@@ -1,11 +1,13 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownAgent.check.mjs OUT_DIR
 // An admitted Owner of a joined project, on a Mac with projects of its own, adds an agent of
 // their own: it starts on their Mac and shows in the joined project under them, with nothing
-// waiting for the host. An agent on the host's Mac still waits for the host.
+// waiting for the host. Agents already running there show only in their own window until they add
+// one. An agent on the host's Mac still waits for the host.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -27,13 +29,23 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   };
 
-  await open({ joined: '1', held: '1' });
-  await page.locator('.sidebar').getByText('Launch', { exact: true }).first().click();
+  await open({ joined: '1', held: '1', project: 'Launch', nodeagents: 'running' });
+  await openProjectMenu(page);
+  await page.getByRole('navigation', { name: 'Projects' }).locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
+  await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
   await page.getByRole('button', { name: 'Add agents', exact: true }).first().click();
   const dialog = page.locator('.dialog');
   const mine = dialog.locator('form[aria-label="Your own agent"]');
   await mine.waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-${tag}.png`), animations: 'disabled' });
+  // Agents this Mac already runs are listed here alone, until the person adds one.
+  const running = dialog.getByRole('list', { name: 'Your running agents' }).locator('li');
+  await running.first().waitFor();
+  assert.deepEqual(await running.locator('.name').allInnerTexts(), ['Atlas', 'Birch']);
+  assert.ok(!['Atlas', 'Birch'].includes(await mine.locator('[name="own-agent"]').inputValue()), 'suggests a free name');
+  assert.equal(await page.locator('.owner-offer').count(), 0, 'none is in the project by itself');
+  await dialog.getByRole('button', { name: 'Add Atlas' }).click();
+  await running.filter({ hasText: 'Added' }).waitFor();
   await mine.locator('[name="own-agent"]').fill('builder-sam');
   await mine.getByRole('button', { name: 'Start on this Mac' }).click();
   await mine.getByText('Started builder-sam on this Mac').waitFor();
@@ -51,6 +63,7 @@ try {
 
   const row = page.locator('.owner-offer').filter({ hasText: 'builder-sam' });
   await row.waitFor();
+  assert.deepEqual((await page.locator('.owner-offer .name').allInnerTexts()).sort(), ['Atlas', 'builder-sam']);
   assert.match((await row.innerText()).replace(/\s+/g, ' '), /In this project\./);
   await page.locator('.owner-agents-group').screenshot({ path: join(output, `own-agent-listed-${tag}.png`), animations: 'disabled' });
 

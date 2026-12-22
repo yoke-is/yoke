@@ -1,5 +1,5 @@
 // Owners' own agents in a shared project, near the foot of the agents panel: each under its
-// person, as the host approved them. They run on their person's Mac, so none of the host's own
+// person. They run on their person's Mac, so none of the host's own
 // controls (live view, ⋯ menu) apply, and their state isn't known yet. An Owner's own window
 // lists their agents from this Mac's offers instead, each with where it stands and Withdraw.
 import { call, render, showNotice, state } from "../app";

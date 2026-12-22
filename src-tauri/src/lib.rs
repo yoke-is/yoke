@@ -210,6 +210,7 @@ const HOST_ONLY: &[&str] = &[
     "node_pair",
     "node_unpair",
     "orphan_previews",
+    "own_agents_here",
     "orphan_take_down",
     "page_preview_share",
     "presence_configure",
@@ -1541,6 +1542,13 @@ async fn guest_hire(
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
+/// This Mac's own agents that may still run, for their own person's window alone: each one's name
+/// and kind. The project hears of one only when the person adds it.
+#[tauri::command]
+async fn own_agents_here(b: State<'_, Bridge>) -> R<Vec<(String, String)>> {
+    blocking(&b, move |_| Ok(node_local::own_agents(&store::home()))).await
+}
+
 /// Take this Mac's own agent `name` out of a joined project: the offered agents after it.
 #[tauri::command]
 async fn guest_withdraw_agent(
@@ -1553,8 +1561,8 @@ async fn guest_withdraw_agent(
     blocking(&b, move |_| from_room(g.withdraw_agent(&id, &name))).await
 }
 
-/// Offer this Mac's own agent `name` to a joined project again, Withdraw's undo: the offered
-/// agents after it.
+/// Add this Mac's own agent `name` to a joined project, or offer it again, Withdraw's undo: the
+/// offered agents after it.
 #[tauri::command]
 async fn guest_offer_agent(
     b: State<'_, Bridge>,
@@ -1563,7 +1571,7 @@ async fn guest_offer_agent(
     name: String,
 ) -> R<Vec<crate::guest::OfferView>> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.offer_agent_again(&id, &name))).await
+    blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -9622,6 +9630,7 @@ pub fn run() {
             guest_hire,
             guest_offer_agent,
             guest_withdraw_agent,
+            own_agents_here,
             guest_link,
             guest_links,
             guest_link_revoke,
