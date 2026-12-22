@@ -146,16 +146,20 @@ export const channelName = (project: string, channel: string): string =>
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
   const now = currentChannel(project);
   const all = written.get(project) ?? [];
-  // A channel the words were written for is named before a sketch whose channel nobody knows.
-  const named = all.filter((c) => c !== UNPLACED);
-  const channel = named.find((c) => channelGone(project, c)) ?? named.find((c) => c !== now) ?? (all.includes(UNPLACED) ? UNPLACED : now);
+  const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
-  return gone || channel !== now ? { channel, gone } : null;
+  if (gone || channel !== now) return { channel, gone };
+  return unplaced.attached(project) ? { channel: UNPLACED, gone: true } : null;
 }
 
-/** Where something in the message box was written when nobody knows: a sketch kept on this Mac
- *  before its channel was kept with it. No channel has this id, so Send asks where it goes. */
+/** The channel Send asks about for a sketch kept on this Mac before its channel was kept with
+ *  it: no channel has this id. */
 export const UNPLACED = "";
+
+/** Whether the message box holds such a sketch, and settling where it goes; told by the
+ *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
+let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
 export function wroteIn(project: string, channel = currentChannel(project)) {
@@ -182,7 +186,7 @@ function moveTo(project: string, channel: string) {
 export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
   const name = channelName(project, was.channel);
   const said = was.channel === UNPLACED
-    ? "This sketch was kept before Yoke saved which channel it was drawn in. Choose where it goes:"
+    ? "This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:"
     : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
@@ -270,6 +274,7 @@ export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   chosen.set(project, channel);
   if (written.has(project)) written.set(project, [channel]);
+  unplaced.place(project);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   if (settings?.project === project && settings.channel !== channel) settings = null;

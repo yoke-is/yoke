@@ -934,7 +934,7 @@ describe("the host's sketch kept on this Mac, after Yoke quits and opens again",
     await launch();
     await canvas();
     await attach();
-    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where it goes:");
+    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
     await enter();
     expect(went()).toEqual([]);
     pick("general");
@@ -957,5 +957,48 @@ describe("the host's sketch kept on this Mac, after Yoke quits and opens again",
     expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
     await enter();
     expect(went()).toEqual([]);
+  });
+
+  it("kept before its channel was saved, beside words for the private channel on screen, asks where the whole message goes", async () => {
+    keptSketch = { scene, note: "" };
+    await launch();
+    panel.choose("p", "c1");
+    type("Our secret");
+    await canvas();
+    await attach();
+    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    await enter();
+    expect(went()).toEqual([]);
+    pick("c1");
+    await flush();
+    await enter();
+    expect(went()).toEqual([[expect.stringContaining("Our secret"), "c1"]]);
+  });
+
+  it("an invited person's, kept before its channel was saved, asks where it goes before Send", async () => {
+    app.state.role = "guest";
+    app.state.joined = view([general, secret, other]);
+    keptSketch = { scene, note: "" };
+    await launch();
+    await canvas();
+    await attach();
+    expect(asks()).toBe("This sketch was kept before Yoke saved which channel it was drawn in. Choose where your message goes:");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("kept before its channel was saved and taken out of the box again, asks nothing", async () => {
+    keptSketch = { scene, note: "" };
+    await launch();
+    panel.choose("p", "c1");
+    type("Our secret");
+    await canvas();
+    await attach();
+    for (const remove of document.querySelectorAll<HTMLButtonElement>('.attach-strip [aria-label^="Remove"]')) remove.click();
+    draw();
+    await flush();
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
   });
 });
