@@ -305,6 +305,8 @@ export function chatView(p: Project): HTMLElement {
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  // Another channel is the reader's own choice, drawn at once.
+  if (s.seen && s.seen.channel !== currentChannel(p.id)) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -346,7 +348,8 @@ export function chatView(p: Project): HTMLElement {
   // While the reader scrolls, what changed waits: growth above them would push what they read
   // down the screen, and holding it in place means writing the scroll position, which stops a
   // glide. It is drawn once they stop, and their place kept then.
-  if (kept && !jump && readerScrolling(s)) {
+  const waits = kept && !jump && readerScrolling(s);
+  if (waits) {
     if (!s.held) s.held = setTimeout(() => { s.held = undefined; render(); }, Math.max(0, s.inputAt! + READER_MS - performance.now()) + 16);
   } else mount(col, nodes);
   if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -375,7 +378,8 @@ export function chatView(p: Project): HTMLElement {
     } });
   }
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-  rail.update(prompts, ticks);
+  // A turn waiting to be drawn has no place yet for its mark, so the marks wait with it.
+  if (!waits) rail.update(prompts, ticks);
   // Reading a mention clears it, as opening its mark does.
   watchMentionsRead(s.el, mentioned.flatMap((t) => {
     const el = msg(t.id);
@@ -877,7 +881,14 @@ function scroller(id: string): Scroller {
     const reading = () => { made.inputAt = performance.now(); };
     el.addEventListener("wheel", reading, { passive: true });
     el.addEventListener("touchmove", reading, { passive: true });
-    el.addEventListener("keydown", (e) => { if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading(); });
+    el.addEventListener("keydown", (e) => {
+      // In a field these keys type or move the caret, and Space presses a button.
+      const on = e.target as Element | null;
+      if (on?.closest?.("input, textarea, select, [contenteditable]") || (e.key === " " && on?.closest?.("button, summary"))) return;
+      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading();
+    });
+    // What the reader presses is drawn at once, with the glide before it still running or not.
+    el.addEventListener("click", () => { made.inputAt = undefined; }, true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.

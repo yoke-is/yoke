@@ -516,6 +516,82 @@ describe("following the end", () => {
   });
 });
 
+describe("while the reader scrolls", () => {
+  const shown = async (n: number) => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(n));
+    document.body.replaceChildren(chatView(p as never));
+    await Promise.resolve();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    /** A message lands and the thread is redrawn: whether it is on the page now. */
+    const landed = async () => {
+      const id = `n${chat.threads.get("w")!.length}`;
+      chat.threads.set("w", [...chat.threads.get("w")!, { type: "sent" as const, id, at: 90_000 + chat.threads.get("w")!.length, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      await Promise.resolve();
+      return box.querySelector(`[data-msg="${id}"]`) !== null;
+    };
+    const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    return { box, landed, press, draw: () => chatView(p as never) };
+  };
+
+  it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
+    const { box, landed } = await shown(5);
+    const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
+    expect(marks()).toBe("5 prompts");
+    box.dispatchEvent(new Event("wheel"));
+    expect(await landed()).toBe(false);
+    expect(marks()).toBe("5 prompts");
+    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 300);
+    expect(await landed()).toBe(true);
+    expect(marks()).toBe("7 prompts");
+    vi.restoreAllMocks();
+  });
+
+  it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
+    const { CHAT_PAGE } = await import("./chatView");
+    for (const how of ["wheel", "Space"]) {
+      const { box, draw, press } = await shown(250);
+      const button = box.querySelector<HTMLButtonElement>(".chat-earlier")!;
+      if (how === "wheel") box.dispatchEvent(new Event("wheel"));
+      else press(button, " ");
+      app.render.mockImplementationOnce(() => { draw(); });
+      button.click();
+      await Promise.resolve();
+      expect(turnIds(box), how).toHaveLength(2 * CHAT_PAGE);
+    }
+  });
+
+  it("counts only keys that scroll the thread", async () => {
+    const { box, landed, press } = await shown(250);
+    const field = box.appendChild(document.createElement("textarea"));
+    press(field, "ArrowDown");
+    press(field, " ");
+    press(box.querySelector(".chat-earlier")!, " ");
+    press(box.querySelector(".project-facts summary")!, " ");
+    expect(await landed()).toBe(true);
+    press(box, "PageDown");
+    expect(await landed()).toBe(false);
+  });
+
+  it("draws another channel at once", async () => {
+    const { box, draw } = await shown(5);
+    const { choose } = await import("./channelsPanel");
+    box.dispatchEvent(new Event("wheel"));
+    app.render.mockImplementationOnce(() => { draw(); });
+    choose(p.id, "c-launch");
+    await Promise.resolve();
+    expect(turnIds(box)).toEqual([]);
+    choose(p.id, "general");
+  });
+});
+
 it("keeps the reader's place after Show earlier once pictures above finish decoding (WebKit decodes them late)", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
