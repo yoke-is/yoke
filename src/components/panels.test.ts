@@ -834,6 +834,27 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("reads the same drawn again, even when the clock moves on during a draw", async () => {
+    const { chat } = await import("../chat");
+    const { autoRetire } = await import("../agents");
+    const { readsSame } = await import("../arrivalRedraw");
+    const start = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
+    let step = 0, at = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
+    try {
+      const was = await panel();
+      expect(was.querySelectorAll("[data-retires-at], .oldest-wait [data-since]").length).toBeGreaterThan(1);
+      step = 1;
+      expect(readsSame(was, await panel())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      chat.threads.delete("p");
+      autoRetire.idleSince.delete("p:rev");
+    }
+  });
+
   it("shows no retire countdown on the improver of a project that keeps improving", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     const { autoRetire } = await import("../agents");

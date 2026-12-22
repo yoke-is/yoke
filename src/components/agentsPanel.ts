@@ -339,8 +339,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
-  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;
-  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(Date.now() - oldest) }, elapsed(oldest)));
+  // One reading of the clock for the row: a second could be a millisecond on, and move the times below.
+  const drawnAt = Date.now();
+  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, drawnAt) : null;
+  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(drawnAt - oldest) }, elapsed(oldest)));
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -356,8 +358,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
   // inside a ring that empties over the delay. A row that shows work now shows no countdown.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
-  const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now(), !!p.improving) : null;
-  const at = left !== null ? String(Date.now() + left) : "";
+  const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
+  const at = left !== null ? String(drawnAt + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
   const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
