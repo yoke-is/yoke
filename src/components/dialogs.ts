@@ -195,13 +195,13 @@ export function dialogOverlay(): HTMLElement | null {
   }
   if (open.kind === "linear") {
     const active = open;
-    return (linearEl ??= modal(`Linear for ${p.name}`, linearForm(p, (tracker) => {
+    return (linearEl ??= modal(`Linear for ${p.name}`, linearForm(p, () => {
       const current = state.projects.find(q => q.id === p.id);
-      if (current) current.task_tracker = tracker;
+      if (current) current.task_tracker = "beads";
       if (state.selected === p.id) stopBoard();
       resetTracker(p);
       if (open === active) closeDialog();
-      showNotice(`${p.name} now uses ${tracker === "linear" ? "Linear" : "Beads"} for tasks.`);
+      showNotice(`${p.name} now uses Beads for tasks.`);
       void refreshProject(p.id);
     })));
   }
