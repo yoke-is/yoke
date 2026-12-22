@@ -1120,7 +1120,7 @@ mod tests {
         let watched = start(&s, &api, Visibility::Anyone);
         let gone = start(&s, &api, Visibility::Members);
         let now = Instant::now();
-        assert_eq!(s.due("p", now), [watched.id.clone()]);
+        assert_eq!(s.due("p", now), std::slice::from_ref(&watched.id));
         *api.listed.borrow_mut() = vec![Listed {
             id: watched.id.clone(),
             viewers: 4,
