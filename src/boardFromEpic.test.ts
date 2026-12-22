@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // A task's card shows what it takes from its epic: the epic, its Discussion and its canvases.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const editor = vi.hoisted(() => ({ mounts: [] as { initial: string | null }[] }));
 vi.mock("./canvas/adapter", () => ({
@@ -24,7 +24,7 @@ const bead = (id: string, issue_type: string, parent: string | null = null) => (
   id, title: `Bead ${id}`, description: "", status: "open", issue_type, priority: 2, assignee: null,
   labels: [] as string[], parent, dependencies: [], created_at: null, updated_at: null, closed_at: null,
 });
-const beads = [bead("e-1", "epic"), bead("t-1", "task", "e-1"), bead("t-2", "task"), bead("t-3", "task", "t-2")];
+const beads = [bead("e-1", "epic"), bead("t-1", "task", "e-1"), bead("t-2", "task"), bead("t-3", "task", "t-2"), bead("t-4", "task", "e-1")];
 let comments: Record<string, { author: string; text: string; created_at: null }[]> = {};
 const scenes: Record<string, string> = {};
 const answer = async (cmd: string, a: Record<string, unknown> = {}) => {
@@ -44,9 +44,17 @@ function added(id: string, canvas: string) {
 
 const line = (key: string): DiscussionLine => ({ key, turn: key, who: "Owner", at: 1, text: "Plan it", reply: false });
 
+// A card's people load imports these on first use; warmed here, that load's redraw comes before
+// a test releases a held read, so it can't stand in for the redraw the test is about.
+beforeAll(async () => {
+  await import("./app");
+  await import("./signin");
+  await import("./profile");
+}, 30_000);
+
 beforeEach(() => {
   // The Board keeps bead details for the whole window: each test starts with none.
-  for (const id of ["e-1", "t-1", "t-2", "t-3"]) forgetDetail(proj, id);
+  for (const id of ["e-1", "t-1", "t-2", "t-3", "t-4"]) forgetDetail(proj, id);
   comments = {};
   editor.mounts = [];
   // A test's own answers end with it, even when it fails part way.
@@ -201,4 +209,56 @@ it("leaves an epic's own card to fill from its read when one of its tasks is ope
   release();
   await vi.waitFor(() => expect(title()).toBe("Bead e-1"));
   await vi.waitFor(() => expect(el.querySelector('.drawer .canvases .canvas-thumb[data-canvas="plan"]')).not.toBeNull());
+});
+
+it("shows the epic's canvases on a sibling task opened while the first task's read of it runs", async () => {
+  added("e-1", "plan");
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+    if (cmd === "bead_show" && a.bead === "e-1") await held;
+    return answer(cmd, a);
+  });
+  const el = await openCard("t-1");
+  await openBead("t-4");
+  const title = () => { const t = el.querySelector<HTMLInputElement | HTMLElement>(".drawer .title-edit, .drawer h2"); return t && "value" in t ? t.value : t?.textContent; };
+  await vi.waitFor(() => expect(title()).toBe("Bead t-4"));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(fromEpic(el)?.querySelector(".canvas-thumb")).toBeNull();
+  release();
+  await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]));
+});
+
+it("shows what the epic's own reload found on a task opened while that reload runs", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    added("e-1", "plan");
+    const el = await openCard("e-1");
+    await vi.waitFor(() => expect(el.querySelector('.drawer .canvases .canvas-thumb[data-canvas="plan"]')).not.toBeNull());
+    // The next reads of the epic are held: the epic card's poll starts one.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const reads = () => call.mock.calls.filter((c) => c[0] === "bead_show" && (c[1] as { bead: string }).bead === "e-1").length;
+    call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+      if (cmd === "bead_show" && a.bead === "e-1") await held;
+      return answer(cmd, a);
+    });
+    added("e-1", "later");
+    const before = reads();
+    await vi.advanceTimersByTimeAsync(4_500);
+    await vi.waitFor(() => expect(reads()).toBe(before + 1));
+    await openBead("t-1");
+    const title = () => { const t = el.querySelector<HTMLInputElement | HTMLElement>(".drawer .title-edit, .drawer h2"); return t && "value" in t ? t.value : t?.textContent; };
+    await vi.waitFor(() => expect(title()).toBe("Bead t-1"));
+    // The task's own read and people load finish, so only the epic's read is left to redraw it.
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(el.querySelector(".task-updating")).toBeNull());
+    expect(fromEpic(el)?.querySelectorAll(".canvas-thumb")).toHaveLength(1);
+    // The task's card leaves the epic to the reload already reading it.
+    expect(reads()).toBe(before + 1);
+    release();
+    await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan", "later"]));
+  } finally {
+    vi.useRealTimers();
+  }
 });

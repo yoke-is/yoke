@@ -281,6 +281,9 @@ class Board {
   private readonly readingDetails = new Set<string>();
   /** Epics a task's card is reading now: a poll doesn't start another read of one. */
   private readonly readingEpics = new Set<string>();
+  /** The epic canvases the open task's card last drew, so any read of that epic, whoever
+   *  started it, redraws the card only when they changed. */
+  private drawnEpicCanvases: { epic: string; key: string } | null = null;
   /** Open cards a list poll is reading again; the next poll waits for that read. */
   private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
@@ -898,6 +901,8 @@ class Board {
       keepDetail(this.project, id, d);
       // The panel's own comments-only read is older than this one.
       this.panelComments.delete(id);
+      // A task card open under this epic shows what its read found.
+      this.epicRead(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
@@ -1285,8 +1290,8 @@ class Board {
   private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
     if (!epic || !isEpic(epic)) return null;
     const discussion = button("Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
-    const read = lastDetail(this.project, epic.id);
-    const ids = read ? attachedCanvases(epic.id, read.comments) : [];
+    const ids = this.epicCanvases(epic.id);
+    this.drawnEpicCanvases = { epic: epic.id, key: JSON.stringify(ids) };
     return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
       h("h3", {}, "From its epic"),
       h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
@@ -1294,9 +1299,24 @@ class Board {
       ids.length ? this.canvasThumbs(epic.id, ids) : null);
   }
 
+  /** The canvases of `epic` as last read. */
+  private epicCanvases(epic: string): string[] {
+    const read = lastDetail(this.project, epic);
+    return read ? attachedCanvases(epic, read.comments) : [];
+  }
+
+  /** Redraw the open task's card when its epic's canvases, as last read, aren't what it drew. */
+  private epicRead(epic: string) {
+    const drawn = this.drawnEpicCanvases;
+    const parent = this.beads?.find((b) => b.id === this.detail?.id)?.parent;
+    if (!drawn || drawn.epic !== epic || parent !== epic) return;
+    if (JSON.stringify(this.epicCanvases(epic)) !== drawn.key) this.render();
+  }
+
   /** Read the epic card `id` sits under, when it has one, as its own card is read: on opening it
-   *  and at each poll. A newer read of the epic wins; the card is redrawn only when its canvases
-   *  changed. A failed read leaves the last copy, and the next poll tries again. */
+   *  and at each poll. A newer read of the epic wins, and any read of it that lands redraws the
+   *  card when its canvases changed. A failed read leaves the last copy, and the next poll tries
+   *  again. */
   private async readEpicOf(id: string) {
     const parent = this.beads?.find((b) => b.id === id)?.parent;
     const epic = parent ? this.beads?.find((b) => b.id === parent) : undefined;
@@ -1304,8 +1324,6 @@ class Board {
     // One read of the epic at a time, whoever started it: a slower read superseded at each poll
     // would never land.
     if (this.readingEpics.has(epic.id) || this.readingDetails.has(epic.id) || this.reloading.has(epic.id)) return;
-    const canvases = () => JSON.stringify(attachedCanvases(epic.id, lastDetail(this.project, epic.id)?.comments ?? []));
-    const before = canvases();
     const latest = this.startRead(this.detailReads, epic.id);
     this.readingEpics.add(epic.id);
     let d: BeadDetail;
@@ -1318,7 +1336,7 @@ class Board {
     }
     if (!latest() || this.stopped) return;
     keepDetail(this.project, epic.id, d);
-    if (this.detail?.id === id && canvases() !== before) this.render();
+    this.epicRead(epic.id);
   }
 
   private async loadPreview(bead: string, canvas: string) {
