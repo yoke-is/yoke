@@ -7369,18 +7369,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stop_and_resume_reach_every_joined_project_and_one_left_while_stopped_stays_left() {
+    fn stop_reaches_every_joined_project_and_a_reconnect_brings_back_only_one_still_joined() {
         use crate::stop::Halt;
         let d = tempfile::tempdir().unwrap();
         let g = in_two(d.path());
-        // Nothing listens here, so a resumed room reaches no relay.
-        for id in [ROOM, SECOND] {
-            g.with(id, |r| {
-                r.j.relay = "http://127.0.0.1:9".into();
-                r.persist();
-            })
-            .unwrap();
-        }
         let stops = || -> Vec<bool> {
             let list = g.rooms.lock().unwrap();
             list.iter()
@@ -7389,6 +7381,12 @@ pub(crate) mod tests {
         };
         g.halt();
         assert_eq!(stops(), [true, true]);
+        let second = g.dir.join(MORE).join(format!("{SECOND}.json"));
+        let room = |i: usize| Arc::clone(&g.rooms.lock().unwrap()[i].room);
+        let before = room(1);
+        g.reconnect(&second);
+        assert!(!Arc::ptr_eq(&before, &room(1)), "connected afresh");
+        assert_eq!(rooms_of(&g), [ROOM, SECOND]);
         let first = g.dir.join(FILE);
         let saved = std::fs::read(&first).unwrap();
         g.leave_with(ROOM, Arc::new(|| Err("signed out".into())))

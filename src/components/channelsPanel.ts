@@ -440,7 +440,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
-    const last = changed.get(p.id);
+    // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
+    const last = [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
       editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]), opened: c[part] ?? null };
       if (adding?.project === p.id) adding = null;
