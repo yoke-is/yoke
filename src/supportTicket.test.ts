@@ -65,8 +65,10 @@ describe("support ticket", () => {
     t.startTicket(P, "");
     stop.running = false;
     expect(await t.sendTicket("help")).toBe(false);
-    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    expect(t.ticketError(t.openTicket()!)).toBe("Everything is stopped. Resume to send.");
     expect(app.call).not.toHaveBeenCalled();
+    stop.running = true;
+    expect(t.ticketError(t.openTicket()!)).toBeNull();
   });
 
   it("takes one Send at a time: a second press while the first is out sends nothing", async () => {

@@ -5,7 +5,7 @@ import { LifeBuoy } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { closeTicket, openTicket, sendTicket, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
+import { closeTicket, openTicket, sendTicket, ticketError, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { copyButton } from "./copyButton";
 import { sidePanel } from "./sidePanel";
@@ -114,9 +114,6 @@ function askedAgain(d: Drawn, o: OpenTicket, project: string) {
     d.box.value = o.prefill;
     d.prefill = o.prefill;
   }
-  d.note.textContent = o.ticket
-    ? `Ticket #${o.ticket.number} is open here. To start another, copy its link, then close this panel.`
-    : "Your draft is still here. To start another ticket, send it or close this panel.";
   d.note.hidden = untouched || o.sending;
   toBox(d.box);
 }
@@ -143,7 +140,10 @@ export function ticketPanel(p: Project): HTMLElement | null {
   d.box.placeholder = t ? "Answer support" : "";
   d.send.disabled = o.sending;
   d.send.textContent = o.sending ? "Sending…" : t ? "Send" : "Create ticket";
-  const error = o.error ?? o.readError;
+  const error = ticketError(o);
+  d.note.textContent = t
+    ? `Ticket #${t.number} is open here. To start another, copy its link, then close this panel.`
+    : "Your draft is still here. To start over, close this panel.";
   d.error.textContent = error ?? "";
   d.error.hidden = !error;
   // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.

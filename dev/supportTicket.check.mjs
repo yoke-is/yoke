@@ -108,7 +108,7 @@ try {
   await box.fill('My agents stopped');
   await pick('@ada', 'Ada Park');
   await asked.waitFor();
-  assert.equal(await asked.innerText(), 'Your draft is still here. To start another ticket, send it or close this panel.');
+  assert.equal(await asked.innerText(), 'Your draft is still here. To start over, close this panel.');
   assert.equal(await box.inputValue(), 'My agents stopped');
   await panel.getByRole('button', { name: 'Create ticket' }).click();
   await pill.waitFor();
@@ -149,6 +149,24 @@ try {
   await page.evaluate(async () => { (await import('/src/components/chatTaskPanel.ts')).clearChatTask(); (await import('/src/app.ts')).render(); });
   await settle();
   assert.equal(await shown(), 'ticket', 'the ticket is back once the task closes');
+
+  // A channel's settings and the ticket take turns the same way.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&members=3&demochannels&calm&silent&relay=up`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+  await page.locator('.channel-row[data-channel="c-launch"]').click();
+  const gear = page.locator('button.channel-settings');
+  await gear.click();
+  await settle();
+  assert.equal(await shown(), 'other');
+  await pick('@ada', 'Ada Park');
+  await settle();
+  assert.equal(await shown(), 'ticket', "a ticket asked for takes the settings' place");
+  await gear.click();
+  await settle();
+  assert.equal(await shown(), 'other', "a channel's settings opened later show");
+  await page.locator('aside.side-panel .side-panel-close').click();
+  await settle();
+  assert.equal(await shown(), 'ticket', 'the ticket is back once the settings close');
 
   // A failure says why in the panel and keeps the draft.
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=fail`);

@@ -100,10 +100,18 @@ export async function refreshTicket() {
   if (open === o) render();
 }
 
+const STOPPED = "Everything is stopped. Resume to send.";
+
+/** What the panel says went wrong. That everything was stopped isn't said once it is running again. */
+export function ticketError(o: OpenTicket): string | null {
+  const send = o.error === STOPPED && connectionsRunning() ? null : o.error;
+  return send ?? o.readError;
+}
+
 /** Whether everything is stopped, said in `o`'s panel. */
 function stopped(o: OpenTicket): boolean {
   if (connectionsRunning()) return false;
-  o.error = "Everything is stopped. Resume to send.";
+  o.error = STOPPED;
   render();
   return true;
 }
