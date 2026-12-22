@@ -5669,6 +5669,76 @@ fn listed_empty() -> Option<Vec<super::tree::Proc>> {
     Some(Vec::new())
 }
 
+/// Agents the node was starting when it stopped, one per id, as they were saved then: each with a
+/// tag, `<id>-tag`, and no pid.
+fn starting_when_it_stopped(home: &Path, ids: &[String]) {
+    let agents: serde_json::Map<String, Value> = ids
+        .iter()
+        .map(|id| {
+            let a = json!({"id": id, "name": id, "project": "p1", "folder": "/",
+                "runtime": "claude", "life": "starting", "at": 1, "tag": format!("{id}-tag")});
+            (id.clone(), a)
+        })
+        .collect();
+    let dir = home.join("yoked/agents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agents.json"), json!(agents).to_string()).unwrap();
+}
+
+#[test]
+fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_run() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let live = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    starting_when_it_stopped(home.path(), &["a1".into()]);
+    let mut child = tagged_sleep(home.path(), "a1-tag");
+    let _end = EndSession(child.id() as i32);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(agents.get("a1").unwrap().life, Life::Unconfirmed);
+    assert_eq!(live(&agents), ["a1"]);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // A listing that fails, or is empty, can't tell it isn't there.
+    for listing in [unlisted as fn() -> _, listed_empty] {
+        agents.set_listing(listing);
+        assert_eq!(live(&agents), ["a1"]);
+    }
+    // One that holds nothing of it frees its place: it never ran, or it ended.
+    agents.set_listing(super::tree::listed);
+    assert!(live(&agents).is_empty());
+    // With no tag saved there is nothing to look for, so it takes no place for good.
+    unconfirmed(home.path(), "old", None);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set_listing(unlisted);
+    assert!(live(&agents).is_empty());
+}
+
+#[test]
+fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
+    use super::agents::Tools;
+    let home = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (1..=super::budget::PER_PROJECT)
+        .map(|n| format!("c1-w{n}"))
+        .collect();
+    starting_when_it_stopped(home.path(), &ids);
+    let mut children: Vec<_> = ids
+        .iter()
+        .map(|id| tagged_sleep(home.path(), &format!("{id}-tag")))
+        .collect();
+    let _ends: Vec<_> = children.iter().map(|c| EndSession(c.id() as i32)).collect();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let tools = super::NodeTools(n.shared.clone());
+    let con = a_concierge("c1");
+    assert_eq!(tools.used(&con, "w1"), Some(true));
+    let refused = tools.start(&con, "more", "more", "go").unwrap_err();
+    assert!(refused.contains("agents running"), "{refused}");
+    for child in &mut children {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert_eq!(tools.used(&con, "w1"), Some(false));
+}
+
 /// A listing that skipped every process but this one, as one does a process it can't read.
 fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
     let this = std::process::id() as i32;
