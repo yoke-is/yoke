@@ -199,12 +199,30 @@ export function agentsTotal(p: Project): MarkCounts | null {
  *  panel's total, so an agent that needs the person still shows red, and says when the agents of
  *  this project or another of the person's Macs can't be read. */
 export function agentsPanelOpener(p: Project): HTMLElement {
+  const macs = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))];
+  // A row is red for its ticket's task only once the brief and the bead ids are read, which the
+  // panel does as it draws its rows: folded, the button reads them for its count.
+  if (!isGuestIn(p.id)) {
+    for (const r of macs) {
+      const st = state.status.get(r.id);
+      if (st && typeof st === "object" && "agents" in st) {
+        ensureBrief(r.id, st.agents);
+        ensureBeadIds(r.id);
+      }
+    }
+  }
   const total = agentsTotal(p);
-  const unread = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))].filter((r) => {
-    const st = state.status.get(r.id);
-    return !!st && typeof st === "object" && "kind" in st;
-  }).length;
-  const said = [total && countsLabel(total), unread ? `${unread === 1 ? "a Mac's agents" : `${unread} Macs' agents`} can't be read` : null].filter(Boolean).join("; ");
+  const states = macs.map((r) => state.status.get(r.id)).filter((st) => !!st && typeof st === "object" && "kind" in st);
+  const restarting = states.filter((st) => restartOf(st)?.state === "starting").length;
+  const failed = states.filter((st) => restartOf(st)?.state === "failed").length;
+  const unread = states.length - restarting - failed;
+  const macsOf = (n: number) => (n === 1 ? "a Mac's agents" : `${n} Macs' agents`);
+  const said = [
+    total && countsLabel(total),
+    unread ? `${macsOf(unread)} can't be read` : null,
+    failed ? `${macsOf(failed)} couldn't start again` : null,
+    restarting ? `${macsOf(restarting)} starting again` : null,
+  ].filter(Boolean).join("; ");
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -217,7 +235,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     counts.setAttribute("aria-hidden", "true");
     b.append(counts);
   }
-  if (unread) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
+  // Agents starting again need nothing from the person; the others do.
+  if (unread || failed) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
   return b;
 }
 

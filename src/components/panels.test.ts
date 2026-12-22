@@ -1195,10 +1195,34 @@ describe("remote agents", () => {
     app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
     const unread = agentsPanelOpener(p as never);
     expect([unread.getAttribute("aria-label"), !!unread.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents can't be read", true]);
+    // Starting again needs nothing from the person: said so, with no mark. A failed restart needs them.
+    app.state.status.set("ph", { kind: "restarting", message: "" } as never);
+    const starting = agentsPanelOpener(p as never);
+    expect([starting.getAttribute("aria-label"), !!starting.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents starting again", false]);
+    app.state.status.set("ph", { kind: "restart_failed", message: "kitchen: exit 1" } as never);
+    const failed = agentsPanelOpener(p as never);
+    expect([failed.getAttribute("aria-label"), !!failed.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; a Mac's agents couldn't start again", true]);
     app.render.mockClear();
     unread.click();
     expect(panes.agentsPanelCollapsed()).toBe(false);
     expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads each Mac's tickets for the folded panel's count, since a row is red for its ticket's task", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "busy", active: null }] } as never);
+    const agentsMod = await import("../agents");
+    const chatMod = await import("../chat");
+    const brief = vi.spyOn(agentsMod, "ensureBrief").mockImplementation(() => {});
+    const beads = vi.spyOn(chatMod, "ensureBeadIds").mockImplementation(() => {});
+    try {
+      const { agentsPanelOpener } = await import("./agentsPanel");
+      agentsPanelOpener(p as never);
+      expect([brief.mock.calls.map((c) => c[0]), beads.mock.calls.map((c) => c[0])]).toEqual([["p", "ph"], ["p", "ph"]]);
+    } finally {
+      brief.mockRestore();
+      beads.mockRestore();
+    }
   });
 
   it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {

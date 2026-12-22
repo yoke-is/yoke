@@ -6,6 +6,8 @@
 // also checks Build's own bar under the app bar with tasks that need the person (?needs=12): it
 // fits too, the Board tab's name says how many, and neither bar shows a count beside it.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
+// With the agents panel folded away the sidebar takes its width back and the bar ends in the button
+// that opens the panel again, with the panel's counts: that button shows whole, its red count too.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
 // whose bar (1061px) shows the action buttons' words, the tightest fit.
@@ -29,15 +31,17 @@ async function settled(page, at) {
 }
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
-  for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members']]) {
+  for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members'], ['up', 'folded']]) {
     for (const width of widths) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
+      if (variant === 'folded') await page.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
+      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant && variant !== 'folded' ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
       if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
-      if (variant) await page.locator('.build-bar button[aria-label^="Board, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
+      if (variant && variant !== 'folded') await page.locator('.build-bar button[aria-label^="Board, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
+      if (variant === 'folded') await page.locator('.app-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
       const m = await page.evaluate(() => {
@@ -60,12 +64,16 @@ try {
           boardLabel: [...document.querySelectorAll('.build-bar button')].map((b) => b.getAttribute('aria-label')).find((l) => l?.startsWith('Board')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
+          // The button that opens a folded agents panel, and its red count: each whole inside the bar.
+          opener: ((o) => o && ((r, red) => ({ whole: r.width > 0 && r.right <= bar.getBoundingClientRect().right + 0.5, red: !!red && red.getBoundingClientRect().width > 0 && red.getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5 }))(o.getBoundingClientRect(), o.querySelector('.count-red')))(bar.querySelector('button.agents-panel-open')),
         };
       });
       const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
-      if (variant) assert.equal(m.buildCounts, 0, `${at}: Build's bar shows a count beside Board`);
-      if (variant) assert.match(m.boardLabel ?? '', /^Board, \d\d tasks need you/, `${at}: the Board tab's name should say how many tasks need you`);
+      if (variant === 'folded') assert.deepEqual(m.opener, { whole: true, red: true }, `${at}: the button that opens the agents panel, or its red count, is cut off or missing`);
+      else assert.equal(m.opener, null, `${at}: the bar has a button to open an agents panel that is open`);
+      if (variant && variant !== 'folded') assert.equal(m.buildCounts, 0, `${at}: Build's bar shows a count beside Board`);
+      if (variant && variant !== 'folded') assert.match(m.boardLabel ?? '', /^Board, \d\d tasks need you/, `${at}: the Board tab's name should say how many tasks need you`);
       assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
       assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Board tab's count`);
       assert.ok(m.sub && m.sub.scroll <= m.sub.client, `${at}: Build's bar is missing or cut off (${JSON.stringify(m.sub)})`);
