@@ -806,7 +806,9 @@ function step(s: Scroller) {
   regrow(s);
   if (!next) return;
   rememberScroll(s, true);
-  if (s.fromBottom !== null) readEarlier(s);
+  // Gone back to the end while the step waited, they follow it instead.
+  if (s.win.atBottom) s.fromBottom = s.reading = null;
+  else if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
   keepingFocus(() => { target = next.show(); });

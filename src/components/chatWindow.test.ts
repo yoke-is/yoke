@@ -717,11 +717,11 @@ describe("after a slow redraw", () => {
 
   /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
    *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
-  const shown = async () => {
+  const shown = async (turns = 5) => {
     const { chat } = await import("../chat");
     const { chatView, dropScrollers } = await import("./chatView");
     dropScrollers(new Set());
-    chat.threads.set("w", thread(5));
+    chat.threads.set("w", thread(turns));
     document.body.replaceChildren(chatView(p as never));
     const box = document.querySelector<HTMLElement>(".thread")!;
     const size = { height: 1000 };
@@ -734,7 +734,7 @@ describe("after a slow redraw", () => {
     writes.length = 0;
     const lands = () => box.querySelector('[data-msg="new"]') !== null;
     const redraw = async (ms: number) => {
-      chat.threads.set("w", [...thread(5), { type: "sent" as const, id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chat.threads.set("w", [...thread(turns), { type: "sent" as const, id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
       chatView(p as never);
       now += ms;
       await Promise.resolve();
@@ -761,6 +761,26 @@ describe("after a slow redraw", () => {
     const { box, size, lands, redraw } = await shown();
     await redraw(1500);
     size.height = 1200;
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(1100);
+  });
+
+  it("follows the end for a reader who went back there while the rest of a page was being drawn", async () => {
+    const { box, size, lands, redraw, reader } = await shown(250);
+    // What comes meanwhile makes the thread taller.
+    Object.defineProperty(size, "height", { get: () => (lands() ? 1200 : 1000) });
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    let drawing: Promise<void> | null = null;
+    app.render.mockImplementationOnce(() => { drawing = redraw(1500); });
+    pass(150);
+    pass(50);
+    expect(drawing).not.toBeNull();
+    await drawing;
+    expect(lands()).toBe(false);
+    reader(900);
+    pass(50);
     pass(50);
     expect(lands()).toBe(true);
     expect(box.scrollTop).toBe(1100);
