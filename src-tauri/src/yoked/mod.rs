@@ -592,7 +592,8 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         };
         return (State::Failed, why.into());
     }
-    // Its tools answer the same, asked on its connection or over its own stdin and stdout.
+    // Its tools answer the same, asked on its connection or over its own stdin and stdout, each by
+    // its level at the time of the ask.
     let served = agents::Served::new(agent.clone(), Arc::new(NodeTools(shared.clone())));
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
