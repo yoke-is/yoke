@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, answerPressed, closedOnItsOwn, pressedTooLate, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -15,6 +15,13 @@ export const prompts = {
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
   note: new Map<string, string>(),
+  /** The kitchen names of the agents each project's note is about. */
+  about: new Map<string, string[]>(),
+  /** The agent whose prompt a press just found gone, by project, until a read replaces that prompt:
+   *  whichever read comes next, the note saying nothing was pressed stays. */
+  late: new Map<string, string>(),
+  /** The answer last pressed in each project, for `ANSWERED_MS`: what the person sees it did. */
+  pressed: new Map<string, { agent: string; text: string }>(),
   /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
   missed: new Set<string>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
@@ -32,7 +39,12 @@ const bump = (id: string) => {
 export const ANSWERED_MS = 10_000;
 
 /** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
-const reading = new Set<string>();
+const reading = new Map<string, Promise<void>>();
+
+function say(p: Project, agents: string[], text: string) {
+  prompts.note.set(p.id, text);
+  prompts.about.set(p.id, agents);
+}
 
 /** Read the prompts on the screens of `st`'s agents that may be at one. */
 export async function readPrompts(p: Project, st: KitchenStatus) {
@@ -42,16 +54,20 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   let found: AgentPrompt[] = [];
   let unread: string[] = [];
   if (cooks.length) {
-    reading.add(p.id);
+    let over = () => {};
+    reading.set(p.id, new Promise((r) => (over = r)));
     try {
       ({ prompts: found, unread } = await call<PromptRead>("agent_prompts", { id: p.id, cooks }));
     } catch {
       unread = cooks;
     } finally {
       reading.delete(p.id);
+      over();
     }
   }
   if (seq.get(p.id) !== mine) return;
+  const late = prompts.late.get(p.id);
+  prompts.late.delete(p.id);
   const now = Date.now();
   // A hold ends after its time, or once a read of that agent no longer shows the
   // prompt: if the same prompt comes back after that, it is asking again.
@@ -80,10 +96,24 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const id of [...prompts.missed]) if (!shown.has(id)) prompts.missed.delete(id);
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
-    prompts.note.delete(p.id);
-    if (closed.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(closed.map((x) => shownName(p, x.agent)))]));
+    const kept = late === undefined ? undefined : prompts.note.get(p.id);
+    if (!kept) prompts.note.delete(p.id);
+    const agents = [...new Set(closed.map((x) => x.agent))].filter((a) => !kept || a !== late);
+    if (agents.length) say(p, kept ? [late!, ...agents] : agents, [kept, closedOnItsOwn(agents.map((a) => shownName(p, a)))].filter(Boolean).join(" "));
     render();
   }
+}
+
+/** Read a project's prompts now, after any read still out. */
+export async function rereadPrompts(p: Project) {
+  await reading.get(p.id);
+  const st = state.status.get(p.id);
+  if (st && typeof st === "object" && "agents" in st) await readPrompts(p, st);
+}
+
+/** Read again each project that shows a prompt, so one answered elsewhere soon leaves its card. */
+export function rereadOpen() {
+  for (const p of state.projects) if (prompts.open.has(p.id) && !reading.has(p.id)) void rereadPrompts(p);
 }
 
 /** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */
@@ -136,20 +166,41 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   prompts.sending.add(ask.id);
   bump(p.id);
   prompts.note.delete(p.id);
+  prompts.pressed.delete(p.id);
+  prompts.late.delete(p.id);
   render();
+  let late = false;
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
-    if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
-    if (r === "gone") prompts.note.set(p.id, pressedTooLate(shownName(p, ask.agent)));
+    if (r === "pressed") {
+      prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
+      const done = { agent: ask.agent, text: answerPressed(shownName(p, ask.agent), ask.options?.[n - 1] ?? String(n)) };
+      prompts.pressed.set(p.id, done);
+      setTimeout(() => {
+        if (prompts.pressed.get(p.id) !== done) return;
+        prompts.pressed.delete(p.id);
+        render();
+      }, ANSWERED_MS);
+    }
+    late = r === "gone";
+    if (late) say(p, [ask.agent], pressedTooLate(shownName(p, ask.agent)));
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
     else prompts.open.delete(p.id);
   } catch (e) {
     const err = e as { kind?: string; message?: string };
-    prompts.note.set(p.id, answerFailed(err?.kind, err?.message ?? String(e), shownName(p, ask.agent)));
+    const name = shownName(p, ask.agent);
+    const why = answerFailed(err?.kind, err?.message ?? String(e), name);
+    say(p, [ask.agent], why);
+    // The press itself found the prompt gone: that is one miss, so the read below can close it.
+    late = why === pressedTooLate(name);
+    if (late) prompts.missed.add(ask.id);
   } finally {
     prompts.sending.delete(ask.id);
+    if (late) prompts.late.set(p.id, ask.agent);
     render();
+    // Whatever that agent's screen asks now takes the old card's place at once.
+    if (late) void rereadPrompts(p);
   }
 }

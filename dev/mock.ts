@@ -149,7 +149,8 @@
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
 //   project=NAME        the name of the room a guest sees
 //   prompt[=cut|multi|offer]  the Concierge waits at a prompt (cut: its options are missing;
-//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it
+//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it,
+//                       __promptChanges() puts another in its place
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items

@@ -9,7 +9,7 @@ vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, PROMPT_MS, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -298,4 +298,21 @@ describe("status lights", () => {
     // Same kitchen name on another Mac is another kitchen.
     expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });
+});
+
+it("checks a prompt on screen here every 5 seconds, so one answered elsewhere leaves within two checks, and reads no other project for it", async () => {
+  vi.useFakeTimers();
+  const at = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "blocked", active: null, blocked: { reason: "needs approval" } }] };
+  app.state.status.set("p", at);
+  prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go?", options: ["Yes"] }]);
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => (cmd === "agent_prompts" ? { prompts: [], unread: [] } : [])) as never);
+  startLights();
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.get("p")?.length).toBe(1);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.has("p")).toBe(false);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS - 1);
+  expect(app.call.mock.calls).toEqual([["agent_prompts", { id: "p", cooks: ["a"] }], ["agent_prompts", { id: "p", cooks: ["a"] }]]);
+  vi.useRealTimers();
 });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
 const app = { call, render: vi.fn(), select: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
@@ -305,5 +305,89 @@ describe("live view", () => {
     await vi.waitFor(() => expect(el.querySelector(".live-note span")!.textContent).toMatch(/Enter wasn't pressed/));
     expect(press.hidden).toBe(true);
     lv.closeLive();
+  });
+
+  describe("the agent's own prompts", () => {
+    const ask = { id: "p1", project: "p", agent: "app", question: "Do you want to proceed?", subject: "Bash command\ngit push", options: ["Yes", "Always", "No"] };
+    const held = { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "blocked", active: null, blocked: { reason: "needs approval" } }] };
+    let screen: unknown[] = [];
+    let answer: () => unknown = () => "pressed";
+    const answers = () => call.mock.calls.filter((c) => c[0] === "agent_answer").map((c) => c[1]);
+    const labels = (el: HTMLElement) => [...el.querySelectorAll(".live-prompts .options button")].map((b) => b.textContent);
+    const press = (el: HTMLElement, i: number) => el.querySelectorAll<HTMLButtonElement>(".live-prompts .options button")[i].click();
+
+    beforeEach(() => {
+      answer = () => "pressed";
+      app.state.status.set("p", held);
+      app.render.mockImplementation(() => void import("./liveView").then((lv) => lv.liveOverlay()));
+      call.mockImplementation(async (cmd: string) => {
+        if (cmd === "agent_peek") return { state: "blocked", lines: ["1. Yes"] };
+        if (cmd === "agent_prompts") return { prompts: screen, unread: [] };
+        if (cmd === "agent_answer") return answer();
+        return { tickets: {}, last_reports: {} };
+      });
+    });
+    afterEach(async () => {
+      (await import("./liveView")).closeLive();
+      app.render.mockReset();
+      app.state.status.delete("p");
+    });
+
+    it.each([1, 2, 3])("offers each option as a button, and %i presses that one for that prompt, then says so", async (n) => {
+      screen = [ask, { ...ask, id: "p2", agent: "bea", question: "Another agent's?" }];
+      const { el } = await open();
+      await vi.waitFor(() => expect(labels(el)).toEqual(["1. Yes", "2. Always", "3. No"]));
+      expect(el.querySelector(".live-prompts")!.textContent).not.toContain("Another agent's?");
+      screen = [];
+      press(el, n - 1);
+      await vi.waitFor(() => expect(el.querySelector(".live-prompt-note")?.textContent).toBe(`Pressed \u201c${["Yes", "Always", "No"][n - 1]}\u201d on app's terminal.`));
+      expect(answers()).toEqual([{ id: "p", cook: "app", ask: "p1", option: n }]);
+      expect(labels(el)).toEqual([]);
+    });
+
+    it("reads the prompt as it opens, of an agent whose state doesn't say it is held", async () => {
+      screen = [ask];
+      call.mockImplementation(async (cmd: string) => (cmd === "agent_peek" ? { state: "busy", lines: ["1. Yes"] } : cmd === "agent_prompts" ? { prompts: screen, unread: [] } : { tickets: {}, last_reports: {} }));
+      const { el } = await open();
+      await vi.waitFor(() => expect(labels(el).length).toBe(3));
+    });
+
+    it("swaps a prompt that had gone for the one there now, and says nothing was pressed", async () => {
+      screen = [ask];
+      const { el } = await open();
+      await vi.waitFor(() => expect(labels(el).length).toBe(3));
+      screen = [{ ...ask, id: "p9", options: ["Keep", "Discard"] }];
+      answer = () => "gone";
+      press(el, 0);
+      await vi.waitFor(() => expect(labels(el)).toEqual(["1. Keep", "2. Discard"]));
+      expect(el.querySelector(".live-prompt-note")!.textContent).toBe("Nothing was pressed: app's question had changed or left its screen before the answer reached it.");
+      expect(answers().length).toBe(1);
+    });
+
+    it("keeps the same buttons through a repaint, and holds them while an answer is on its way", async () => {
+      screen = [ask];
+      const { lv, el } = await open();
+      await vi.waitFor(() => expect(labels(el).length).toBe(3));
+      const first = el.querySelector(".live-prompts button");
+      lv.liveOverlay();
+      expect(el.querySelector(".live-prompts button")).toBe(first);
+      answer = () => new Promise(() => {});
+      press(el, 0);
+      await vi.waitFor(() => expect([...el.querySelectorAll<HTMLButtonElement>(".live-prompts button")].map((b) => b.disabled)).toEqual([true, true, true]));
+      press(el, 1);
+      expect(answers().length).toBe(1);
+    });
+
+    it("offers all of an optional tip's options, and points an unanswerable question to the terminal button", async () => {
+      screen = [{ ...ask, subject: "Teach auto mode?\nmore", options: ["Yes", "Not now", "Don't show again"], optional: true }];
+      const { lv, el } = await open();
+      await vi.waitFor(() => expect(labels(el)).toEqual(["1. Yes", "2. Not now", "3. Don't show again"]));
+      expect(el.querySelector(".live-prompts")!.textContent).not.toContain("waiting on you");
+      lv.closeLive();
+      screen = [{ ...ask, id: "p3", options: undefined, multi_select: true }];
+      const again = await open();
+      await vi.waitFor(() => expect(again.el.querySelector(".live-prompts .cut-off")?.textContent).toBe("This question takes several answers, so it can't be answered with one press. Open app's terminal, at the top of this view, to tick them and submit."));
+      expect(again.el.querySelectorAll(".live-prompts button").length).toBe(0);
+    });
   });
 });

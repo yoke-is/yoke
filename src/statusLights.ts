@@ -7,13 +7,15 @@ import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
-import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
+import { readPrompts, rereadOpen, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
+/** How often a prompt on screen here is checked against its agent's screen. */
+export const PROMPT_MS = 5000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
 export const BEADS_EVERY = 4;
 
@@ -116,4 +118,7 @@ export function startLights() {
     void readAll();
     if (++round % BEADS_EVERY === 0) readBeads(false);
   }, LIGHT_MS);
+  window.setInterval(() => {
+    if (!document.hidden) rereadOpen();
+  }, PROMPT_MS);
 }

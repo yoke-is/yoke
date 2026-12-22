@@ -37,6 +37,11 @@ export function pressedTooLate(name: string): string {
   return `Nothing was pressed: ${name}'s question had changed or left its screen before the answer reached it.`;
 }
 
+/** The line shown for a moment after an answer was pressed in its agent's terminal. */
+export function answerPressed(name: string, option: string): string {
+  return `Pressed \u201c${option}\u201d on ${name}'s terminal.`;
+}
+
 /** The line left where real prompts were when they closed on their own, by the shown names of their agents. */
 export function closedOnItsOwn(names: string[]): string {
   if (names.length < 2) return `${names[0] ?? ""}'s question closed without an answer from here: it was answered in its terminal, or is no longer needed.`;
