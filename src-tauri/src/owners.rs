@@ -52,7 +52,8 @@ pub struct Owners {
     pub projects: BTreeMap<String, BTreeMap<String, Owner>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub past: BTreeMap<String, Vec<Past>>,
-    /// Account id → the address Clerk last said it had verified, for each account signed in here.
+    /// Account id → the address Clerk last said it had verified, for each account signed in here;
+    /// empty for one that never had any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
 }
@@ -169,15 +170,20 @@ pub fn for_window(
 /// verified. A shown name proves nothing. This changes whose name the agents show under, never
 /// an owner's record or what anyone may do.
 fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
-    let email = me.email.trim();
-    if !me.email_verified || email.is_empty() {
-        return Ok(());
-    }
+    let email = if me.email_verified {
+        me.email.trim()
+    } else {
+        ""
+    };
     let mut all = load(store)?;
-    if all.accounts.get(&me.user_id).map(String::as_str) != Some(email) {
-        let of = |all: &mut Owners| all.accounts.insert(me.user_id.clone(), email.to_string());
-        edit(store, |saved| drop(of(saved)))?;
-        of(&mut all);
+    let known = all.accounts.get(&me.user_id);
+    if known.is_none_or(|k| !email.is_empty() && k != email) {
+        let keep = |all: &mut Owners| all.accounts.insert(me.user_id.clone(), email.to_string());
+        edit(store, |saved| drop(keep(saved)))?;
+        keep(&mut all);
+    }
+    if email.is_empty() {
+        return Ok(());
     }
     let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
     // An account last here before addresses were kept is known only by its owner records, which
@@ -592,14 +598,14 @@ mod tests {
         let yours = Some("user_1".to_string());
         assert_eq!(marked(&s, &cooks, &me), [yours, None, None, None, None]);
         // Unverified, anyone could have typed the address; with none there is nothing to match.
-        // Neither is kept.
+        // Neither replaces the verified one kept.
         let unverified = Person {
             email_verified: false,
             ..me.clone()
         };
         assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 5]);
         assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 5]);
-        assert_eq!(load(&s).unwrap().accounts.len(), 1);
+        assert_eq!(load(&s).unwrap().accounts["user_1"], "dro@example.com");
         // The record itself still says which account it was.
         let kept = &load(&s).unwrap().projects["p"]["before"].who;
         assert_eq!(kept.user_id.as_deref(), Some("user_before"));
@@ -624,6 +630,17 @@ mod tests {
         assert_eq!(
             marked(&s, &cooks, &as_id("user_1", "Dro@example.com")),
             [Some("user_1".to_string()), None]
+        );
+        // One seen here with your address as its name, but never verified, isn't you.
+        add("typed", signed_in_as("dro@example.com", "user_typed"));
+        let typed = Person {
+            email_verified: false,
+            ..as_id("user_typed", "dro@example.com")
+        };
+        marked(&s, &["typed"], &typed);
+        assert_eq!(
+            marked(&s, &["typed"], &as_id("user_1", "dro@example.com")),
+            [None]
         );
         // With nobody signed in there is no one to be.
         let mut st = status(&cooks);
