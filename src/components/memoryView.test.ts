@@ -1657,6 +1657,53 @@ describe("Memory left open while the account changes", () => {
     expect(memoryView(p).textContent).toContain("Couldn't save Settings");
   });
 
+  it("drops the error of a failed agent-conversations switch once a second try goes through", async () => {
+    byAccount.set("ana", { state: "ready", moments: [], ask_agents: true });
+    const press = () => [...memoryView(p).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    await drawn();
+    allowFails = true;
+    press();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+    allowFails = false;
+    press();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+  });
+
+  it("drops the error of a failed dismissal once a second try goes through", async () => {
+    byAccount.set("ana", { ...anas, feedback: [] });
+    const dismiss = () => [...memoryView(p).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+    await drawn();
+    feedbackFails = true;
+    dismiss();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).toContain("Could not keep feedback");
+    feedbackFails = false;
+    dismiss();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Could not keep feedback");
+  });
+
+  it("shows Ben why his agent-conversations switch failed after Ana used Memory in between", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    byAccount.set("ben", ask);
+    account = "ben";
+    const el = await drawn();
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    await flush(); await flush();
+    account = null;
+    await drawn();
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+    account = "ben";
+    await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+  });
+
   it("shows Ana, back after signing out, why her agent-conversations switch failed while she was out", async () => {
     const ask = { state: "ready", moments: [], ask_agents: true };
     byAccount.set("ana", ask);

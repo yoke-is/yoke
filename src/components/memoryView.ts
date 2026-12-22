@@ -64,7 +64,7 @@ interface Loaded {
   deleted?: { memory: SavedMemory; error?: string };
   deleteError?: string;
 }
-/** What was read for one account, and why its own dismissals and its allowing agents' conversations failed, by project. */
+/** What was read for one account, and why its own dismissals and its allowing agents' conversations failed, by project, until its next try. */
 interface Reads { loaded: Map<string, Loaded>; feedbackErrors: Map<string, string>; allowErrors: Map<string, string> }
 /** Each account's reads, by account id (null signed out): nobody sees another's, and each finds theirs on signing in again. */
 const byAccount = new Map<string | null, Reads>();
@@ -180,7 +180,6 @@ let shown: string | null = null;
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
   disposeMemoryMap();
-  myReads().allowErrors.clear();
   requestedKey = null;
   shown = null;
   focusKey = null;
