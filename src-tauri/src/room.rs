@@ -1215,8 +1215,8 @@ pub enum OwnerAsk {
         name: String,
         backend: String,
     },
-    /// Answer a one-reading card: two people's asks that conflict. An Owner's or a
-    /// Collaborator's, never a Viewer's. It settles the reading when the asker is the task's
+    /// Answer a one-reading card: two people's asks that conflict. An Owner's, a Team
+    /// lead's or a Collaborator's, never a Viewer's. It settles the reading when the asker is the task's
     /// Accountable person and asked neither, or when both askers have picked the same; an asker's
     /// pick alone waits for the other's. Agree takes the Concierge's proposal from the host's own
     /// thread, so no words of the asker's are recorded as the reading.
@@ -1463,9 +1463,9 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can cancel a message";
-/// Why the host turns down a one-reading answer from anyone but an admitted Owner or Collaborator.
+/// Why the host turns down a one-reading answer from a Viewer or anyone not admitted.
 pub const READING_ROLE: &str =
-    "Only an Owner or Collaborator who has been let in can answer which reading to build";
+    "Only an Owner, Team lead or Collaborator who has been let in can answer which reading to build";
 /// Why the host turns down a one-reading answer from someone who neither asked nor is Accountable.
 pub const READING_WHO: &str =
     "Only the host, the task's Accountable person, or the two people who asked together can settle this";
@@ -2962,7 +2962,7 @@ impl HostRoom {
         frames
     }
 
-    /// An Owner's or Collaborator's answer to a one-reading card, whose role is checked already.
+    /// A member's answer to a one-reading card, whose role is checked already.
     /// Who sent each ask is read from the host's own thread, and who is Accountable from the
     /// host's own picks, never from the frame: the Accountable person settles when they asked
     /// neither; an asker's pick waits until the other asker, still in the project, picks the same.

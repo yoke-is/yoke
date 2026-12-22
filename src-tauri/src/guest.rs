@@ -983,7 +983,7 @@ impl GuestRoom {
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Reading { .. } => {
-                    "Only an Owner or Collaborator can answer which reading to build."
+                    "Only an Owner, Team lead or Collaborator can answer which reading to build."
                 }
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
@@ -8834,6 +8834,53 @@ pub(crate) mod tests {
         };
         g.j.events.insert(99, line);
         assert_eq!(cancels(&g), 1);
+    }
+
+    #[test]
+    fn everyone_but_a_viewer_can_ask_the_hosts_app_to_settle_a_reading() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let reading = || OwnerAsk::Reading {
+            card: crate::readings::Card {
+                message: "T9".into(),
+                card_at: 50,
+                bead: "p-x".into(),
+                a: "A".into(),
+                b: "B".into(),
+            },
+            choice: crate::readings::Choice::PickA,
+        };
+        for role in [Owner, Lead, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, reading(), &mut seq, &sous);
+            // Past both role checks: this host has no task list to find the task in.
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(format!("{}.", crate::room::NO_TASKS_YET))),
+                "{role:?}"
+            );
+        }
+        // A Viewer's window doesn't ask, and the host refuses one whatever their window thinks.
+        g.hello(true, None, Some(Viewer));
+        let e = g.ask(reading()).unwrap_err();
+        assert!(
+            e.starts_with("Only an Owner, Team lead or Collaborator"),
+            "{e}"
+        );
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, reading(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::READING_ROLE)))
+        );
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
