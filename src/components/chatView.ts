@@ -78,7 +78,7 @@ import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
-import { ArrowDown, Trash2 } from "lucide";
+import { ArrowDown, Bot, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
@@ -1035,7 +1035,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       "div",
       { class: `msg${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
-        kind ? kindIcon(kind) : null,
+        help ? null : kind ? kindIcon(kind) : unknownKind(),
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal ? answerRole(agent) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
@@ -1179,6 +1179,12 @@ function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | u
   const roster = rosterOf(p);
   const name = from || t.cook;
   return name ? roster.find((a) => a.name === name) : roster.find((a) => a.role === "sous");
+}
+
+/** In place of the kind's mark beside an agent's name when what runs it isn't known: the agent has
+ *  left the roster, or its backend is one Yoke has no mark for. */
+function unknownKind(): HTMLElement {
+  return h("span", { class: "kind", title: "Agent", role: "img", "aria-label": "Agent" }, icon(Bot));
 }
 
 /** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when

@@ -652,6 +652,8 @@ input, select { font: inherit; color: inherit; }
 /* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
 .thread .msg.them > .who { align-items: center; gap: 10px; margin-bottom: -2px; }
 .thread .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
+/* Its padding is for hover: the name itself starts where the words do. */
+.thread .msg.them > .who .person-pill { margin-left: -2px; }
 .thread .msg.them > .who .person-pill b { font-weight: 700; }
 .thread .msg.them > :not(.who) { margin-left: 44px; }
 .thread .msg.them .bubble { line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -667,11 +669,16 @@ input, select { font: inherit; color: inherit; }
 .thread .msg:not(.under-ask, .me, .them) + .settled { margin-left: 0; }
 .msg .who .answer-role::after { content: " ·"; }
 .msg .who:not(:has(> .review-badge)) > .answer-role { margin-right: -4px; }
-.msg .who:has(> .review-badge) > .kind { margin-right: 4px; }
+.msg .who:has(> .review-badge) > .kind { margin-right: 6px; }
 .thread .msg.under-ask:not(.needs-person) > .reply-body { color: var(--muted); }
-.msg:has(> .who > .kind) { padding-left: 26px; }
-.msg > .who:has(> .kind) { margin-left: -26px; }
-.msg.other:has(> .who > .kind) { padding-left: 40px; }
+/* An agent speaks from a mark the size of a person's face, with its name and words in the same
+   columns as theirs. A person is round; an agent is a square in the agents' green. */
+.msg:has(> .who > .kind) { padding-left: 44px; }
+.msg > .who:has(> .kind) { align-items: center; margin: 0 0 -2px -44px; }
+.msg.other:has(> .who > .kind) { padding-left: 58px; }
+.msg > .who > .kind { flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; margin-right: 2px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--ok) 12%, var(--white)); color: var(--ok); }
+.msg > .who > .kind > svg { width: 22px; height: 22px; }
+.msg > .who > .kind ~ b { font-weight: 700; }
 .chat-fold { margin-bottom: 10px; }
 .chat-fold-line { display: inline-flex; align-items: center; gap: 6px; margin-left: -6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; list-style: none; }
 .chat-fold-line::-webkit-details-marker { display: none; }
@@ -679,8 +686,8 @@ input, select { font: inherit; color: inherit; }
 .chat-fold[open] > .chat-fold-line::before { transform: rotate(90deg); }
 .chat-fold-line:hover { color: var(--ink); background: var(--side); }
 .chat-fold-line > span:last-child { color: var(--faint); font-weight: 400; }
-:is(.chat-fold-line, .msg > .who) > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
-:is(.chat-fold-line, .msg > .who) > .kind > svg { width: 12px; height: 12px; }
+.chat-fold-line > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
+.chat-fold-line > .kind > svg { width: 12px; height: 12px; }
 .chat-fold-body { padding-top: 8px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }

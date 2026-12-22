@@ -99,14 +99,16 @@ it("labels an answer by who in the roster gave it, and not at all when the roste
   expect(el.querySelector('[data-msg="d#0"] .answer-role')).toBeNull();
 });
 
-it("shows each answer's agent kind beside its name, and none when the roster doesn't have the agent", async () => {
+it("shows each answer's agent kind beside its name, and a plain agent mark when the roster doesn't say what runs it", async () => {
   const toCook = { ...asked("c", 1, "Fix the footer"), cook: "cx-g", label: "cx-g" };
   const toGone = { ...asked("d", 3, "Fix the header"), cook: "old-agent", label: "old-agent" };
-  const { draw } = await setup([asked("a", 0, "Write the page"), answer("a", 1, "Done."), toCook, answer("c", 2, "Fixed."), toGone, answer("d", 4, "Fixed too.")]);
-  app.state.status.set("p", { kitchen_id: "k", agents: [lead, { name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
+  const { draw } = await setup([asked("a", 0, "Write the page"), answer("a", 1, "Done."), toCook, answer("c", 2, "Fixed."), toGone, answer("d", 4, "Fixed too."), { ...asked("e", 5, "And the menu"), cook: "new-kind", label: "new-kind" }, answer("e", 6, "Fixed as well.")]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead, { name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }, { name: "new-kind", role: "cook", backend: "something-new", state: "idle", active: null }] });
   const el = draw();
   const kind = (key: string) => el.querySelector(`[data-msg="${key}"] > .who > .kind`)?.getAttribute("aria-label");
-  expect(["a#0", "c#0", "d#0"].map(kind)).toEqual(["Claude Code", "Codex", undefined]);
+  expect(["a#0", "c#0", "d#0", "e#0"].map(kind)).toEqual(["Claude Code", "Codex", "Agent", "Agent"]);
+  // The name beside it stays the agent's own.
+  expect(["d#0", "e#0"].map((key) => el.querySelector(`[data-msg="${key}"] > .who > b`)!.textContent)).toEqual(["old-agent", "new-kind"]);
 });
 
 it("shows another person's words at 15 px with no bubble, and keeps the viewer's own in one", async () => {
