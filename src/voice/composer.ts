@@ -107,10 +107,15 @@ export const localPrefs: Prefs = {
   },
 };
 
+/** Each composer's re-read of the saved mode and Auto-send, so they agree while two are on the page. */
+const prefReaders = new Set<() => void>();
+
 export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const root = el("div", "vc");
   shortcutRoots.add(root);
   root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); takeVoice(root); });
+  // WebKit doesn't focus a button that is pressed, and the mode buttons are how voice is started.
+  root.addEventListener("pointerdown", () => takeVoice(root), true);
   let output: SpeechOutput = { active: false, muted: false, levels: [] };
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
@@ -230,6 +235,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     return false;
   };
 
+  const prefs = opts.prefs ?? localPrefs;
+  const reloadPrefs = () => controller.reloadPrefs();
   const hears = () => hearsVoice(root, !!opts.standsBy);
   const onScreen = () => (!opts.onlyOnScreen || root.isConnected) && hears();
   const inFront = () => !document.hidden && document.hasFocus() && onScreen();
@@ -242,7 +249,13 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     waits: opts.waits,
     place: opts.place,
     onWords: opts.onWords,
-    prefs: opts.prefs ?? localPrefs,
+    prefs: {
+      get: (key) => prefs.get(key),
+      set(key, value) {
+        prefs.set(key, value);
+        for (const reload of [...prefReaders]) if (reload !== reloadPrefs) reload();
+      },
+    },
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
       text.value = draft;
@@ -442,6 +455,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     render(controller.view());
   };
   const unholder = onVoiceHolder(refreshFront);
+  prefReaders.add(reloadPrefs);
   const ticker = window.setInterval(() => controller.tick(), 100);
   const onTalkKey = () => render(controller.view());
   document.addEventListener(TALK_KEY_CHANGED, onTalkKey);
@@ -462,6 +476,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     refreshFront,
     destroy() {
       unholder();
+      prefReaders.delete(reloadPrefs);
       dropVoice(root);
       window.clearInterval(ticker);
       window.removeEventListener("focus", onFocus);

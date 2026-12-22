@@ -449,6 +449,13 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Another message box changed the saved mode or Auto-send: this one follows. */
+  reloadPrefs(): void {
+    const mode = (this.o.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
+    if (MODES.includes(mode)) this.setMode(mode);
+    this.reloadAutoSend();
+  }
+
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
   retry(): void {
     if (!this.s.available) return;

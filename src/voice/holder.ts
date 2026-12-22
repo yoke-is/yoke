@@ -10,6 +10,11 @@ const live = (el: HTMLElement) => el.isConnected && !el.closest("[hidden]");
 export function takeVoice(el: HTMLElement) {
   if (holder === el) return;
   holder = el;
+  voiceMoved();
+}
+
+/** Tell every composer to look again at which one hears: one was hidden, shown or closed. */
+export function voiceMoved() {
   for (const fn of [...listeners]) fn();
 }
 
@@ -17,7 +22,7 @@ export function takeVoice(el: HTMLElement) {
 export function dropVoice(el: HTMLElement) {
   if (holder !== el) return;
   holder = null;
-  for (const fn of [...listeners]) fn();
+  voiceMoved();
 }
 
 /** Whether `el` is the one that hears. With no composer used yet, or the last one gone, each does

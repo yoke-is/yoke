@@ -8,6 +8,7 @@ import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP } from "./arciLogic";
 import { cardComposer, type CardComposer } from "./cardComposer";
+import { voiceMoved } from "./voice/holder";
 import type { TextBox } from "./voice/textBox";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
@@ -439,6 +440,7 @@ class Board {
   stop() {
     this.stopped = true;
     this.watchChat(null);
+    this.descSize?.disconnect();
     this.composer?.destroy();
     this.composer = null;
     document.removeEventListener("click", this.closeFilters, true);
@@ -1475,9 +1477,15 @@ class Board {
   private fitDescription(drawer: HTMLElement | null) {
     const desc = drawer?.querySelector<HTMLElement>(".desc");
     const more = drawer?.querySelector<HTMLElement>(".desc-more");
+    this.descSize?.disconnect();
     if (!desc || !more) return;
-    more.hidden = !this.descOpen && desc.scrollHeight <= desc.clientHeight + 1;
+    const fit = () => { if (desc.clientHeight) more.hidden = !this.descOpen && desc.scrollHeight <= desc.clientHeight + 1; };
+    fit();
+    // Again as the panel is resized or shown: its lines wrap differently.
+    this.descSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    this.descSize?.observe(desc);
   }
+  private descSize: ResizeObserver | null = null;
   /** The open card's whole description is shown. */
   private descOpen = false;
 
@@ -2968,6 +2976,7 @@ class Board {
 
   /** The open card's message box, made when the card first shows one and kept until it closes. */
   private composer: CardComposer | null = null;
+  private composerHidden = false;
 
   /** Put the card's message box at its foot, or take it away where this person may not write. */
   private placeComposer(drawer: HTMLElement | null) {
@@ -2979,6 +2988,11 @@ class Board {
     const composer = this.composer ??= this.makeComposer(id, slot.dataset.epic === "true");
     if (composer.el.parentElement !== slot) slot.append(composer.el);
     if (fresh) queueMicrotask(() => this.composer === composer && composer.shown());
+    // Behind a canvas the box can't be seen, so it stops hearing until the canvas closes.
+    if (drawer!.hidden !== this.composerHidden) {
+      this.composerHidden = drawer!.hidden;
+      voiceMoved();
+    }
     const why = this.discussionErrors.get(id);
     slot.querySelector(".discussion-error")?.remove();
     if (why) slot.prepend(h("p", { class: "discussion-error", role: "alert" }, why));
@@ -3000,9 +3014,10 @@ class Board {
         }
         if (!failure) return;
         if (this.composer === made) throw { kind: "send", message: failure };
-        // The card closed while it went: its words and the reason wait for it to open again.
-        this.discussionDrafts.set(id, [words, this.discussionDrafts.get(id) ?? ""].filter(Boolean).join(" "));
+        // The card closed or opened again while it went.
         this.discussionErrors.set(id, failure);
+        this.giveBack(id, words);
+        this.render();
       },
     });
     this.discussionDrafts.delete(id);
@@ -3015,18 +3030,19 @@ class Board {
     this.composer = null;
     if (!old) return;
     old.el.remove();
-    void old.release().then((words) => {
-      if (!words.trim()) return;
-      // Opened again before the last words were in.
-      const text = this.composer?.card === old.card ? this.composer.el.querySelector<TextBox>(".vc-text") : null;
-      const kept = text ? text.value : this.discussionDrafts.get(old.card) ?? "";
-      const all = [words, kept].filter(Boolean).join(" ");
-      if (!text) this.discussionDrafts.set(old.card, all);
-      else {
-        text.value = all;
-        text.dispatchEvent(new Event("input"));
-      }
-    });
+    void old.release().then((words) => this.giveBack(old.card, words));
+  }
+
+  /** Words written for `card` whose box has since gone: into its new box, or its draft until then. */
+  private giveBack(card: string, words: string) {
+    if (!words.trim()) return;
+    const text = this.composer?.card === card ? this.composer.el.querySelector<TextBox>(".vc-text") : null;
+    const all = [words, text ? text.value : this.discussionDrafts.get(card)].filter(Boolean).join(" ");
+    if (!text) this.discussionDrafts.set(card, all);
+    else {
+      text.value = all;
+      text.dispatchEvent(new Event("input"));
+    }
   }
 
   private state(title: string, sub?: string, action?: HTMLElement): HTMLElement {

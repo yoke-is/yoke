@@ -15,12 +15,13 @@ const PROJECT = '01SEEDLOCAL';
 const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2' };
 const SIZES = [['wide', 1280, 900], ['narrow', 700, 800], ['phone', 390, 760], ['short', 1000, 560]];
 
-async function open(browser, [, width, height], card) {
+async function open(browser, [, width, height], card, mode) {
   const context = await browser.newContext({ viewport: { width, height } });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(([project, card]) => {
+  await page.addInitScript(([project, card, mode]) => {
+    if (mode) localStorage.setItem('yoke.voice.mode', mode);
     const key = `yoke-mock-thread-${project}`;
     if (sessionStorage.seeded) return;
     sessionStorage.seeded = '1';
@@ -32,9 +33,19 @@ async function open(browser, [, width, height], card) {
       events.push({ type: 'reply', id, at: at + i * 60_000 + 5000, file: `${id}.md`, seq: null, is_final: true, text: `Answer ${i}. It does, and only the messages above it scroll.` });
     }
     localStorage.setItem(key, JSON.stringify(events));
-  }, [PROJECT, card]);
+  }, [PROJECT, card, mode]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&voice=1`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  // Whether the mock's mic is open.
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke.bind(ipc);
+    window.__mic = false;
+    ipc.invoke = (cmd, ...rest) => {
+      if (cmd === 'voice_start') window.__mic = true;
+      if (cmd === 'voice_stop') window.__mic = false;
+      return invoke(cmd, ...rest);
+    };
+  });
   await page.evaluate(async (card) => {
     const [{ setView }, { landOn }] = await Promise.all([import('/src/app.ts'), import('/src/board.ts')]);
     landOn(card, false);
@@ -143,6 +154,24 @@ async function voice(browser, engine, kind) {
   return `${engine} voice ${kind}`;
 }
 
+/** A card opened while Speak is the saved mode doesn't listen until its box is used: pressing the
+ *  Speak button, which WebKit doesn't focus, is enough. A canvas over the card stops it. */
+async function saved(browser, engine) {
+  const { page, context, errors } = await open(browser, SIZES[0], CARDS.task, 'speak');
+  const listening = () => page.locator('.drawer .task-compose .vc-listen').textContent();
+  await page.waitForTimeout(1500);
+  assert.equal(await page.evaluate(() => window.__mic), false, `${engine}: the mic is closed`);
+  assert.match(await listening(), /Click this box to talk here/, `${engine}: a card opened in Speak waits`);
+  await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
+  await page.waitForFunction(() => window.__mic, null, { timeout: 20_000 });
+  assert.doesNotMatch(await listening(), /Paused/, `${engine}: pressing Speak starts it`);
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} saved Speak`;
+}
+
 const engines = { chromium, webkit };
 await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -150,6 +179,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
     const jobs = [
       ...SIZES.flatMap((size) => Object.keys(CARDS).map((kind) => () => layout(browser, engine, size, kind))),
       () => redraw(browser, engine),
+      () => saved(browser, engine),
       ...Object.keys(CARDS).map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.

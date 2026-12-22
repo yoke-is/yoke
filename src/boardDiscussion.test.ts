@@ -214,6 +214,22 @@ it("says on the card a post was about why it didn't go, when another was opened 
   expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("You're offline.");
 });
 
+it("puts a post that failed back in its card's box when the card was closed and opened again meanwhile", async () => {
+  let answer = (_: string) => {};
+  const discuss = vi.fn(() => new Promise<string | null>((r) => (answer = r)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "is it done?");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  await openBead("demo-ep");
+  await openBead("demo-2");
+  typeInCard(el, "and this");
+  answer("You're offline.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("is it done? and this"));
+  expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("You're offline.");
+});
+
 it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description under its title, then ARCI, its chat and the full message box", async (_kind, id) => {
   const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, id);
   await ready;
