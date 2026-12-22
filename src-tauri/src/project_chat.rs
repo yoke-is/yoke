@@ -66,6 +66,10 @@ pub struct Place {
     /// id: only that member's answer is taken as the agent's.
     #[serde(default)]
     pub asked_of: BTreeMap<String, String>,
+    /// Random, and never sent: what [`reply_id`] mixes in, so no one else can tell the id an
+    /// answer will go under and use it first. The same for as long as the project is on its server.
+    #[serde(default)]
+    pub secret: String,
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -141,6 +145,14 @@ pub fn sync(
     if room.is_some() {
         place.room = room;
     }
+    if place.secret.is_empty() {
+        // Kept before anything goes under it: an answer posted again must have the same id.
+        let random: [u8; 32] = ring::rand::generate(&ring::rand::SystemRandom::new())
+            .map_err(|_| "This Mac couldn't make a random secret.")?
+            .expose();
+        place.secret = hex(&random);
+        save(dir, project, &place)?;
+    }
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     posted?;
@@ -161,11 +173,13 @@ struct Outgoing<'a> {
     deleted: HashSet<&'a str>,
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
+    /// [`Place::secret`].
+    secret: &'a str,
 }
 
 impl<'a> Outgoing<'a> {
     /// For `events`, of which the first `start` were there before the move.
-    fn of(events: &'a [Event], start: usize) -> Outgoing<'a> {
+    fn of(events: &'a [Event], start: usize, secret: &'a str) -> Outgoing<'a> {
         let deleted: HashSet<&str> = events
             .iter()
             .filter_map(|e| match e {
@@ -215,6 +229,7 @@ impl<'a> Outgoing<'a> {
             posts,
             posts_as,
             sends,
+            secret,
         }
     }
 
@@ -249,7 +264,7 @@ impl<'a> Outgoing<'a> {
                 }
                 let re = re.strip_prefix(FROM_SERVER).unwrap_or(re);
                 Some((
-                    reply_id(id, file, *seq),
+                    reply_id(self.secret, id, file, *seq),
                     json!({ "text": shared(text), "re": re, "agent": asked }),
                 ))
             }
@@ -266,15 +281,17 @@ fn shared(text: &str) -> String {
 }
 
 /// The id an agent's reply goes to the server under: made from the message it answers and its
-/// place among the answers, so the same reply is posted once.
-fn reply_id(id: &str, file: &str, seq: Option<u32>) -> String {
-    let key = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
-    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
-    let hex: String = digest.as_ref()[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("r{hex}")
+/// place among the answers, so the same reply is posted once, under the project's `secret`, since
+/// everyone in the project can read the rest and the server keeps an id for whoever used it first.
+fn reply_id(secret: &str, id: &str, file: &str, seq: Option<u32>) -> String {
+    let said = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let tag = ring::hmac::sign(&key, said.as_bytes());
+    format!("r{}", hex(&tag.as_ref()[..16]))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether the server's refusal `code` would hold if the message were sent again. Any other
@@ -382,7 +399,8 @@ fn post_each(
     place: &mut Place,
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
-    let outgoing = Outgoing::of(&events, place.start);
+    let secret = place.secret.clone();
+    let outgoing = Outgoing::of(&events, place.start, &secret);
     let from = place.posted.min(events.len());
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let mut on_server: Option<BTreeMap<String, String>> = None;
@@ -481,7 +499,7 @@ fn read_new(
                 Event::Reply { file, .. } if file.starts_with(FILE) => {
                     Some(file[FILE.len()..].to_string())
                 }
-                Event::Reply { id, file, seq, .. } => Some(reply_id(id, file, *seq)),
+                Event::Reply { id, file, seq, .. } => Some(reply_id(&place.secret, id, file, *seq)),
                 _ => None,
             })
             .collect();

@@ -58,7 +58,10 @@ pub trait Host {
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
+    /// The tasks as they are now, for a command that decides a write from one.
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
@@ -796,7 +799,7 @@ impl Control {
                     return refuse("No such project on this Mac.");
                 }
                 let Some(card) = host
-                    .beads(&project)
+                    .beads_now(&project)
                     .ok()
                     .and_then(|bs| bs.into_iter().find(|b| b.id == bead))
                 else {
@@ -1298,8 +1301,16 @@ impl Host for AppHost {
             .map(|s| s.agents)
             .map_err(|e| e.to_string())
     }
-    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+    }
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::recent(
+            &self.bridge,
+            &self.project(project)?,
+            crate::beads::READ_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads
@@ -2184,6 +2195,8 @@ mod tests {
     struct Fake {
         agents: RefCell<serde_json::Value>,
         beads: RefCell<serde_json::Value>,
+        /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
+        changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
         /// Reads to find a held agent's prompt, which can press a key of Yoke's own.
         held_reads: RefCell<usize>,
@@ -2233,6 +2246,12 @@ mod tests {
                 return Err("bd failed".into());
             }
             Ok(serde_json::from_value(self.beads.borrow().clone()).unwrap())
+        }
+        fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            match self.changed.borrow().clone() {
+                Some(now) => Ok(serde_json::from_value(now).unwrap()),
+                None => self.beads(project),
+            }
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
@@ -2453,6 +2472,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            Ok(Vec::new())
+        }
+        fn beads_now(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             Ok(Vec::new())
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
@@ -3445,6 +3467,30 @@ mod tests {
         let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
+    fn the_phone_moves_a_task_from_where_it_is_now_not_where_it_was_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let task = |id: &str, status: &str, who: Option<&str>| serde_json::json!({"id": id, "title": "T", "status": status, "issue_type": "task", "assignee": who, "labels": []});
+        *h.beads.borrow_mut() =
+            serde_json::json!([task("yoke-1", "open", None), task("yoke-2", "open", None)]);
+        *h.changed.borrow_mut() = Some(serde_json::json!([
+            task("yoke-1", "open", Some("eng1")),
+            task("yoke-2", "closed", None)
+        ]));
+        let mv = |b: &str, to: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": to});
+        let out = c.on_frame(cmd(&c, 1, "m1", mv("yoke-1", "in_progress")), &h);
+        assert_eq!(
+            acks(&c, &out)[0]["status"],
+            "done",
+            "eng1 has just taken it"
+        );
+        c.on_frame(cmd(&c, 2, "m2", mv("yoke-2", "backlog")), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["undo"]["to"], "done", "it was closed since");
     }
 
     #[test]
