@@ -82,8 +82,15 @@ describe("selection popover", () => {
     expect(pop.el.textContent).toContain("Looks like a bug.");
     expect(pop.el.innerHTML).not.toContain("yoke:ticket");
     expect(pop.el.textContent).toContain("Help wrote a support ticket for this. File it in the project’s chat.");
-
     await pop.close();
+    // An invited person's chat has no card to file it from.
+    Object.assign(app.state, { joined: { room: "p" } });
+    const guest = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] x", () => {});
+    expect(guest.el.textContent).toContain("Looks like a bug.");
+    expect(guest.el.textContent).not.toContain("support ticket");
+    await guest.close();
+    Object.assign(app.state, { joined: null });
+
     expect(chat.onRoomConversation).toBe(main);
   });
 
