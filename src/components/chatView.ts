@@ -68,7 +68,7 @@ import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
-import { promptCards } from "./promptCard";
+import { threadPromptCards } from "./promptCard";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
@@ -334,7 +334,7 @@ export function chatView(p: Project): HTMLElement {
   chatShown(p.id, s.el.isConnected);
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
   const col = (s.col ??= h("div", { class: "col" }));
-  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
+  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...threadPromptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
   if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);

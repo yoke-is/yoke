@@ -19,9 +19,20 @@ export const prompts = {
   missed: new Set<string>(),
   /** Each project's real prompts that left their screen with no answer from here, for `CLOSED_MS`. */
   closed: new Map<string, AgentPrompt[]>(),
+  /** The order the prompts now shown were first read in, by id: a card keeps its place whatever
+   *  another does, so a press never lands on the button that slid under it. */
+  order: new Map<string, number>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
+
+let firstSeen = 0;
+
+/** `list` in the order its prompts were first read. */
+export function inOrder(list: AgentPrompt[]): AgentPrompt[] {
+  const at = (x: AgentPrompt) => prompts.order.get(x.id) ?? Infinity;
+  return [...list].sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
+}
 
 /** Bumped by each read and each answer: a read that comes back after either is stale. */
 const seq = new Map<string, number>();
@@ -82,6 +93,7 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
+  for (const x of found) if (!prompts.order.has(x.id)) prompts.order.set(x.id, ++firstSeen);
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.
@@ -101,6 +113,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
     }, CLOSED_MS);
     render();
   }
+  const placed = new Set([...prompts.open.values(), ...prompts.closed.values()].flat().map((x) => x.id));
+  for (const id of [...prompts.order.keys()]) if (!placed.has(id)) prompts.order.delete(id);
 }
 
 /** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */

@@ -1,7 +1,7 @@
 // A card at the end of the thread for each agent stopped at a numbered choice
 // on its screen: what it asks, what about, and one button per option.
 
-import { answerPrompt, prompts, shownName } from "../agentPrompts";
+import { answerPrompt, inOrder, prompts, shownName } from "../agentPrompts";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { state } from "../app";
@@ -11,11 +11,20 @@ import type { AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
+/** The prompts now on the project's screens, wherever they are listed as waiting on someone. */
 export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
+  return cardsOf(p, [], beforeOpenLive);
+}
+
+/** The chat's prompts: a question that just closed on its own stays in its place there, without its buttons. */
+export function threadPromptCards(p: Project): HTMLElement[] {
+  return cardsOf(p, prompts.closed.get(p.id) ?? []);
+}
+
+function cardsOf(p: Project, closed: AgentPrompt[], beforeOpenLive?: () => void): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
-  const list = prompts.open.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
-  const cards = [...list.map((ask) => card(p, ask, beforeOpenLive)), ...(prompts.closed.get(p.id) ?? []).map((ask) => closedCard(p, ask))];
+  const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
