@@ -135,11 +135,10 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 
 | Feature | On your server | What the app shows |
 |---|---|---|
-| Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
+| Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. |
 | Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
 | Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the host's own mail app, which the host sends. |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
-| Google natural voice | Off. It uses Yoke's Google account. | Read-aloud uses the Mac's own voice, as when the option is off. |
 | Push to an iPhone | Off, unless you set `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` and `APNS_KEY` for an iOS app you build and sign yourself. | Nothing is pushed. |
 
 Everything else works as it does on yoke.is: rooms and sharing, the project server, paired Macs, shared

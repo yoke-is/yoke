@@ -249,7 +249,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
     expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
-    for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    for (const control of ["Terminal", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector('input[name="keep-improving"], .panel .remote-switch')).toBeNull();

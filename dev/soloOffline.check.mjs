@@ -33,9 +33,8 @@ const SERVER = {
   // again on its own timer while it doesn't (watchRelay in src/room.ts).
   relay_up: { why: 'sharing', anytime: true },
   room_invites: { why: 'sharing' },
-  // Credits: the balance from the relay (ai::status), which read-aloud's Listen control reads
-  // when a reply shows.
-  ai_status: { why: 'credits for read-aloud and Memory', anytime: true },
+  // Credits: the balance from the relay (ai::status), which Settings → Credits reads.
+  ai_status: { why: 'credits for Memory', anytime: true },
   // Memory: Sparkle, for a project the host turned it on for.
   memory_read: { why: 'Memory' },
   // Deploys: Cloudflare previews through the relay.
