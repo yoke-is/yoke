@@ -842,13 +842,14 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
-/* With the channels list open, the message box keeps to the messages' own left and right edges: past
-   the list, or the narrow chat's smaller margins when the list is above them, and short of .thread's
-   16px and the prompt rail (.rail: 28px and its gap, or only the gap in the narrow chat's grid). A
-   sketch keeps the chat's full width to draw in. */
-.window:not(.compact-guest) > main.chat:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) { padding-inline: var(--channels-w) calc(16px + 28px + var(--rail-gap)); }
-.window:not(.compact-guest) > main.chat.narrow:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) { padding-inline: 0 calc(16px + var(--rail-gap)); }
-.window:not(.compact-guest) > main.chat.narrow:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) > .col { width: min(680px, 100% - 24px); }
+/* With the channels list open, the message box and the notice above it keep to the messages' own left
+   and right edges: past the list, or the narrow chat's smaller margins when the list is above them,
+   and short of .thread's 16px and the prompt rail (.rail: 28px and its gap, or only the gap in the
+   narrow chat's grid). A sketch keeps the chat's full width to draw in. */
+.window:not(.compact-guest) > main.chat:has(> .thread-box > .channels):not(:has(> .composer-wrap.sketching)) { --box-left: var(--channels-w); --box-right: calc(16px + 28px + var(--rail-gap)); }
+.window:not(.compact-guest) > main.chat.narrow:has(> .thread-box > .channels):not(:has(> .composer-wrap.sketching)) { --box-left: 0px; --box-right: calc(16px + var(--rail-gap)); --box-margins: 24px; }
+main.chat > .composer-wrap { padding-inline: var(--box-left, 0px) var(--box-right, 0px); }
+.window:not(.compact-guest) > main.chat > .composer-wrap > .col { width: min(680px, 100% - var(--box-margins, 64px)); }
 /* An open sketch can make the composer taller than a short window. The composer then shrinks by its
    sketch's canvas (inlineSketch.css) instead of squeezing the thread to nothing, where the thread's own
    padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
@@ -878,7 +879,7 @@ main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 .mentions .mention-text span { display: block; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
-main.chat > .notice { box-sizing: border-box; width: min(680px, calc(100% - 64px)); align-self: center; margin: 0 0 8px; }
+main.chat > .notice { box-sizing: border-box; width: min(680px, 100% - var(--box-left, 0px) - var(--box-right, 0px) - var(--box-margins, 64px)); align-self: center; margin: 0 var(--box-right, 0px) 8px var(--box-left, 0px); }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
