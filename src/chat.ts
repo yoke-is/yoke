@@ -852,8 +852,7 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   const { context, cook, steer, groupId, sketches, unwatched, channel, message } = options;
   const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}), ...(message ? { message } : {}) });
   if (e && channel) placeSent(p.id, e.id, channel);
-  // Nothing came back: a guest's message waits in the room's outbox until the host has it, or the
-  // host's first copy of these words is still being sent.
+  // A guest's message waits in the room's outbox until the host has it.
   if (e) {
     // A poll may already have read the delivery before its command returned.
     const current = chat.threads.get(p.id) ?? [];

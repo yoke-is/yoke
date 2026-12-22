@@ -469,16 +469,13 @@ describe("sendMessage", () => {
     setupFanout();
     const first = { type: "sent", id: "fan-one", at: 1, text: "hi", to: fanHome.id, cook: "dragon", label: "dragon" };
     try {
-      // The core answers with the message that already went, or with nothing while it is being sent.
-      for (const second of [first, null]) {
-        chat.threads.delete(fanHome.id);
-        let sends = 0;
-        app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? (sends++ ? second : first) : null));
-        expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
-        expect(sends).toBe(2);
-        expect(chat.sendError.get(fanHome.id)).toBeUndefined();
-        expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-one"]);
-      }
+      // The core answers a dropped copy with the message that already went.
+      chat.threads.delete(fanHome.id);
+      app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? first : null));
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(2);
+      expect(chat.sendError.get(fanHome.id)).toBeUndefined();
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-one"]);
     } finally { app.call.mockReset(); }
   });
 
