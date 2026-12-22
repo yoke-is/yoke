@@ -3,7 +3,6 @@
 // context block ahead of the text. Its exchange stays here: the main chat leaves it out, and
 // opening the same selection again shows what was asked about it before.
 
-import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
@@ -20,6 +19,7 @@ import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { voicePrefs } from "../voicePrefs";
 import type { Rect } from "./selection";
+import { placePopover } from "./popoverLogic";
 import { selectionTagLine } from "./tag";
 
 export { OPENING_QUESTION };
@@ -52,16 +52,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    h("p", { class: "muted", role: "status" }, prepareOpening ? `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.` : block.includes(SECRET_MARKER)
-      ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
-      : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
+    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.`) : null,
     thread,
     failed,
     where,
     slot,
   );
-  place(el, sel);
   document.body.append(el);
+  place(el, sel);
 
   let vc: VoiceComposer | null = null;
   let restoreRoomHandler: typeof chat.onRoomConversation | undefined;
@@ -167,6 +165,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       if (id === p.id) vc?.controller.noteRoomConversation();
     };
     slot.replaceChildren(vc.el);
+    // Taller now: placed again, so the composer it brought stays on screen.
+    place(el, sel);
     vc.focus();
   })();
 
@@ -224,23 +224,13 @@ function turnEl(p: Project, t: Turn): HTMLElement {
   return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
 }
 
-/** Below the rectangle if it fits, else above it (growing upward), kept on screen. */
+/** Next to the rectangle, as tall as it is now, kept wholly on screen: [`placePopover`]. */
 function place(el: HTMLElement, sel: Rect) {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const w = Math.min(WIDTH, vw - 2 * GAP);
-  const top = Math.max(0, Math.min(sel.top, vh));
-  const bottom = Math.max(0, Math.min(sel.bottom, vh));
-  el.style.width = `${w}px`;
-  el.style.left = `${Math.max(GAP, Math.min(sel.left, vw - w - GAP))}px`;
-  const below = vh - bottom - GAP;
-  const above = top - GAP;
-  if (below >= 260 || below >= above) {
-    const y = Math.min(bottom + GAP, vh - 200);
-    el.style.top = `${y}px`;
-    el.style.maxHeight = `${vh - y - GAP}px`;
-  } else {
-    el.style.bottom = `${vh - top + GAP}px`;
-    el.style.maxHeight = `${above - GAP}px`;
-  }
+  el.style.maxHeight = "none";
+  const p = placePopover(sel, window.innerWidth, window.innerHeight, el.scrollHeight, WIDTH, GAP);
+  el.style.width = `${p.width}px`;
+  el.style.left = `${p.left}px`;
+  el.style.top = p.top === undefined ? "" : `${p.top}px`;
+  el.style.bottom = p.bottom === undefined ? "" : `${p.bottom}px`;
+  el.style.maxHeight = `${p.maxHeight}px`;
 }
