@@ -27,6 +27,8 @@ export { OPENING_QUESTION };
 /** Wide enough for the composer's controls in one row, Auto-send included (they need ~430 px). */
 const WIDTH = 520;
 const GAP = 8;
+/** How much taller the composer is than the line its slot holds until it arrives. */
+const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
@@ -59,7 +61,22 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     slot,
   );
   document.body.append(el);
-  place(el, sel);
+  // Until the composer arrives its slot holds one line: room for it is kept from the start, so the
+  // popover doesn't move once it does.
+  let composerRoom = COMPOSER_ROOM;
+  place(el, sel, composerRoom);
+  // Placed again whenever what it holds changes (an answer, a failed send, the composer, a line
+  // about a gone channel) or the window does, so the composer is never pushed off screen.
+  let placing = 0;
+  const placeSoon = () => {
+    if (!placing) placing = window.requestAnimationFrame(() => {
+      placing = 0;
+      place(el, sel, composerRoom);
+    });
+  };
+  const grew = new MutationObserver(placeSoon);
+  grew.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"], characterData: true });
+  window.addEventListener("resize", placeSoon);
 
   let vc: VoiceComposer | null = null;
   let restoreRoomHandler: typeof chat.onRoomConversation | undefined;
@@ -164,9 +181,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     chat.onRoomConversation = (id) => {
       if (id === p.id) vc?.controller.noteRoomConversation();
     };
+    composerRoom = 0;
     slot.replaceChildren(vc.el);
-    // Taller now: placed again, so the composer it brought stays on screen.
-    place(el, sel);
     vc.focus();
   })();
 
@@ -176,6 +192,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     window.clearTimeout(openingTimer);
     if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
+    grew.disconnect();
+    window.removeEventListener("resize", placeSoon);
+    window.cancelAnimationFrame(placing);
     el.remove();
     onClosed();
     await unparkComposer(token, async () => {
@@ -224,10 +243,12 @@ function turnEl(p: Project, t: Turn): HTMLElement {
   return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
 }
 
-/** Next to the rectangle, as tall as it is now, kept wholly on screen: [`placePopover`]. */
-function place(el: HTMLElement, sel: Rect) {
+/** Next to the rectangle, as tall as it is now plus `extra`, kept wholly on screen: [`placePopover`]. */
+function place(el: HTMLElement, sel: Rect, extra: number) {
+  // Measured at the width it will have, with nothing capping it.
+  el.style.width = `${Math.max(0, Math.min(WIDTH, window.innerWidth - 2 * GAP))}px`;
   el.style.maxHeight = "none";
-  const p = placePopover(sel, window.innerWidth, window.innerHeight, el.scrollHeight, WIDTH, GAP);
+  const p = placePopover(sel, window.innerWidth, window.innerHeight, el.scrollHeight + extra, WIDTH, GAP);
   el.style.width = `${p.width}px`;
   el.style.left = `${p.left}px`;
   el.style.top = p.top === undefined ? "" : `${p.top}px`;
