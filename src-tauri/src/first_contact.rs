@@ -28,7 +28,8 @@ pub struct Contact {
     /// Mac answering is the host trusted under that name, not that it is the Mac picked, so the
     /// person still decides.
     pub known_key: bool,
-    /// That other name, when its entry names it (a hashed entry doesn't).
+    /// That other name: a host name when one holds the key, else a pattern (`*.lan`); none when
+    /// only hashed entries do.
     pub known_as: Option<String>,
     /// Steps Yoke took for this Mac that can still be undone.
     pub undo: Vec<&'static str>,
@@ -273,9 +274,19 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
                 let files = target.files();
                 // A key already trusted under another name is shown first, whatever its type, so
                 // Trust saves that same key under the new name.
+                let saved: Vec<Saved> = lines.iter().map(|(l, _)| saved(&files, l)).collect();
+                // A Mac that also offers a key revoked here, or one Yoke can't check, is never
+                // called trusted: that is the sign to look closer, not to reassure.
+                let doubtful = saved
+                    .iter()
+                    .any(|s| matches!(s, Saved::Revoked | Saved::Unreadable));
                 let known = lines
                     .iter()
-                    .find_map(|(line, kind)| trusted_as(&files, line).map(|n| (line, kind, n)));
+                    .zip(saved)
+                    .find_map(|((line, kind), s)| match s {
+                        Saved::Trusted(name) if !doubtful => Some((line, kind, name)),
+                        _ => None,
+                    });
                 let (line, kind) = match &known {
                     Some((line, kind, _)) => (*line, *kind),
                     // offers() refuses a Mac that offers none.
@@ -292,20 +303,34 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
     Ok(contact)
 }
 
-/// Whether the key in `line` (`name kind key`) is trusted in any of `files` under some name:
-/// `Some` with the first plain name it is saved under, or `Some(None)` when only hashed entries
-/// hold it. A `@revoked` line for the key means it isn't trusted anywhere, as ssh treats it, so a
-/// file that exists but can't be read answers None: it might hold one. A `@cert-authority` line
-/// trusts keys signed by it, not the key itself.
-fn trusted_as(files: &[PathBuf], line: &str) -> Option<Option<String>> {
+/// What the known_hosts files ssh reads say about one key.
+#[derive(Debug, PartialEq)]
+enum Saved {
+    /// A file that exists couldn't be read, so it might revoke the key.
+    Unreadable,
+    /// A `@revoked` line holds it, which ssh honours under any name.
+    Revoked,
+    /// A plain line trusts it: under a host name when one does, else a pattern (`*.lan`), else
+    /// `None` when only hashed entries hold it.
+    Trusted(Option<String>),
+    Unknown,
+}
+
+/// What `files` say about the key in `line` (`name kind key`). A line counts only when its name
+/// list matches some host, so one of only negated names (`!old-mini`) doesn't; a
+/// `@cert-authority` line trusts keys signed by it, not the key itself.
+fn saved(files: &[PathBuf], line: &str) -> Saved {
     let mut words = line.split_whitespace().skip(1);
-    let (kind, key) = (words.next()?, words.next()?);
-    let mut found = None;
+    let (Some(kind), Some(key)) = (words.next(), words.next()) else {
+        return Saved::Unknown;
+    };
+    // The best name so far, ranked host name (2), pattern (1), hashed (0).
+    let mut best: Option<(u8, Option<String>)> = None;
     for file in files {
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
+            Err(_) => return Saved::Unreadable,
         };
         for entry in String::from_utf8_lossy(&bytes).lines() {
             let fields: Vec<&str> = entry.split_whitespace().collect();
@@ -318,21 +343,26 @@ fn trusted_as(files: &[PathBuf], line: &str) -> Option<Option<String>> {
                 continue;
             }
             match marker {
-                Some("@revoked") => return None,
+                Some("@revoked") => return Saved::Revoked,
                 Some(_) => {}
                 None => {
-                    let name = rest[0]
-                        .split(',')
-                        .find(|n| !n.starts_with('|') && !n.starts_with('!'))
-                        .map(str::to_string);
-                    if !matches!(found, Some(Some(_))) {
-                        found = Some(name);
+                    for name in rest[0].split(',').filter(|n| !n.starts_with('!')) {
+                        let rank = if name.starts_with('|') {
+                            (0, None)
+                        } else if name.contains(['*', '?']) {
+                            (1, Some(name.to_string()))
+                        } else {
+                            (2, Some(name.to_string()))
+                        };
+                        if best.as_ref().is_none_or(|(b, _)| rank.0 > *b) {
+                            best = Some(rank);
+                        }
                     }
                 }
             }
         }
     }
-    found
+    best.map_or(Saved::Unknown, |(_, name)| Saved::Trusted(name))
 }
 
 /// The Mac an address reaches, as the log's entries are compared for it: without the account

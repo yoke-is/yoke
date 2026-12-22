@@ -68,6 +68,9 @@ it("says where a key already trusted under another name is saved, and leaves the
     title: "Is this your Studio Mac mini?",
     say: "The key Studio Mac mini (Mini.local) offers is already trusted here as 100.64.0.7. If 100.64.0.7 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Studio Mac mini: it shows the same key.",
   });
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: "192.168.1.*" }, "Studio Mac mini")?.say).toBe(
+    "The key Studio Mac mini (Mini.local) offers is already trusted here for addresses matching 192.168.1.*. To be sure it's this Mac, run the command below on Studio Mac mini: it shows the same key. Then trust it under this name too, once.",
+  );
   expect(contactStep({ ...contact("trust"), known_key: true, known_as: null }, "Studio Mac mini")?.say).toBe(
     "The key Studio Mac mini (Mini.local) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on Studio Mac mini: it shows the same key. Then trust it under this name too, once.",
   );

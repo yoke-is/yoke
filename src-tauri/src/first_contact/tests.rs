@@ -1044,3 +1044,55 @@ fn a_plain_name_found_after_a_hashed_one_is_the_one_named() {
         (true, Some("100.64.0.7"))
     );
 }
+
+#[test]
+fn a_line_of_only_negated_names_trusts_no_host() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("!100.64.0.7,!old-mini ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as), (false, None));
+    f.write(
+        "ssh/known_hosts",
+        &format!("!old-mini,100.64.0.7 ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as.as_deref()),
+        (true, Some("100.64.0.7"))
+    );
+}
+
+#[test]
+fn a_host_name_is_named_before_a_pattern_and_a_pattern_before_a_hashed_entry() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("|1|c2FsdA==|aGFzaA== ssh-ed25519 {KEY}\n*.lan ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.known_key, c.known_as.as_deref()), (true, Some("*.lan")));
+    f.write(
+        "ssh/known_hosts",
+        &format!("*.lan,192.168.1.? ssh-ed25519 {KEY}\nmini-office ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(c.known_as.as_deref(), Some("mini-office"));
+}
+
+#[test]
+fn a_mac_that_also_offers_a_key_revoked_here_is_never_called_trusted() {
+    let f = Fake::new(ReachStep::HostKey);
+    let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAABrsa";
+    f.write(
+        "ssh/known_hosts",
+        &format!("100.64.0.7 ssh-rsa {rsa}\n@revoked * ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        (c.known_key, c.known_as, c.key_type.as_deref()),
+        (false, None, Some("ssh-ed25519"))
+    );
+}
