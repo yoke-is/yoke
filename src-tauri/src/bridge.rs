@@ -333,6 +333,7 @@ pub struct KitchenBridge {
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_builds: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -414,6 +415,7 @@ impl KitchenBridge {
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
             preview_writes: Mutex::new(HashMap::new()),
+            preview_builds: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -524,6 +526,19 @@ impl KitchenBridge {
     pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
         Arc::clone(
             self.preview_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(project.to_string())
+                .or_default(),
+        )
+    }
+
+    /// Held for a whole deploy of a project, its build included, so two never build in one folder
+    /// at once and an older build never replaces a newer one. Take it before
+    /// `preview_cleanup::changing` and `preview_write`, never while holding either.
+    pub(crate) fn preview_build(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.preview_builds
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .entry(project.to_string())
@@ -2583,6 +2598,25 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "writing presence: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
+        self.no_guest()?;
+        // Bounded as presence's write is: both run on the presence loop.
+        let script = crate::keep_busy::install();
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing the idle check: {}",
                 out.stderr.trim()
             )));
         }

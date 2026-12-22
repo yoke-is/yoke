@@ -344,14 +344,15 @@ export class ProjectLog {
   }
 
   /** Takes, finishes or cancels a request. Only the agent's owner takes and finishes one; they or
-   *  whoever sent it may cancel it while it waits. */
+   *  whoever sent it may cancel it while it waits, and once taken only the owner, whose Mac has it. */
   setRequest(author: Author, id: string, body: Fields): Answer {
     const { state } = checked(body, { state: (v) => v === "taken" || v === "done" || v === "cancelled" }) as { state?: RequestState };
     if (!state) throw new Refused("bad_state", 400);
     const r = this.sql.exec<RequestRow>("SELECT * FROM requests WHERE id = ?", id).toArray()[0];
     if (!r || !this.reader(author.user)({ kind: "request", ref: r.channel } as Event)) throw new Refused("no_request", 404);
     if (author.user !== r.member && !(state === "cancelled" && author.user === r.by)) throw new Refused("not_yours", 403);
-    if (r.state !== (state === "done" ? "taken" : "waiting")) throw new Refused(`request_${r.state}`, 409);
+    const from = state === "done" ? ["taken"] : state === "cancelled" && author.user === r.member ? ["waiting", "taken"] : ["waiting"];
+    if (!from.includes(r.state)) throw new Refused(`request_${r.state}`, 409);
     return { status: 200, body: { id, seq: this.settle(author, r, state) } };
   }
 

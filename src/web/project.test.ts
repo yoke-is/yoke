@@ -16,9 +16,9 @@ function fixture(over: Partial<Listed> = {}) {
   };
   const writes: { path: string; body: any }[] = [];
   const sockets: any[] = [];
-  const net = { refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
+  const net = { now: 1000, refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
   const env = {
-    token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
+    token: async () => 'token', now: () => net.now, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
     fetch: (async (url: string, init: RequestInit) => {
       if (url.endsWith('/api/projects')) return Response.json(net.mine);
@@ -208,4 +208,23 @@ it("keeps the server's own fields when a new task's event beats the answer", asy
   f.net.reply = { id: 't2', seq: 9 };
   await f.p.create('Water');
   expect(f.p.beads().find(b => b.id === 't2')).toMatchObject({ priority: 1, labels: ['garden'] });
+});
+
+it('connects again after a minute of silence without waiting for the browser to finish closing the socket', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const f = fixture(); await f.p.open(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.sockets).toHaveLength(1);
+    // Its close() never reports back, as on a dead network.
+    const pass = async (ms: number) => { f.net.now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    await pass(61_000);
+    expect(f.sockets).toHaveLength(2);
+    f.sockets[1].onopen();
+    expect(JSON.parse(f.sockets[1].send.mock.calls[0][0])).toEqual({ type: 'auth', token: 'token', since: 5 });
+    f.sockets[0].onclose({ code: 1006 }); await pass(45_000);
+    expect(f.sockets).toHaveLength(2);
+    // What the given-up socket still says doesn't count as hearing from the new one.
+    f.say({ type: 'live', seq: 5 }, f.sockets[0]); await pass(19_000);
+    expect(f.sockets).toHaveLength(3);
+  } finally { vi.useRealTimers(); }
 });

@@ -1892,6 +1892,30 @@ fn a_node_with_an_agent_running_or_being_started_isnt_replaced() {
 }
 
 #[test]
+fn a_node_isnt_replaced_under_a_running_agent_when_its_processes_cant_be_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    for listing in [unlisted as fn() -> _, listed_empty, listed_only_this] {
+        n.shared.lock().agents.set_listing(listing);
+        let r = c.ask("u1", "node.replace", json!({}));
+        assert_eq!(body(&r)["replacing"], false, "{r:?}");
+    }
+    // Once a listing shows it ended, the node can be replaced.
+    super::tree::end(pid, None, Duration::ZERO);
+    let until = Instant::now() + Duration::from_secs(5);
+    while super::tree::running(pid) {
+        assert!(Instant::now() < until, "the agent never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let r = c.ask("u2", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
+}
+
+#[test]
 fn a_stop_for_agents_only_leaves_the_kitchens_running() {
     let home = tempfile::tempdir().unwrap();
     let k = Arc::new(StandInKitchen::default());
@@ -5614,6 +5638,63 @@ fn the_node_gives_other_work_by_the_same_name_an_agent_of_its_own() {
 }
 
 #[test]
+fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_forgotten() {
+    use super::agents::Tools;
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let concierge = |n: &Node| {
+        let r = Client::connected(n).ask(
+            "con",
+            "agent.start",
+            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                   "role": "concierge", "autonomy": "teammate"}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        n.shared.lock().agents.get("con").cloned().unwrap()
+    };
+    {
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let con = concierge(&n);
+        let tools = super::NodeTools(n.shared.clone());
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+        // Sent again while the node remembers it: answered as before, though the Mac is full.
+        *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+    }
+    // More than 14 days on, the node has forgotten both requests, but not the agent it started.
+    let done = home.path().join("yoked/done.jsonl");
+    let aged: String = fs::read_to_string(&done)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut e: Value = serde_json::from_str(l).unwrap();
+            e["at"] = json!(1);
+            format!("{e}\n")
+        })
+        .collect();
+    fs::write(&done, aged).unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    // The Concierge, started again, fills a Mac with room for one.
+    let con = concierge(&n);
+    assert!(n.shared.lock().agents.get("con-helper").is_some());
+    *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+    let tools = super::NodeTools(n.shared.clone());
+    assert_eq!(
+        tools.start(&con, "helper", "helper", "write"),
+        Err("This Mac already runs as many agents as it has room for (1).".into())
+    );
+}
+
+#[test]
 fn a_start_over_stdio_that_failed_can_be_tried_again() {
     let tools = Arc::new(Starts::default());
     let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
@@ -5677,6 +5758,53 @@ impl Drop for EndSession {
 /// A process listing that failed.
 fn unlisted() -> Option<Vec<super::tree::Proc>> {
     None
+}
+
+#[test]
+fn an_empty_listing_at_start_up_keeps_a_running_agent_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    let after = Agents::open_listing(&dir, listed_empty).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(
+        after.running_listed().map(|r| r.len()),
+        Err(super::agents::UNLISTED_ALL)
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+}
+
+#[test]
+fn global_stop_fails_and_ends_no_agent_when_the_listing_is_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let id = "t-empty-listing-global-stop";
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(format!("{id}.0123456789abcdef"));
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(listed_empty);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+    assert_eq!(
+        r["error"].as_str().unwrap_or_default(),
+        "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
+        "{r:?}"
+    );
+    assert!(
+        super::tree::running(pid),
+        "an agent was ended on an empty listing"
+    );
+    assert_eq!(life_of(&mut c, id), "running");
 }
 
 #[test]

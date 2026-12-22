@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -166,6 +166,9 @@ export interface Frame {
   left?: true;
   /** On a `member` frame with `left`: the domain that let them in, where they no longer hold a verified mailbox. */
   left_domain?: string;
+  /** On a `member` frame with `left`: the creator closed the domain that let them in, which takes them out as
+   *  Remove does, so the host's app changes the room's key as after one. */
+  taken_out?: true;
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
@@ -987,9 +990,8 @@ export class Room extends DurableObject<RoomEnv> {
 
     if (pathname === "/" && method === "DELETE") {
       // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
-      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
-      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
-      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      // that can't erase it.
+      if (this.holdsProject() && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
       return this.destroy();
     }
     const control = this.meta("kind") === "control";
@@ -1136,8 +1138,9 @@ export class Room extends DurableObject<RoomEnv> {
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
+    // The host's app may not have read yet how they went before.
     this.sql.exec(
-      "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
+      "DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1)",
       member,
     );
     // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -1250,7 +1253,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (domains) {
       if (caller.user !== this.meta("owner")) return error("host_only", 403);
       const [, named] = domains;
-      if (method === "GET" && !named) return json({ domains: this.sharingDomains() });
+      if (method === "GET" && !named) return json({ domains: this.sharingDomains(), ...(!domainsSetUp(this.env) && { not_set_up: true }) });
       if (method === "POST" && !named) return this.addDomain(caller.user, read?.body);
       if (method === "DELETE" && named) return this.removeDomain(caller.user, decodeURIComponent(named));
       return error("not_found", 404);
@@ -1471,6 +1474,8 @@ export class Room extends DurableObject<RoomEnv> {
   private async addDomain(user: string, body: unknown): Promise<Response> {
     // Only a project on the server lets in people without a key; a domain gives none.
     if (!this.meta("tasks_on_server")) return error("tasks_not_here", 409);
+    // No one could join through it, and the creator would wait for people who can't come.
+    if (!domainsSetUp(this.env)) return error("domains_not_set_up", 409);
     const { domain: typed, role = DEFAULT_ROLE } = (body ?? {}) as { domain?: unknown; role?: unknown };
     if (typeof typed !== "string") return error("bad_domain", 400);
     const checked = sharingDomain(typed);
@@ -1499,7 +1504,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
     this.log.domain({ user }, domain, null, through.length);
@@ -1554,6 +1559,17 @@ export class Room extends DurableObject<RoomEnv> {
       // A note left behind grants nothing, and one missing costs a line in a list, never access.
       console.error("noting a domain's project failed:", e);
     }
+  }
+
+  /** This room as its creator's list of rooms shows it: its name and `on_server` while it holds the
+   *  only live copy of its project, which a plain delete refuses. Null for any other room. */
+  keptOnServer(user: string): { name: string | null; on_server: true } | null {
+    return this.meta("owner") === user && this.holdsProject() ? { name: this.meta("name") ?? null, on_server: true } : null;
+  }
+
+  /** Once account deletion has erased the log, there is nothing to keep. */
+  private holdsProject(): boolean {
+    return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -1982,7 +1998,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);
-    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    // Not how they went before, as in `takeOut`.
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.left') IS NULL AND (json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1)", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
     }
