@@ -106,8 +106,12 @@ const UNASKED_PIXELS: u64 = 64_000_000;
 
 /// What sips may do with someone else's file: read it and write the picture in the folder
 /// `DIR`, and open nothing else of the person's, nor the network. `mapdb` names file types,
-/// without which sips crashes on an AVIF. The last rule is the scratch file ImageIO names by a
-/// UUID in the person's temporary folder.
+/// without which sips crashes on an AVIF.
+///
+/// The last two rules are the exception: sips insists on a scratch file in the person's own
+/// temporary folder, written as `.<UUID>-<six characters>` and renamed to `<UUID>`. So it can
+/// also read or replace another app's file there whose whole name is a UUID. [`sips`] puts the
+/// pattern in for `UUID`.
 const SIPS_SANDBOX: &str = r##"(version 1)
 (deny default)
 (import "system.sb")
@@ -116,7 +120,8 @@ const SIPS_SANDBOX: &str = r##"(version 1)
 (allow mach-lookup (global-name "com.apple.lsd.mapdb"))
 (allow file-read* (literal "/usr/bin/sips") (subpath (param "DIR")))
 (allow file-write* (subpath (param "DIR")))
-(allow file-read* file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.?[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+-[0-9A-F]+(-[0-9A-Za-z]+)?$"))
+(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.UUID-[0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]$"))
+(allow file-read* file-write-create file-write-unlink (regex #"^/private/var/folders/[^/]+/[^/]+/T/UUID$"))
 "##;
 
 /// Runs sips, held to the folder `only` (its real path) by [`SIPS_SANDBOX`] when given.
@@ -128,11 +133,12 @@ fn sips(
     let (program, args) = match only {
         None => ("/usr/bin/sips", args),
         Some(dir) => {
+            let uuid = [8, 4, 4, 4, 12].map(|n| "[0-9A-F]".repeat(n)).join("-");
             let mut held = vec![
                 "-D".to_string(),
                 format!("DIR={}", dir.to_str()?),
                 "-p".into(),
-                SIPS_SANDBOX.into(),
+                SIPS_SANDBOX.replace("UUID", &uuid),
                 "/usr/bin/sips".into(),
             ];
             held.extend(args);
@@ -904,6 +910,15 @@ mod tests {
         assert!(draw(&dir.join("in.png"), &dir.join("out.png")));
         assert!(!draw(&root.join("outside.png"), &dir.join("leak.png")));
         assert!(!draw(&dir.join("in.png"), &root.join("escape.png")));
+
+        // Beside sips's scratch file, another app's file stays closed to it.
+        let beside = tempfile::Builder::new()
+            .suffix("-0B9C4E5A-1111-4222-8333-444455556666")
+            .tempfile()
+            .unwrap();
+        fs::write(beside.path(), png).unwrap();
+        let beside = beside.path().canonicalize().unwrap();
+        assert!(!draw(&beside, &dir.join("beside.png")));
     }
 
     #[test]

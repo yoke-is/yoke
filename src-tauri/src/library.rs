@@ -3082,6 +3082,7 @@ mod tests {
         assert!(l.preview(&disguised.id, false, &|| false).is_none());
     }
 
+    #[cfg(target_os = "macos")]
     fn add_room_image(l: &Library, mime: &str, bytes: &[u8]) -> Item {
         l.add_from_room(
             NewItem {
@@ -3098,6 +3099,7 @@ mod tests {
     }
 
     /// A `side` x `side` one-bit BMP, all black.
+    #[cfg(target_os = "macos")]
     fn black_bmp(side: u32) -> Vec<u8> {
         let row = side.div_ceil(32) * 4;
         let header: [u32; 15] = [
