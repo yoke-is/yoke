@@ -143,19 +143,20 @@ fn carry(
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
             Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };
-        let Some((id, mut made)) = add(None)? else {
+        let Some((mut id, mut made)) = add(None)? else {
             continue;
         };
         if matches!(&made, Err(r) if r.code.as_deref() == Some("id_used")) {
-            let Some((_, again)) = add(Some(&id))? else {
+            let Some(again) = add(Some(&id))? else {
                 continue;
             };
-            made = again;
+            (id, made) = again;
         }
         match made {
             Ok(made) => {
-                let id = made_id(&made)?;
-                channels::now_on_server(dir, project, &c.id, id).map_err(|e| e.to_string())?;
+                let there = made_id(&made)?;
+                channels::now_on_server(dir, project, &c.id, &id, there)
+                    .map_err(|e| e.to_string())?;
             }
             // Refused for good: it stays on this Mac, and the host is told of each message in it
             // that the server doesn't get.
@@ -230,7 +231,7 @@ fn why_not(r: Refusal) -> BridgeError {
 
 /// Ask `server` for a change to a channel. With no answer the server may have made it all the same,
 /// so its channels are read again: when they show it, by `made`, it is made, and is logged like
-/// any other. None is its answer then.
+/// any other. None is its answer then. Not asked once everything is stopped.
 fn ask_change(
     dir: &Path,
     project: &str,
@@ -238,12 +239,22 @@ fn ask_change(
     (method, path, body): (&str, &str, Value),
     made: &dyn Fn(&[Channel]) -> bool,
 ) -> Result<Option<Value>> {
+    if stopped(dir) {
+        return Err(refused_stopped());
+    }
     match server.ask(method, path, Some(body)) {
         Ok(said) => Ok(Some(said)),
         Err(r) if r.code.is_some() => Err(why_not(r)),
         Err(r) => {
-            // The list alone: this change is no reason to add this Mac's other channels there.
-            let mut reads = (0..3).map(|_| read(dir, project, server));
+            // This change is no reason to add this Mac's other channels there, but one asked for
+            // already may be in the list, not known for this Mac's until its answer is recorded.
+            let look = || {
+                for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
+                    carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
+                }
+                read(dir, project, server)
+            };
+            let mut reads = (0..3).map(|_| look());
             let settled = reads.find(|r| *r != Ok(Took::Stale));
             if !settled.is_some_and(|r| r.is_ok()) {
                 return Err(BridgeError::Refused(format!(
@@ -314,17 +325,18 @@ pub fn set_people(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
-    let mut was = None;
+    let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
-        let there = id_there(dir, project, server, id)?;
+        let its = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
-        let path = format!("/channels/{there}");
+        let path = format!("/channels/{its}");
+        there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "people": people }));
         ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.people, &people))
         })?;
     }
-    channels::set_people_from(dir, project, id, people, by, was)
+    channels::set_people_from(dir, project, id, people, by, was, there.as_deref())
 }
 
 /// `channels::set_agents`, on `server` first when the project moved to it.
@@ -337,17 +349,18 @@ pub fn set_agents(
     by: &str,
 ) -> Result<(View, Option<Vec<String>>)> {
     let agents = channels::chosen_agents(agents)?;
-    let mut was = None;
+    let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
-        let there = id_there(dir, project, server, id)?;
+        let its = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
-        let path = format!("/channels/{there}");
+        let path = format!("/channels/{its}");
+        there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
         ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.agents, &agents))
         })?;
     }
-    channels::set_agents_from(dir, project, id, agents, by, was)
+    channels::set_agents_from(dir, project, id, agents, by, was, there.as_deref())
 }
 
 /// `channels::remove`, on `server` first when the project moved to it.
