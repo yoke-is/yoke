@@ -133,8 +133,6 @@ async function bootWeb() {
         showCount(args.count);
         return undefined as T;
       }
-      // The tab stays "Yoke": a browser keeps its tabs' titles in its history, past a sign-out.
-      case "set_title": return undefined as T;
       case "web_forget": {
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);

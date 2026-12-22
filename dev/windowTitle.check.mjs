@@ -53,6 +53,11 @@ try {
   // On the first-run screen no project is on screen, though one may be selected.
   await app((a) => { a.state.role = 'fresh'; a.setMode({ kind: 'view' }); a.render(); });
   await is('Yoke');
+  // Nor on the setup checklist.
+  await app((a, id) => { a.state.role = 'host'; a.select(id); a.render(); }, first.id);
+  await is(`${first.name}: Building Yoke`);
+  await app((a) => { a.state.setup = true; a.render(); });
+  await is('Yoke');
   console.log('window title check passed');
 } finally {
   await browser.close();
