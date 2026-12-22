@@ -34,7 +34,7 @@ export function supportTeam(user: string | null, now = Date.now()): Promise<Supp
     .then((members) => (Array.isArray(members) ? members : []))
     .catch(() => [] as SupportMember[])
     .then((members) => {
-      // A read that finished after a sign-out or a switch of account is dropped.
+      // A read that finished after a switch of account is dropped; the group is kept per person.
       if (readFor === user) kept = { user, at: Date.now(), members };
       return members;
     })
