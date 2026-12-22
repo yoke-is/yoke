@@ -851,8 +851,8 @@ struct AppMode {
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
-/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item, the
-/// toolbar button and ⌘. in the window still work.
+/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item and ⌘.
+/// in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
     use tauri::{Emitter, Manager};
@@ -866,7 +866,7 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             }
         });
     if let Err(e) = &key {
-        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and the Stop button still work");
+        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and ⌘. in the window still work");
     }
     stop.set_global_key(key.is_ok());
     let menu = (|| {
@@ -893,8 +893,8 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             first.insert(&item, 4)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
         }
-        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
-        // the menu without shortcuts but keeps Settings… and Stop Everything.
+        // Any app-menu shortcut goes right after Stop Everything. A failure here leaves the menu
+        // without shortcuts but keeps Settings… and Stop Everything.
         if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
             eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
         }
@@ -992,7 +992,7 @@ fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
     s.state()
 }
 
-/// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
+/// Stop everything, from the window's key or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
 fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {

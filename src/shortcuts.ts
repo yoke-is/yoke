@@ -6,7 +6,6 @@ import { isRemoteAgent } from "./logic";
 import { admittedOwner, featuresIn, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
-import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
 import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
@@ -18,7 +17,6 @@ import { escapeAccountMenu } from "./components/accountMenu";
 import { escapeProfile } from "./profile";
 import { focusSettingsSearch } from "./settings";
 import { goBack } from "./nav";
-import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
 let sheetOpen = false;
@@ -99,11 +97,6 @@ const ACTIONS: Record<string, () => boolean> = {
     return !!toggle;
   },
   screenshot: captureAnywhere,
-  "emergency-stop": () => {
-    if (!stop.state || stop.state.stopped) return false;
-    confirmEmergencyStop(() => void stopAll("button"));
-    return true;
-  },
   shortcuts: () => {
     sheetOpen = !sheetOpen;
     if (sheetOpen) replacePalette();
@@ -127,8 +120,8 @@ function step(by: 1 | -1): boolean {
 
 /** Holding these steps through the projects at the key-repeat rate. */
 const REPEATABLE = new Set(["previous-project", "next-project"]);
-/** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
-const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
+/** Shortcuts that still work while a modal is up: Settings answers to anything, and ⌘/ closes its own sheet. */
+const OVER_MODALS = new Set(["settings", "shortcuts"]);
 const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
 
 /** A key press and the native menu item it also triggers arrive as two events: whichever comes
@@ -160,7 +153,7 @@ let escapeOverPopup: Event | null = null;
 /** Escape leaves a full-window panel (Settings, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
-  // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
+  // A native modal (a <dialog>, such as a confirmation) cancels itself on Escape; taking the key
   // here would stop that.
   if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
   // Top layer first: the shortcut sheet can open over the overlays, the report sits above What's new.
