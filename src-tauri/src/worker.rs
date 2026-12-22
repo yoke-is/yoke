@@ -613,6 +613,27 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
         Err(_) => Some("Worker cleanup history couldn't be read. Existing agents were kept."),
     }
 }
+/// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
+/// removal that doesn't ask. True when it is kept instead, because its Library has items that
+/// only Remove, which asks first, deletes.
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
+    if !c.created_project
+        || !b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p.id == c.project)
+    {
+        return Ok(false);
+    }
+    if crate::project_forget::library_held(b, &c.project)? {
+        return Ok(true);
+    }
+    crate::project_forget::remove_unasked(b, &c.project)?;
+    Ok(false)
+}
+
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
     let mut entries = cleanup_entries(b)?;
     let key = target.key();
@@ -919,6 +940,8 @@ fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Rec
     })
 }
 fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
+    // One suspended on purpose stays down even if its Mac then restarts.
+    crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
     let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
     b.worker_script(
         &target.host,
@@ -1307,6 +1330,22 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
     Ok(Folders { path, folders })
 }
 
+/// `act`, then `close` each project a Disconnect forgot: one its setup made, which may have been
+/// shared since, so its room is closed as Remove closes it.
+pub fn act_closing(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+    close: impl FnMut(String),
+) -> Result<Check> {
+    let run = || act(Arc::clone(&b), stop, target, action);
+    if !matches!(action, Action::Disconnect) {
+        return run();
+    }
+    crate::closing_dropped(&b, run, close)
+}
+
 pub fn act(
     b: Arc<KitchenBridge>,
     stop: Arc<crate::stop::Stop>,
@@ -1688,7 +1727,7 @@ pub fn act(
                     });
                     if let Err(error) = save(&b, &all) {
                         if created {
-                            let _ = b.store().remove_project(&p.id);
+                            let _ = crate::project_forget::remove_unasked(&b, &p.id);
                         }
                         return Err(error);
                     }
@@ -1872,15 +1911,7 @@ pub fn act(
                 }
             }
             clear_cleanup(&b, &target)?;
-            if c.created_project
-                && b.store()
-                    .load_projects()?
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|p| p.id == c.project)
-            {
-                b.store().remove_project(&c.project)?;
-            }
+            let kept = forget_created(&b, c)?;
             all.remove(i);
             save(&b, &all)?;
             Ok(Check {
@@ -1892,7 +1923,11 @@ pub fn act(
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
-                detail: "Worker disconnected. Installed tools and project files were kept.".into(),
+                detail: if kept {
+                    "Worker disconnected. Installed tools and project files were kept, and so was its project, whose Library has items: remove it from the sidebar to delete them.".into()
+                } else {
+                    "Worker disconnected. Installed tools and project files were kept.".into()
+                },
                 code: None,
                 url: None,
                 project: None,
@@ -3852,7 +3887,14 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
-        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        let mut closed = Vec::new();
+        let close = |id| closed.push(id);
+        act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        assert_eq!(
+            closed,
+            [made[0].id.clone()],
+            "the project its setup made is closed"
+        );
         assert!(!marker.exists());
         assert!(load(&bridge).unwrap().is_empty());
         assert!(folder.is_dir());
@@ -4855,6 +4897,69 @@ echo wrong-kitchen >> {}
         std::fs::read(kept[0].path()).unwrap()
     }
     #[test]
+    fn disconnecting_forgets_the_project_it_made_as_remove_would_unless_its_library_has_items() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let made = b
+            .store()
+            .add_project(
+                "Made",
+                "/Users/test/made",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let mine = b
+            .store()
+            .add_project(
+                "Mine",
+                "/Users/test/mine",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        let connection = |project: &str, created_project: bool| Connection {
+            host: "worker.local".into(),
+            folder: "/Users/test/made".into(),
+            project: project.into(),
+            cook: "c".into(),
+            kitchen: "k".into(),
+            created_project,
+            created_engine: true,
+        };
+        seed(b, &made.id, false);
+        seed(b, &mine.id, false);
+        // A project the person had before the connection is never forgotten with it.
+        assert!(!forget_created(b, &connection(&mine.id, false)).unwrap());
+        assert_kept(b, &mine.id, false);
+        assert!(!forget_created(b, &connection(&made.id, true)).unwrap());
+        assert!(b.store().get_project(&made.id).is_err());
+        assert_forgotten(b, &made.id);
+        assert_kept(b, &mine.id, false);
+
+        let held = b
+            .store()
+            .add_project(
+                "Held",
+                "/Users/test/held",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        seed(b, &held.id, true);
+        assert!(forget_created(b, &connection(&held.id, true)).unwrap());
+        assert!(b.store().get_project(&held.id).is_ok());
+        assert_kept(b, &held.id, true);
+    }
+
+    #[test]
     fn repairing_history_keeps_the_bytes_owns_no_engine_and_keeps_every_cleanup_pending() {
         let rig = crate::bridge::tests::Rig::new();
         let dir = rig.bridge.store().dir();
@@ -5126,6 +5231,22 @@ echo wrong-kitchen >> {}
         assert!(root.join("download.link").is_symlink());
     }
     #[test]
+    fn each_way_a_mac_turns_ssh_away_gets_its_own_words() {
+        use crate::bridge::*;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let said = |host: &str| folders(&bridge, Arc::clone(&stop), host, "").unwrap_err();
+        let refused = |s: &str| BridgeError::Refused(s.into());
+        assert_eq!(said("refused"), refused(WORKER_REMOTE_LOGIN_OFF));
+        assert_eq!(said("down"), refused(WORKER_ASLEEP));
+        assert_eq!(said("nowhere"), refused(WORKER_NOT_FOUND));
+        assert_eq!(said("denied"), refused(WORKER_SIGNIN_SAME_NAME));
+        assert_eq!(said("pat@denied"), refused(WORKER_SIGNIN_TYPED_NAME));
+        // Anything else ssh says stays off the screen.
+        assert_eq!(said("reset"), BridgeError::Unreachable("reset".into()));
+    }
+
+    #[test]
     fn a_resumed_noncheck_action_replaces_its_cancelled_token_before_fake_ssh() {
         let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
         let mut t = target();
@@ -5141,9 +5262,10 @@ echo wrong-kitchen >> {}
             Action::Install,
         )
         .unwrap_err();
-        assert!(
-            matches!(error, BridgeError::Unreachable(_)),
-            "it must reach fake SSH, not reuse a cancelled token: {error}"
+        assert_eq!(
+            error,
+            BridgeError::Refused(crate::bridge::WORKER_ASLEEP.into()),
+            "it must reach fake SSH, not reuse a cancelled token"
         );
         assert!(!jobs()
             .lock()

@@ -750,3 +750,54 @@ describe("closing the limit banners", () => {
     }
   });
 });
+
+describe("the move notice's colour", () => {
+  const move = { at: NOW, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+  const row = (bar: ParentNode) => bar.querySelector<HTMLElement>(".limit-moved")!;
+
+  it("shows a move that worked as blue information on its own", () => {
+    state.role = "host";
+    setLimitAccounts([reading(50)]);
+    setLastMove(move);
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.className).toBe("limit-bar limit-info");
+    expect(row(bar).className).toBe("limit-moved limit-info");
+  });
+
+  it("keeps the move blue while a failed handover beside it stays red", async () => {
+    state.role = "host";
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }];
+    const detail = "The new agent couldn't start.";
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [reading(50)] : cmd === "agent_move_plan" ? [] : { last: move, held: [], failures: [{ at: NOW - 60, detail, project: "p1", cook: "eng" }] });
+    await refreshLimits();
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.className).toBe("limit-bar limit-danger");
+    expect(row(bar).className).toBe("limit-moved limit-info");
+    const problem = bar.querySelector<HTMLElement>(".limit-problem")!;
+    expect(problem.textContent).toBe(`An agent in Yoke: ${detail}`);
+    expect(problem.closest(".limit-info")).toBeNull();
+    state.projects = [];
+  });
+});
+
+describe("Settings places in the limit banners", () => {
+  it("opens Settings → Usage limits from the paused banner's words, by click or keyboard", () => {
+    state.role = "host";
+    setLimitAccounts([main, work]);
+    setLastMove(null, [], [], false);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    const opened: string[] = [];
+    const listen = (e: Event) => opened.push(String((e as CustomEvent).detail));
+    window.addEventListener("yoke:open-settings", listen);
+    try {
+      const link = limitBar(NOW * 1000)!.querySelector<HTMLAnchorElement>(".limit-main a.settings-link")!;
+      expect(link.textContent).toBe("Settings → Usage limits");
+      expect(link.getAttribute("href")).toBe("#settings-usage-limits");
+      link.click();
+      expect(opened).toEqual(["Usage limits"]);
+    } finally {
+      window.removeEventListener("yoke:open-settings", listen);
+      state.status.clear();
+    }
+  });
+});

@@ -229,14 +229,65 @@ fn info(pid: i32) -> Option<Proc> {
     };
     // SAFETY: getsid has no preconditions.
     let sid = unsafe { libc::getsid(pid) };
-    (got == size).then(|| {
-        Proc::new(
+    if got != size {
+        // The kernel gives this only for this user's own processes; one run as another user
+        // (through sudo) is still the agent's, so it is listed from what is open to anyone.
+        return across_users(pid, sid);
+    }
+    Some(Proc::new(
+        pid,
+        info.pbi_ppid as i32,
+        sid,
+        info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    ))
+}
+
+/// `pid` as any user may read it: its parent from its short BSD info, and when it started from
+/// its kinfo_proc, whose extern_proc starts with that time (a timeval, in a union).
+#[cfg(target_os = "macos")]
+fn across_users(pid: i32, sid: i32) -> Option<Proc> {
+    // SAFETY: a zeroed proc_bsdshortinfo is valid plain data, and proc_pidinfo writes at most
+    // its size.
+    let mut short: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
             pid,
-            info.pbi_ppid as i32,
-            sid,
-            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&mut short as *mut libc::proc_bsdshortinfo).cast(),
+            size,
         )
-    })
+    };
+    let (buf, len) = kinfo(pid)?;
+    if got != size || len < 12 {
+        return None;
+    }
+    let secs = i64::from_ne_bytes(buf[0..8].try_into().ok()?);
+    let usecs = i32::from_ne_bytes(buf[8..12].try_into().ok()?);
+    let start = u64::try_from(secs).ok()? * 1_000_000 + u64::try_from(usecs).ok()?;
+    Some(Proc::new(pid, short.pbsi_ppid as i32, sid, start))
+}
+
+/// `pid`'s kinfo_proc from sysctl, which libc doesn't declare, and how many bytes it holds.
+#[cfg(target_os = "macos")]
+fn kinfo(pid: i32) -> Option<([u8; 1024], usize)> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buf = [0u8; 1024];
+    let mut size = buf.len();
+    // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    // A pid that has gone answers with no bytes.
+    (r == 0 && size > 0).then_some((buf, size))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -339,9 +390,12 @@ fn descend(procs: &[Proc], tree: &mut BTreeSet<i32>) {
     }
 }
 
+/// Whether `pid` exists. One this user may not signal (run as another user, as through `sudo`)
+/// exists too, so a Stop never counts it as ended.
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    let signalled = unsafe { libc::kill(pid, 0) } == 0;
+    signalled || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
@@ -356,11 +410,16 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
 
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
 /// `root`): walk and SIGSTOP until a walk finds nothing new. Returns every process in it.
-fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+fn freeze(
+    procs: &dyn Fn() -> Vec<Proc>,
+    root: i32,
+    tag: Option<&str>,
+    known: &BTreeSet<i32>,
+) -> BTreeSet<i32> {
     let mut tree = known.clone();
     tree.insert(root);
     for _ in 0..50 {
-        let next = walk(&snapshot(), root, tag, &tree);
+        let next = walk(&procs(), root, tag, &tree);
         signal(&next, libc::SIGSTOP);
         let grew = next.len() > tree.len();
         tree = next;
@@ -377,18 +436,23 @@ fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> 
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
-    let tree = freeze(root, tag, &BTreeSet::new());
+    end_in(&snapshot, root, tag, grace)
+}
+
+/// [`end`], walking the processes `procs` lists.
+fn end_in(procs: &dyn Fn() -> Vec<Proc>, root: i32, tag: Option<&str>, grace: Duration) -> bool {
+    let tree = freeze(procs, root, tag, &BTreeSet::new());
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
     while Instant::now() < until && tree.iter().any(|&p| alive(p)) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut left = freeze(root, tag, &tree);
+    let mut left = freeze(procs, root, tag, &tree);
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
-        left = freeze(root, tag, &left);
+        left = freeze(procs, root, tag, &left);
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
@@ -402,26 +466,12 @@ pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
 pub fn zombie(pid: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc,
-        // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
-        // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
+        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc.
+        // Its extern_proc starts with a union of two pointers, then p_vmspace, p_sigacts and
+        // p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
         const P_STAT: usize = 36;
         const SZOMB: u8 = 5;
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
-        let mut buf = [0u8; 1024];
-        let mut size = buf.len();
-        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
-        let r = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                4,
-                buf.as_mut_ptr().cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        r == 0 && size > P_STAT && buf[P_STAT] == SZOMB
+        kinfo(pid).is_some_and(|(buf, size)| size > P_STAT && buf[P_STAT] == SZOMB)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -482,6 +532,13 @@ fn recycled(procs: &[Proc], pid: i32, start: Option<u64>) -> bool {
 /// Whether `pid` runs and isn't a zombie.
 pub fn running(pid: i32) -> bool {
     alive(pid) && !zombie(pid)
+}
+
+#[cfg(test)]
+/// An agent id no other run has: Stop ends every process on this Mac started for an id, including
+/// those of another copy of these tests.
+pub fn own_id(name: &str) -> String {
+    format!("{name}-{}", crate::store::new_id())
 }
 
 #[cfg(test)]
@@ -607,10 +664,11 @@ mod tests {
 
     #[test]
     fn a_killed_process_nobody_has_reaped_yet_counts_as_ended() {
-        let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
+        let tag = &own_id("t-zombie");
+        let mut child = tagged_child("/bin/sleep".as_ref(), tag, &["60"]);
         let pid = child.id() as i32;
         let before = running(pid);
-        let ended = end(pid, Some("t-zombie"), Duration::ZERO);
+        let ended = end(pid, Some(tag), Duration::ZERO);
         let (unreaped, after) = (alive(pid), running(pid));
         let _ = child.kill();
         let _ = child.wait();
@@ -671,15 +729,51 @@ int main(int argc, char **argv) {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn another_users_process_is_listed_with_its_parent_and_start() {
+        // launchd runs as root, and its parent is the kernel.
+        let launchd = listed().unwrap().into_iter().find(|p| p.pid == 1);
+        let launchd = launchd.expect("the listing leaves out a process of another user");
+        assert_eq!(launchd.ppid, 0);
+        assert!(
+            launchd.start > 0,
+            "no start time for another user's process"
+        );
+        // Read both ways, this test's own process is the same.
+        let me = std::process::id() as i32;
+        let (mine, sid) = (info(me).unwrap(), unsafe { libc::getsid(me) });
+        let across = across_users(me, sid).unwrap();
+        assert_eq!((across.ppid, across.start), (mine.ppid, mine.start));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_this_user_may_not_signal_keeps_the_agent_running() {
+        // launchd, which this user may not signal, listed as of the ended agent's session. The
+        // stand-in listing keeps the walk from the real processes, and nothing signals pid 1.
+        // SAFETY: signal 0 only checks that the process exists and may be signalled.
+        let refused = unsafe { libc::kill(1, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        assert!(refused, "this test needs a pid it may not signal");
+        let listed = || vec![Proc::tagged(1, 0, GONE, 0, None)];
+        let ended = end_in(&listed, GONE, None, Duration::ZERO);
+        assert!(
+            !ended,
+            "Stop says an agent ended while one of its processes still runs"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_process_that_set_its_title_is_still_the_agents() {
         let dir = tempfile::tempdir().unwrap();
         let (exe, file) = (dir.path().join("titled"), dir.path().join("pid"));
         titled_program(&exe);
         let args = [file.to_str().unwrap(), "run", "dev"];
-        let mut child = tagged_child(&exe, "t-titled", &args);
+        let tag = &own_id("t-titled");
+        let mut child = tagged_child(&exe, tag, &args);
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-titled"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let ended = child.try_wait().unwrap().is_some();
         let _ = child.kill();
         let _ = child.wait();
@@ -715,11 +809,12 @@ int main(int argc, char **argv) {
             "--args",
             file.to_str().unwrap(),
         ];
-        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        let tag = &own_id("t-opener");
+        let mut open = tagged_child("/usr/bin/open".as_ref(), tag, &args);
         assert!(open.wait().unwrap().success());
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, Some("t-opener"), Duration::ZERO);
+        end(GONE, Some(tag), Duration::ZERO);
         let survived = running(pid);
         // SAFETY: kill only sends a signal, to the app this test opened.
         unsafe { libc::kill(pid, libc::SIGKILL) };
