@@ -766,8 +766,10 @@ pub fn send(
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Sign up or log in to Yoke to deploy.");
+    let token = match token() {
+        Ok(token) => token,
+        Err(e) if e == OTHER_ACCOUNT || e == UNCONFIRMED_ACCOUNT => return refused(&e),
+        Err(_) => return refused("Sign up or log in to Yoke to deploy."),
     };
     if stopped() {
         return refused("Everything is stopped. Resume to deploy a preview.");
@@ -1213,32 +1215,64 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-/// The same credential that is sent to the relay identifies who published the preview.
-#[derive(Default)]
-pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
+/// Why a deploy isn't sent, though someone was signed in when it began: a build can take minutes.
+const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
+const UNCONFIRMED_ACCOUNT: &str = "Yoke couldn't check your sign-in again before sending this, so nothing was deployed. Check the connection and deploy again.";
+
+/// The account one change to a preview is made with. Every request takes a current token, since a
+/// build can outlast the one before it, and only a token of the account that began the change: the
+/// log names that account as who published the preview.
+pub(crate) struct DeployAccount {
+    /// Whose the first token was; `None` inside when the token doesn't say.
+    began: Arc<OnceLock<Option<String>>>,
+    source: Token,
+}
+
+impl Default for DeployAccount {
+    fn default() -> Self {
+        Self::asking(Arc::new(|| {
+            crate::auth::access_token().map_err(|e| e.to_string())
+        }))
+    }
+}
 
 impl DeployAccount {
+    pub(crate) fn asking(source: Token) -> Self {
+        Self {
+            began: Arc::default(),
+            source,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn holding(token: &str) -> Self {
-        Self(Arc::new(OnceLock::from(Ok(token.to_string()))))
+        let token = token.to_string();
+        Self::asking(Arc::new(move || Ok(token.clone())))
     }
 
     pub(crate) fn token(&self) -> Token {
-        let cached = Arc::clone(&self.0);
-        Arc::new(move || {
-            cached
-                .get_or_init(|| crate::auth::access_token().map_err(|e| e.to_string()))
-                .clone()
+        let began = Arc::clone(&self.began);
+        let source = Arc::clone(&self.source);
+        Arc::new(move || match source() {
+            Ok(token) => {
+                let account = crate::auth::sub_claim(&token);
+                if *began.get_or_init(|| account.clone()) == account {
+                    Ok(token)
+                } else {
+                    Err(OTHER_ACCOUNT.into())
+                }
+            }
+            Err(e) if began.get().is_some() && e != crate::auth::SIGNED_OUT => {
+                Err(UNCONFIRMED_ACCOUNT.into())
+            }
+            Err(e) => Err(e),
         })
     }
 
     pub(crate) fn origin<'a>(&self, relay: &'a str) -> Origin<'a> {
         Origin {
             relay,
-            account: self
-                .0
-                .get()
-                .and_then(|t| crate::auth::sub_claim(t.as_ref().ok()?)),
+            account: self.began.get().cloned().flatten(),
         }
     }
 }
@@ -1735,6 +1769,28 @@ pub(crate) mod tests {
 
     pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
+    }
+
+    /// The `n`th access token of `user`, one the stand-in relay takes.
+    pub(crate) fn token_for(user: &str, n: u32) -> String {
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let claims = serde_json::json!({ "sub": user, "n": n }).to_string();
+        format!("test-token.{}.signed", b64.encode(claims))
+    }
+
+    #[test]
+    fn each_request_of_a_deploy_carries_the_newest_token_of_the_same_account() {
+        let asked = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&asked);
+        let account = DeployAccount::asking(Arc::new(move || {
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            Ok(token_for("user_a", *n))
+        }));
+        let token = account.token();
+        assert_eq!(token(), Ok(token_for("user_a", 1)));
+        assert_eq!(token(), Ok(token_for("user_a", 2)));
+        assert_eq!(account.token()(), Ok(token_for("user_a", 3)));
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
