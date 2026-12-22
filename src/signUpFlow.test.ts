@@ -97,6 +97,24 @@ describe('hosted email sign-in', () => {
     // A Mac client set to the shared client's id doesn't narrow the shared client's redirects.
     expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'desktop')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
   });
+  it("resumes Clerk's /oauth/authorize/continue, where a client with its consent screen off comes back from", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize/continue?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    for (const [client, redirect] of [['mac', 'http://127.0.0.1:50999/callback'], ['desktop', 'is.yoke.ios://oauth/callback'], ['web', 'https://app.yoke.is/oauth/callback']])
+      expect(resumeUrl(at(client, redirect), issuer, 'desktop', 'mac', 'web')).toBe(at(client, redirect));
+    expect(() => resumeUrl(at('mac', 'https://app.yoke.is/oauth/callback'), issuer, 'desktop', 'mac', 'web')).toThrow('invalid_resume');
+    expect(() => resumeUrl(at('other', 'http://127.0.0.1:50999/callback'), issuer, 'desktop', 'mac', 'web')).toThrow('invalid_resume');
+    expect(() => resumeUrl(at('mac', 'http://127.0.0.1:50999/callback').replace(issuer, 'https://accepted-rattler-8017.accounts.dev'), issuer, 'desktop', 'mac')).toThrow('invalid_resume');
+  });
+  it("resumes the web app's own client only back to the web app's callbacks, and only once the page is told it", () => {
+    const issuer = 'https://clerk.yoke.is';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    for (const redirect of ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'])
+      expect(resumeUrl(at('web', redirect), issuer, 'desktop', 'mac', 'web')).toBe(at('web', redirect));
+    for (const redirect of ['http://127.0.0.1:50999/callback', 'is.yoke.ios://oauth/callback'])
+      expect(() => resumeUrl(at('web', redirect), issuer, 'desktop', 'mac', 'web'), redirect).toThrow('invalid_resume');
+    expect(() => resumeUrl(at('web', 'https://app.yoke.is/oauth/callback'), issuer, 'desktop', 'mac')).toThrow('invalid_resume');
+  });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
     const consent = 'https://accepted-rattler-8017.accounts.dev/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
@@ -254,6 +272,16 @@ describe('which way the page opens', () => {
     }
     document.querySelector<HTMLAnchorElement>('.switch')!.click();
     expect(document.querySelector('button')!.textContent).toBe('Log in');
+  });
+  it('heads the page Log in for someone who pressed Log in, and goes back to the plain heading on Sign up', () => {
+    location.hash = '#log-in';
+    document.body.innerHTML = page.replace('<h1></h1>', '<h1>Sign up or log in</h1>');
+    mountEmailPage({ client: {} } as any, config);
+    expect(document.querySelector('h1')!.textContent).toBe('Log in');
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('h1')!.textContent).toBe('Sign up or log in');
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('h1')!.textContent).toBe('Log in');
   });
 });
 
@@ -533,6 +561,7 @@ describe("signing the Mac in with its own client, which has no consent screen to
     return clerk;
   };
   const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  const settleQuick = () => new Promise((r) => setTimeout(r, 20));
   const choices = () => [...document.querySelectorAll<HTMLInputElement>('input[name="team"]')];
   const resume = (client: string) => history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(authorize(client)));
   beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; resume('mac'); });
@@ -576,6 +605,36 @@ describe("signing the Mac in with its own client, which has no consent screen to
     document.body.innerHTML = page;
     mountExistingSession(fresh, config);
     await vi.waitFor(() => expect(fresh.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(choices()).toHaveLength(0);
+  });
+
+  it("asks the same way for the web app's own client, whose consent screen is off too", async () => {
+    history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(`https://clerk.example.test/oauth/authorize?client_id=web&response_type=code&redirect_uri=${encodeURIComponent('https://app.yoke.is/oauth/callback')}`));
+    const clerk = signedIn();
+    mountExistingSession(clerk, { ...config, web: 'web' });
+    submit();
+    await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+  });
+
+  it("asks after another client's sign-in in this tab, and goes on without asking only for the client just picked for", async () => {
+    // The shared client's sign-in goes on with no question and leaves its continue behind.
+    resume('desktop');
+    const clerk = signedIn();
+    mountExistingSession(clerk, config);
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    // The Mac's own client, a moment later in the same tab: shown, not continued, and its press asks.
+    resume('mac'); document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await settleQuick();
+    expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+    // Clerk's bounce back for that same client goes on without asking again.
+    history.replaceState(null, '', '/sign-in?redirect_url=' + encodeURIComponent(authorize('mac').replace('/oauth/authorize?', '/oauth/authorize/continue?')));
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(3));
     expect(choices()).toHaveLength(0);
   });
 

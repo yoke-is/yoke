@@ -2194,6 +2194,17 @@ mockIPC(async (cmd, args) => {
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
+    // As chat::ask_again: the host's open message; the mock's agents always still have it, so
+    // they get a reminder and nothing is sent again.
+    case "chat_ask_again": {
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the project owner can ask an agent again." };
+      const { message } = args as { message: string };
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      if (sent?.type !== "sent") throw { kind: "invalid", message: "no such message in this thread" };
+      const e: ChatEvent = { type: "asked_again", id: message, at: Date.now(), resent: false };
+      record(a.id, e);
+      return e;
+    }
     // As chat::reaction's react: the host's, an offered emoji, on a message in the thread.
     case "chat_react": {
       if (guestIn(a.id)) throw { kind: "invalid", message: "Only the project owner can react here." };

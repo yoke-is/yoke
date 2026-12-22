@@ -1438,6 +1438,11 @@ impl Rooms {
         removed: bool,
         shares: &crate::item_shares::Shares,
     ) -> Result<(), String> {
+        // A removed project is off the list by now, so the node stops following it at once: the
+        // relay calls below can be slow, and quitting Yoke ends them.
+        if removed {
+            crate::node_server::follow_later(self.dir.clone());
+        }
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -2746,14 +2751,16 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (seen, requests) = mpsc::channel();
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().to_path_buf();
         std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let request = read_whole(&mut socket);
+            let told = crate::node_server::told(&app);
             let _ = socket.write_all(json_reply("204 No Content", "").as_bytes());
-            seen.send(request.lines().next().unwrap_or_default().to_string())
-                .unwrap();
+            let line = request.lines().next().unwrap_or_default().to_string();
+            seen.send((line, told)).unwrap();
         });
-        let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
         r.token = Arc::new(|_| Ok("host-token".into()));
@@ -2762,15 +2769,15 @@ mod tests {
         save_item_room(d.path(), &item).unwrap();
 
         r.close("p", true, &shares(d.path())).unwrap();
-        assert_eq!(
-            requests
-                .recv_timeout(std::time::Duration::from_secs(4))
-                .unwrap(),
-            format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1")
-        );
+        let (line, told_first) = requests
+            .recv_timeout(std::time::Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(line, format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1"));
+        // The project is off the list already, and the relay can be slow or away.
+        assert_eq!(told_first, 1, "the node is told before the relay is asked");
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
         let told = crate::node_server::told(d.path());
-        assert_eq!(told, 1, "the node is told what this Mac still hosts");
+        assert_eq!(told, 2, "and again, what this Mac still hosts");
     }
 
     /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.

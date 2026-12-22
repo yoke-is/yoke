@@ -140,7 +140,7 @@ done
 ```
 
 Each answer names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
-client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second);
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second), and `web` when it has the web app's own client set (`CLERK_WEB_AUDIENCE`, `CLERK_ALT_WEB_AUDIENCE`);
 an empty one means the page couldn't serve sign-in. The two issuers above are the instances in use
 as of December 2026. A `redirect_url` that isn't a configured second instance, or a second instance
 missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLISHABLE_KEY`, gets
@@ -165,13 +165,17 @@ Room routes use a Clerk OAuth access token, except for the public pages and shar
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
-or, when set, `CLERK_MAC_AUDIENCE` (the Mac app's own OAuth client, which skips
-Clerk's consent screen; the iPhone and web keep the shared one). At least one
+or, when set, `CLERK_MAC_AUDIENCE` or `CLERK_WEB_AUDIENCE` (the Mac app's and the web app's own
+OAuth clients, which skip Clerk's consent screen; the iPhone keeps the shared one). At least one
 must be present, each one present must name the same app, and `aud`, if the
 token has one, must include it or the issuer, which Clerk may fill in when the
 app names no resource. The header must be `typ: at+jwt`. The relay uses only
 `sub` (a `user_…` id), and its hosted sign-in page resumes a
-`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener. The relay then asks Clerk's Backend API whether
+`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener, and a
+`CLERK_WEB_AUDIENCE` one only back to the web app's callbacks. For both it asks a person in several
+teams which one to use, since Clerk's consent screen, where that question is otherwise asked, is
+off; with consent off, Clerk sends a signed-out person back to the page from
+`/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email, photo address) for 5 minutes, for that Clerk instance only. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -179,6 +183,21 @@ an org admin who didn't create the room is an ordinary member of it.
 
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
+
+### The Identity entrypoint
+
+yoke.is's site Worker (yoke-is/yoke-website), deployed apart in the same
+Cloudflare account, has no Clerk settings of its own. It asks this one through a
+service binding to the `Identity` entrypoint
+(`{ binding = "IDENTITY", service = "yoke-relay", entrypoint = "Identity" }`),
+whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
+above on an app's access token, or `verifyPreviewSession` on a browser session
+token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
+or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
+reads the account from Clerk's Backend API and adds the addresses Clerk verified
+(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+locked or deleted account is then signed out. RPC has no URL, so this adds
+nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
 

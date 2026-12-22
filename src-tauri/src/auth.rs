@@ -1208,17 +1208,17 @@ pub fn configured() -> Result<(), AuthError> {
 }
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
-/// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
-/// which gives an account without a project organization its first one before OAuth consent
-/// fixes the token's grants; Clerk's own consent would return a token without one every time.
+/// Browser sign-in, through the relay's sign-in page when the sign-in is for that relay: it gives
+/// an account without a project organization its first one, and asks a person in several teams
+/// which one to use, before resuming the authorization. Clerk's own authorize URL would skip both
+/// for someone already signed in there once a client's consent screen is off. A sign-in for another
+/// server goes straight to Clerk.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
-pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
+pub fn sign_in(log_in: bool) -> Result<Person, AuthError> {
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u, relay| {
-            let hosted = relay.filter(|_| prepare_organization);
-            crate::links::open(&sign_in_page(hosted, u, log_in)).map_err(|e| e.to_string())
-        },
+        // The relay's page only for a sign-in meant for it: another server's goes straight to Clerk.
+        |u, relay| crate::links::open(&sign_in_page(relay, u, log_in)).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
@@ -1396,15 +1396,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
+    fn every_sign_in_resumes_through_the_relays_sign_in_page() {
         let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
-        assert_eq!(sign_in_page(None, authorize, false), authorize);
         let relay = Some("https://relay-staging.yoke.is/");
         let page = sign_in_page(relay, authorize, false);
-        assert_eq!(
-            sign_in_page(None, authorize, true),
-            format!("{authorize}#log-in")
-        );
         assert_eq!(
             sign_in_page(relay, authorize, true),
             format!("{page}#log-in")
@@ -1814,6 +1809,27 @@ pub(crate) mod tests {
         assert_eq!(
             relay_pages(&own, crate::relay::STAGING_RELAY).as_deref(),
             Some(crate::relay::STAGING_RELAY)
+        );
+    }
+
+    #[test]
+    fn a_sign_in_for_another_server_opens_clerks_own_page_and_one_for_the_apps_relay_its_page() {
+        let authorize =
+            "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&state=s";
+        // Yoke's own sign-in on another server: no relay's pages, so Clerk's page as it is.
+        let own = Servers::of(true, Some("https://my.server"));
+        let other = relay_pages(&own, "https://my.server");
+        assert_eq!(sign_in_page(other.as_deref(), authorize, false), authorize);
+        assert_eq!(
+            sign_in_page(other.as_deref(), authorize, true),
+            format!("{authorize}#log-in")
+        );
+        // The same sign-in on the app's relay goes through that relay's sign-in page.
+        let mine = relay_pages(&own, crate::relay::PRODUCTION_RELAY);
+        let page = sign_in_page(mine.as_deref(), authorize, false);
+        assert_eq!(
+            page.split_once('?').unwrap().0,
+            format!("{}/sign-in", crate::relay::PRODUCTION_RELAY)
         );
     }
 

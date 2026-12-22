@@ -5578,6 +5578,14 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     crate::node_server::follow(&dev, home.path()).unwrap();
     assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
 
+    // Its project removed, but its room not closed yet: the node stops following it all the same.
+    fs::write(app.join("projects.json"), r#"{"projects": []}"#).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+    fs::remove_file(app.join("projects.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1);
+
     // A room closed: the node stops following it.
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
     crate::node_server::follow(&app, home.path()).unwrap();

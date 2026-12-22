@@ -485,6 +485,7 @@ jobs:
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
+          bash scripts/tests/cargo-prune.test.sh
           bash scripts/tests/cancel-superseded.test.sh
           bash scripts/tests/health-notice.test.sh
       # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
