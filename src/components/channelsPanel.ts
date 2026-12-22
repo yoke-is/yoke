@@ -146,7 +146,9 @@ export const channelName = (project: string, channel: string): string =>
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
   const now = currentChannel(project);
   const all = written.get(project) ?? [];
-  const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
+  // A channel the words were written for is named before a sketch whose channel nobody knows.
+  const named = all.filter((c) => c !== UNPLACED);
+  const channel = named.find((c) => channelGone(project, c)) ?? named.find((c) => c !== now) ?? (all.includes(UNPLACED) ? UNPLACED : now);
   const gone = channelGone(project, channel);
   return gone || channel !== now ? { channel, gone } : null;
 }

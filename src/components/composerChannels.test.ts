@@ -942,4 +942,20 @@ describe("the host's sketch kept on this Mac, after Yoke quits and opens again",
     await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
+
+  it("kept before its channel was saved, doesn't hide that the words beside it were for a private channel", async () => {
+    keptSketch = { scene, note: "" };
+    await launch();
+    panel.choose("p", "c1");
+    type("Our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    await flush();
+    expect(panel.currentChannel("p")).toBe("general");
+    await canvas();
+    await attach();
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    await enter();
+    expect(went()).toEqual([]);
+  });
 });
