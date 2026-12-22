@@ -258,7 +258,9 @@ impl Bd {
     fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
         all.extend(args);
-        self.run(&all, stdin)
+        let said = self.run(&all, stdin);
+        crate::beads::wrote(&self.folder);
+        said
     }
 
     fn export(&self) -> Result<Held, String> {

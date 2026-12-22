@@ -240,6 +240,11 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** Sends holding their words while an earlier message from the same project goes: the box is empty
+ *  by then, and only the send has them. */
+const waitingSends = new Set<{ project: string; text: string }>();
+/** The box is letting its words go to another composer: neither it nor the drafts hold them yet. */
+let lettingGo = false;
 // Each project's unsent words and long pastes go across a reload; the words in the box are the
 // shown project's draft.
 carry("composer", async () => {
@@ -258,8 +263,9 @@ carry("composer", async () => {
     return out;
   };
   const before = copy();
-  // A project switch in progress still writes to the built composer.
-  while (switching) await new Promise((r) => setTimeout(r, 50));
+  // A project switch in progress still writes to the built composer, and a box letting its words go
+  // hasn't put them in the draft yet.
+  while (switching || lettingGo) await new Promise((r) => setTimeout(r, 50));
   const b = built;
   const p = current;
   let said: string | null = null;
@@ -274,6 +280,10 @@ carry("composer", async () => {
   const now = copy();
   for (const [k, c] of before) if (!now.has(k) && c.project && !listed.has(c.project)) now.set(k, c);
   if (b && p && said !== null) now.set(p.id, { project: p.id, place: "composer", key: p.id, text: said });
+  // Older than what the box or the draft holds.
+  for (const w of [...waitingSends].reverse()) {
+    if (w.text) now.set(w.project, { project: w.project, place: "composer", key: w.project, text: [w.text, now.get(w.project)?.text].filter(Boolean).join(" ") });
+  }
   return [...now.values()];
 }, (items) => {
   for (const c of items) {
@@ -308,7 +318,7 @@ carry("composer", async () => {
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -608,12 +618,14 @@ const mic = handover({
     const p = current;
     current = null;
     handedOff += 1;
+    lettingGo = !!b;
     render();
     if (!b) return;
     try {
       const words = await b.vc.controller.release();
       if (p) keepDraft(p.id, words);
     } finally {
+      lettingGo = false;
       b.vc.destroy();
     }
   },
@@ -843,11 +855,24 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      /** Words thrown back go in the box without an input event: once they are in, they are what the
+       *  next edit changes, and the box asks where they go. */
+      const handedBack = (then = () => {}) =>
+        setTimeout(() => {
+          then();
+          if (built && current?.id === p.id) before = built.text.value;
+          render();
+        });
       /** The box let these words go while they were being sent, so only here are they still kept. */
       const keep = (problem: string) => {
         if (!state.projects.some((x) => x.id === p.id)) return;
         const box = built;
-        if (box && current?.id === p.id) puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        if (box && current?.id === p.id) {
+          // A press of Send waiting in the box was for what it held; with these words back it would
+          // send them again.
+          box.vc.controller.holdSend();
+          puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        }
         else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
         if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
       };
@@ -856,11 +881,20 @@ function build(): Built {
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
         wroteIn(p.id);
-        while (going.has(p.id)) await going.get(p.id)!.over;
+        const waiting = { project: p.id, text };
+        waitingSends.add(waiting);
+        try {
+          while (going.has(p.id)) await going.get(p.id)!.over;
+        } finally {
+          waitingSends.delete(waiting);
+        }
         if (current?.id !== p.id || currentChannel(p.id) !== from || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
-          if (at === handedOff) throw { kind: "send", message };
+          if (at === handedOff) {
+            handedBack();
+            throw { kind: "send", message };
+          }
           keep(message);
           render();
           return;
@@ -882,10 +916,7 @@ function build(): Built {
       const back = () => {
         wroteIn(p.id, channel);
         if (mine) mine.returning = true;
-        setTimeout(() => {
-          settled();
-          render();
-        });
+        handedBack(settled);
       };
       // A task picked while this is on its way is the next message's.
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
@@ -954,8 +985,9 @@ function build(): Built {
       }
       if (at !== handedOff) {
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        render();
+        // Noted before the redraw, which would take the words for the channel on screen.
         back();
+        render();
         return;
       }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;

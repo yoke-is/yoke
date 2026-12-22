@@ -449,7 +449,7 @@ fn open_in(
         p.kitchen.clone(),
     ) {
         eprintln!("yoke: logging the add of {}: {e}", p.name);
-        if let Err(r) = b.store().remove_project(&p.id) {
+        if let Err(r) = crate::project_forget::remove_unasked(b, &p.id) {
             eprintln!("yoke: forgetting {} after its log failed: {r}", p.name);
         }
         return Err(crate::bridge::BridgeError::Invalid(format!(
@@ -1118,6 +1118,19 @@ mod tests {
         // Its log can't be written: the add fails after its swarm started there, so it stays.
         std::fs::create_dir(&dir).unwrap();
         let rig = crate::bridge::tests::Rig::new();
+        let other = rig
+            .bridge
+            .store()
+            .add_project(
+                "Yoke",
+                "/y",
+                crate::store::KitchenRef {
+                    host: super::LOCAL.into(),
+                    name: "yoke".into(),
+                },
+            )
+            .unwrap();
+        crate::project_forget::tests::seed(&rig.bridge, &other.id, true);
         std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
         let e = super::open_in(
             &rig.bridge,
@@ -1130,6 +1143,14 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("couldn't record the add"), "{e}");
         assert!(dir.is_dir());
+        // A project forgotten this way is new, so nothing of its own is left; another's stays.
+        crate::project_forget::tests::assert_kept(&rig.bridge, &other.id, true);
+        let libraries: Vec<_> = std::fs::read_dir(rig.bridge.store().dir().join("library"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(libraries, [other.id.as_str()]);
+        assert_eq!(rig.bridge.config().sparkle_projects, [other.id.as_str()]);
     }
 
     #[test]

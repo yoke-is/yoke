@@ -28,8 +28,8 @@ export function moveRow(m: ServerMove | undefined): { text: string; button?: str
 export function moveQuestion(name: string, people: number): { title: string; detail: string[] } {
   const detail = [
     "This can't be undone. You also won't be able to stop sharing the project or remove it from Yoke.",
-    "Its tasks, comments and memories go to the server now, and what's said in its chat goes there from now on. The server keeps them in plain text it can read, with every earlier version, and everyone you let in can read them.",
-    "bd on this Mac becomes a read-only copy, and the encrypted copy of the tasks that sharing kept is deleted. The project's code, files and chat so far stay on this Mac.",
+    "Its tasks, comments and memories go to the server now, and what's said in its chat goes there from now on. The server keeps them in plain text it can read, with every earlier version, and everyone you let in can read them. A private channel stays private there, and can never be opened to everyone again.",
+    "bd on this Mac becomes a read-only copy, and the encrypted copy of the tasks that sharing kept is deleted. The project's code, files and chat so far stay on this Mac. Its Library, pictures and direct messages do too. Anyone who uses this Mac can read what stays here, even when you're signed out of Yoke.",
   ];
   if (people) detail.push(`${people === 1 ? "The person you let in stops" : `The ${people} people you let in stop`} seeing new tasks and chat in Yoke for Mac. They can open the project at app.yoke.is.`);
   return { title: `Move ${name} to its project server?`, detail };

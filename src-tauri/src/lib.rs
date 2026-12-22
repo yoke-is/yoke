@@ -94,6 +94,7 @@ pub mod products;
 mod project_access;
 pub mod project_channels;
 pub mod project_chat;
+mod project_forget;
 mod project_gate;
 pub mod project_tasks;
 pub mod pull_requests;
@@ -2110,8 +2111,7 @@ async fn remove_project(
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
-        let _ = b.set_sparkle(&id, false);
-        memory_store::forget_everywhere(b.store().dir(), &id);
+        project_forget::forget_memory(b, &id);
         // The Forget prompt promises this, so a failure is said, not only logged.
         let library = library::forget_project(b.store().dir(), &id)
             .err()
@@ -2739,7 +2739,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     match saved {
         Some(h) if h.room.relay != relay::base() => Err(UiError {
             kind: "failed".into(),
-            message: "This project's sharing uses another relay.".into(),
+            message: "This project's sharing uses another server.".into(),
         }),
         Some(h) if !h.is_closed() => Ok(Some(h.room.room)),
         _ => Ok(None),
@@ -4251,9 +4251,8 @@ async fn beads_list(
         let project = b.store().get_project(&id)?;
         // Without `known` the answer is the list itself, as it always was.
         let Some(known) = known else {
-            return Ok(
-                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
-            );
+            let beads = beads::recent(b, &project, beads::READ_TIMEOUT)?;
+            return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
         };
         let (version, beads) = beads::list_since(b, &project, Some(&known))?;
         let mut answer = serde_json::json!({ "version": version });
@@ -11158,7 +11157,7 @@ mod tests {
                 ("auth", message.as_str())
             );
         }
-        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        let other = super::from_room::<()>(Err("Yoke's server answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
     }
 

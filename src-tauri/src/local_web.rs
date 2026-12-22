@@ -180,7 +180,7 @@ impl Host {
         }
         let p = store.get_open_project(id)?;
         match cmd {
-            "tasks" => Ok(json!(beads::list(b, &p)?)),
+            "tasks" => Ok(json!(beads::recent(b, &p, beads::READ_TIMEOUT)?)),
             "memory" => Ok(json!(beads::memories(b, &p)?)),
             "chat" => {
                 let mut chat: Vec<_> = undeleted(self.threads.history(id)?)
