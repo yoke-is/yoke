@@ -16,6 +16,13 @@ it("keeps a blank line between the 'What leaves the Mac' bullets, so edits to ne
   expect(touching).toEqual([]);
 });
 
+it("keeps every line short enough for edits to different sentences to merge cleanly", () => {
+  // Git merges by line, so two edits to one long line conflict. Put the next sentence on its own
+  // line, indented like the text above it, so it stays in the same bullet or paragraph.
+  const long = text.split("\n").filter((l) => l.length > 2000).map((l) => `${l.length} characters: ${l.slice(0, 60)}`);
+  expect(long).toEqual([]);
+});
+
 // These run here and not in the Rust tests, which would have to embed AGENTS.md: a change to it alone
 // would then run the merge queue's macOS legs (scripts/ci/needs-macos.sh).
 it("gives the agent-chat command the Rust test runs against a stand-in remote", () => {
