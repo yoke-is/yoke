@@ -244,6 +244,8 @@ const pastes = new Map<string, { text: string }[]>();
 interface Waiting {
   project: string;
   text: string;
+  /** The channel it was written in, which the emptied box no longer notes. */
+  channel: string;
   taken?: boolean;
 }
 /** Sends holding their words while an earlier message from the same project goes: the box is empty
@@ -302,9 +304,19 @@ carry("composer", async () => {
   for (const w of waitingSends) held.add(w);
   for (const w of [...held, ...lost].reverse()) {
     // One that ended meanwhile put its words back in its draft, unless its project is gone from the list.
-    if (!lost.includes(w) && !waitingSends.has(w) && listed.has(w.project)) continue;
+    if (!lost.includes(w) && !waitingSends.has(w as Waiting) && listed.has(w.project)) continue;
     if (w !== released) (w as Waiting).taken = true;
     if (w.text) now.set(w.project, { project: w.project, place: "composer", key: w.project, text: [w.text, now.get(w.project)?.text].filter(Boolean).join(" ") });
+  }
+  for (const w of held) {
+    const key = `${w.project}#channels`;
+    const words = now.get(w.project);
+    if (!w.taken || !words) continue;
+    const noted = JSON.parse(now.get(key)?.text ?? "[]") as string[];
+    now.set(key, { project: w.project, place: "composer", key, text: JSON.stringify([...new Set([...noted, w.channel])]) });
+    // After its channels, which have to be known first.
+    now.delete(w.project);
+    now.set(w.project, words);
   }
   return [...now.values()];
 }, (items) => {
@@ -912,7 +924,7 @@ function build(): Built {
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
         wroteIn(p.id);
-        const waiting: Waiting = { project: p.id, text };
+        const waiting: Waiting = { project: p.id, text, channel: from };
         waitingSends.add(waiting);
         try {
           while (going.has(p.id)) await going.get(p.id)!.over;

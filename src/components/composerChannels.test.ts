@@ -863,6 +863,27 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(went()).toEqual([]);
   });
 
+  it.each([[false, ["c1"]], [true, ["c1", "general"]]])("a waiting message's channel goes across a reload (newer words after a jump: %s)", async (newer, channels) => {
+    const { gather } = await import("../carry");
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    draw();
+    if (newer) {
+      jump("m9");
+      type("Third");
+    }
+    const given = (await gather()).filter((c) => c.place === "composer");
+    expect(given.filter((c) => c.key === "p#channels").map((c) => JSON.parse(c.text).sort())).toEqual([channels]);
+    expect(given.findIndex((c) => c.key === "p#channels")).toBeLessThan(given.findIndex((c) => c.key === "p"));
+    take(null);
+    await flush();
+  });
+
   it("words the box is letting go of go across a reload", async () => {
     const { gather } = await import("../carry");
     type("Kept");
