@@ -600,8 +600,8 @@ invite stands and `emailed` is false. Sent again with the same `id`, it makes an
 The creator can open a project on the server to everyone who signs in with an email at a domain, at one role:
 `POST /api/projects/<room>/domains` `{domain, role?}` (201 `{domain, role, created}`; the role defaults to Collaborator),
 `GET /api/projects/<room>/domains` (`{domains: [{domain, role, created, joined}]}`, `joined` counting the members it let in)
-and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`),
-and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
+and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`).
+Adding one is only for a project whose tasks are here (409 `tasks_not_here`); listing and removing aren't. The domain is stored trimmed, lower case and in its
 `xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
 disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
 A domain's role is fixed: adding it again at the same role answers 200 with it as it is, at another 409 `domain_exists`.
@@ -619,7 +619,9 @@ A member let in by a domain is checked again at each membership refresh (every 5
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
 doesn't count for domains or isn't from the instance that knew them here; their Macs then stop following the project and
-their open sockets close with 4013. Removing the domain takes out everyone it let in
+their open sockets close with 4013. So it goes when the second Clerk instance (`CLERK_ALT_*`) is taken out of the settings: those
+who joined through it are refused, but stay members and count in `joined` until the creator removes them or their domain, and are
+back in if it returns. Removing the domain takes out everyone it let in
 (those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
 through the creator's Admit, even if the domain is added again.
 
@@ -1119,6 +1121,8 @@ the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missi
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
 warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
+theirs included, answers 404 `project_erased`.
 To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
