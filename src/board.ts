@@ -20,6 +20,7 @@ import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { roleLabel } from "./directoryLogic";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -757,7 +758,7 @@ class Board {
     const label = arciLabeller(choices, (entry) => {
       if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
       const role = roles.get(entry.id);
-      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+      return role ? roleLabel(role) : undefined;
     });
     const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
     const readOnly = !!this.room && !sent?.canChange;
@@ -2675,7 +2676,7 @@ class Board {
       if (entry === host) return "project owner";
       if (typeof entry === "string") return undefined;
       const role = roles.get(entry.id);
-      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+      return !role ? "left" : role === "not let in" ? role : roleLabel(role);
     });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
