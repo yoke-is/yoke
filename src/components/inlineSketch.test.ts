@@ -12,7 +12,7 @@ function rig(saved:SketchDraft|null=null){
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
-// jsdom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
+// happy-dom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
 // over everything.
 let shown:Element|null=null;let asked:number[]=[];document.elementFromPoint=(x,y)=>{asked=[x,y];return shown??document.querySelector("dialog[open]");};
 afterEach(()=>{shown=null;dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
