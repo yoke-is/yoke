@@ -8,7 +8,7 @@
 //! someone it has let in. Only signing out, an ended session or the server's own `not_member`
 //! closes it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -413,8 +413,8 @@ pub fn confirm(
     stopped: &dyn Fn() -> bool,
     ask: &dyn Fn(&Binding, &Account) -> Result<bool, String>,
 ) {
-    // One pass at a time: the minute's check and a sign-in's needn't both ask.
-    let Ok(_one) = CONFIRMING.try_lock() else {
+    // One pass at a time for a data folder: the minute's check and a sign-in's needn't both ask.
+    let Some(_one) = Confirming::start(dir) else {
         return;
     };
     let Some(who) = account(dir) else {
@@ -440,7 +440,25 @@ pub fn confirm(
     }
 }
 
-static CONFIRMING: Mutex<()> = Mutex::new(());
+/// The data folders a `confirm` pass is running for.
+static CONFIRMING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A running pass for one data folder, which ends when this is dropped.
+struct Confirming(PathBuf);
+
+impl Confirming {
+    fn start(dir: &Path) -> Option<Self> {
+        lock(&CONFIRMING)
+            .insert(dir.to_path_buf())
+            .then(|| Confirming(dir.to_path_buf()))
+    }
+}
+
+impl Drop for Confirming {
+    fn drop(&mut self) {
+        lock(&CONFIRMING).remove(&self.0);
+    }
+}
 
 /// How often `confirm` asks again, while a project stays closed to someone signed in.
 pub const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -646,6 +664,42 @@ mod tests {
     }
 
     #[test]
+    fn a_second_pass_for_a_data_folder_asks_nothing_while_one_runs_and_another_folders_does() {
+        let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for d in [&one, &other] {
+            record(d.path(), "p", &moved());
+            save(d.path(), |s| s.account = Some(ada()));
+        }
+        let (inside, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let (tell_inside, wait_release) = (Mutex::new(inside.0), Mutex::new(release.1));
+        let first = one.path().to_path_buf();
+        let running = std::thread::spawn(move || {
+            confirm(&first, &|| false, &|_, _| {
+                let _ = lock(&tell_inside).send(());
+                let _ = lock(&wait_release).recv();
+                Err("offline".into())
+            })
+        });
+        inside
+            .1
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let asked = std::cell::Cell::new(0);
+        let count = |_: &Binding, _: &Account| {
+            asked.set(asked.get() + 1);
+            Err("offline".into())
+        };
+        confirm(one.path(), &|| false, &count);
+        assert_eq!(asked.get(), 0, "the running pass answers for this folder");
+        confirm(other.path(), &|| false, &count);
+        assert_eq!(asked.get(), 1, "another folder's pass isn't held up");
+        release.0.send(()).unwrap();
+        running.join().unwrap();
+        confirm(one.path(), &|| false, &count);
+        assert_eq!(asked.get(), 2, "the next pass, once that one ended");
+    }
+
+    #[test]
     fn a_signed_in_member_with_no_saved_answer_gets_in_once_the_server_is_asked() {
         let d = tempfile::tempdir().unwrap();
         record(d.path(), "p", &moved());
@@ -705,6 +759,44 @@ mod tests {
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
         said(d.path(), "https://relay.example", "r1", &ada(), true);
         assert_eq!(may_open(d.path(), "p"), Access::Open);
+    }
+
+    #[test]
+    fn projects_closing_together_reach_the_hooks_as_one_batch_and_a_reopening_as_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = |p: &str| p.starts_with("batch-test-");
+        let (tell, heard) = std::sync::mpsc::channel::<Vec<(String, bool)>>();
+        let tell = Mutex::new(tell);
+        on_change(move |batch| {
+            let ours: Vec<(String, bool)> = (batch.iter())
+                .filter(|c| mine(&c.project))
+                .map(|c| (c.project.clone(), c.closes()))
+                .collect();
+            if !ours.is_empty() {
+                let _ = lock(&tell).send(ours);
+            }
+        });
+        let next = || {
+            heard
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+        };
+        settle(dir.path());
+        close_for_test(dir.path(), "batch-test-a");
+        close_for_test(dir.path(), "batch-test-b");
+        settle(dir.path());
+        assert_eq!(
+            next(),
+            vec![("batch-test-a".into(), true), ("batch-test-b".into(), true)]
+        );
+        std::fs::remove_file(dir.path().join("project-server/batch-test-b.json")).unwrap();
+        settle(dir.path());
+        assert_eq!(next(), vec![("batch-test-b".into(), false)]);
+        // Nothing changed since: nothing more is told.
+        settle(dir.path());
+        assert!(heard
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err());
     }
 
     #[test]
