@@ -273,23 +273,43 @@ it("ends every invite to someone when they join, so none can raise them later", 
 it("ends the invites to someone who comes in another way, so the creator doesn't see them still invited", async () => {
   const p = await project();
   expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
-  const [ada, bo, cy] = [await person("ada"), await person("bo"), await person("cy")];
+  const [ada, bo, cy, eli] = [await person("ada"), await person("bo"), await person("cy"), await person("eli")];
   addresses.set(cy.user, [{ id: "more", email_address: "cy@ibm.com", verification: { status: "verified", strategy: "email_code" } }]);
-  for (const who of [ada, bo]) await p.invite(mail(who), "owner");
+  for (const who of [ada, bo, eli]) await p.invite(mail(who), "owner");
   await p.invite("cy@ibm.com", "owner");
+  const noted = async (address: string) => (await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${address}`)).notedProjects()).map((r) => r.room);
+  const waiting = async () => (await p.api(p.host, "GET", "/invites")).body.invites.map((i: { email: string }) => i.email).sort();
   const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
   expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })).status).toBe(201);
-  const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
-  expect((await call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).status).toBe(201);
   expect((await p.api(cy, "POST", "/join", { domain: "ibm.com" })).status).toBe(201);
-  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+  // A single-use link lets them wait for Admit: until then the invite to their address still lets them in.
+  for (const who of [bo, eli]) {
+    const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
+    expect((await call(who, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).body).toMatchObject({ admitted: false });
+  }
+  expect(await waiting()).toEqual([mail(bo), mail(eli)].sort());
   // Nor is the project still noted under the address as one it was invited to (read before any
   // list of theirs, which would settle the note itself).
-  const noted = async (address: string) => (await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${address}`)).notedProjects()).map((r) => r.room);
-  for (const address of [mail(ada), mail(bo), "cy@ibm.com"]) expect(await noted(address), address).toEqual([]);
-  for (const who of [ada, bo, cy]) expect((await list(who)).invites, who.user).toEqual([]);
+  for (const address of [mail(ada), "cy@ibm.com"]) expect(await noted(address), address).toEqual([]);
+  expect(await noted(mail(bo))).toEqual([p.room]);
+  // The creator's Admit, from the web app or the Mac app, ends it as well.
+  expect((await p.api(p.host, "POST", `/members/${bo.user}/admit`)).status).toBe(204);
+  expect((await p.rooms("POST", `/members/${eli.user}/admit`)).status).toBe(204);
+  expect(await waiting()).toEqual([]);
+  for (const who of [bo, eli]) expect(await noted(mail(who)), who.user).toEqual([]);
+  for (const who of [ada, bo, cy, eli]) expect((await list(who)).invites, who.user).toEqual([]);
   // The invite that would have raised them is gone: each keeps the role they came in at.
   for (const who of [ada, cy]) expect((await p.api(who, "POST", "/join")).body, who.user).toEqual({ error: "not_invited" });
+});
+
+it("still lets someone waiting for Admit after a single-use link take the invite to their address", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  await p.invite(mail(ada), "owner");
+  const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).body).toMatchObject({ role: "viewer", admitted: false });
+  expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ role: "owner", admitted: true });
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
 });
 
 it("ends the invites to someone the host removes, so another account of theirs can't use one", async () => {

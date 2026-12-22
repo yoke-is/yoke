@@ -1075,7 +1075,7 @@ export class Room extends DurableObject<RoomEnv> {
       return json({ members });
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
-    if (m && method === "POST") return this.admit(m[1]);
+    if (m && method === "POST") return this.admitWaiting(m[1]);
     if (pathname === "/join-requests" && method === "GET") {
       const requests = this.sql
         .exec<{ member: string; name: string; email: string; photo: string | null; share: string; status: JoinStatus; created: number }>(
@@ -1149,6 +1149,22 @@ export class Room extends DurableObject<RoomEnv> {
       "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
       member,
     ).toArray().map((r) => r.address);
+  }
+
+  /** Ends the invites waiting for each of `addresses`, written as `inviteAddress` writes them. The
+   *  addresses whose invites it ended, for `unnote`. */
+  private endInvitesAt(addresses: readonly string[]): string[] {
+    return addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
+  }
+
+  /** The creator lets in someone waiting for Admit: the invites still waiting for the verified
+   *  addresses the room keeps with them end, as they do for someone let in at once. */
+  private async admitWaiting(member: string): Promise<Response> {
+    const answer = this.admit(member);
+    if (answer.status !== 204) return answer;
+    const kept = this.sql.exec<{ value: string }>("SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?", member).toArray();
+    await this.unnote(this.endInvitesAt(kept.map((r) => r.value)));
+    return answer;
   }
 
   /** The project's log, made when the project first uses it. */
@@ -1244,7 +1260,7 @@ export class Room extends DurableObject<RoomEnv> {
         await this.unnote(ended.map((r) => r.address));
         return new Response(null, { status: 204 });
       }
-      if (method === "POST" && admit) return this.admit(member);
+      if (method === "POST" && admit) return this.admitWaiting(member);
       if (method === "DELETE" && member && !admit) return this.remove(member);
       return error("not_found", 404);
     }
@@ -1940,9 +1956,6 @@ export class Room extends DurableObject<RoomEnv> {
     const removed = this.isRemoved(member);
     const changed = this.remember(member, person);
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
-    // However they came in, an invite still waiting for an address of theirs would show the creator
-    // someone already here as invited, and could change their role later.
-    const ended = this.endInvitesTo(member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
@@ -1956,6 +1969,11 @@ export class Room extends DurableObject<RoomEnv> {
       member, Date.now(), role, invite.id, hold ? 1 : 0, domain,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
+    // However they came in, once they are in, an invite still waiting for an address of theirs would
+    // show the creator someone already here as invited, and could change their role later. Only the
+    // addresses this sign-in proved are theirs count; someone still waiting for Admit keeps theirs,
+    // which can still let them in.
+    const ended = admitted ? this.endInvitesAt(person.verified ?? []) : [];
     const { name, email, photo } = person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
