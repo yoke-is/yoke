@@ -54,8 +54,8 @@ export async function openLiveStream(project: string, title: string): Promise<HT
       current = undefined;
     },
   });
-  // A paused stream's dialog would keep saying so after Resume: the Mac marks it live only once
-  // its server confirms. It closes instead, as every share dialog does on Stop; reopened, it reads again.
+  // A paused stream's dialog would keep saying so after Resume: the Mac shows it paused until it asks
+  // the server to resume it. It closes instead, as every share dialog does on Stop; reopened, it reads again.
   const unsubscribe = onResume(() => {
     if (current?.state === "paused") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
   });
