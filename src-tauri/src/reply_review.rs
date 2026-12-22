@@ -492,18 +492,23 @@ pub(crate) fn check_in_background(
         {
             return Ok(VerdictPoll::Waiting);
         }
+        let Some(mut reviewer) = available_reviewer(bridge, project, |name| sender == Some(name))?
+        else {
+            return Ok(VerdictPoll::Waiting);
+        };
         // It goes to a reviewer only in a swarm whose screens Memory never reads; the project may
         // have changed swarms since it was written.
         let held;
         let project = if private {
             held = bridge.hold_imessage_session(project)?;
+            let Some(there) = available_reviewer(bridge, &held, |name| sender == Some(name))?
+            else {
+                return Ok(VerdictPoll::Waiting);
+            };
+            reviewer = there;
             &held
         } else {
             project
-        };
-        let Some(reviewer) = available_reviewer(bridge, project, |name| sender == Some(name))?
-        else {
-            return Ok(VerdictPoll::Waiting);
         };
         if !enabled(bridge) {
             return Ok(VerdictPoll::Waiting);
@@ -1714,6 +1719,15 @@ mod failure_tests {
                 .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "peer"))
                 .collect()
         };
+        // With no reviewer free, nothing goes, so nothing is marked.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"chef","running":true}]}' ;;
+  status) echo '{"kitchen_id":"i9","agents":[{"name":"sous","role":"sous","state":"idle"}]}' ;;"#,
+        );
+        threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .unwrap();
+        assert!(rig.bridge.config().imessage_swarms.is_empty());
         // The runtime can't name the project's swarm: no reviewer sees the answer.
         rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
         assert!(threads
@@ -1738,7 +1752,8 @@ mod failure_tests {
         threads
             .check_ready_replies(&rig.bridge, &project.id)
             .unwrap();
-        assert_eq!(queued(&rig.bridge, &project).unwrap(), 0);
+        let (_, review, _) = record(&rig, &project, &source, "The clinic is booked.");
+        assert!(review.verdict.is_some());
         assert_eq!(rig.bridge.config().imessage_swarms, ["i9"]);
     }
 
