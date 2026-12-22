@@ -34,20 +34,35 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const lazy = ready === undefined;
   // Until it arrives, a blank picture of the image's own size takes its place, so the layout
   // is the same before and after and nothing above the view moves.
-  const stand = lazy && ref?.size ? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${ref.size.width}" height="${ref.size.height}"/>`)}` : undefined;
+  const stand = ref?.size ? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${ref.size.width}" height="${ref.size.height}"/>`)}` : undefined;
   const img = h("img", lazy ? (stand ? { src: stand, alt } : { alt }) : { src: ready, alt, loading: "lazy" }) as HTMLImageElement;
   const button = h("button", { type: "button", class: lazy ? (stand ? "message-image loading sized" : "message-image loading") : "message-image", "aria-label": `Enlarge ${alt || "image"}` }, img);
+  const caption = h("span", { class: "media-caption" }, alt);
+  const media = h("div", { class: "message-media" }, button, tools?.({ src, alt, index, img }) ?? null, alt ? caption : null);
   let shown = ready ?? null;
+  /** Its bytes didn't arrive, or the browser can't draw them: say so, in the room it already has. */
+  const fail = () => {
+    shown = null;
+    button.classList.remove("loading");
+    button.classList.add("missing");
+    button.disabled = true;
+    if (stand) { img.src = stand; button.classList.add("sized"); }
+    img.alt = caption.textContent = `${alt || "Image"} (couldn't load)`;
+    media.append(caption);
+    missing?.();
+  };
+  // Only drawing it finds a picture whose header is right and whose data isn't.
+  img.addEventListener("error", fail, { once: true });
   if (lazy) {
     whenNear(button, () => {
       imageData(src, project).then(
         (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
-        () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; missing?.(); },
+        fail,
       );
     });
-  } else if (missing) img.addEventListener("error", missing, { once: true });
+  }
   button.addEventListener("click", () => {
     if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button);
   });
-  return h("div", { class: "message-media" }, button, tools?.({ src, alt, index, img }) ?? null, alt ? h("span", { class: "media-caption" }, alt) : null);
+  return media;
 }

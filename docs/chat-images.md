@@ -32,6 +32,11 @@ the message says so and asks the person to request it again. The message is
 never held back, no agent is ticketed, and the agent's own file keeps what it
 wrote (`src-tauri/src/reply_pictures.rs`).
 
+Both of those read a picture's outline, not its image data. When the browser
+can't draw one, the chat says so in its caption, once it comes near the view
+(`src/components/messageImage.ts`). A damaged picture the browser still draws,
+blank or in part, isn't caught.
+
 The person's image attachments keep their original agent-readable paths and add
 a PNG preview, up to 1600 pixels on the longest side and 4 MiB, to the message.
 Click a chat picture to enlarge it; Escape or Close dismisses it.

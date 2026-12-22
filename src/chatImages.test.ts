@@ -126,4 +126,29 @@ describe("a message's referenced image", () => {
     expect(messageImage(PNG, "shot", null).querySelector("img")!.getAttribute("src")).toBe(PNG);
     expect(call).not.toHaveBeenCalled();
   });
+
+  it("says it couldn't load when the browser can't draw its bytes, embedded, fetched or redrawn", async () => {
+    call.mockResolvedValue(PNG);
+    const sized = `${REF}.900.3201`;
+    for (const src of [PNG, sized, sized]) {
+      const missing = vi.fn();
+      const shown = messageImage(src, "shot", "01T", undefined, 1, missing);
+      near();
+      await tick();
+      const img = shown.querySelector("img")!;
+      expect(shown.querySelector(".media-caption")!.textContent).toBe("shot");
+      img.dispatchEvent(new Event("error"));
+      expect(missing).toHaveBeenCalledOnce();
+      const button = shown.querySelector<HTMLButtonElement>(".message-image")!;
+      expect(button.classList.contains("missing") && button.disabled).toBe(true);
+      expect(shown.querySelector(".media-caption")!.textContent).toBe("shot (couldn't load)");
+      // It keeps the room its size gave it, so nothing below it moves.
+      expect(button.classList.contains("sized")).toBe(src === sized);
+      expect(img.getAttribute("src")!.startsWith("data:image/svg+xml,")).toBe(src === sized);
+    }
+    const unnamed = messageImage(PNG, "", null);
+    expect(unnamed.querySelector(".media-caption")).toBeNull();
+    unnamed.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(unnamed.querySelector(".media-caption")!.textContent).toBe("Image (couldn't load)");
+  });
 });

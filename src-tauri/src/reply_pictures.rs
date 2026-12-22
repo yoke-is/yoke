@@ -172,26 +172,27 @@ mod tests {
         )
     }
 
+    /// Real 2 by 3 pictures, which browsers decode.
+    fn bytes(b64: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap()
+    }
+
     fn png() -> Vec<u8> {
-        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0".to_vec();
-        b.extend_from_slice(b"rest of it IEND\xaeB`\x82");
-        b
+        bytes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEklEQVR4nGP8u5QBCFgYGJAoACCBAaw00UvWAAAAAElFTkSuQmCC")
     }
 
     fn jpeg() -> Vec<u8> {
-        b"\xff\xd8\xff\xc0\0\x0b\x08\0\x03\0\x02\x01\x01\x11\0 data \xff\xd9".to_vec()
+        bytes("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMgD/2wBDAAg+Pkk+SVVVVVVVVWRdZGhoaGRkZGRoaGhwcHCDg4NwcHBoaHBwfHyDg4+Tj4eHg4eTk5ubm7q6srLZ2eD/////xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAAwACAwESAAISAAMSAP/aAAwDAQACEQMRAD8ArBjouR//2Q==")
     }
 
     fn gif() -> Vec<u8> {
-        b"GIF89a\x02\0\x03\0 data \x3b".to_vec()
+        bytes("R0lGODlhAgADAIAAAP+wAAAAACwAAAAAAgADAAACBAQAgAIAOw==")
     }
 
     fn webp() -> Vec<u8> {
-        let mut b = b"RIFF\x1e\0\0\0WEBPVP8 ".to_vec();
-        b.extend_from_slice(&[
-            0, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        ]);
-        b
+        bytes("UklGRjIAAABXRUJQVlA4ICYAAABwAQCdASoCAAMADMDOJaACdAFAAAD+0u18V/Kr1lL3dJ+p/KAAAA==")
     }
 
     /// What the agent's check says about `text`, as (passed, its words).
