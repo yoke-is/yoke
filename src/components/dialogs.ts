@@ -10,7 +10,7 @@ import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
-import { isRemoteAgent, type KitchenStatus, type Project, type UiError } from "../logic";
+import { isRemote, macName, type KitchenStatus, type Project, type UiError } from "../logic";
 import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
@@ -80,16 +80,19 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
 }
 
+/** The person's own project `id`, when it is on another Mac: one of their Macs, or a project already
+ *  kept in the folder its setup used, which setup reuses. */
+const ownOnMac = (id: string | null): Project | undefined => ownProjects().find((p) => p.id === id && isRemote(p.kitchen.host));
+
 /** Add agents for another of the person's Macs, from its finished setup, at `part`. It shows over
  *  Settings, so the setup is still there after it. Answers why it couldn't open, or null. */
 export async function openAddOnMac(project: string, part: MacPart): Promise<string | null> {
   const opened = document.activeElement;
-  const mac = () => state.projects.find((p) => p.id === project && isRemoteAgent(p));
   // Setup has only just saved it, so the window may not list it yet.
-  if (!mac()) {
+  if (!ownOnMac(project)) {
     try { state.projects = await call<Project[]>("list_projects"); } catch { /* Said below. */ }
   }
-  if (!mac()) return "Yoke couldn't find that Mac in its list. Check it again, then try once more.";
+  if (!ownOnMac(project)) return "Yoke couldn't find that Mac in its list. Check it again, then try once more.";
   noteOpener();
   if (!opener && opened instanceof HTMLElement && opened !== document.body) opener = opened;
   open = { kind: "mac-agents", project, part, over: state.selected };
@@ -204,7 +207,7 @@ export function dialogOverlay(): HTMLElement | null {
   // Another Mac's agent's Instructions and Autonomy stay over the project they were opened over.
   const overMac = (open?.kind === "instructions" || open?.kind === "autonomy") && open.project !== state.selected && open.over === state.selected;
   const onMac = open?.kind === "mac-agents" && open.over === state.selected ? open.project : null;
-  const p = open?.kind === "mac-agents" ? state.projects.find((x) => x.id === onMac && isRemoteAgent(x))
+  const p = open?.kind === "mac-agents" ? ownOnMac(onMac)
     : open && overMac ? macOverChat(open.project) : selectedProject();
   const guest = p && isGuestIn(p.id);
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
@@ -244,7 +247,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
   if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
-  if (open.kind === "mac-agents") return (botsEl ??= modal(`Add agents on ${p.name}`, addAgentForm(p, open.part)));
+  if (open.kind === "mac-agents") return (botsEl ??= modal(`Add agents on ${macName(p)}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
   return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
 }

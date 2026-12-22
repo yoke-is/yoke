@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const ipc = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (original) => ({ ...(await original<object>()), invoke: ipc }));
+import { onRender, state } from "../app";
+import { closeDialog, dialogOverlay, openAddOnMac } from "./dialogs";
+
+const here = { id: "p", name: "Site", folder: "/p", kitchen: { host: "local", name: "p" } };
+const mac = { id: "m", name: "Pool House iMac", folder: "/shop", kitchen: { host: "pool.local", name: "w" }, remote_agent: true };
+/** A project the person already had in that folder there, which setup reuses. */
+const reused = { ...mac, id: "r", name: "Shop", remote_agent: false };
+let listed: object[] = [];
+const dialog = () => document.querySelector('[role="dialog"]');
+
+beforeEach(() => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  ipc.mockReset();
+  ipc.mockImplementation(async (cmd: string) => {
+    if (cmd === "list_projects") return listed;
+    if (cmd === "session_members") return [];
+    if (cmd === "kitchen_status") return { agents: [] };
+    return null;
+  });
+  listed = [here, mac, reused];
+  state.projects = [here] as never;
+  state.selected = "p";
+  onRender(() => document.body.replaceChildren(...[dialogOverlay()].filter((x) => x !== null)));
+  closeDialog();
+  document.body.replaceChildren();
+});
+
+it("opens on a Mac setup has just saved, at the part asked for", async () => {
+  expect(await openAddOnMac("m", "providers")).toBeNull();
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
+  expect(dialog()!.querySelector(".session-box form")).toBeNull();
+  expect(await openAddOnMac("m", "existing")).toBeNull();
+  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on Pool House iMac");
+});
+
+it("opens for a project already kept on that Mac, naming the Mac and not the project", async () => {
+  expect(await openAddOnMac("r", "existing")).toBeNull();
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on pool.local");
+  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on pool.local");
+});
+
+it("says so, opening nothing, for a project that isn't on another Mac or isn't listed", async () => {
+  expect(await openAddOnMac("p", "providers")).toContain("couldn't find that Mac");
+  expect(await openAddOnMac("gone", "providers")).toContain("couldn't find that Mac");
+  expect(dialog()).toBeNull();
+});
