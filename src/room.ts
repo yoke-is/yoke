@@ -320,7 +320,8 @@ function inviteHistory(p: Project, members: readonly Member[], bead?: string, ca
       joined ? h("div", { class: "share-joined" }, joined) : null,
     );
   };
-  const open = all.some((v) => v.status === "active");
+  // An expired one too: the relay may still let people in when this Mac's clock is ahead of its.
+  const open = all.some((v) => v.status === "active" || v.status === "expired");
   const fold = h(
     "details",
     { class: "share-card share-history" },
