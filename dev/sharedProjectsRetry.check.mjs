@@ -38,16 +38,17 @@ try {
 
   await open('sharedlist=once');
   await section.locator('li').first().waitFor();
+  const listed = await section.locator('li').count();
   await stopSharing();
   await section.getByText('This list may be out of date.').waitFor();
-  assert.equal(await section.locator('li').count(), 2);
+  assert.equal(await section.locator('li').count(), listed - 1);
   await shot('3-old-list-kept');
 
   await open('sharedlist=once&stopsharing=lost');
   await section.locator('li').first().waitFor();
   await stopSharing();
   await section.getByText("Yoke couldn't confirm whether Yoke stopped being shared.").waitFor();
-  assert.equal(await section.locator('li').count(), 3);
+  assert.equal(await section.locator('li').count(), listed);
   await shot('4-stop-unconfirmed');
 
   await open('stopsharing=lost');
