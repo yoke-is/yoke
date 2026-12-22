@@ -604,65 +604,57 @@ describe("while the reader scrolls", () => {
     }
   });
 
-  it("draws the rest of a page above a reader who scrolled up, once they stop, and nothing older until asked", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const { box, draw } = await shown(250);
-      expect(turnIds(box)).toHaveLength(30);
-      app.render.mockClear();
-      app.render.mockImplementationOnce(() => { draw(); });
-      vi.advanceTimersByTime(149);
-      box.dispatchEvent(new Event("scroll"));
-      vi.advanceTimersByTime(149);
-      expect(app.render).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      await Promise.resolve();
-      expect(turnIds(box)).toHaveLength(100);
-      expect(turnIds(box)[0]).toBe("t150");
-      expect(document.activeElement).toBe(document.body);
-      // Older ones than that wait for Show earlier, so the project's details above stay in reach.
-      box.scrollTop = 50;
-      box.dispatchEvent(new Event("scroll"));
-      vi.advanceTimersByTime(1000);
-      expect(app.render).toHaveBeenCalledTimes(1);
-      expect(box.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (150 more)");
-    } finally {
-      vi.useRealTimers();
-    }
+  /** Long enough for the page to be filled, were it going to be. */
+  const later = () => new Promise((done) => setTimeout(done, 400));
+
+  it("draws the rest of a page above a reader who scrolled up, leaves them where they were, and draws nothing older until asked", async () => {
+    const { box, size, draw } = await shown(250);
+    expect(turnIds(box)).toHaveLength(30);
+    tallerWithMore(box, size);
+    app.render.mockClear();
+    app.render.mockImplementationOnce(() => { draw(); });
+    await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
+    expect(turnIds(box)[0]).toBe("t150");
+    await Promise.resolve();
+    expect(box.scrollTop).toBe(1400);
+    expect(document.activeElement).toBe(document.body);
+    // Older ones wait for Show earlier, so the project's details above stay in reach.
+    box.scrollTop = 50;
+    box.dispatchEvent(new Event("scroll"));
+    await later();
+    expect(app.render).toHaveBeenCalledTimes(1);
+    expect(box.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (150 more)");
   });
 
-  it("holds the rest of a page back while the wheel still turns, then leaves the reader where they were, and goes on following the end for a reader back there", async () => {
-    for (const back of [false, true]) {
-      const { box, size, draw } = await shown(250);
-      tallerWithMore(box, size);
+  it("holds the rest of a page back while the wheel still turns", async () => {
+    const { box, draw } = await shown(250);
+    app.render.mockClear();
+    app.render.mockImplementationOnce(() => { draw(); });
+    // Steps at the top of what is drawn move nothing, so no scroll event says they go on.
+    box.dispatchEvent(new Event("wheel"));
+    await later();
+    expect(app.render).not.toHaveBeenCalled();
+    now += 300;
+    await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
+  });
+
+  it("draws no more for a reader who went back to the end, or away, before it could, or in a chat drawn whole", async () => {
+    for (const how of ["end", "away", "whole"]) {
+      const { box, draw } = await shown(how === "whole" ? 20 : 250);
       app.render.mockClear();
-      app.render.mockImplementationOnce(() => { draw(); });
-      // Steps at the top of what is drawn move nothing, so no scroll event says they go on.
       box.dispatchEvent(new Event("wheel"));
-      await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-      await new Promise((done) => setTimeout(done, 100));
-      expect(turnIds(box)).toHaveLength(30);
-      if (back) box.scrollTop = 900;
+      await later();
+      if (how === "end") box.scrollTop = 900;
+      if (how === "away") document.body.replaceChildren();
       now += 300;
-      await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
-      expect(box.scrollTop).toBe(back ? 2000 : 1400);
-    }
-  });
-
-  it("draws nothing more for a reader at the end, or in a chat already drawn whole", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const long = await shown(250);
-      long.box.scrollTop = 900;
-      long.box.dispatchEvent(new Event("scroll"));
-      app.render.mockClear();
-      vi.advanceTimersByTime(1000);
-      await shown(20);
-      app.render.mockClear();
-      vi.advanceTimersByTime(1000);
-      expect(app.render).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
+      await later();
+      expect(app.render, how).not.toHaveBeenCalled();
+      if (how !== "away") continue;
+      // Back on the page it is as they left it.
+      document.body.replaceChildren(draw());
+      await Promise.resolve();
+      expect(turnIds(box)).toHaveLength(30);
+      expect(box.scrollTop).toBe(400);
     }
   });
 
