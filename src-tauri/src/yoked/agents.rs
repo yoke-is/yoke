@@ -157,9 +157,13 @@ impl Agent {
     /// started for it wherever it went, still runs.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
             Life::Starting => true,
             Life::Running => self.runs(procs),
-            _ => false,
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
         }
     }
 }
@@ -343,13 +347,16 @@ impl Agents {
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     /// When this Mac's processes can't be listed, each agent is shown as it was saved.
     pub fn list(&self) -> Vec<Agent> {
-        self.list_read().0
+        self.list_read(false).0
     }
 
     /// [`Agents::list`], and whether the processes were listed. With no running agent there
-    /// is nothing to check, so no listing is read.
-    fn list_read(&self) -> (Vec<Agent>, bool) {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+    /// is nothing to check, so no listing is read, unless `unsure` asks for one also when an agent
+    /// that may not have started has a tag to look for.
+    fn list_read(&self, unsure: bool) -> (Vec<Agent>, bool) {
+        let any = self.by_id.values().any(|a| {
+            a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
+        });
         let procs = if any {
             (self.listed)()
         } else {
@@ -377,10 +384,10 @@ impl Agents {
         only_running(self.list())
     }
 
-    /// Every agent still running, or why none can be told running when this Mac's processes
-    /// can't be listed.
+    /// Every agent still running, or why none can be told running or ended when this Mac's
+    /// processes can't be listed, as for one that may not have started.
     pub fn running_listed(&self) -> Result<Vec<Agent>, &'static str> {
-        match self.list_read() {
+        match self.list_read(true) {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
