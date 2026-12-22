@@ -448,6 +448,70 @@ fn someone_waiting_again_after_a_take_out_the_host_never_heard_of_loses_their_de
 }
 
 #[test]
+fn someone_back_through_a_link_gets_no_key_until_the_host_admits_them() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    // Taken out and back in through a role link, all while the host's app was away.
+    let bo = |returning| Member {
+        returning,
+        ..member(BO, "Bo")
+    };
+    let set = |returning| {
+        relay.take_out(BO);
+        relay.members.borrow_mut().push(bo(returning));
+    };
+    set(true);
+    // A change already under way has a row for Bo: it isn't stored.
+    h.start_key_change(Why::Remove(CY.into()), 1).unwrap();
+    h.merge_read(relay.list().unwrap(), h.removals());
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3, "Bo was out, so the key changes");
+    assert!(relay.rows.borrow().iter().all(|(r, _)| r.body.member != BO));
+    assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
+    // Still waiting for the host, at every read of the list: nothing more to change.
+    for _ in 0..2 {
+        h.merge_read(relay.list().unwrap(), h.removals());
+    }
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3);
+    // Admitted, they count as let in again: going missing after that is noticed.
+    set(false);
+    h.merge_read(relay.list().unwrap(), h.removals());
+    relay.take_out(BO);
+    h.merge_read(relay.list().unwrap(), h.removals());
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 4);
+}
+
+#[test]
+fn a_second_take_out_while_the_host_is_away_changes_the_key_too() {
+    let d = tempfile::tempdir().unwrap();
+    let (relay, sous) = (Relay::default(), FakeSous::default());
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let closed = || Frame {
+        taken_out: Some(true),
+        ..Frame::default()
+    };
+    relay.take_out(BO);
+    h.on_frame(out(1, BO, closed()), &sous, &relay);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    // Bo came back and was taken out again, and only the second take-out reached this Mac.
+    assert!(h.member(BO).is_none());
+    h.on_frame(out(5, BO, closed()), &sous, &relay);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3);
+}
+
+#[test]
 fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
     let d = tempfile::tempdir().unwrap();
     let relay = Relay::default();

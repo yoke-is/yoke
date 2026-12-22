@@ -154,3 +154,30 @@ it("tells the host's app each person a domain's removal took out, so People drop
   expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true, taken_out: true })]);
   expect(left[0].left_domain).toBeUndefined();
 });
+
+it("keeps the record of how a domain's member went when they come back and leave", async () => {
+  for (const how of ["closed", "lapsed"]) {
+    for (const leaves of ["while waiting", "once let in", "removed by the host"]) {
+      const p = await openTo();
+      const ada = await person("ada");
+      at(ada, "ada@ibm.com", "email_code");
+      await p.api(ada, "POST", "/join", { domain: "ibm.com" });
+      if (how === "closed") await p.api(p.host, "DELETE", "/domains/ibm.com");
+      else {
+        at(ada, "ada@ibm.com", null);
+        await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+        expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
+      }
+      await p.join(ada, "viewer", leaves !== "while waiting");
+      if (leaves === "while waiting") expect((await call(ada, "POST", `/api/rooms/${p.room}/leave`)).status).toBe(204);
+      else if (leaves === "once let in") expect((await p.api(ada, "POST", "/leave", {})).status).toBe(204);
+      else expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+      const about = await runInDurableObject(p.stub, (_, ctx) =>
+        ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.member === ada.user),
+      );
+      expect(about[0], `${how}, ${leaves}`).toMatchObject({ left: true, ...(how === "closed" ? { taken_out: true } : { left_domain: "ibm.com" }) });
+      // Nothing else about them stays, their coming back included.
+      expect(about.every((f) => f.left), `${how}, ${leaves}`).toBe(true);
+    }
+  }
+});

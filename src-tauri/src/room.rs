@@ -1919,7 +1919,7 @@ impl HostRoom {
                 (Some(id), _) if f.left == Some(true) => {
                     let was = self.member(id).cloned();
                     let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
-                    if was.is_some() && by_domain {
+                    if by_domain {
                         self.taken_out(id);
                     }
                     self.left(id, members);

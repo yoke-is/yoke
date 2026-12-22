@@ -195,20 +195,21 @@ impl HostRoom {
 
     /// Note who the relay let in before but no longer has in its member `list`. A frame saying they
     /// left or were taken out may still be on its way in the backlog, or have aged out of it:
-    /// `missing_are_out` settles it. Someone listed again meanwhile was out all the same.
+    /// `missing_are_out` settles it. Someone listed again meanwhile was out all the same, and
+    /// someone back after a removal isn't in until the host admits them.
     pub(super) fn note_missing(&mut self, list: &[Member], now: u64) {
         if self.host_keys.is_none() {
             return;
         }
         for id in &self.room.listed {
-            let here = list.iter().any(|m| m.id == *id && m.admitted);
+            let here = (list.iter()).any(|m| m.id == *id && m.admitted && !m.returning);
             if !here && !self.missing.iter().any(|(m, _)| m == id) {
                 self.missing.push((id.clone(), now));
             }
         }
         for m in list {
             // One the host removed is there only until the relay hears of it.
-            if m.admitted && !self.room.revoked.contains(&m.id) {
+            if m.admitted && !m.returning && !self.room.revoked.contains(&m.id) {
                 self.note_listed(&m.id);
             }
         }
@@ -384,7 +385,8 @@ impl HostRoom {
             let rows: Vec<KeyRow> = (c.rows.iter())
                 .filter(|r| {
                     let to = r.body.member.as_str();
-                    me == Some(to) || list.iter().any(|m| m.id == to && m.admitted)
+                    me == Some(to)
+                        || (list.iter()).any(|m| m.id == to && m.admitted && !m.returning)
                 })
                 .cloned()
                 .collect();
