@@ -845,7 +845,8 @@ describe("agents panel", () => {
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
     try {
       const was = await panel();
-      expect(was.querySelectorAll("[data-retires-at], .oldest-wait [data-since]").length).toBeGreaterThan(1);
+      expect(was.querySelector("[data-retires-at]")).not.toBeNull();
+      expect(was.querySelector(".oldest-wait [data-since]")).not.toBeNull();
       step = 1;
       expect(readsSame(was, await panel())).toBe(true);
     } finally {
