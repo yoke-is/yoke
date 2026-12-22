@@ -260,15 +260,16 @@ fn from_setting(dir: &Path) -> io::Result<Policy> {
 }
 
 /// `owner`'s policy in `project`: their saved one, or else the one setting for every project.
-/// When only other people saved one here it starts at Intern: one of them may be the same person
-/// signed in another way, whose policy may be stricter than that setting.
+/// Signed in, when only others saved one here, it starts at Intern: one of them may be the same
+/// person signed in another way, whose policy may be stricter than that setting. Signed out, the
+/// others' bind as well ([`binding`]).
 pub fn load(dir: &Path, project: &str, owner: &Who) -> io::Result<Policy> {
     let mut saved = read(dir, project)?;
     if let Some(policy) = saved.owners.remove(key(owner)) {
         return Ok(policy);
     }
     let mut policy = from_setting(dir)?;
-    if !saved.owners.is_empty() {
+    if owner.user_id.is_some() && !saved.owners.is_empty() {
         policy.own = Rule {
             instructions: policy.own.instructions,
             ..Rule::at(Autonomy::Intern)
@@ -281,15 +282,13 @@ pub fn load(dir: &Path, project: &str, owner: &Who) -> io::Result<Policy> {
 /// may belong to anyone who signs in on this Mac, so every policy saved here binds it, beside the
 /// one saved with no sign-in or else the one setting: someone's save only ever lowers it.
 fn binding(dir: &Path, project: &str, owner: &Who) -> io::Result<Vec<Policy>> {
-    if owner.user_id.is_some() {
-        return Ok(vec![load(dir, project, owner)?]);
+    let mut policies = vec![load(dir, project, owner)?];
+    if owner.user_id.is_none() {
+        let mut others = read(dir, project)?.owners;
+        others.remove(THIS_MAC);
+        policies.extend(others.into_values());
     }
-    let mut saved = read(dir, project)?.owners;
-    let own = match saved.remove(THIS_MAC) {
-        Some(policy) => policy,
-        None => from_setting(dir)?,
-    };
-    Ok(std::iter::once(own).chain(saved.into_values()).collect())
+    Ok(policies)
 }
 
 /// Save `after` as `owner`'s policy in `project`, as `by`, if it is still `before`.
@@ -789,6 +788,10 @@ mod tests {
         let got = decide(d.path(), &here(), &r);
         assert_eq!(got.level, Some(Intern));
         assert_eq!(got.verdict, Verdict::NeedsApproval);
+        // What a signed-out save starts from is the one setting, as the decision has it.
+        setting(d.path(), Senior);
+        assert_eq!(load(d.path(), "P", &out).unwrap().own.level, Senior);
+        assert_eq!(decide(d.path(), &here(), &r).level, Some(Senior));
     }
 
     #[test]
