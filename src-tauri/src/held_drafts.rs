@@ -47,6 +47,8 @@ struct Sealed {
     /// Whoever was signed in when it was written, none if nobody was.
     account: Option<Account>,
     bytes: Vec<u8>,
+    /// False when sealing failed and `bytes` is the draft as it was.
+    is_sealed: bool,
 }
 
 #[derive(Default)]
@@ -73,32 +75,30 @@ impl Held {
                 self.open.push(d);
                 continue;
             };
-            let bytes = serde_json::to_vec(&d).unwrap_or_default();
-            match seal.seal(writer, bytes) {
-                Ok(bytes) => {
-                    self.sealed.retain(|s| {
-                        !(s.project == project && s.place == d.place && s.key == d.key)
-                    });
-                    self.sealed.push(Sealed {
-                        project,
-                        place: d.place,
-                        key: d.key,
-                        account: writer.cloned(),
-                        bytes,
-                    });
-                }
+            let plain = serde_json::to_vec(&d).unwrap_or_default();
+            let (bytes, is_sealed) = match seal.seal(writer, plain.clone()) {
+                Ok(b) => (b, true),
                 Err(e) => {
                     // Kept as it is, still out of the window's reach until the project opens.
                     crate::applog::write(&format!("a draft couldn't be sealed: {e}"));
-                    self.sealed.push(Sealed {
-                        project,
-                        place: d.place.clone(),
-                        key: d.key.clone(),
-                        account: writer.cloned(),
-                        bytes: serde_json::to_vec(&d).unwrap_or_default(),
-                    });
+                    (plain, false)
                 }
-            }
+            };
+            // A later copy of the same draft by the same account replaces it; another account's stays.
+            self.sealed.retain(|s| {
+                !(s.project == project
+                    && s.place == d.place
+                    && s.key == d.key
+                    && s.account.as_ref() == writer)
+            });
+            self.sealed.push(Sealed {
+                project,
+                place: d.place,
+                key: d.key,
+                account: writer.cloned(),
+                bytes,
+                is_sealed,
+            });
         }
     }
 
@@ -111,7 +111,10 @@ impl Held {
         for s in std::mem::take(&mut self.sealed) {
             let ready = !closed.contains_key(&s.project) && s.account.as_ref() == now;
             let opened = ready
-                .then(|| seal.open(now, s.bytes.clone()).ok())
+                .then(|| match s.is_sealed {
+                    true => seal.open(now, s.bytes.clone()).ok(),
+                    false => Some(s.bytes.clone()),
+                })
                 .flatten()
                 .and_then(|b| serde_json::from_slice::<Draft>(&b).ok());
             match opened {
@@ -240,14 +243,51 @@ mod tests {
     }
 
     #[test]
+    fn two_accounts_drafts_in_one_closed_project_are_both_kept() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        let mut held = Held::default();
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![draft(Some("p"), "ada's")],
+            &InMemory,
+        );
+        held.keep(
+            d.path(),
+            Some(&bea),
+            vec![draft(Some("p"), "bea's")],
+            &InMemory,
+        );
+        assert_eq!(held.sealed_in("p"), 2, "bea's doesn't replace ada's");
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![draft(Some("p"), "ada's, later")],
+            &InMemory,
+        );
+        assert_eq!(held.sealed_in("p"), 2, "ada's later copy replaces her own");
+        member_here(d.path(), "p", &ada());
+        assert_eq!(
+            held.take(d.path(), Some(&ada()), &InMemory),
+            [draft(Some("p"), "ada's, later")]
+        );
+        assert_eq!(held.sealed_in("p"), 1, "bea's still waits for bea");
+    }
+
+    #[test]
     fn a_draft_that_cant_be_sealed_is_still_held_not_dropped() {
         struct Broken;
         impl Seal for Broken {
             fn seal(&self, _: Option<&Account>, _: Vec<u8>) -> Result<Vec<u8>, String> {
                 Err("no key".into())
             }
-            fn open(&self, _: Option<&Account>, b: Vec<u8>) -> Result<Vec<u8>, String> {
-                Ok(b)
+            fn open(&self, _: Option<&Account>, _: Vec<u8>) -> Result<Vec<u8>, String> {
+                Err("nothing was sealed".into())
             }
         }
         let d = tempfile::tempdir().unwrap();
@@ -261,5 +301,11 @@ mod tests {
         );
         assert_eq!(held.sealed_in("p"), 1);
         assert!(held.take(d.path(), None, &Broken).is_empty());
+        // Back once ada can open it, without being opened as sealed.
+        member_here(d.path(), "p", &ada());
+        assert_eq!(
+            held.take(d.path(), Some(&ada()), &Broken),
+            [draft(Some("p"), "unsent")]
+        );
     }
 }
