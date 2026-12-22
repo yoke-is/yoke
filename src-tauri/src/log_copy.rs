@@ -780,7 +780,7 @@ const ORDINARY: [&str; 14] = [
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|((?:mac|mini|mbp|air)(?:[^a-z]|$)))",
+            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop|((?:mac|mini|mbp|air)(?:[^a-z]|$)))",
         )
         .unwrap()
     });
@@ -815,6 +815,49 @@ fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>
     })
 }
 
+/// Every word of `text` that names a device, a Mac's network name above all.
+fn devices(text: &str) -> Vec<Range<usize>> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
+    static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)airpods|macbook|imac|iphone|ipad|laptop|(?:^|[^a-z])(?:mac|mini|mbp|air)(?:[^a-z]|$)",
+        )
+        .unwrap()
+    });
+    let words = WORD.find_iter(text);
+    let words = words.filter(|w| DEVICE.is_match(w.as_str()));
+    words.map(|w| w.range()).collect()
+}
+
+/// Where the name `re` finds stands in one of `devices`, first or last or between, as each
+/// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have a
+/// French or Italian `d` or `l` before it and an ending of up to three letters. A name of one or
+/// two letters is in too many other words.
+fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usize>> {
+    static ENDING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^([a-z]{0,3}?)(?:[^\p{L}]|$|macbook|mac|mini|mbp|imac|iphone|ipad|airpods)",
+        )
+        .unwrap()
+    });
+    let mut hits = Vec::new();
+    for d in devices {
+        let word = &text[d.clone()];
+        for m in re.find_iter(word) {
+            let before = &word[..m.start()];
+            let glued = before.trim_end_matches(char::is_alphabetic).len();
+            let starts = matches!(&before[glued..], "" | "d" | "l" | "D" | "L");
+            if !starts || m.as_str().chars().count() < 3 {
+                continue;
+            }
+            if let Some(ending) = ENDING.captures(&word[m.end()..]).and_then(|c| c.get(1)) {
+                hits.push(d.start + m.start()..d.start + m.end() + ending.len());
+            }
+        }
+    }
+    hits
+}
+
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
 /// a surname) is hidden only where it starts with a capital, follows an `@` or names a device
@@ -840,6 +883,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     };
     let mut hits: Vec<Range<usize>> = Vec::new();
     let mut one: HashMap<String, bool> = HashMap::new();
+    let devices = devices(text);
     let mut forms: HashSet<Vec<String>> = HashSet::new();
     for name in &known.people {
         let name = plain(name.trim());
@@ -900,6 +944,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
         let words: Vec<&str> = form.iter().map(String::as_str).collect();
         let re = pattern(&words);
         hits.extend(owners(&re, text));
+        hits.extend(in_devices(&re, text, &devices));
         hits.extend(alone(&re, text, runs_on(&words.concat())));
     }
     for (word, lower) in &one {
@@ -910,6 +955,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         hits.extend(owners(&re, text));
+        hits.extend(in_devices(&re, text, &devices));
     }
     hits.into_iter()
         .map(|r| (r, "[name]".to_string()))
@@ -2341,6 +2387,7 @@ mod tests {
             "/tmp/x9",
             &[
                 "Dana Whitfield",
+                "Emma Laurent",
                 "Aydın Yıldız",
                 "Işıl Kaya",
                 "Jürgen Weiß",
@@ -2358,6 +2405,21 @@ mod tests {
             ("DanaWhitfielddeMac-mini.local", "[name]Mac-mini.local"),
             ("dana-whitfields-macbook-pro", "[name]-macbook-pro"),
             ("DanasMBP.local", "[name]MBP.local"),
+            (
+                "macbook-pro-de-dana.tail1a2b.ts.net",
+                "macbook-pro-de-[name].tail1a2b.ts.net",
+            ),
+            (
+                "macbook-pro-van-dana.ts.net",
+                "macbook-pro-van-[name].ts.net",
+            ),
+            ("imac-de-jurgen", "imac-de-[name]"),
+            ("macbook-pro-dana", "macbook-pro-[name]"),
+            ("MacBook-Pro-dEmma.local", "MacBook-Pro-d[name].local"),
+            ("macbook-pro-demma.ts.net", "macbook-pro-d[name].ts.net"),
+            ("dana-work-mbp", "[name]-work-mbp"),
+            ("danas-14-macbook-pro", "[name]-14-macbook-pro"),
+            ("dana-laptop", "[name]-laptop"),
             ("Aydin-MacBook-Prosu.local", "[name]-MacBook-Prosu.local"),
             ("Isils-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
             ("AYDIN", "[name]"),
@@ -2370,7 +2432,7 @@ mod tests {
                 format!("stop: reopened kitchen k on {want}")
             );
         }
-        let line = "yoke: danger: this machine and that airflow macro may act; bogdana-macbook";
+        let line = "yoke: danger: this machine and that airflow macro may act; bogdana-macbook; dana on this mac";
         assert_eq!(cleaned(line, &known), line);
         let known = from_records(
             "Moonbase",
