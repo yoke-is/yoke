@@ -706,6 +706,15 @@ describe("agents panel", () => {
     expect(kids.indexOf("owner")).toBeLessThan(doing);
   });
 
+  it("shows another person's whole email when its start reads as the viewer's name", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "drodio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Owner unknown"]);
+  });
+
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
