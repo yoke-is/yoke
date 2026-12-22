@@ -119,7 +119,17 @@ impl Link for Fake {
             std::fs::read_to_string(f)
                 .unwrap_or_default()
                 .lines()
-                .any(|l| l.split_whitespace().next() == Some(name))
+                // As `ssh-keygen -F` does, a marked line (`@revoked name …`) is found by its name.
+                .any(|l| {
+                    let mut w = l.split_whitespace();
+                    let first = w.next();
+                    let names = if first.is_some_and(|f| f.starts_with('@')) {
+                        w.next()
+                    } else {
+                        first
+                    };
+                    names.is_some_and(|n| n.split(',').any(|n| n == name))
+                })
         }))
     }
     fn public_key(&self) -> Result<(String, bool)> {
@@ -1103,4 +1113,34 @@ fn a_mac_that_offers_a_key_revoked_here_is_shown_as_revoked_and_none_of_its_keys
     }
     assert_eq!(f.hosts(), hosts);
     assert!(f.log_text().is_empty());
+}
+
+#[test]
+fn a_key_revoked_under_the_macs_own_name_is_told_as_revoked_not_changed() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write(
+        "ssh/known_hosts",
+        &format!("@revoked mini.local ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!((c.step, c.fingerprint), ("revoked", None));
+}
+
+#[test]
+fn a_revocation_in_a_later_file_counts_though_an_earlier_one_cant_be_read() {
+    let f = Fake::new(ReachStep::HostKey);
+    f.write("ssh/known_hosts", "");
+    // A folder where a file is expected can't be read as one.
+    std::fs::create_dir_all(f.dir.path().join("ssh/known_hosts2")).unwrap();
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("@revoked old-mini ssh-ed25519 {KEY}\n"),
+    );
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(c.step, "revoked");
+    assert_eq!(
+        trust(&f, "Mini.local", "SHA256:abc").unwrap().step,
+        "revoked"
+    );
+    assert_eq!(f.hosts(), "");
 }

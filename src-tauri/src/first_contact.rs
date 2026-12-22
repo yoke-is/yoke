@@ -267,7 +267,16 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
         ReachStep::HostKey => {
             let target = link.target(&reach.address)?;
             if link.known(&known_name(&reach, &target), &target.files())? {
-                contact.step = "changed";
+                // ssh finds a revocation under the Mac's own name as it finds a saved key, so a
+                // revoked key it offers is told as revoked, not as a key that changed.
+                let files = target.files();
+                let revoked = !target.proxied
+                    && offers(link, &reach).is_ok_and(|(_, _, lines)| {
+                        lines
+                            .iter()
+                            .any(|(l, _)| saved(&files, l) == Saved::Revoked)
+                    });
+                contact.step = if revoked { "revoked" } else { "changed" };
             } else if target.proxied {
                 contact.step = "proxied";
             } else {
@@ -329,11 +338,17 @@ fn saved(files: &[PathBuf], line: &str) -> Saved {
     };
     // The best name so far, ranked host name (2), pattern (1), hashed (0).
     let mut best: Option<(u8, Option<String>)> = None;
+    // A file that can't be read leaves the answer open, but a revocation in a later one still
+    // settles it.
+    let mut unreadable = false;
     for file in files {
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Saved::Unreadable,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
         };
         for entry in String::from_utf8_lossy(&bytes).lines() {
             let fields: Vec<&str> = entry.split_whitespace().collect();
@@ -364,6 +379,9 @@ fn saved(files: &[PathBuf], line: &str) -> Saved {
                 }
             }
         }
+    }
+    if unreadable {
+        return Saved::Unreadable;
     }
     best.map_or(Saved::Unknown, |(_, name)| Saved::Trusted(name))
 }
