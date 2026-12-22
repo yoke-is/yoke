@@ -142,7 +142,7 @@ describe("agents panel", () => {
     expect(open.querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
     expect(open.textContent).not.toMatch(/Autonomy:|YOLO/);
   });
-  it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
+  it("shows a closed researcher's task in place of its name, as any agent's", async () => {
     rows.allOpen = false;
     try {
       app.state.status.get("p").agents.push({ name: "researcher-1", role: "researcher", state: "busy", active: "t2" });
@@ -152,10 +152,9 @@ describe("agents panel", () => {
       chat.beadIds.set("p", new Set(["yoke-131"]));
       const r = row(await panel(), "researcher 1");
       expect(r.querySelector(".who .caret")!.getAttribute("aria-expanded")).toBe("false");
-      expect(r.querySelector(".who .caret .name")!.textContent).toBe("researcher 1");
+      expect(r.querySelector(".name")).toBeNull();
       expect(r.querySelectorAll(".task-pill")).toHaveLength(1);
-      expect(r.querySelector(".who .task-pill")).toBeNull();
-      expect(r.querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(r.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
       expect(r.querySelector(".role")).toBeNull();
     } finally {
       rows.allOpen = true;
@@ -1170,7 +1169,7 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
-  it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
+  it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
       { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1198,14 +1197,21 @@ describe("remote agents", () => {
     expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
     const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
     expect(counts(here)).toEqual(["green 1", "gray 2"]);
-    // An agent that needs the person stays shown under its folded Mac.
+    // Its lead and an agent that needs the person fold with it: only the Mac's red count says so.
+    app.state.status.get("p")!.agents[0].blocked = "Waiting for you";
     app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
-    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect(counts([...panel.querySelectorAll(".mac-head:not(.agent)")][0])).toContain("red 2");
+    delete app.state.status.get("p")!.agents[0].blocked;
     // The other Mac folds the same way.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     panel = agentsPanel(p as never);
-    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
     expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    app.state.status.get("ph")!.agents[0].blocked = "Waiting for you";
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
+    delete app.state.status.get("ph")!.agents[0].blocked;
     // Folding the person leaves their row and counts, and only what needs them under it.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     click(caret(agentsPanel(p as never), "This Mac"));

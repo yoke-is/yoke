@@ -68,11 +68,23 @@ export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
 
+/** The signed-in person: their account id and shown name. */
+export interface Viewer {
+  user_id: string;
+  name: string;
+}
+
+/** A name as a person reads it: an email by its local part, whatever the case. */
+const plainName = (name: string) => name.trim().toLowerCase().replace(/^([^@\s]+)@[^@\s]+$/, "$1");
+
 /** Whether the viewer owns agents of `o`: by sign-in id, or on the viewer's own Mac an owner named
  *  from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
- *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
-function own(o: AgentOwner, viewer: string | null, guest: boolean): boolean {
-  return o.user_id ? o.user_id === viewer : o.this_mac && !guest;
+ *  whichever Yoke account they sign in to now. Owners there were all recorded by whoever used Yoke
+ *  on this Mac, so another account with the viewer's name is an earlier sign-in of theirs. A guest's
+ *  view names the host's Mac account, and there two people can share a name. */
+function own(o: AgentOwner, viewer: Viewer | null, guest: boolean): boolean {
+  if (!o.user_id) return o.this_mac && !guest;
+  return o.user_id === viewer?.user_id || (!guest && !!viewer && !!plainName(viewer.name) && plainName(o.name) === plainName(viewer.name));
 }
 
 /** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */
@@ -100,7 +112,7 @@ function ownerKey(o: AgentOwner | null | undefined): string {
  *  are one group however their owner was recorded, and come first; then the lead's owner's, then
  *  the rest by name, and agents with no known owner last. A panel that has a single group shows no
  *  header. */
-export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null, guest = false): OwnerGroup<A>[] {
+export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: Viewer | null, guest = false): OwnerGroup<A>[] {
   const keyOf = (o: AgentOwner | null | undefined) => (o && ownerKey(o) && own(o, viewer, guest) ? YOU : ownerKey(o));
   const groups = new Map<string, OwnerGroup<A>>();
   for (const a of agents) {
