@@ -904,7 +904,7 @@ function build(): Built {
     },
   });
   chat.onRoomConversation = (id) => {
-    if (current?.id === id) vc.controller.noteRoomConversation();
+    if (current?.id === id) vc.noteRoomConversation();
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;

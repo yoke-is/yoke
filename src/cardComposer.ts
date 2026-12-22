@@ -47,7 +47,7 @@ export function cardComposer(opts: {
   // where the notice about it belongs.
   const before = chat.onRoomConversation;
   const heard = (id: string) => {
-    if (id === opts.project && holdsVoice(vc.el)) vc.controller.noteRoomConversation();
+    if (id === opts.project && holdsVoice(vc.el)) vc.noteRoomConversation();
     else before?.(id);
   };
   chat.onRoomConversation = heard;

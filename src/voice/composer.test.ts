@@ -822,6 +822,41 @@ describe("two composers on the page", () => {
     card.el.remove();
   });
 
+  it("counts room conversation across both, and tells the one in use, whichever was built last", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { make } = page();
+    const card = make("card", "speak", true);
+    const chat = make("chat", "speak", false);
+    await Promise.all([card.controller.init(), chat.controller.init()]);
+    use(card);
+    // The chat's handler is the one told; the card holds the voice.
+    chat.noteRoomConversation();
+    use(chat);
+    expect(chat.controller.view().mode).toBe("speak");
+    use(card);
+    chat.noteRoomConversation();
+    expect([card.controller.view().mode, chat.controller.view().mode]).toEqual(["ptt", "ptt"]);
+    expect([card.controller.view().notice, chat.controller.view().notice]).toEqual([ROOM_NOTICE, null]);
+    card.el.remove();
+    chat.el.remove();
+  });
+
+  it("counts one answer in one box and the next in another", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { make } = page();
+    const chat = make("chat", "speak", false);
+    const card = make("card", "speak", true);
+    await Promise.all([card.controller.init(), chat.controller.init()]);
+    use(card);
+    card.noteRoomConversation();
+    card.destroy();
+    card.el.remove();
+    use(chat);
+    chat.noteRoomConversation();
+    expect([chat.controller.view().mode, chat.controller.view().notice]).toEqual(["ptt", ROOM_NOTICE]);
+    chat.el.remove();
+  });
+
   it("lets no other hear while the one used last is only hidden", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const { starts, make } = page();
