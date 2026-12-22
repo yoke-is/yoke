@@ -20,7 +20,7 @@ const { accountMenu, resetAccountMenu } = await import("./components/accountMenu
 const personChip = () => (signedInPerson() ? accountMenu() : null);
 /** Open the account menu from its row. */
 const openMenu = () => accountMenu().querySelector<HTMLButtonElement>(".account-row")!.click();
-const { roomFacts } = await import("./room");
+const { prepareInvite, roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
 const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
@@ -82,6 +82,19 @@ describe("sign-in", () => {
     expect(calls()).not.toContain("room_create");
     await signInFromStep("Share the Site project");
     expect(calls()).toContain("room_create");
+  });
+
+  it("draws Share's cards behind Sign in, and the way to start again after Cancel", async () => {
+    const p = { ...project, id: "behind-sign-in" };
+    await loadRoom(null, p.id);
+    const shown = () => [...roomFacts(p).querySelectorAll("h3, button.link")].map((x) => x.textContent);
+    void prepareInvite(p);
+    await settle();
+    expect(signInOverlay()).not.toBeNull();
+    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(shown()).toEqual(["Invite someone to this project"]);
   });
 
   it("puts Sign in before a secret link, then copies it", async () => {
@@ -185,7 +198,7 @@ describe("sign-in", () => {
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
-      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and log in again." };
+      if (cmd === command) throw { kind: "auth", message: "Yoke's server didn't accept your sign-in. Sign out and log in again." };
       return original(cmd, ...args);
     });
     vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });

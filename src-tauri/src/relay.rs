@@ -185,7 +185,11 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
+
+/// Deleting the room would erase the only live copy of its project, so the relay refused.
+pub const KEPT_ON_SERVER: &str =
+    "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -208,6 +212,16 @@ fn identity(e: ureq::Error) -> String {
                 }
             }
         }
+        ureq::Error::Status(409, r) => {
+            let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+            match body["error"].as_str() {
+                Some("tasks_on_server") => KEPT_ON_SERVER.into(),
+                other => {
+                    eprintln!("yoke: the relay refused this ({})", other.unwrap_or("409"));
+                    SHARING_FAILED.into()
+                }
+            }
+        }
         ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
         ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
             ROOM_UNAVAILABLE.into()
@@ -221,7 +235,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// The relay answered, but the project's room on it failed (`room_unavailable`): not a sign-in problem.
 pub const ROOM_UNAVAILABLE: &str =
-    "Yoke's relay can't reach this project right now. Try again in a minute.";
+    "Yoke's server can't reach this project right now. Try again in a minute.";
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
@@ -235,6 +249,12 @@ pub struct OwnedRoom {
     pub kind: String,
     /// Milliseconds since the epoch.
     pub created: u64,
+    /// Its project is kept on the server, so [`delete_room`] is refused.
+    #[serde(default)]
+    pub on_server: bool,
+    /// The project's name, for one kept on the server.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// The rooms the signed-in person created, oldest first, and how many project rooms they may own.
@@ -401,7 +421,7 @@ fn invite_answer(
     }
     match (r["id"].as_str(), r["secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-        _ => Err("the relay sent no invite".into()),
+        _ => Err("Yoke's server sent no invite".into()),
     }
 }
 
@@ -1449,8 +1469,10 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
 }
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
-    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
-    let host = uri.host().ok_or("bad relay address")?;
+    let uri: tungstenite::http::Uri = url
+        .parse()
+        .map_err(|e| format!("bad server address: {e}"))?;
+    let host = uri.host().ok_or("bad server address")?;
     let port = uri
         .port_u16()
         .unwrap_or(if uri.scheme_str() == Some("wss") {
@@ -1458,7 +1480,7 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
         } else {
             80
         });
-    let mut last = String::from("the relay's address didn't resolve");
+    let mut last = String::from("the server's address didn't resolve");
     let mut tcp = None;
     for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {

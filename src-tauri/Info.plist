@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Yoke uses the camera only while you record a screen video, to show you in a round bubble in the corner of the recording. The camera turns off when the recording ends.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Yoke uses the microphone so you can talk to your agents and record audio for a project's Library. Speech is transcribed on this Mac. A recording you save is kept on the Mac that hosts the project, and people with access to a shared project can listen to it.</string>
 </dict>
