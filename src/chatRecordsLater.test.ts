@@ -101,7 +101,11 @@ it.each([
 ])("reads the whole thread again when %s", async (_, end) => {
   const { asks, thread, poll, sinces } = await launched();
   end(asks[0]);
+  await vi.advanceTimersByTimeAsync(0);
+  app.render.mockClear();
   await poll();
+  // The log said "Loading…" until now.
+  expect(app.render).toHaveBeenCalled();
   expect(sinces).toEqual([undefined]);
   expect(thread()).toEqual(whole);
 });

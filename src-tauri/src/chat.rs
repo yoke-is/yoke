@@ -319,8 +319,9 @@ pub enum Event {
 impl Event {
     /// Whether it only records what agents did among themselves (a ticket, a report), which the
     /// window shows in the agents' log alone. Nearly all of a long thread's words are in these. One
-    /// with a line that starts with a mark of Yoke's can ask the person something, so it isn't one:
-    /// `isRoutine` in src/thread.ts reads marks the same way.
+    /// with a line that starts with a mark of Yoke's can ask the person something, so it isn't one.
+    /// (`isRoutine` in src/thread.ts goes by a mark anywhere, so a record that only quotes one counts
+    /// as routine there until its words come, which changes nothing: a quoted mark asks nothing.)
     fn is_record(&self) -> bool {
         matches!(self, Event::AgentChat {
             activity: Some(_), reply_to: None, thread: None, request_hash: None, from, text, ..

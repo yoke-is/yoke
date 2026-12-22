@@ -947,7 +947,8 @@ function tookBackendCopy(id: string, events: ChatEvent[]): boolean {
   savedCopies.set(id, events);
   countRoomConversations(id, events);
   // By key: each answer is parsed afresh, so the same line is never the same object twice.
-  return !was || was.length !== events.length || (events.length > 0 && eventKey(was[was.length - 1]) !== eventKey(events[events.length - 1]));
+  // The words a copy came without are new too: a whole read brings them when their own read failed.
+  return !was || was.length !== events.length || (was !== events && was.some(wordsToCome) && !events.some(wordsToCome)) || (events.length > 0 && eventKey(was[was.length - 1]) !== eventKey(events[events.length - 1]));
 }
 
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
