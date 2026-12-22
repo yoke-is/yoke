@@ -57,6 +57,8 @@ interface Loaded {
   saved: SavedMemory[] | UiError | "loading";
   /** A save that landed while the list couldn't be read again: the list shown is from before it. */
   stale?: string;
+  /** Which read `saved` came from, by when it started (see listReads). */
+  listRead?: number;
   /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
   failed?: Map<string, string>;
   /** The memory deleted last, as it was, so Undo can put it back; with why a delete or undo failed. */
@@ -161,17 +163,23 @@ export function leaveMemory() {
 const memoryRevision = new Map<string, number>();
 const provider = (p: Project) => p.storage?.memories ?? "beads";
 
-/** Reads of the saved list, numbered as they start, and for each project the number its list goes back to.
- *  A pill's read minds it but never sets it: the page doesn't get that list, so its own read must still land. */
+/** Reads of the saved list, numbered as they start. They can land in any order: of two lists, the one
+ *  whose read started later is the newer, on the page and for the chat's pills alike. */
 let listReads = 0;
-const listFrom = new Map<string, number>();
-/** Whether a write, or a read that started later, got ahead of read `turn`: what it says may be out of date. */
-const overtaken = (project: string, turn: number) => turn < (listFrom.get(project) ?? 0);
+/** For each project, the first read started after its last write: only that one and later ones surely have it. */
+const readAfterWrite = new Map<string, number>();
+
+/** Give the chat's pills a list, unless theirs is newer; whether they took it. */
+function givePills(project: string, list: SavedMemory[], turn: number): boolean {
+  if (turn < (forPills.get(project)?.turn ?? 0)) return false;
+  forPills.set(project, { list, read: Date.now(), turn });
+  return true;
+}
 
 async function load(p: Project, redraw = true) {
   const revision = memoryRevision.get(p.id);
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted });
+  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, stale: was?.stale, listRead: was?.listRead });
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
@@ -186,7 +194,6 @@ async function load(p: Project, redraw = true) {
     guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   const now = loaded.get(p.id);
-  const late = overtaken(p.id, turn);
   if (revision !== memoryRevision.get(p.id)) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
@@ -194,15 +201,13 @@ async function load(p: Project, redraw = true) {
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
-    // The newer list on screen stays, with its note; this older one shows only if there is none.
-    ...(late ? { stale: now?.stale } : {}),
-    ...(late && Array.isArray(now?.saved) ? { saved: now.saved } : {}),
+    listRead: saved.status === "fulfilled" ? turn : undefined,
+    // A read from before the last write can't settle a note that the write isn't in the list.
+    stale: saved.status === "fulfilled" && turn >= (readAfterWrite.get(p.id) ?? 0) ? undefined : now?.stale,
+    ...(turn < (now?.listRead ?? 0) ? { saved: now!.saved, listRead: now!.listRead } : {}),
   });
   if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
-  if (saved.status === "fulfilled" && !guest && !late) {
-    listFrom.set(p.id, turn);
-    forPills.set(p.id, { list: saved.value, read: Date.now() });
-  }
+  if (saved.status === "fulfilled" && !guest) givePills(p.id, saved.value, turn);
   render();
   revealFocus();
 }
@@ -247,18 +252,20 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
 /** Read the saved list again after a write; a failed read leaves the old list and says so. */
 async function reloadSaved(p: Project, what: string) {
   try {
-    // The write is done, so a list read before now can lack it, even if this read fails.
     const turn = ++listReads;
-    listFrom.set(p.id, turn);
+    readAfterWrite.set(p.id, turn);
+    const overtaken = () => turn < (loaded.get(p.id)?.listRead ?? 0);
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id }).catch((e) => {
-      if (overtaken(p.id, turn)) return null;
+      // A later read already shows the write, so there is nothing to say.
+      if (overtaken()) return null;
       throw e;
     });
-    if (!saved || overtaken(p.id, turn)) return;
+    if (!saved) return;
+    givePills(p.id, saved, turn);
     const got = loaded.get(p.id);
-    forPills.set(p.id, { list: saved, read: Date.now() });
-    if (got) {
+    if (got && !overtaken()) {
       got.saved = saved;
+      got.listRead = turn;
       delete got.stale;
     }
   } catch (e) {
@@ -657,7 +664,7 @@ function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null
 
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
-const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
+const forPills = new Map<string, { list: SavedMemory[]; read: number; turn: number }>();
 /** The project's saved memories as its pills last read them; a new read is a new list. */
 export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
 
@@ -675,13 +682,13 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   const turn = ++listReads;
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
-      if (revision !== memoryRevision.get(project) || overtaken(project, turn)) return;
-      forPills.set(project, { list, read: Date.now() });
+      if (revision !== memoryRevision.get(project)) return;
+      if (!givePills(project, list, turn)) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
       if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
-    .catch(() => { if (revision === memoryRevision.get(project)) forPills.set(project, { list: forPills.get(project)?.list ?? [], read: Date.now() }); })
+    .catch(() => { if (revision === memoryRevision.get(project)) givePills(project, forPills.get(project)?.list ?? [], forPills.get(project)?.turn ?? 0); })
     .finally(() => asking.delete(project));
   return undefined;
 }
@@ -778,7 +785,7 @@ export function resetMemory() {
   focusKey = null;
   edit(null);
   forPills.clear();
-  listFrom.clear();
+  readAfterWrite.clear();
   asking.clear();
   saving.clear();
   memoryRevision.clear();

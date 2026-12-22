@@ -612,15 +612,110 @@ describe("the Memory view", () => {
       expect(pill()).toBe("Changed by an agent");
     });
 
+    describe("from a memory's pill, clicked while another memory is being saved", () => {
+      /** The page's list is from before an agent saved brand-new; its pill's read (0) starts before the save's reload (1). */
+      const clicked = async () => {
+        memory = { state: "no_key" };
+        const el = (focusMemory("never-idle"), await drawn());
+        gated = [];
+        heldLists = [];
+        await saveIn(el, "Newly saved");
+        saved = [...saved, { key: "brand-new", text: "Just saved by an agent", priority: null, said: null }];
+        leaveMemory();
+        focusMemory("brand-new");
+        memoryView(p);
+        await flush();
+        gated[0]();
+        await flush();
+        expect(heldLists).toHaveLength(2);
+      };
+      const page = () => memoryView(p).textContent;
+      afterEach(() => { gated = null; });
+
+      it("opens the memory clicked", async () => {
+        await clicked();
+        await answer(0);
+        expect(page()).not.toContain("Nothing is saved as mem:brand-new");
+        await answer(1);
+        expect(memoryView(p).querySelector(".mem-history .on")?.getAttribute("data-id")).toBe("mem:brand-new");
+        expect(row()).toContain("Newly saved");
+      });
+
+      it.each([[[0, 1]], [[1, 0]]])("shows it, with the note, when the save's reload fails (answers in order %j)", async (order) => {
+        await clicked();
+        for (const at of order) await answer(at, at === 1);
+        expect(page()).toContain("Just saved by an agent");
+        expect(page()).toContain("Saved, but couldn't reload the list: bd is busy");
+      });
+    });
+
+    it("keeps the note through a reopening whose own read fails", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1, true);
+      reopen();
+      await flush();
+      await answer(2, true);
+      await answer(0);
+      expect(row()).toContain("No agent is idle");
+      expect(memoryView(p).textContent).toContain("Saved, but couldn't reload the list: bd is busy");
+    });
+
+    it("drops the note once a read from after the save lands", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      await answer(0, true);
+      reopen();
+      await flush();
+      expect(memoryView(p).textContent).toContain("couldn't reload the list");
+      await answer(1);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("couldn't reload the list");
+    });
+
+    const agentSaves = () => { saved = [...saved, { key: "brand-new", text: "Just saved by an agent", priority: null, said: null }]; };
+    /** Ask for a memory the pills haven't got, once they may read again. */
+    const askPill = () => {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      try { expect(savedMemory("p1", "not-there")).toBeUndefined(); } finally { vi.restoreAllMocks(); }
+    };
+
+    it("leaves chat pills a newer list when the save's reload lands after it", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      agentSaves();
+      askPill();
+      await answer(1);
+      await answer(0);
+      expect(savedMemoryList("p1")?.some((m) => m.key === "brand-new")).toBe(true);
+    });
+
+    it("still reaches chat pills when the save's reload failed", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      agentSaves();
+      askPill();
+      await saveIn(el, "Newly saved");
+      await answer(1, true);
+      await answer(0);
+      expect(savedMemoryList("p1")?.some((m) => m.key === "brand-new")).toBe(true);
+    });
+
     it("doesn't put the old text back in chat pills", async () => {
       memory = { state: "no_key" };
       focusMemory("never-idle");
       const el = await drawn();
       heldLists = [];
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-      try {
-        expect(savedMemory("p1", "not-there")).toBeUndefined();
-      } finally { vi.restoreAllMocks(); }
+      askPill();
       await saveIn(el, "Newly saved");
       expect(heldLists).toHaveLength(2);
       await answer(1);
@@ -633,10 +728,7 @@ describe("the Memory view", () => {
       const el = (focusMemory("never-idle"), await drawn());
       heldLists = [];
       await saveIn(el, "Newly saved");
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-      try {
-        expect(savedMemory("p1", "not-there")).toBeUndefined();
-      } finally { vi.restoreAllMocks(); }
+      askPill();
       await answer(1);
       await answer(0);
       expect(row()).toContain("Newly saved");
@@ -647,10 +739,7 @@ describe("the Memory view", () => {
       const el = (focusMemory("never-idle"), await drawn());
       heldLists = [];
       await saveIn(el, "Newly saved");
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-      try {
-        expect(savedMemory("p1", "not-there")).toBeUndefined();
-      } finally { vi.restoreAllMocks(); }
+      askPill();
       expect(heldLists).toHaveLength(2);
       await answer(0);
       await answer(1, true);
@@ -662,10 +751,7 @@ describe("the Memory view", () => {
       focusMemory("never-idle");
       const el = await drawn();
       heldLists = [];
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-      try {
-        expect(savedMemory("p1", "not-there")).toBeUndefined();
-      } finally { vi.restoreAllMocks(); }
+      askPill();
       await saveIn(el, "Newly saved");
       await answer(1);
       await answer(0, true);
