@@ -717,17 +717,15 @@ export const SCENES = {
     alt: 'Share this Project: a role’s secret link, with its copy button',
     query: 'relay=up',
     steps: [
-      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-role.has-link .share-copy' },
+      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-role.has-link .share-copied, .share-role.has-link .share-copy' },
       { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
       await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
-      // Creating a link copies it: a check takes the copy button's place, then the button is back.
-      // Wait for that, or the swap can take the control away while it is being measured.
-      await page.locator('.share-role.has-link .share-copied').waitFor();
-      await page.locator('.share-role.has-link .share-copy').waitFor();
+      // Creating a link copies it: the button shows its check, then the copy icon again.
+      await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
       await page.mouse.move(0, 0);
       return { selector: '.share-roles', pad: 60 };
     },
