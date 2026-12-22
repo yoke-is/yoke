@@ -1212,6 +1212,12 @@ describe("remote agents", () => {
     app.state.status.get("ph")!.agents[0].blocked = "Waiting for you";
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
     delete app.state.status.get("ph")!.agents[0].blocked;
+    // Under a folded person too, a folded Mac's agents stay hidden, and the person's count is red.
+    click(caret(agentsPanel(p as never), "DROdio"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio"]);
+    expect(counts(panel.querySelector(".owner-head"))).toContain("red 1");
+    click(caret(panel, "DROdio"));
     // Folding the person leaves their row and counts, and only what needs them under it.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     click(caret(agentsPanel(p as never), "This Mac"));

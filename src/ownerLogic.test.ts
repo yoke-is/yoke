@@ -21,7 +21,7 @@ describe("owner line", () => {
 
 describe("row owner line", () => {
   it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
-    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", "user_signed_in")).toBe("Dan Rodio's agent · this Mac");
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBe("Dan Rodio's agent · this Mac");
   });
 });
 
@@ -91,6 +91,12 @@ describe("agents grouped by person", () => {
     const list = [a("sous", now, "sous"), a("app", before), a("m1", mark)];
     const groups = ownerGroups(list, me("user_new", "DROdio"));
     expect(groups.map((g) => [g.you, g.agents.map((x) => x.name)])).toEqual([[true, ["sous", "app"]], [false, ["m1"]]]);
+    // An open row names no owner for their own agent.
+    expect(rowOwnerLine(before, "local", me("user_new", "DROdio"))).toBeNull();
+    // An email is one person's: another one isn't theirs, though it starts the same.
+    const emailed = { user_id: "user_new", name: "drodio", email: "drodio@example.com" };
+    const old = { ...now, user_id: "user_old" }, other = { name: "drodio@example.org", user_id: "user_x", this_mac: false };
+    expect(ownerGroups([a("x", old), a("y", other)], emailed).map((g) => g.you)).toEqual([true, false]);
     // In someone else's project two people can share a name.
     expect(ownerGroups(list, me("user_new", "DROdio"), true)).toHaveLength(3);
     // No name to go by says nothing.

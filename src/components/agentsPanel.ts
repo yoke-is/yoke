@@ -102,7 +102,7 @@ export function agentsPanel(p: Project): HTMLElement {
       // with its lead and that lead's agents nested under it.
       const me = signedInPerson();
       // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
-      const owned = ownerGroups(ordered, me && { user_id: me.user_id, name: shownName(me) }, isGuestIn(p.id));
+      const owned = ownerGroups(ordered, me, isGuestIn(p.id));
       const groups = only ? owned : withViewerFirst(owned, !!me || isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
@@ -113,7 +113,8 @@ export function agentsPanel(p: Project): HTMLElement {
         const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
         if (person) ul.append(person);
         // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
-        // counts; a person's keeps the rows that need them too, but a Mac's hides every agent on it.
+        // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
+        // agent on it.
         const personShut = !!person && isFolded(p.id, `person:${g.key}`);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
@@ -322,7 +323,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
-  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
