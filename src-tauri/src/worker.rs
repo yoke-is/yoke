@@ -303,6 +303,14 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
 fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
     prepare_with(remote, target, &Mac::default())
 }
+/// Whether a swarm runs there, from listing them. With no kitchen there is none; one that couldn't
+/// be listed may run.
+fn any_swarm_runs(listed: Result<Vec<crate::bridge::KitchenInfo>>) -> bool {
+    match listed {
+        Ok(all) => all.iter().any(|k| k.running),
+        Err(e) => !matches!(e, BridgeError::MissingTool(_)),
+    }
+}
 /// Puts the latest of Yoke's tools in Yoke's own folder, whatever else that Mac has.
 fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Check> {
     let before = inspect_with(remote, target, mac)?;
@@ -1460,8 +1468,11 @@ pub fn act(
         cancel: Arc::clone(&cancel),
     };
     let swarms_run = || {
-        b.list_kitchens(&target.host)
-            .map_or(true, |all| all.iter().any(|k| k.running))
+        any_swarm_runs(b.list_kitchens(&target.host).or_else(|e| match e {
+            // Also said of a kitchen that only moved: the next call looks it up again.
+            BridgeError::MissingTool(_) => b.list_kitchens(&target.host),
+            e => Err(e),
+        }))
     };
     // A failed read counts as no engine: the person is asked to sign in rather than misled.
     let running_engine = |canonical: &str| {
@@ -5261,21 +5272,22 @@ chmod 755 "$root/bin/$t""#,
             for tool in has {
                 mac.tool(tool, &format!("echo old {tool}"));
             }
-            let served = home.join("served");
-            std::fs::create_dir(&served).unwrap();
+            std::fs::create_dir(home.join("served")).unwrap();
             let v = crate::setup::BD_VERSION;
-            std::fs::write(
-                served.join("bd"),
-                format!("#!/bin/sh\necho \"bd version {v} (yoke)\"\n"),
-            )
-            .unwrap();
+            mac.serve_bd(&format!("echo \"bd version {v} (yoke)\""));
+            mac
+        }
+        /// Puts a release of bd that runs `body` where the fake `curl` finds it.
+        fn serve_bd(&self, body: &str) {
+            let served = self.0.path().join("served");
+            let v = crate::setup::BD_VERSION;
+            std::fs::write(served.join("bd"), format!("#!/bin/sh\n{body}\n")).unwrap();
             let made = std::process::Command::new("/bin/sh")
                 .args(["-c", &format!("a=beads_{v}_darwin_arm64.tar.gz; chmod 755 bd && tar -czf $a ./bd && shasum -a 256 $a > checksums.txt")])
                 .current_dir(&served)
                 .status()
                 .unwrap();
             assert!(made.success());
-            mac
         }
         fn tool(&self, name: &str, body: &str) {
             use std::os::unix::fs::PermissionsExt;
@@ -5306,10 +5318,13 @@ chmod 755 "$root/bin/$t""#,
                         self.0.path().join("own-bin").display()
                     ),
                 );
-            let out = std::process::Command::new("/bin/sh")
-                .args(["-c", &body])
+            // As setup's shell does, with the login shell's PATH behind; a shim that found itself
+            // there would run forever, so a deadline ends it.
+            let out = std::process::Command::new("/usr/bin/perl")
+                .args(["-e", "alarm 20; exec @ARGV", "/bin/sh", "-c", &body])
                 .env_clear()
                 .env("HOME", self.0.path())
+                .env("PATH", self.0.path().join("login-bin"))
                 .output()
                 .unwrap();
             (
@@ -5366,7 +5381,9 @@ chmod 755 "$root/bin/$t""#,
         assert_eq!(mac.install(), Some(0));
         let v = crate::setup::BD_VERSION;
         let shim = mac.0.path().join(".local/bin/bd");
-        let ran = std::process::Command::new(shim)
+        let ran = std::process::Command::new("/usr/bin/perl")
+            .args(["-e", "alarm 20; exec @ARGV"])
+            .arg(shim)
             .env_clear()
             .env("HOME", mac.0.path())
             .env(
@@ -5384,6 +5401,35 @@ chmod 755 "$root/bin/$t""#,
         );
     }
     #[test]
+    fn a_bd_only_the_login_shell_finds_is_still_the_one_used() {
+        let has: Vec<_> = EVERY_TOOL.iter().copied().filter(|t| *t != "bd").collect();
+        let mac = FakeMac::new(&has);
+        mac.tool("bd", "echo old bd");
+        let login = mac.0.path().join("login-bin");
+        std::fs::create_dir(&login).unwrap();
+        std::fs::rename(mac.0.path().join("own-bin/bd"), login.join("bd")).unwrap();
+        assert_eq!(mac.install(), Some(0));
+        assert_eq!(mac.run("bd --version").1, "old bd\n");
+        assert!(!mac.0.path().join(".local/bin/bd").exists());
+    }
+    #[test]
+    fn only_a_mac_with_no_kitchen_or_none_running_counts_as_running_no_swarm() {
+        let swarm = |running: bool| {
+            serde_json::from_value::<crate::bridge::KitchenInfo>(serde_json::json!({
+                "id": "k1", "name": "k", "root": "/w", "running": running
+            }))
+            .unwrap()
+        };
+        assert!(!any_swarm_runs(Ok(vec![])));
+        assert!(!any_swarm_runs(Ok(vec![swarm(false)])));
+        assert!(any_swarm_runs(Ok(vec![swarm(false), swarm(true)])));
+        assert!(!any_swarm_runs(Err(BridgeError::MissingTool(
+            "kitchen".into()
+        ))));
+        assert!(any_swarm_runs(Err(BridgeError::Unreachable("down".into()))));
+        assert!(any_swarm_runs(Err(BridgeError::Failed("ls".into()))));
+    }
+    #[test]
     fn a_failed_install_leaves_no_stamp_or_download_and_says_which_bd_is_broken() {
         // A bd that doesn't match its checksum is never installed.
         let mac = FakeMac::new(EVERY_TOOL);
@@ -5399,6 +5445,11 @@ chmod 755 "$root/bin/$t""#,
         mac.tool("bd", "exit 1");
         assert_eq!(mac.install(), Some(24));
         assert!(!mac.root().join("latest").exists());
+        // Yoke's own that can't run isn't blamed on a bd the person doesn't have.
+        let has: Vec<_> = EVERY_TOOL.iter().copied().filter(|t| *t != "bd").collect();
+        let mac = FakeMac::new(&has);
+        mac.serve_bd("exit 1");
+        assert_eq!(mac.install(), Some(23));
         let f = fake(vec![
             out(facts(true, true).replace("bd=1", "bd=0")),
             Output {

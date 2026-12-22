@@ -53,9 +53,12 @@ if [ "$("$root/bd/bin/bd" --version 2>/dev/null </dev/null | awk 'NR==1 {print $
   mkdir -p "$root/bd/bin"
   mv -f bd "$root/bd/bin/bd"
 fi
+"$root/bd/bin/bd" --version >/dev/null 2>&1 </dev/null || exit 23
 # Shims are created only where no executable is already found. Existing tool setups stay intact.
 mkdir -p "$HOME/.local/bin"
 for tool in node npm rustc cargo codex claude kitchen tmux bd; do
+  # Any bd the login shell finds is the person's, wherever it is: a shim could come before it.
+  [ "$tool" != bd ] || [ "$(command -v bd)" = "$root/bd/bin/bd" ] || continue
   if ! PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" command -v "$tool" >/dev/null 2>&1; then
     dest="$HOME/.local/bin/$tool"
     [ ! -e "$dest" ] && [ ! -L "$dest" ] || continue
