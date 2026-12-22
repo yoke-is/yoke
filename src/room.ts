@@ -181,16 +181,19 @@ async function load(id: string, ifNew = false) {
   loading.add(id);
   const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
   try {
+    // A change that came during a read is read too, whether that read worked or failed.
     do {
       changedSince.delete(id);
-      setRoom(id, await call<RoomView | null>("room_view", { id }));
+      try {
+        setRoom(id, await call<RoomView | null>("room_view", { id }));
+        readRecovered(id);
+      } catch (e) {
+        // Refused before it was sent: forget the room, so the redraw once the swarm is ready reads it.
+        // No redraw here: an open Share reads an unknown room as it draws, and would be refused again.
+        if (refusedWhilePreparing(e)) return void rooms.delete(id);
+        readFailed(id, e);
+      }
     } while (changedSince.has(id));
-    readRecovered(id);
-  } catch (e) {
-    // Refused before it was sent: forget the room, so the redraw once the swarm is ready reads it.
-    // No redraw here: an open Share reads an unknown room as it draws, and would be refused again.
-    if (refusedWhilePreparing(e)) return void rooms.delete(id);
-    readFailed(id, e);
   } finally {
     loading.delete(id);
   }

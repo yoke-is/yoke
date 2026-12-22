@@ -99,6 +99,40 @@ it("reads the room again when a request comes while it is being read", async () 
   expect(listed(p)).toEqual(["h1"]);
 });
 
+it("reads the room again when a request comes during a read that fails, and tells of it once", async () => {
+  const p = await openProject();
+  const reads: { ok: (v: object) => void; fail: (e: Error) => void }[] = [];
+  answers((cmd) => (cmd === "room_view" ? new Promise((ok, fail) => reads.push({ ok, fail })) : []));
+  const first = changed(p.id);
+  const second = changed(p.id);
+  await vi.waitFor(() => expect(reads.length).toBe(1));
+  reads[0]!.fail(new Error("Sharing store is locked"));
+  await vi.waitFor(() => expect(reads.length).toBe(2));
+  reads[1]!.ok(room(hire("h1", "builder-andi")));
+  await Promise.all([first, second]);
+  expect(listed(p)).toEqual(["h1"]);
+  expect(banners().length).toBe(1);
+  // The failure is over: Share shows the room, not the error.
+  expect(roomFacts(p as never).textContent).not.toContain("Could not read");
+});
+
+it("doesn't read again by itself after a read that failed with no change since", async () => {
+  const p = await openProject();
+  answers((cmd) => {
+    if (cmd === "room_view") throw new Error("Sharing store is locked");
+    return cmd === "chat_history" ? [] : null;
+  });
+  app.call.mockClear();
+  app.render.mockImplementation(() => void roomFacts(p as never));
+  try {
+    await changed(p.id);
+    await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    app.render.mockReset();
+  }
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length).toBe(1);
+});
+
 it("lists a request kept from before Yoke opened, once a swarm that was being prepared is ready", async () => {
   const p = project();
   let ready = false;
