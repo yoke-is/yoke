@@ -3,7 +3,7 @@ import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
-import { showCount } from "./attention";
+import { showCount, showTitle } from "./attention";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
@@ -131,6 +131,10 @@ async function bootWeb() {
       case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         showCount(args.count);
+        return undefined as T;
+      }
+      case "set_title": {
+        showTitle(args.title);
         return undefined as T;
       }
       case "web_forget": {

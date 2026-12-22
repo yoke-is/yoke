@@ -64,11 +64,23 @@ export async function askForNotifications(env: NotifyEnv = browserNotify()): Pro
 
 type BadgeNav = { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
 
+/** The tab's title without its count. */
+let tabTitle = "Yoke";
+let tabCount = 0;
+const titleTab = (doc: { title: string }) => { doc.title = tabCount > 0 ? `(${tabCount}) ${tabTitle}` : tabTitle; };
+
+/** The window's title in the browser, for `set_title`. The count stays before it. */
+export function showTitle(title: unknown, doc: { title: string } = document) {
+  tabTitle = String(title);
+  titleTab(doc);
+}
+
 /** The Mac's dock badge in the browser, for the window's `set_badge`: the count in the tab's
  *  title, as "(3) Yoke", and on the app's icon where the browser shows one (an installed web app). */
 export function showCount(count: unknown, doc: { title: string } = document, nav: BadgeNav = navigator as BadgeNav) {
   const n = Number(count);
-  doc.title = n > 0 ? `(${n}) Yoke` : "Yoke";
+  tabCount = n > 0 ? n : 0;
+  titleTab(doc);
   const done = n > 0 ? nav.setAppBadge?.(n) : nav.clearAppBadge?.();
   void done?.catch(() => {});
 }

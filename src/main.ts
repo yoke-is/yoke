@@ -64,6 +64,7 @@ import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/pa
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
+import { showWindowTitle } from "./windowTitle";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -162,6 +163,7 @@ function render(came?: ReadonlySet<string>) {
 const inSetup = () => state.setup && state.mode.kind !== "settings" && state.mode.kind !== "add";
 
 function renderWindow(came?: ReadonlySet<string>) {
+  showWindowTitle(selectedProject());
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
