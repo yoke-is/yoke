@@ -583,6 +583,26 @@ fn strip_ansi(text: &str) -> String {
 /// The most of a build's output read back for its reason.
 const OUTPUT_TAIL: u64 = 64 * 1024;
 
+/// The line the build's command prints first, once the shell's start-up files have run: what
+/// comes before it is theirs, never wrangler's.
+const BUILD_STARTS: &str = "yoke: the worker build starts";
+
+/// How long the shell's start-up files (`.zshrc` and the like) may take before the build runs.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the build printed after `BUILD_STARTS`, or `None` when the build never got that far. A
+/// tail cut past the line, from a build that printed more than it holds, is all the build's.
+fn build_output(tail: &str, cut: bool) -> Option<&str> {
+    let mut at = 0;
+    for line in tail.split_inclusive('\n') {
+        at += line.len();
+        if line.trim_end() == BUILD_STARTS {
+            return Some(&tail[at..]);
+        }
+    }
+    cut.then_some(tail)
+}
+
 /// Runs the project's own wrangler, in the person's shell as an interactive login shell, so it
 /// finds the node their Terminal does (one set up in `.zshrc`, as nvm is, as well as in a
 /// profile), to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
@@ -595,11 +615,13 @@ fn build(
     stopped: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    build_in(&shell, folder, config, out, stopped)
+    build_in(&shell, START_TIMEOUT, folder, config, out, stopped)
 }
 
+/// `build`, in `shell`, whose start-up files get `start_within` to run.
 fn build_in(
     shell: &str,
+    start_within: Duration,
     folder: &Path,
     config: &Path,
     out: &Path,
@@ -631,7 +653,7 @@ fn build_in(
         );
     }
     let command = format!(
-        "env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}'"
+        "printf '%s\\n' \"{BUILD_STARTS}\"; env CI=1 NO_COLOR=1 WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true '{wrangler}' deploy --dry-run --outdir '{out}' --config '{config}'"
     );
     // What the build prints goes to a file no one else can open, read back for its reason when
     // it fails: a pipe left unread would stall a build that prints a lot.
@@ -652,13 +674,18 @@ fn build_in(
         .process_group(0)
         .spawn()
         .map_err(|_| "The Worker's build couldn't start.")?;
+    // The last `OUTPUT_TAIL` of what was printed, and whether that cut off its start.
     let mut output = || {
         let end = log.seek(SeekFrom::End(0)).unwrap_or(0);
-        let _ = log.seek(SeekFrom::Start(end.saturating_sub(OUTPUT_TAIL)));
+        let from = end.saturating_sub(OUTPUT_TAIL);
+        let _ = log.seek(SeekFrom::Start(from));
         let mut bytes = Vec::new();
         let _ = log.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
+        (String::from_utf8_lossy(&bytes).into_owned(), from > 0)
     };
+    let mut started = false;
+    let start_by = std::time::Instant::now() + start_within;
+    let start_failed = "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy.";
     let group = child.id() as i32;
     let end = |child: &mut std::process::Child| {
         // SAFETY: signals only the build's own group, made for it above.
@@ -671,15 +698,31 @@ fn build_in(
             Ok(Some(status)) => {
                 // Anything the build left running goes with it.
                 end(&mut child);
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(build_failure(status.code(), &output()))
-                };
+                if status.success() {
+                    return Ok(());
+                }
+                let (tail, cut) = output();
+                return Err(match build_output(&tail, cut) {
+                    Some(built) => build_failure(status.code(), built),
+                    None => start_failed.into(),
+                });
             }
             Ok(None) if stopped() => {
                 end(&mut child);
                 return Err("Everything is stopped. Resume to deploy a preview.".into());
+            }
+            Ok(None)
+                if !started && {
+                    let (tail, cut) = output();
+                    started = build_output(&tail, cut).is_some();
+                    !started && std::time::Instant::now() >= start_by
+                } =>
+            {
+                end(&mut child);
+                return Err(format!(
+                    "Your shell's start-up files (such as .zshrc) took over {} seconds, so Yoke stopped before the Worker's build ran.",
+                    start_within.as_secs()
+                ));
             }
             Ok(None) if std::time::Instant::now() >= deadline => {
                 end(&mut child);
@@ -977,6 +1020,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         build_in(
             "/bin/sh",
+            START_TIMEOUT,
             &site,
             &site.join("wrangler.toml"),
             out.path(),
@@ -994,7 +1038,7 @@ mod tests {
         let site = loose.path().join("site");
         write(&site, "wrangler.toml", "main = \"src/index.ts\"");
         assert_eq!(
-            build_in("/bin/sh", &site, &site.join("wrangler.toml"), out.path(), &|| false)
+            build_in("/bin/sh", START_TIMEOUT, &site, &site.join("wrangler.toml"), out.path(), &|| false)
                 .unwrap_err(),
             "This Worker project's packages aren't installed: install them (with wrangler), then deploy."
         );
@@ -1014,6 +1058,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         build_in(
             shell.to_str().unwrap(),
+            START_TIMEOUT,
             project.path(),
             &project.path().join("wrangler.toml"),
             out.path(),
@@ -1035,9 +1080,14 @@ mod tests {
         );
         let out = tempfile::tempdir().unwrap();
         let built = |p: &Path| {
-            build_in("/bin/sh", p, &p.join("wrangler.toml"), out.path(), &|| {
-                false
-            })
+            build_in(
+                "/bin/sh",
+                START_TIMEOUT,
+                p,
+                &p.join("wrangler.toml"),
+                out.path(),
+                &|| false,
+            )
             .unwrap_err()
         };
         assert_eq!(
@@ -1075,6 +1125,93 @@ mod tests {
             built(project.path()),
             "The Worker didn't build. Run the project's wrangler build in it to see why."
         );
+    }
+
+    #[test]
+    fn never_takes_what_the_shells_start_up_files_print_for_the_builds_reason() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            "echo 'Segmentation fault' >&2\nexit 139\n",
+        );
+        // A .zshrc whose plugin manager complains, then a build that fails with no [ERROR] line.
+        let shell = script(
+            project.path(),
+            "shell",
+            "echo '[ERROR] zplug: plugin not found' >&2\nexec /bin/sh \"$@\"\n",
+        );
+        let out = tempfile::tempdir().unwrap();
+        let shell = shell.to_str().unwrap();
+        let config = project.path().join("wrangler.toml");
+        assert_eq!(
+            build_in(
+                shell,
+                START_TIMEOUT,
+                project.path(),
+                &config,
+                out.path(),
+                &|| false
+            )
+            .unwrap_err(),
+            "The Worker didn't build. Run the project's wrangler build in it to see why."
+        );
+    }
+
+    #[test]
+    fn says_when_the_shells_start_up_files_never_let_the_build_run() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "wrangler.toml", "main = \"src/index.ts\"");
+        let ran = project.path().join("ran");
+        script(
+            project.path(),
+            "node_modules/.bin/wrangler",
+            &format!("touch '{}'\n", ran.display()),
+        );
+        let out = tempfile::tempdir().unwrap();
+        let config = project.path().join("wrangler.toml");
+        let built = |shell: &Path| {
+            build_in(
+                shell.to_str().unwrap(),
+                Duration::from_secs(2),
+                project.path(),
+                &config,
+                out.path(),
+                &|| false,
+            )
+            .unwrap_err()
+        };
+
+        // A .zshrc that waits on something that never answers.
+        let hangs = script(project.path(), "hangs", "sleep 600\n");
+        let began = std::time::Instant::now();
+        assert_eq!(
+            built(&hangs),
+            "Your shell's start-up files (such as .zshrc) took over 2 seconds, so Yoke stopped before the Worker's build ran."
+        );
+        assert!(began.elapsed() < Duration::from_secs(10));
+
+        // A .zshrc that exits, or one so broken the shell gives up, before the command runs.
+        let exits = script(
+            project.path(),
+            "exits",
+            "echo 'zsh: parse error' >&2\nexit 1\n",
+        );
+        assert_eq!(
+            built(&exits),
+            "Your shell's start-up files (such as .zshrc) ended the shell before the Worker's build ran. Check that Terminal opens without errors, then deploy."
+        );
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn reads_a_builds_reason_only_after_its_start_line() {
+        let tail = format!("[ERROR] from .zshrc\n{BUILD_STARTS}\n[ERROR] from wrangler\n");
+        assert_eq!(build_output(&tail, false), Some("[ERROR] from wrangler\n"));
+        assert_eq!(build_output("[ERROR] from .zshrc\n", false), None);
+        // A long build's tail can start past the line: then it is all the build's.
+        assert_eq!(build_output("[ERROR] late\n", true), Some("[ERROR] late\n"));
     }
 
     #[test]
