@@ -3446,6 +3446,22 @@ mockIPC(async (cmd, args) => {
       if (a.draft) { localStorage.setItem(key, JSON.stringify(a.draft)); return a.draft; }
       return JSON.parse(localStorage.getItem(key) ?? "null");
     }
+    case "sketch_history":
+      return JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]").map(({ scene: _, ...item }: { scene: string }) => item);
+    case "sketch_history_keep": {
+      const key = `yoke-mock-sketches-${a.id}`;
+      const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
+      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string }[];
+      const id = keep.id ?? `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
+      localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
+      return entry;
+    }
+    case "sketch_history_scene": {
+      const found = (JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]") as { id: string; scene: string }[]).find((e) => e.id === a.entry);
+      if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
+      return found.scene;
+    }
     case "drawing_save":
       drawn = String(a.png);
       return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
