@@ -203,12 +203,14 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
         (409, Some("projects_not_confirmed")) => {
             "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm."
         }
-        (503, _) => "Deleting accounts isn't available right now. Nothing was deleted.",
+        (503, Some("account_deletion_unavailable" | "projects_unavailable")) => {
+            "Deleting accounts isn't available right now. Nothing was deleted."
+        }
         (502, Some("memory_purge_failed")) => {
             "Yoke couldn't delete your Memory, so your account was kept. Try again."
         }
-        // Every later step's failure: Memory is gone, and a step whose own answer was lost may be done.
-        (502, Some(_)) => UNFINISHED,
+        // A later step's failure, or a server's error that isn't the relay's own: any step may be done.
+        (500..=599, _) => UNFINISHED,
         _ => FAILED,
     }
 }
@@ -303,9 +305,19 @@ mod tests {
                 "nothing was deleted",
             ),
             (
+                "503 Service Unavailable",
+                r#"{"error":"projects_unavailable"}"#,
+                "Nothing was deleted",
+            ),
+            (
                 "500 Internal Server Error",
                 "sk_live_secret upstream text",
-                "couldn't delete your account",
+                "some of it may already be gone",
+            ),
+            (
+                "503 Service Unavailable",
+                "sk_live_secret",
+                "some of it may already be gone",
             ),
             ("200 OK", "sk_live_secret", "couldn't delete your account"),
         ] {
