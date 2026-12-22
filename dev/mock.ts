@@ -346,6 +346,11 @@ if (params.has("members") && params.has("requests"))
     void emit("room-changed", id);
   }
 };
+// `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
+(window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
+  void emit("room-changed", "01SEEDLOCAL");
+};
 const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
@@ -2098,6 +2103,8 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
+      // `window.__slowHistory = ms`: a chat so long that reading it takes that long.
+      await new Promise((r) => setTimeout(r, (window as unknown as { __slowHistory?: number }).__slowHistory ?? 0));
       // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
       if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
@@ -2303,7 +2310,7 @@ mockIPC(async (cmd, args) => {
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string; inbox?: boolean }; void emit("attention://open", { thread: b.thread, message: b.message ?? null, inbox: !!b.inbox }); };
       return null;
     }
     case "beads_list": {
