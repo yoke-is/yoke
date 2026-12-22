@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
-use crate::preamble::{self, Scope, GUEST};
+use crate::preamble::{self, Scope};
 use crate::store::{read_json, write_json, Project};
 
 pub(crate) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
@@ -354,9 +354,9 @@ pub(super) fn desk_prompt(
     let name = display_name(&author.name);
     let scope = display_name(&project.name);
     let guest = if author.role == Role::Guest {
-        GUEST
+        preamble::guest_lines(b.admin_merges(project, author))
     } else {
-        ""
+        String::new()
     };
     let help = if preamble::is_help(text) {
         preamble::HELP
@@ -528,6 +528,7 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
+            admin: b.asked_by_admin(project, author),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);

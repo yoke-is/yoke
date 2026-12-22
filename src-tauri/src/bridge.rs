@@ -1969,6 +1969,7 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.admin = self.asked_by_admin(project, author);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2070,6 +2071,19 @@ impl KitchenBridge {
             eprintln!("yoke: who asked for the tasks a message names: {e}");
             Vec::new()
         })
+    }
+
+    /// Whether `author` is an invited person the host let in to `project` as an Admin.
+    pub(crate) fn asked_by_admin(&self, project: &Project, author: &Author) -> bool {
+        author.role == Role::Guest
+            && crate::room::is_admitted_admin(self.store.dir(), &project.id, &author.id)
+    }
+
+    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
+    /// they are invited. Settings that can't be read say no.
+    pub(crate) fn admin_merges(&self, project: &Project, author: &Author) -> bool {
+        self.asked_by_admin(project, author)
+            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.admins_merge())
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -3003,6 +3017,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        admin: false,
     }
 }
 

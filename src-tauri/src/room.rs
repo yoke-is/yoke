@@ -1560,6 +1560,23 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
+/// Whether `member` is someone the host let in to `project` and invited as an Admin (role
+/// `owner`), by the host's own saved record. A record that can't be read says no.
+pub fn is_admitted_admin(app_dir: &Path, project: &str, member: &str) -> bool {
+    match HostRoom::load(app_dir, project) {
+        Ok(Some(h)) => {
+            !h.room.item_shares_only
+                && h.let_in(member)
+                && h.member(member).is_some_and(|m| m.role == RoomRole::Owner)
+        }
+        Ok(None) => false,
+        Err(e) => {
+            eprintln!("yoke: whether an invited person is an Admin of {project}: {e}");
+            false
+        }
+    }
+}
+
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
 fn write_room(path: &Path, room: &Room) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;

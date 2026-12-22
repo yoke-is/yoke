@@ -288,6 +288,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
+  const adminMerges = h("input", { type: "checkbox", "aria-label": "Merge what Admins ask for without asking me", "aria-describedby": "admin-merges-help" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
   const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
@@ -323,9 +324,12 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawInstructions();
   }, "autonomy-instructions-default");
   let autonomyLoaded = false;
+  // Only YOLO lets an Admin's request merge, so below it there is nothing to choose.
+  const drawAdminMerges = () => { adminMerges.disabled = risksSaving || !data?.risk_levels || !!data.risk_levels_error || shownLevel().code !== "yolo"; };
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
-    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked);
+    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, adminMerges.checked);
+    drawAdminMerges();
     const label = profile.name + (custom.length ? "-ish" : "");
     autonomyTitle.textContent = label;
     autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
@@ -341,18 +345,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
+    adminMerges.checked = profile.code === "yolo";
     updateAutonomy();
   });
-  for (const input of [mergeThreshold, actionThreshold, automaticDeploys]) input.addEventListener("change", updateAutonomy);
+  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, adminMerges]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
     for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    drawAdminMerges();
     levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
-    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
+    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, admin_merges: shownLevel().code === "yolo" && !adminMerges.checked ? false : null };
     // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
     const pending = AUTONOMY_LEVELS.flatMap(p => {
       const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
@@ -391,7 +397,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
-      h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
+      h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
+      h("label", { class: "check" }, adminMerges, "Merge what Admins ask for without asking me"),
+      h("p", { class: "help", id: "admin-merges-help" }, "Only at YOLO, and only for people you let in as an Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
@@ -499,6 +507,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       mergeThreshold.value = saved.merge;
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
+      adminMerges.checked = saved.admins;
       autonomyLoaded = true;
       updateAutonomy();
     }
