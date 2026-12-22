@@ -285,7 +285,8 @@ pub fn removed(root: &Path, project: &str, now: u64) -> Result<Vec<Entry>> {
 }
 
 /// Delete the files of every project's sketches removed over a day ago, for a Yoke that was closed
-/// when their day ended.
+/// when their day ended, and what a write cut short left behind: a `.tmp` can hold a drawing or a
+/// name that nothing lists. Every write here holds the lock, so none is under way.
 pub fn drop_all_expired(root: &Path, now: u64) {
     let history = root.join("sketches").join("history");
     if !fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir()) {
@@ -296,6 +297,11 @@ pub fn drop_all_expired(root: &Path, now: u64) {
         if project.file_type().is_ok_and(|t| t.is_dir()) {
             if let Err(e) = drop_expired(&project.path(), now) {
                 eprintln!("yoke: couldn't delete a project's removed sketches: {e:?}");
+            }
+            for file in fs::read_dir(project.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|ext| ext == "tmp") {
+                    let _ = fs::remove_file(file.path());
+                }
             }
         }
     }
@@ -862,6 +868,25 @@ mod tests {
         assert_eq!(listed(root), ["logo"]);
         assert_eq!(files_of(root, &id), 2);
         assert!(removed(root, "p", 11).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_launch_clears_what_a_write_cut_short_left_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let id = kept(root, "logo", 1);
+        let dir = folder(root, "p").unwrap();
+        let left = [
+            format!("{id}.{}.tmp", ulid::Ulid::new()),
+            "index.json.7.1.tmp".into(),
+        ];
+        for name in &left {
+            fs::write(dir.join(name), "secret plan").unwrap();
+        }
+        drop_all_expired(root, 2);
+        assert!(left.iter().all(|name| !dir.join(name).exists()));
+        assert_eq!(listed(root), ["logo"]);
+        assert_eq!(files_of(root, &id), 2);
     }
 
     #[test]

@@ -180,6 +180,56 @@ it("says why a sketch couldn't be removed or brought back, and keeps showing it"
  const undo=removedLine(root).querySelector("button")!;expect(document.activeElement).toBe(undo);
  undo.click();await flush();expect(strip(root)).toHaveLength(3);expect(removedLine(root).hidden).toBe(true);
 });
+const openIt=(root:HTMLElement,label:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+const held=<A extends unknown[],V>(fn:(...a:A)=>Promise<V>)=>{let go:()=>void=()=>{};const real=vi.mocked(fn).getMockImplementation()!;
+ vi.mocked(fn).mockImplementationOnce(async(...a:A)=>{await new Promise<void>(resolve=>{go=resolve;});return real(...a);});return()=>go();};
+it("a sketch removed while it is being opened isn't opened",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ const read=held(history.scene);openIt(root,"Open draft sketch Header");await flush();
+ bin(root,"Header").click();await flush();expect(history.remove).toHaveBeenCalledWith("d3");
+ read();await flush();
+ expect(root.querySelector("input")!.value).toBe("");expect(vi.mocked(r.io.save).mock.calls.some(([d])=>d?.entry==="d3")).toBe(false);
+});
+it("a second press of the bin or of Undo does nothing while the first is under way",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ let go=held(history.remove);const pressed=bin(root,"Header");pressed.click();pressed.click();await flush();go();await flush();
+ expect(history.remove).toHaveBeenCalledTimes(1);expect(removedLine(root).textContent).toBe("Removed Header. You can undo this for a day. Undo");
+ go=held(history.restore);const undo=removedLine(root).querySelector("button")!;undo.click();undo.click();await flush();go();await flush();
+ expect(history.restore).toHaveBeenCalledTimes(1);expect(removedLine(root).hidden).toBe(true);
+ // Done with, the same sketch can be removed again.
+ bin(root,"Header").click();await flush();expect(history.remove).toHaveBeenCalledTimes(2);
+});
+it("Undo of the open sketch's entry makes it a draft of that entry again, but not once it became another sketch",async()=>{
+ for(const then of ["stay","switch","keep"]){
+  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);let root=await r.open();
+  bin(root,"Header").click();await flush();
+  if(then==="switch"){openIt(root,"Open attached sketch Red button");await flush();}
+  if(then==="keep"){press(root,"Keep draft");await flush();root=await r.open();}
+  press(root,"Undo");await flush();vi.mocked(history.keep).mockClear();
+  expect(root.querySelector('[data-entry="d3"] [aria-current]')!==null).toBe(then==="stay");
+  r.edit("more");press(root,"Keep draft");await flush();
+  expect(vi.mocked(history.keep).mock.calls[0][0].id).toBe({stay:"d3",switch:null,keep:"new-1"}[then]);
+  dropSketches(new Set());
+ }
+});
+it("a failed Remove is still said after another sketch finishes opening",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ const read=held(history.scene);openIt(root,"Open attached sketch Red button");await flush();
+ vi.mocked(history.remove).mockRejectedValueOnce({message:"The disk is full."});
+ bin(root,"Header").click();read();await flush();
+ expect(root.querySelector("input")!.value).toBe("Red button");expect(removedLine(root).textContent).toBe("Couldn't remove Header: The disk is full.");
+});
+it("opening another sketch right after the bin doesn't put the removed one back",async()=>{
+ const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);const root=await r.open();
+ bin(root,"Header").click();openIt(root,"Open attached sketch Red button");await flush();
+ expect(root.querySelector("input")!.value).toBe("Red button");expect(history.keep).not.toHaveBeenCalled();
+});
+it("removing the open sketch while it is being attached leaves the attaching message",async()=>{
+ const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
+ const go=(()=>{let f:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{f=resolve;}));return()=>f();})();
+ press(root,"Attach sketch");await flush();bin(root,"Header").click();await flush();
+ expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");go();await flush();
+});
 it("offers Undo again when the history can't be read after a failure",async()=>{
  for(const unread of ["list","removed"] as const){
   const r=rig();const history=withHistory(r,[...three]);const root=await r.open();bin(root,"Header").click();await flush();

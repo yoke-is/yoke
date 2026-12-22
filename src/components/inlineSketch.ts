@@ -75,6 +75,12 @@ class Sketch {
   private items: SketchHistoryItem[] = [];
   /** What Undo can bring back, last removed first. */
   private gone: RemovedSketch[] = [];
+  /** Entries with a Remove or an Undo under way: another press of the same button does nothing. */
+  private readonly changing = new Set<string>();
+  /** Why the last Remove or Undo didn't go through, until the next one. */
+  private failure = "";
+  /** The entry this sketch was a draft of until it was removed: Undo makes it that again. */
+  private unlinked: string | null = null;
   /** What the editor held when it was last opened from or kept in the history: switching away
    *  from it unchanged keeps nothing. */
   private kept: SketchDraft | null = null;
@@ -96,7 +102,7 @@ class Sketch {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
       // Discard deletes the working draft; a copy Keep draft put in the history stays there.
-      const detail = this.entry ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
+      const detail = this.entry && !this.gone.some(item => item.id === this.entry) ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
@@ -151,17 +157,18 @@ class Sketch {
   }
 
   /** Draw the project's kept and attached sketches under the panel, each a button that reopens it,
-   *  and under them the last one removed. `failed`: why a Remove or an Undo didn't go through.
-   *  `next`: where focus goes when the button pressed went with its sketch. */
-  private async showHistory(failed?: string, next?: () => HTMLElement | null | undefined) {
+   *  and under them the last one removed. `next`: where focus goes when the button pressed went
+   *  with its sketch. */
+  private async showHistory(next?: () => HTMLElement | null | undefined) {
     const history = this.io.history;
     if (!history || this.disposed) return;
     const turn = ++this.listing;
-    const [items, gone] = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
+    const [listed, gone] = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
     if (this.disposed || turn !== this.listing) return;
-    if (Array.isArray(items)) this.items = items;
+    if (Array.isArray(listed)) this.items = listed;
     if (Array.isArray(gone)) this.gone = gone;
-    this.history.replaceChildren(...this.items.map(item => {
+    const { items } = this;
+    this.history.replaceChildren(...items.map(item => {
       const name = item.name || UNTITLED;
       const kind = item.kind === "attached" ? "Attached" : "Draft";
       const open = button([
@@ -175,11 +182,11 @@ class Sketch {
       const remove = iconButton(Trash2, `Remove sketch ${name}`, () => void this.remove(item), "sketch-history-remove");
       return h("div", { role: "listitem", class: "sketch-history-entry", "data-entry": item.id }, open, remove);
     }));
-    this.showRemoved(failed);
+    this.showRemoved();
     // Shown while focus moves: it can't go into a hidden row, as after Undo of the only sketch.
     this.history.hidden = false;
     if (!document.activeElement || document.activeElement === document.body) next?.()?.focus();
-    this.history.hidden = this.items.length === 0;
+    this.history.hidden = items.length === 0;
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
@@ -215,6 +222,9 @@ class Sketch {
     if (item.kind === "draft" && item.id === this.entry) return;
     // Keep what's drawn now, and again if it changed while that was being kept or the sketch read.
     const keepCurrent = async () => {
+      // A Remove under way may be about to say this drawing is the one removed.
+      await this.keeping;
+      if (this.disposed) return false;
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
@@ -233,9 +243,12 @@ class Sketch {
       if (!draftInProgress(now) || unchanged(now, this.kept)) break;
       if (round === 3 || !(await keepCurrent())) return;
     }
+    // Removed while it was being opened.
+    if (!this.items.some(kept => kept.id === item.id)) return;
     clearTimeout(this.timer);
     this.editor.destroy();
     this.host.replaceChildren();
+    this.unlinked = null;
     // An attached sketch stays as it was sent: editing it again makes a new draft.
     this.entry = item.kind === "draft" ? item.id : null;
     this.attached = null;
@@ -249,10 +262,10 @@ class Sketch {
     void this.showHistory();
   }
 
-  /** Say `failed`, and which sketch was removed last, with its Undo. */
-  private showRemoved(failed?: string) {
+  /** Say why the last change failed, if it did, and which sketch was removed last, with its Undo. */
+  private showRemoved() {
     const last = this.gone[0];
-    const said = [failed, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
+    const said = [this.failure, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
     this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
   }
@@ -268,7 +281,7 @@ class Sketch {
     const history = this.io.history;
     if (!history) return;
     const at = this.rows().findIndex(row => row.dataset.entry === item.id);
-    await this.change(async () => {
+    await this.change(item.id, async () => {
       // A draft read from disk isn't known to match its entry: read what the entry holds while it
       // can be, to tell later whether the drawing changed.
       const held = this.entry === item.id && !this.kept ? await history.scene(item.id).catch(() => null) : null;
@@ -278,7 +291,8 @@ class Sketch {
       if (this.disposed || this.entry !== item.id) return;
       if (held !== null) this.kept = { scene: held, note: item.name };
       this.entry = null;
-      this.persist(true);
+      this.unlinked = item.id;
+      if (!this.busy) this.persist(true);
     }, `Couldn't remove ${item.name || UNTITLED}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
@@ -288,25 +302,32 @@ class Sketch {
   private async restore(id: string) {
     const history = this.io.history;
     if (!history) return;
-    await this.change(async () => {
+    await this.change(id, async () => {
       await history.restore(id);
       const back = this.gone.find(item => item.id === id);
       this.gone = this.gone.filter(item => item !== back);
       if (back) this.items = [...this.items, { thumb: null, ...back }].sort((a, b) => b.at - a.at);
+      if (this.disposed || this.entry || this.unlinked !== id) return;
+      this.entry = id;
+      this.unlinked = null;
+      if (!this.busy) this.persist(true);
     }, "Couldn't bring that sketch back",
       () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
   }
 
-  /** Make one change to the history in turn with the keeps, then draw it again. */
-  private async change(make: () => Promise<unknown>, failed: string, next: () => HTMLElement | null) {
+  /** Make one change to entry `id` in turn with the keeps, then draw the history again. */
+  private async change(id: string, make: () => Promise<unknown>, failed: string, next: () => HTMLElement | null) {
+    if (this.changing.has(id)) return;
+    this.changing.add(id);
     const changing = this.keeping.then(async () => {
-      let why: string | undefined;
       try {
         await make();
+        this.failure = "";
       } catch (e) {
-        why = `${failed}: ${(e as { message?: string }).message ?? String(e)}`;
+        this.failure = `${failed}: ${(e as { message?: string }).message ?? String(e)}`;
       }
-      await this.showHistory(why, next);
+      await this.showHistory(next);
+      this.changing.delete(id);
     });
     this.keeping = changing;
     await changing;
@@ -359,7 +380,7 @@ class Sketch {
         this.attached = draft;
         // The draft it was kept as is now the attached sketch; later edits start a new draft.
         const entry = this.entry;
-        this.entry = null;
+        this.entry = this.unlinked = null;
         void this.remember("attached", draft, entry);
       }
       if (!this.io.running()) throw new Error("stopped");
