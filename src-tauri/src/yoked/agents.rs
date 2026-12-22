@@ -157,9 +157,13 @@ impl Agent {
     /// started for it wherever it went, still runs.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
             Life::Starting => true,
             Life::Running => self.runs(procs),
-            _ => false,
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
         }
     }
 }
