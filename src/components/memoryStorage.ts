@@ -5,11 +5,12 @@ import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
 
-/** For a project an earlier version connected to Memory Stack: that its memories go there, and
- *  from the hosted service the way back to local ones. Nothing for any other project. */
+/** Where a project's memories go when that isn't this Mac: Postgres, or the Memory Stack an earlier
+ *  version connected, with the way back to local ones from the hosted service. */
 export function memoryStorage(p: Project, change: (apply: () => Promise<void>) => Promise<void>) {
   if (browserGuest || isGuestIn(p.id)) return null;
-  if (p.storage?.memories === "memorystack") return h("div", {class:"board-tracker"}, "Saved memories in self-hosted MemoryStack");
+  const elsewhere = { memorystack: "self-hosted MemoryStack", postgres: "Postgres" }[p.storage?.memories as string];
+  if (elsewhere) return h("div", {class:"board-tracker"}, `Saved memories in ${elsewhere}`);
   if (p.storage?.memories !== "memorycloud") return null;
   const manage = () => {
     const modal = h("dialog", { class:"project-registry", "aria-label":"Project memory" });

@@ -440,10 +440,10 @@ describe("the Memory view", () => {
     expect((await drawn()).textContent).not.toMatch(/memory ?stack/i);
   });
 
-  it("says that a project's memories still go to a self-hosted MemoryStack", async () => {
+  it.each([["memorystack", "self-hosted MemoryStack"], ["postgres", "Postgres"]] as const)("says that a project's memories go to %s", async (memories, name) => {
     const before = p.storage;
-    p.storage = { tasks: "beads", memories: "memorystack", chat: "jsonl" };
-    try { expect((await drawn()).querySelector(".board-tracker")!.textContent).toBe("Saved memories in self-hosted MemoryStack"); }
+    p.storage = { tasks: "beads", memories, chat: "jsonl" };
+    try { expect((await drawn()).querySelector(".board-tracker")!.textContent).toBe(`Saved memories in ${name}`); }
     finally { p.storage = before; }
   });
 

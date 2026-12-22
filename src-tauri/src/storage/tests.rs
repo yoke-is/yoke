@@ -433,7 +433,16 @@ fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
         let choice = |to: &str| -> MemoryChoice {
             serde_json::from_value(serde_json::json!({ "provider": to })).unwrap()
         };
-        assert!(change_memory(&store, "P", choice(provider)).is_err());
+        for (to, why) in [
+            (provider, NO_STACK),
+            (
+                "postgres",
+                "Saved memories can only move to Beads or Markdown.",
+            ),
+        ] {
+            let refusal = change_memory(&store, "P", choice(to)).unwrap_err();
+            assert!(refusal.to_string().contains(why), "{refusal}");
+        }
         assert_eq!(store.storage("P").unwrap().memories, Memories::Beads);
     }
     let tmp = tempfile::tempdir().unwrap();
