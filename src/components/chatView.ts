@@ -1033,7 +1033,7 @@ function scroller(id: string): Scroller {
         if (!made.win.atBottom) fillAbove(made);
         if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
         // One still kept may be waiting for growth above it to be put right: a new one would lose that.
-        made.anchor ??= steadyAnchor(made);
+        if (!made.anchor || !anchorIn(el, made.anchor)) made.anchor = steadyAnchor(made);
       }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.

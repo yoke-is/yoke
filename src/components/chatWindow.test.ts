@@ -823,6 +823,32 @@ describe("after a slow redraw", () => {
     expect(box.scrollTop).toBe(600);
   });
 
+  it("reads a new place when the message kept for the reader is gone", async () => {
+    const { chat } = await import("../chat");
+    const { box, lands, redraw, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    // The message at the top of the view, taken away by the redraw.
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    await redraw(0);
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    const { chatView } = await import("./chatView");
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(lands()).toBe(true);
+    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    // A scroll event with no movement, as from the step itself; then growth above.
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    expect(box.scrollTop).toBe(600);
+  });
+
   it("follows the end for a reader who stayed there", async () => {
     const { box, size, lands, redraw } = await shown();
     await redraw(1500);
