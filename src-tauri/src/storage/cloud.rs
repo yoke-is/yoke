@@ -143,8 +143,13 @@ pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Re
     let to = choice.provider;
     let local = |m| matches!(m, Memories::Beads | Memories::Markdown);
     let before = store.storage(id)?.memories;
-    if !local(to) {
+    if matches!(to, Memories::MemoryStack | Memories::MemoryCloud) {
         return Err(refused(NO_STACK));
+    }
+    if !local(to) {
+        return Err(refused(
+            "Saved memories can only move to Beads or Markdown.",
+        ));
     }
     if !(local(before) || before == Memories::MemoryCloud) {
         return Err(refused(

@@ -440,6 +440,13 @@ describe("the Memory view", () => {
     expect((await drawn()).textContent).not.toMatch(/memory ?stack/i);
   });
 
+  it("says that a project's memories still go to a self-hosted MemoryStack", async () => {
+    const before = p.storage;
+    p.storage = { tasks: "beads", memories: "memorystack", chat: "jsonl" };
+    try { expect((await drawn()).querySelector(".board-tracker")!.textContent).toBe("Saved memories in self-hosted MemoryStack"); }
+    finally { p.storage = before; }
+  });
+
   it("waits for the local save and its reload before switching memory providers", async () => {
     gated = [];
     const before = p.storage;
